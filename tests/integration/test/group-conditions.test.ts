@@ -1,5 +1,6 @@
 import { verifyRecoveryRequest } from '@kumiai/mls'
 import {
+  type ControlValidationPort,
   checkpointTopic,
   commitTopic,
   createGroupPeer,
@@ -32,10 +33,12 @@ import {
   type RegistryPeerOptions,
   SpentSetCorruptError,
 } from '../../../packages/mls-rpc/src/index.js'
+import { registrySourceExecutor } from '../../../packages/mls-rpc/src/registry/source-executor.js'
 import { capturedRecord } from '../../../packages/mls-rpc/test/fixtures/captured-recovery.js'
 import { createAsyncLocalOwnershipContext } from '../../../packages/mls-rpc/test/fixtures/ownership-context.js'
 import {
   createNotMemberFixture,
+  createRegistryFixture,
   type RegistryFixture,
 } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
@@ -71,6 +74,7 @@ async function start(
     topicID: commitTopic(await initial.exportRecoverySecret()),
   }
   const created: Array<RegistryPeerOptions> = []
+  const validations: Array<ControlValidationPort> = []
   const owner = await createRegistryPeer({
     registry: f.registry,
     key,
@@ -97,6 +101,15 @@ async function start(
       observeMLS?.(options)
       const access = await f.registry.access(current.groupID)
       const ports = f.device.groups.ports(current)
+      const validation = createControlValidationPort({
+        access,
+        identity: f.identity,
+        options: f.environment.options,
+        restoreCandidate: async () => {
+          throw new Error('No own candidate expected')
+        },
+      })
+      validations.push(validation)
       return createGroupPeer({
         ...options,
         hub,
@@ -110,13 +123,7 @@ async function start(
         localDID: f.identity.id,
         protocols: {},
         handlers: {},
-        validation: createControlValidationPort({
-          identity: f.identity,
-          options: f.environment.options,
-          restoreCandidate: async () => {
-            throw new Error('No own candidate expected')
-          },
-        }),
+        validation,
         readEvidence: () => f.device.groups.readEvidence(current),
         prepareBuild: async () => {
           throw new Error('No control build expected')
@@ -135,7 +142,7 @@ async function start(
   })
   await owner.ready
   await owner.peer()?.replay()
-  return { owner, created, target }
+  return { owner, created, target, validations }
 }
 
 async function setup(openNotice = true, params: Parameters<typeof createNotMemberFixture>[0] = {}) {
@@ -1619,3 +1626,40 @@ test('running peer keeps a hard control hold over later spent corruption', async
   await new Promise((resolve) => setTimeout(resolve, 500))
   expect(local.owner.status().kind).not.toBe('spent-set-corrupt')
 })
+
+test.each(
+  (['real-mls', 'double'] as const).flatMap((mode) =>
+    [false, true].map((context) => ({ mode, context })),
+  ),
+)(
+  'managed peer validation refuses invalidated source access ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const groupID = crypto.randomUUID()
+    const f = await createRegistryFixture({
+      mode,
+      groupID,
+      setup: 'seeded',
+      backgroundMaintenance: 'gated',
+      ...(context ? { ownershipContext: createAsyncLocalOwnershipContext() } : {}),
+    })
+    cleanup.push(() => f.close())
+    const { validations } = await start(f, new FakeHub())
+    const access = await f.registry.access(groupID)
+    await f.acceptedOrdinary(access)
+    const built = (await f.device.groups.ports(access.key).control.load()).commitOnce
+    if (built === null) throw new Error('Missing live build')
+    registrySourceExecutor(f.registry).control.invalidate(
+      access.key,
+      new Error('source invalidated'),
+    )
+    const before = f.restores()
+    const result = await validations[0]?.restoreValidation(built).then(
+      () => 'revived',
+      (error: Error) => error.name,
+    )
+    expect(result, 'managed peer factories must bind validation to registry command access').toBe(
+      'DisplacedGroupHandleError',
+    )
+    expect(f.restores() - before).toBe(0)
+  },
+)

@@ -85,6 +85,7 @@ async function setup(mode: 'real-mls' | 'double', name: string) {
           protocols: { chat },
           handlers: { chat: { 'chat/posted': handler } },
           validation: api.createControlValidationPort({
+            access: await f.registry.access(key.groupID),
             identity: f.identity,
             options: f.environment.options,
             restoreCandidate: (bytes) => restoreHost(f, bytes),

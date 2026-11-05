@@ -1348,6 +1348,7 @@ test.each([
         protocols,
         handlers: { chat: { posted: () => {} } },
         validation: api.createControlValidationPort({
+          access: fixture.access(),
           identity: base.identity,
           options: base.environment.options,
           restoreCandidate: async () => {

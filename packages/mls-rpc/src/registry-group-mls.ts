@@ -41,7 +41,18 @@ import {
 import { accountedRuntime } from './registry/runtime-facts.js'
 import { registrySafety } from './registry/safety.js'
 import { readRecoverySource, recoverySourceIdentity } from './registry/source.js'
-import { bindControlCommands, controlCommands } from './registry/source-control-commands.js'
+import { SourceProjectionUnavailableError } from './registry/source-command-runtime.js'
+import {
+  bindControlCommands,
+  type ControlAdapter,
+  controlCommands,
+} from './registry/source-control-commands.js'
+import {
+  admitOwnedSource,
+  assertCryptoBinding,
+  registrySourceExecutor,
+} from './registry/source-executor.js'
+import type { SourceBinding } from './registry/source-executor-types.js'
 import { toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
@@ -120,6 +131,9 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       throw new GroupUnavailableError({ reason: 'invalid' })
     return source
   }
+  const sourceExecutor = registrySourceExecutor(registry)
+  const sourceEntry = capability.entry
+  let sourceBinding: SourceBinding | undefined
   let admission: SendAdmission
   let baseAdmission: SendAdmission
   let storedNext = 0
@@ -195,6 +209,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         return { epoch, admissible: false, reason: 'terminal' } as const
       // Private state loss strands ordinary sends, while retained trust still permits recovery.
       if (status !== 'readable') return { epoch, admissible: false, reason: 'stranded' } as const
+      sourceBinding = await admitOwnedSource(sourceExecutor.executor, key, reads)
       readableSource = true
       if (control.strand !== null) return { epoch, admissible: false, reason: 'stranded' } as const
       if (facts.lapsed) return { epoch, admissible: false, reason: 'lapsed' } as const
@@ -220,11 +235,27 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     unsubscribeAdmission()
     cache({ epoch: admission.epoch, admissible: false, reason: 'stranded' })
   })
+  async function assertSource(): Promise<void> {
+    sourceEntry.assertRoot()
+    if (sourceBinding === undefined) throw new GroupUnavailableError({ reason: 'state-unreadable' })
+    try {
+      assertCryptoBinding(sourceExecutor.executor, sourceBinding)
+    } catch (error) {
+      if (!(error instanceof SourceProjectionUnavailableError)) throw error
+      const current = await sourceExecutor.control.admit(key, 'source')
+      if (!sameStoredValue(current, sourceBinding))
+        throw new DisplacedGroupHandleError('Registry GroupMLS source is superseded', {
+          cause: error,
+        })
+    }
+  }
   async function access(): Promise<ControlHandleAccess> {
+    await assertSource()
     if (opening === undefined) {
       opening = (async () => {
         const value = await registry.access(key.groupID)
         assertKey(value)
+        await assertSource()
         recompute()
         unsubscribeRuntime = value.runtime.onEpochChanged((snapshot) => {
           if (snapshot === null)
@@ -298,11 +329,14 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       }
     },
   }
+  let openedCommands: ControlAdapter | undefined
   bindControlCommands(lazy, {
+    releaseBuild: (id) => openedCommands?.releaseBuild(id),
     async execute(command, input, configuration) {
       capability.entry.assertRoot()
       const commands = controlCommands(await access())
       if (commands === undefined) throw new TypeError('Missing registry control commands')
+      openedCommands = commands
       return commands.execute(command, input, configuration)
     },
   })
@@ -339,7 +373,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         const label = registryControlEntryLabels.get(selected)
         if (label === undefined) registryControlEntryLabels.delete(batch)
         else registryControlEntryLabels.set(batch, label)
-        return await selected.run(input)
+        return await selected.run({ ...input, binding: sourceBinding })
       },
     }
     bindRegistryControlBatch(lazy, batch)
@@ -352,6 +386,8 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
           .manualRecoveryControl(manualRecovery.authorisationID)
   registryRosterSealers.set(lazy, (request, captureHead) =>
     capability.entry.read(key.groupID, async (reads) => {
+      if (sourceBinding === undefined) return null
+      assertCryptoBinding(sourceExecutor.executor, sourceBinding)
       const source = await readSource(reads)
       const control = await reads.control(key.incarnation)
       if (

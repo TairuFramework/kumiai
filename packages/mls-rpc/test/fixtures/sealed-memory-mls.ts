@@ -44,13 +44,14 @@ import {
 } from '@kumiai/mls/testing'
 import {
   type ControlValidationPort,
+  createLedgerEntryResolver,
   DeliveredEntryCopyError,
   decodeCommitFrame,
   decodeHandshakeFrame,
-  decodeLedgerEntries,
   type GroupMLS,
   type HostBuilt,
   type Operation,
+  OperationRejectedError,
 } from '@kumiai/rpc'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -1133,6 +1134,7 @@ export async function restoreMemoryControlHandle(params: {
     ),
     {
       restoreSource: restoreMemoryControlSource,
+      restoreValidationSource: restoreMemoryControlHandle,
       build: (op, input, handle) => buildSealedMemoryOperation(op, handle, false, input),
       validation: sealedMemoryValidation,
     },
@@ -1161,6 +1163,11 @@ export async function buildSealedMemoryOperation(
   managed?: ManagedBuildInput,
 ): Promise<HostBuilt> {
   const rotationIdentity = isAutoRotation(op) ? assertAutoRotation(op, handle) : null
+  if (
+    managed?.kind === 'remove' &&
+    !handle.listMembers().some((member) => member.leafIndex === managed.leafIndex)
+  )
+    throw new OperationRejectedError('Removal target does not exist')
   return authorPrivateCommit(handle, async () => {
     const sourceState = handle.state
     const mls = memoryModel(handle)
@@ -1273,13 +1280,9 @@ export function sealedMemoryValidation(entryLabel = ENTRY_SEAL_LABEL): ControlVa
         if (!verifyMemoryCommitTag(commit, identity.authenticator)) return null
         const working = source()
         const result = await working.processCommit(commit, {
-          resolveLedgerEntries: async () =>
-            decodeLedgerEntries(
-              openEntries(
-                exportedSecret(state, working, entryLabel, new Uint8Array(), 32),
-                sealedEntries,
-              ),
-            ),
+          resolveLedgerEntries: createLedgerEntryResolver(sealedEntries, async (blob) =>
+            openEntries(exportedSecret(state, working, entryLabel, new Uint8Array(), 32), blob),
+          ),
         })
         return { working, result, header: await source().readCommitHeader(commit) }
       }

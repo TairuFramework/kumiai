@@ -633,6 +633,7 @@ describe('registry peer recovery coordination', () => {
               protocols: {},
               handlers: {},
               validation: api.createControlValidationPort({
+                access: await f.registry.access(key.groupID),
                 identity: f.identity,
                 options: f.environment.options,
                 restoreCandidate: async () => {

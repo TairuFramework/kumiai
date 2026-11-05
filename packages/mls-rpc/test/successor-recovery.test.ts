@@ -469,6 +469,7 @@ async function heldPeer(
         recovery: { timeoutMs: 1000, deadlineMs: 8000, getDelayMs: () => 0 },
         readEvidence: () => fixture.device.groups.readEvidence(current),
         validation: api.createControlValidationPort({
+          access,
           identity: fixture.identity,
           options: fixture.environment.options,
           restoreCandidate: async () => {

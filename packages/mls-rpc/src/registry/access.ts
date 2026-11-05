@@ -95,6 +95,7 @@ import {
   bindControlCommands,
   createControlCommandAdapter,
   registerSourceControl,
+  restoreControlValidationSource,
   type SourceControlContext,
 } from './source-control-commands.js'
 import {
@@ -971,6 +972,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   })
   const controlAdapter = createControlCommandAdapter({
     ...params.source,
+    coordinator: params.binding,
     capability,
     binding: owner.sourceBinding,
     assertAvailable: params.assertAvailable,
@@ -1272,6 +1274,10 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     await stage(next, proposed)
                   },
                 }
+                const sourceScope = sourceCryptoScope(entryReadsAttempt(reads), () => {
+                  assertActive()
+                  if (input.binding !== undefined) assertSourceBinding(input.binding)
+                })
                 bindControlCandidateRestore(local, async (bytes) => {
                   assertActive()
                   const candidate = restrictCommitAuthoring(await params.restoreCandidate(bytes))
@@ -1281,14 +1287,14 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 bindControlSourceRestore(local, async (input) => {
                   assertActive()
                   const restored = restrictCommitAuthoring(
-                    await environment.restore({
-                      ...value.record,
-                      state: encodeClientState(input.state),
-                      credential: input.credential,
-                      ledger: input.ledgerEntries ?? [],
-                      epoch: Number(input.state.groupContext.epoch),
-                      epochAuthenticator: input.state.keySchedule.epochAuthenticator.slice(),
-                    }),
+                    sourceScope.protect(
+                      await sourceScope.call(() =>
+                        restoreControlValidationSource(handle, {
+                          ...input,
+                          options: sourceScope.authority(input.options ?? {}),
+                        }),
+                      ),
+                    ),
                   )
                   assertActive()
                   return restored
@@ -1312,10 +1318,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   result = await input.prepare({
                     access: local,
                     control,
-                    sourceScope: sourceCryptoScope(entryReadsAttempt(reads), () => {
-                      assertActive()
-                      if (input.binding !== undefined) assertSourceBinding(input.binding)
-                    }),
+                    sourceScope,
                     saveBuilt: async (intent, built, expected, id) => {
                       assertActive()
                       const journal = decodeControlJournal(built.journal)
@@ -1596,17 +1599,13 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         options: environment.recovery.options,
         restoreSource: async (input) => {
           scope.assertLive()
-          const handle = await scope.call(() =>
-            environment.restore({
-              ...owner.value.record,
-              state: encodeClientState(input.state),
-              credential: input.credential,
-              ledger: input.ledgerEntries ?? [],
-              epoch: Number(input.state.groupContext.epoch),
-              epochAuthenticator: input.state.keySchedule.epochAuthenticator.slice(),
+          const validationSource = await scope.call(() =>
+            restoreControlValidationSource(handle, {
+              ...input,
+              options: scope.authority(input.options ?? {}),
             }),
           )
-          return scope.protect(handle)
+          return scope.protect(validationSource)
         },
         restoreCandidate: async (bytes) => {
           scope.assertLive()

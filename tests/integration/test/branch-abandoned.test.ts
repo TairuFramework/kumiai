@@ -204,11 +204,14 @@ async function startPeerOwner(
           complete: async (id) => (await opened()).pending.complete(id),
         },
       }
+      let releaseBuild: ((id: string) => void) | undefined
       bindControlCommands(access, {
+        releaseBuild: (id) => releaseBuild?.(id),
         async execute(command, input, configuration) {
           capability.assertRoot()
           const commands = controlCommands(await opened())
           if (commands === undefined) throw new TypeError('Missing managed control access')
+          releaseBuild = commands.releaseBuild
           return commands.execute(command, input, configuration)
         },
       })
@@ -247,6 +250,7 @@ async function startPeerOwner(
           throw new Error('No operations are queued')
         },
         validation: createControlValidationPort({
+          access,
           identity: fixture.identity,
           options: fixture.environment.options,
           restoreCandidate,

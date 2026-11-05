@@ -14,6 +14,7 @@ import {
   openSealedLedger,
   type RevokeWithProofParams,
   removeMember,
+  restoreGroup,
   SealedLedgerError,
   sealLedger,
 } from '@kumiai/mls'
@@ -23,6 +24,7 @@ import {
   type ControlAdoptionPort,
   type ControlBuildPort,
   type ControlFrameResult,
+  type ControlSnapshot,
   type ControlStore,
   type ControlValidation,
   type ControlValidationPort,
@@ -49,8 +51,10 @@ import { autoRotationRequest, buildKeyRotation, isAutoRotation } from '../auto-r
 import { createControlAdoptionPort } from '../control-adoption.js'
 import {
   createStandaloneControlBuildPort,
+  isControlBuildRejection,
   type ManagedControlBuildParams,
 } from '../control-build.js'
+import { decodeControlJournal } from '../control-journal.js'
 import { createControlValidationPort, validateRecoveryCommit } from '../control-validation.js'
 import type { EntryCapability, EntryReads } from '../entry-capability.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
@@ -157,6 +161,7 @@ export type SourceControlContext = {
 export type SourceControlPrimitives = {
   build(op: Operation, input: ManagedBuildInput, group: GroupHandle): Promise<HostBuilt>
   restoreSource: SourceControlContext['restoreSource']
+  restoreValidationSource: typeof restoreGroup
   validation(entryLabel?: string): ControlValidationPort
 }
 const nativePrimitives = new WeakMap<GroupHandle, SourceControlPrimitives>()
@@ -166,6 +171,12 @@ export function bindSourceControlPrimitives(
 ): GroupHandle {
   nativePrimitives.set(handle, primitives)
   return handle
+}
+export function restoreControlValidationSource(
+  handle: GroupHandle,
+  input: Parameters<typeof restoreGroup>[0],
+): Promise<GroupHandle> {
+  return (nativePrimitives.get(handle)?.restoreValidationSource ?? restoreGroup)(input)
 }
 type BuildConfiguration = {
   now: number
@@ -190,14 +201,12 @@ type Registration = {
   ): SourceControlContext
   adapter: ControlAdapter
   builds: Map<string, PreparedBuild>
-  validations: Map<
-    string,
-    { binding: SourceBinding; built: BuiltCommit; source: AdoptionExpected; entryLabel?: string }
-  >
+  expiry: Map<string, ReturnType<typeof setTimeout>>
 }
 const registrations = new WeakMap<object, Map<string, Registration>>()
 const adapters = new WeakMap<object, ControlAdapter>()
 export type ControlAdapter = {
+  releaseBuild(id: string): void
   execute<TName extends keyof ControlCommands>(
     name: TName,
     input: ControlCommands[TName]['input'],
@@ -215,6 +224,7 @@ export function copyControlCommands(source: object, destination: object): void {
   if (adapter !== undefined) adapters.set(destination, adapter)
 }
 export function createControlCommandAdapter<TTx extends GroupTransaction>(params: {
+  coordinator: object
   executor: SourceExecutor
   control: SourceExecutorControl
   capability: EntryCapability<TTx>
@@ -223,6 +233,12 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
 }): ControlAdapter {
   const origin = copyStoredValue(params.binding)
   return {
+    releaseBuild(id) {
+      const registration = registrations
+        .get(params.coordinator)
+        ?.get(JSON.stringify([origin.key.groupID, origin.key.incarnation]))
+      if (registration !== undefined) discardBuild(registration, id)
+    },
     async execute(command, input, configuration) {
       params.capability.assertRoot()
       const admittedInput = copyStoredValue(input)
@@ -246,21 +262,85 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
 export function registerSourceControl(
   coordinator: object,
   key: GroupKey,
-  bodies: Omit<Registration, 'builds' | 'validations'>,
+  bodies: Omit<Registration, 'builds' | 'expiry'>,
 ): void {
   let registered = registrations.get(coordinator)
   if (registered === undefined) {
     registered = new Map()
     registrations.set(coordinator, registered)
   }
+  invalidateSourceControl(coordinator, key)
   registered.set(JSON.stringify([key.groupID, key.incarnation]), {
     ...bodies,
     builds: new Map(),
-    validations: new Map(),
+    expiry: new Map(),
   })
 }
+function discardBuild(registration: Registration, id: string): void {
+  clearTimeout(registration.expiry.get(id))
+  registration.expiry.delete(id)
+  registration.builds.delete(id)
+}
+function expireBuild(registration: Registration, id: string, delay: number): void {
+  const deadline = Date.now() + Math.max(0, delay)
+  const check = () => {
+    if (!registration.builds.has(id)) return
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) discardBuild(registration, id)
+    else registration.expiry.set(id, setTimeout(check, Math.min(remaining, 2_147_483_647)))
+  }
+  check()
+}
+export function invalidateSourceControl(coordinator: object, key: GroupKey): void {
+  const registration = registrations
+    .get(coordinator)
+    ?.get(JSON.stringify([key.groupID, key.incarnation]))
+  if (registration === undefined) return
+  for (const id of registration.builds.keys()) discardBuild(registration, id)
+}
+export function reconcileSourceControl(
+  coordinator: object,
+  key: GroupKey,
+  control: ControlSnapshot | null,
+  identity: AdoptionExpected['identity'] | undefined,
+): void {
+  const registration = registrations
+    .get(coordinator)
+    ?.get(JSON.stringify([key.groupID, key.incarnation]))
+  if (registration === undefined) return
+  for (const [id, prepared] of registration.builds) {
+    if (
+      (identity !== undefined && !sameStoredValue(identity, prepared.expected.identity)) ||
+      (control !== null && !control.operations.some((op) => sameStoredValue(op, prepared.intent)))
+    )
+      discardBuild(registration, id)
+  }
+}
 export function releaseSourceControl(coordinator: object): void {
+  const registered = registrations.get(coordinator)
+  if (registered !== undefined)
+    for (const registration of registered.values())
+      for (const id of registration.builds.keys()) discardBuild(registration, id)
   registrations.delete(coordinator)
+}
+function validationID(built: BuiltCommit): string {
+  return JSON.stringify([built.opID, built.payloadDigest, toB64U(sha256(built.journal))])
+}
+function validationFacade(
+  adapter: ControlAdapter,
+  id: string,
+  source: AdoptionExpected,
+  entryLabel?: string,
+): ControlValidation {
+  return {
+    source: copyStoredValue(source),
+    readCommitHeader: (...args) =>
+      adapter.execute('control.validation.header', { id, args }, { now: Date.now(), entryLabel }),
+    validateFrame: (...args) =>
+      adapter.execute('control.validation.frame', { id, args }, { now: Date.now(), entryLabel }),
+    verifyOwn: (...args) =>
+      adapter.execute('control.validation.own', { id, args }, { now: Date.now(), entryLabel }),
+  }
 }
 function registrationFor(coordinator: object, key: GroupKey): Registration {
   const value = registrations.get(coordinator)?.get(JSON.stringify([key.groupID, key.incarnation]))
@@ -343,11 +423,11 @@ export async function runSourceControlRead<TName extends keyof ControlCommands>(
   params.scope.assertLive()
   if (params.command.startsWith('control.validation.')) {
     const { id } = params.input as ControlCommands['control.validation.own']['input']
-    const saved = registration.validations.get(id)
+    const saved = (await params.reads.control(params.binding.key.incarnation)).commitOnce
     if (
-      saved === undefined ||
-      !sameStoredValue(saved.binding, params.binding) ||
-      !sameStoredValue(saved.source.identity, params.source.identity)
+      saved === null ||
+      validationID(saved) !== id ||
+      !sameStoredValue(decodeControlJournal(saved.journal).source.identity, params.source.identity)
     )
       throw new DisplacedGroupHandleError('Validation source is superseded')
   }
@@ -373,22 +453,31 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   signal?: AbortSignal
 }): Promise<ControlCommands[TName]['output']> {
   const registration = registrationFor(params.coordinator, params.binding.key)
-  const result = await registration.batch.run({
-    signal: params.signal,
-    source: params.command,
-    binding: params.binding,
-    prepare: (local) =>
-      runOwned(
-        registration,
-        registration.context(local),
-        params.binding,
-        params.command,
-        params.input,
-        params.configuration,
-      ),
-  })
+  const existing = new Set(registration.builds.keys())
+  let result: { value: ControlCommands[TName]['output'] }
+  try {
+    result = await registration.batch.run({
+      signal: params.signal,
+      source: params.command,
+      binding: params.binding,
+      prepare: (local) =>
+        runOwned(
+          registration,
+          registration.context(local),
+          params.binding,
+          params.command,
+          params.input,
+          params.configuration,
+        ),
+    })
+  } catch (error) {
+    if (params.command === 'control.build' || params.command === 'control.revoke')
+      for (const id of registration.builds.keys())
+        if (!existing.has(id)) discardBuild(registration, id)
+    throw error
+  }
   if (params.command === 'control.save')
-    registration.builds.delete((params.input as ControlCommands['control.save']['input']).id)
+    discardBuild(registration, (params.input as ControlCommands['control.save']['input']).id)
   return result.value
 }
 async function runOwned<TName extends keyof ControlCommands>(
@@ -486,6 +575,7 @@ async function runOwned<TName extends keyof ControlCommands>(
       throw new BuildRefused(outcome)
     const id = crypto.randomUUID()
     registration.builds.set(id, prepared)
+    expireBuild(registration, id, prepared.intent.deadline - controlNow(configuration))
     result = { id, ...framed }
   } else if (command === 'control.save') {
     const { id, frame } = input as ControlCommands['control.save']['input']
@@ -519,42 +609,33 @@ async function runOwned<TName extends keyof ControlCommands>(
     ).restoreValidation(...(input as ControlCommands['control.restoreValidation']['input']))
     if (restored === null) result = null
     else {
-      const id = crypto.randomUUID()
-      registration.validations.set(id, {
-        binding: copyStoredValue(binding),
-        built: copyStoredValue((input as ControlCommands['control.restoreValidation']['input'])[0]),
-        source: copyStoredValue(restored.source),
-        entryLabel: configuration?.entryLabel,
-      })
-      const adapter = registration.adapter
-      result = {
-        source: copyStoredValue(restored.source),
-        readCommitHeader: (...args: Parameters<ControlValidation['readCommitHeader']>) =>
-          adapter.execute('control.validation.header', { id, args }),
-        validateFrame: (...args: Parameters<ControlValidation['validateFrame']>) =>
-          adapter.execute('control.validation.frame', { id, args }),
-        verifyOwn: (...args: Parameters<ControlValidation['verifyOwn']>) =>
-          adapter.execute('control.validation.own', { id, args }),
-      } satisfies ControlValidation
+      const built = (input as ControlCommands['control.restoreValidation']['input'])[0]
+      const live = (await control.load()).commitOnce
+      result =
+        live === null || validationID(live) !== validationID(built)
+          ? null
+          : validationFacade(
+              registration.adapter,
+              validationID(live),
+              restored.source,
+              configuration?.entryLabel,
+            )
     }
   } else if (command.startsWith('control.validation.')) {
     const { id, args } = input as ControlCommands['control.validation.frame']['input']
-    const saved = registration.validations.get(id)
-    if (saved === undefined || !sameStoredValue(saved.binding, binding))
-      throw new DisplacedGroupHandleError('Validation binding moved')
-    const current = await access.readControl(async ({ source }) => source)
-    if (!sameStoredValue(current.identity, saved.source.identity))
-      throw new DisplacedGroupHandleError('Validation source identity moved')
+    const saved = (await control.load()).commitOnce
+    if (saved === null || validationID(saved) !== id)
+      throw new DisplacedGroupHandleError('Validation build is no longer live')
     const validation = await (
-      native?.validation(saved.entryLabel) ??
+      native?.validation(configuration?.entryLabel) ??
       createControlValidationPort({
         identity: context.identity,
         options: context.options,
         restoreCandidate: context.restoreCandidate,
         restoreSource: context.restoreSource,
-        entryLabel: saved.entryLabel,
+        entryLabel: configuration?.entryLabel,
       })
-    ).restoreValidation(saved.built)
+    ).restoreValidation(saved)
     if (validation === null) throw new DisplacedGroupHandleError('Validation journal unavailable')
     if (command === 'control.validation.header')
       result = await validation.readCommitHeader(
@@ -646,43 +727,50 @@ export function managedControlBuild(params: ManagedControlBuildParams): ControlB
   return {
     async prepareBuild(operation, frame) {
       const op = copyStoredValue(operation)
-      // Both callbacks receive public data and run after the preceding owner has released.
-      const input = await params.resolveBuild(copyStoredValue(op))
-      let built: ManagedBuiltFrame
+      let built: ManagedBuiltFrame | undefined
       try {
-        built =
-          input.kind === 'revoke'
-            ? await adapter.execute(
-                'control.revoke',
-                { op, input: input.input },
-                { now: params.now(), entryLabel: params.entryLabel, runtime: params.runtime },
-              )
-            : await adapter.execute(
-                'control.build',
-                { op, input },
-                { now: params.now(), entryLabel: params.entryLabel, runtime: params.runtime },
-              )
-      } catch (error) {
-        if (error instanceof BuildRefused) return error.result
-        throw error
-      }
-      const framed = copyStoredValue(
-        await frame(copyStoredValue(built.built), copyStoredValue(built.entries)),
-      )
-      let delay = 100
-      for (let attempt = 1; ; attempt++) {
-        if (params.now() >= op.deadline) return { kind: 'expired', operation: op }
+        // Both callbacks receive public data and run after the preceding owner has released.
+        let framed: ControlFrameResult
         try {
-          return await adapter.execute(
-            'control.save',
-            { id: built.id, frame: framed },
-            { now: params.now(), mutationID: params.newID() },
+          const input = await params.resolveBuild(copyStoredValue(op))
+          built =
+            input.kind === 'revoke'
+              ? await adapter.execute(
+                  'control.revoke',
+                  { op, input: input.input },
+                  { now: params.now(), entryLabel: params.entryLabel, runtime: params.runtime },
+                )
+              : await adapter.execute(
+                  'control.build',
+                  { op, input },
+                  { now: params.now(), entryLabel: params.entryLabel, runtime: params.runtime },
+                )
+          framed = copyStoredValue(
+            await frame(copyStoredValue(built.built), copyStoredValue(built.entries)),
           )
         } catch (error) {
-          if (!(error instanceof ControlWriteNotCommittedError) || attempt >= 8) throw error
-          await new Promise<void>((resolve) => setTimeout(resolve, delay))
-          delay = Math.min(delay * 2, 15_000)
+          if (error instanceof BuildRefused) return error.result
+          if (isControlBuildRejection(error))
+            return { kind: 'rejected', operation: op, reason: error.message }
+          throw error
         }
+        let delay = 100
+        for (let attempt = 1; ; attempt++) {
+          if (params.now() >= op.deadline) return { kind: 'expired', operation: op }
+          try {
+            return await adapter.execute(
+              'control.save',
+              { id: built.id, frame: framed },
+              { now: params.now(), mutationID: params.newID() },
+            )
+          } catch (error) {
+            if (!(error instanceof ControlWriteNotCommittedError) || attempt >= 8) throw error
+            await new Promise<void>((resolve) => setTimeout(resolve, delay))
+            delay = Math.min(delay * 2, 15_000)
+          }
+        }
+      } finally {
+        if (built !== undefined) adapter.releaseBuild(built.id)
       }
     },
   }

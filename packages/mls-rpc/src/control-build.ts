@@ -59,6 +59,14 @@ import { assertNotTerminal } from './terminal-admission.js'
 
 export type { SaveControlBuild } from '@kumiai/rpc'
 
+export function isControlBuildRejection(error: unknown): error is Error {
+  return (
+    error instanceof OperationRejectedError ||
+    (error instanceof Error &&
+      ['OperationRejectedError', 'FrameTooLargeError', 'CommitRejectedError'].includes(error.name))
+  )
+}
+
 class PreparationMoved extends Error {}
 class SlotOccupied extends Error {}
 
@@ -454,13 +462,7 @@ export function createStandaloneControlBuildPort(
           }),
         }
       } catch (error) {
-        if (
-          error instanceof OperationRejectedError ||
-          (error instanceof Error &&
-            ['OperationRejectedError', 'FrameTooLargeError', 'CommitRejectedError'].includes(
-              error.name,
-            ))
-        )
+        if (isControlBuildRejection(error))
           return { kind: 'rejected', operation: saved, reason: error.message }
         throw error
       } finally {

@@ -153,6 +153,7 @@ for (const context of ['supplied', 'absent'] as const) {
           appPublication: createRegistryAppPublication(await f.registry.access(key.groupID)),
           appOutboxLimit: 16,
           validation: createControlValidationPort({
+            access: await f.registry.access(key.groupID),
             identity: f.identity,
             options: f.environment.options,
             restoreCandidate: unexpected,

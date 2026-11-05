@@ -40,11 +40,7 @@ import { createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
 import { requireValue } from './fixtures/require-value.js'
-import {
-  memoryModel,
-  restoreMemoryControlHandle,
-  sealedMemoryValidation,
-} from './fixtures/sealed-memory-mls.js'
+import { memoryModel, restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
 import { createControlCrashHarness } from './fixtures/storage-persistence.js'
 import { makeStorageSeed } from './fixtures/storage-seed.js'
 
@@ -473,16 +469,14 @@ for (const mode of ['real-mls', 'double'] as const) {
                 })
           if ('restoreState' in mls && typeof mls.restoreState === 'function')
             mls.restoreState(memoryModel(handle).serializeState())
-          const validation =
-            mode === 'double'
-              ? sealedMemoryValidation()
-              : createControlValidationPort({
-                  identity: f.identity,
-                  options: {},
-                  restoreCandidate: async () => {
-                    throw new Error('Delivery poison must not restore an adoption candidate')
-                  },
-                })
+          const validation = createControlValidationPort({
+            access,
+            identity: f.identity,
+            options: f.environment.options,
+            restoreCandidate: async () => {
+              throw new Error('Delivery poison must not restore an adoption candidate')
+            },
+          })
           const hub = new FakeHub()
           const secret = await mls.exportRecoverySecret()
           // Reserve the known prefix without delivering it to the new peer.

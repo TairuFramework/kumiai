@@ -793,3 +793,54 @@ test.each(['queued', 'private-await'] as const)(
     }
   },
 )
+
+test.each(
+  (['real-mls', 'double'] as const).flatMap((mode) =>
+    [false, true].map((context) => ({ mode, context })),
+  ),
+)(
+  'unwarmed source port cannot follow closing rollback ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const { group, f, mls, remove, commit } = await terminalFixture(context, mode)
+    try {
+      const fault = new ControlWriteNotCommittedError('Closing rollback')
+      f.onPhase('work', () => {
+        throw fault
+      })
+      // remove opens its batch; the other port has never requested a source adapter.
+      const closer = await createRegistryGroupMLS({
+        registry: f.registry,
+        key: group.key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: createLedgerEntrySlot(),
+        target: { targetID: 'hub', topicID: 'closing-port' },
+      })
+      await expect(remove(closer)).rejects.toBe(fault)
+      const before = f.restores()
+      const outcome = await mls.readCommitHeader(commit).then(
+        () => 'revived',
+        (error: Error) => error.name,
+      )
+      expect(outcome, 'an unwarmed port must retain its construction generation').toMatch(
+        /PeerRemovedError|DisplacedGroupHandleError/,
+      )
+      await expect(mls.readEpoch()).rejects.toMatchObject({
+        name: expect.stringMatching(/PeerRemovedError|DisplacedGroupHandleError/),
+      })
+      expect(f.restores() - before, 'stale lazy admission must precede private restoration').toBe(0)
+      const fresh = await createRegistryGroupMLS({
+        registry: f.registry,
+        key: group.key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: createLedgerEntrySlot(),
+        target: { targetID: 'hub', topicID: 'fresh-port' },
+      })
+      expect(await fresh.readCommitHeader(commit)).not.toBeNull()
+      expect((await remove(fresh)).value).toMatchObject({ applied: true })
+    } finally {
+      await group.close()
+    }
+  },
+)

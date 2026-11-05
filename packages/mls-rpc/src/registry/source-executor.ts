@@ -26,8 +26,10 @@ import {
 } from './source-command-runtime.js'
 import {
   type ControlCommands,
+  invalidateSourceControl,
   isControlCommand,
   isControlEntryCommand,
+  reconcileSourceControl,
   releaseSourceControl,
   runSourceControlEntry,
   runSourceControlRead,
@@ -122,6 +124,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
   const coordinator = coordinatorBinding(persistence.groups)
   if (coordinator === null || entryCapability(persistence.groups) !== entry)
     throw new GroupStateConflictError('Source executor requires the registered coordinator')
+  const controlCoordinator = coordinator
   const cells = new Map<string, SourceCell>()
   const observers: Array<() => void> = []
   function assertRoot(): void {
@@ -179,6 +182,12 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
             source: { ...previous.source, stateVersion: metadata.version },
           })
         }
+        reconcileSourceControl(
+          controlCoordinator,
+          observed.key,
+          observation.control,
+          observation.trust?.installed,
+        )
         const lifetime = observation.lifetime
         if (lifetime?.restorePending) {
           close(observed, new GroupUnavailableError({ reason: 'restore-pending' }))
@@ -192,6 +201,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     return cell
   }
   function close(cell: SourceCell, reason: Error): void {
+    if (cell.key !== null) invalidateSourceControl(controlCoordinator, cell.key)
     cell.generation = nextGeneration()
     cell.key = null
     cell.projection = null
