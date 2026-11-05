@@ -453,7 +453,7 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   signal?: AbortSignal
 }): Promise<ControlCommands[TName]['output']> {
   const registration = registrationFor(params.coordinator, params.binding.key)
-  const existing = new Set(registration.builds.keys())
+  const created = new Set<string>()
   let result: { value: ControlCommands[TName]['output'] }
   try {
     result = await registration.batch.run({
@@ -468,12 +468,11 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
           params.command,
           params.input,
           params.configuration,
+          created,
         ),
     })
   } catch (error) {
-    if (params.command === 'control.build' || params.command === 'control.revoke')
-      for (const id of registration.builds.keys())
-        if (!existing.has(id)) discardBuild(registration, id)
+    for (const id of created) discardBuild(registration, id)
     throw error
   }
   if (params.command === 'control.save')
@@ -487,6 +486,7 @@ async function runOwned<TName extends keyof ControlCommands>(
   command: TName,
   value: ControlCommands[TName]['input'],
   configuration?: BuildConfiguration,
+  created?: Set<string>,
 ): Promise<ControlCommands[TName]['output']> {
   const input = copyStoredValue(value)
   const { access, control } = context
@@ -575,6 +575,7 @@ async function runOwned<TName extends keyof ControlCommands>(
       throw new BuildRefused(outcome)
     const id = crypto.randomUUID()
     registration.builds.set(id, prepared)
+    created?.add(id)
     expireBuild(registration, id, prepared.intent.deadline - controlNow(configuration))
     result = { id, ...framed }
   } else if (command === 'control.save') {

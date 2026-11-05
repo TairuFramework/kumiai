@@ -411,14 +411,17 @@ export function createStandaloneControlBuildPort(
           )
             return rejected()
         } catch (error) {
-          if (isAutoRotation(saved))
-            throw new OperationRejectedError('Rotation candidate restore refused', { cause: error })
           if (
             error instanceof InvalidCandidateError ||
             (error instanceof Error &&
               /^decodeClientState: unsupported client-state version \d+$/.test(error.message))
-          )
+          ) {
+            if (isAutoRotation(saved))
+              throw new OperationRejectedError('Rotation candidate restore refused', {
+                cause: error,
+              })
             return rejected()
+          }
           throw error
         }
         // Entry bodies are trusted host output: peers refuse bodies that do not match the commit.

@@ -1,4 +1,10 @@
-import { decodeClientState, encodeClientState, restoreGroup, withCommitPermit } from '@kumiai/mls'
+import {
+  decodeClientState,
+  encodeClientState,
+  GroupRestoreError,
+  restoreGroup,
+  withCommitPermit,
+} from '@kumiai/mls'
 import {
   commitTopic,
   createGroupPeer,
@@ -219,7 +225,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       await f.fixture().registry.dispose()
     }
   })
-  test('a rotation candidate adapter fault rejects once and backs off', async () => {
+  test('an invalid rotation candidate rejects once and backs off', async () => {
     const f = await createRegistryLeaseFixture(mode, 'seed', 500)
     const scheduler = createAutoRotationScheduler({ access: f.access() })
     try {
@@ -239,7 +245,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
         throw new Error('Unexpected build save')
       }
       const restoreCandidate = vi.fn(async (): Promise<never> => {
-        throw new TypeError('Host adapter cannot decode the library envelope')
+        throw new GroupRestoreError('Host adapter cannot decode the library envelope')
       })
       f.fixture().overrideRestore(async (record) => {
         if (record.epoch === 1) return restoreCandidate()

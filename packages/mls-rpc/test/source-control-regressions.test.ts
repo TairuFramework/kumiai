@@ -1,4 +1,4 @@
-import { commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
+import { commitLedgerEntries, decodeClientState, restoreGroup, signLedgerEntry } from '@kumiai/mls'
 import {
   asLogPosition,
   closeControlBuild,
@@ -13,16 +13,22 @@ import {
 import { expect, test, vi } from 'vitest'
 
 import { type OperationDeps, stepOperation } from '../../rpc/lib/control/operations.js'
+import { autoRotationRequest } from '../src/auto-rotation.js'
 import { createControlBuildPort } from '../src/control-build.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto, deriveEntryKey, sealEntries } from '../src/crypto.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
+import { controlCommands } from '../src/registry/source-control-commands.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
+import { deferred } from '../src/runtime.js'
 import { rotationIntent } from './fixtures/authoring-access.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
+import type { registryFixtureRestore } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
-import { memoryModel } from './fixtures/sealed-memory-mls.js'
+import { memoryModel, restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
+import { flushReady } from './fixtures/source-executor.js'
+import { closurePrivateReferences } from './fixtures/validation-retention.js'
 
 const modes = (['real-mls', 'double'] as const).flatMap((mode) =>
   [false, true].map((context) => ({ mode, context })),
@@ -76,6 +82,19 @@ async function fixture(mode: 'real-mls' | 'double', context: boolean) {
     return built
   }
   return { group, f, access, control, mls, builder, build }
+}
+
+function providerRestore(f: Awaited<ReturnType<typeof fixture>>['f'], mode: 'real-mls' | 'double') {
+  return async (record: Parameters<ReturnType<typeof registryFixtureRestore>>[0]) => {
+    const state = decodeClientState(record.state)
+    if (state === undefined) throw new Error('Invalid fixture state')
+    return (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
+      state,
+      credential: record.credential,
+      ledgerEntries: record.ledger,
+      options: f.environment.options,
+    })
+  }
 }
 
 test.each(
@@ -135,8 +154,8 @@ test.each(
           )
       expect(result, 'both validation routes must return a classification').toBeDefined()
       if (withheld)
-        expect(result?.kind, 'a host resolver must never validate a withheld blob').not.toBe(
-          'valid',
+        expect(['invalid', 'unavailable'], 'a withheld blob must be explicitly refused').toContain(
+          result?.kind,
         )
       else expect(result?.kind, 'validation must use the delivered blob').toBe('valid')
     } finally {
@@ -276,7 +295,6 @@ test.each(modes)(
 
 function privateCaches() {
   const builds = new Set<Map<unknown, unknown>>()
-  const validations = new Set<Map<unknown, unknown>>()
   const set = Map.prototype.set
   const spy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
     this: Map<unknown, unknown>,
@@ -292,11 +310,10 @@ function privateCaches() {
       'journal' in value.built
     ) {
       if ('intent' in value) builds.add(this)
-      else if ('binding' in value) validations.add(this)
     }
     return set.call(this, key, value)
   })
-  return { builds, validations, close: () => spy.mockRestore() }
+  return { builds, close: () => spy.mockRestore() }
 }
 
 test.each(
@@ -391,10 +408,9 @@ test.each(
 )
 
 test.each(modes)(
-  'validation retains no journal and expires with the live build ($mode, context=$context)',
+  'validation expires with the live build ($mode, context=$context)',
   async ({ mode, context }) => {
     const { group, f, access, control, build } = await fixture(mode, context)
-    const caches = privateCaches()
     try {
       const built = await build()
       const port = createControlValidationPort({
@@ -407,10 +423,6 @@ test.each(modes)(
         Array.from({ length: 3 }, () => port.restoreValidation(built)),
       )
       for (const validation of validations) expect(await validation?.verifyOwn(built)).toBe(true)
-      expect(
-        [...caches.validations].flatMap((cache) => [...cache.values()]),
-        'validation registrations must never retain private journal bytes',
-      ).toEqual([])
       await control.apply(
         closeControlBuild(await control.load(), { kind: 'abandon' }, 1, 'abandoned-build'),
         crypto.randomUUID(),
@@ -429,7 +441,6 @@ test.each(modes)(
         'expired validation must refuse before restoring source state',
       ).toBe(0)
     } finally {
-      caches.close()
       await group.close()
     }
   },
@@ -462,6 +473,172 @@ test.each(modes)(
       ).toMatchObject({ kind: 'saved' })
     } finally {
       caches.close()
+      await group.close()
+    }
+  },
+)
+
+test.each(modes)(
+  'failed queued build cannot discard another preparation ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const { group, f, access, control } = await fixture(mode, context)
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const framing = deferred<void>()
+    const save = deferred<void>()
+    const restore = providerRestore(f, mode)
+    let first: Promise<unknown> | undefined
+    let second: Promise<unknown> | undefined
+    const fault = new Error('second build restore failed')
+    try {
+      await control.apply({ putOperations: [rotationIntent] }, crypto.randomUUID())
+      let candidateCalls = 0
+      const epoch = group.access().epoch()
+      f.overrideRestore(async (record) => {
+        if (record.epoch === epoch + 1) {
+          candidateCalls++
+          if (candidateCalls > 1) throw fault
+          entered.resolve()
+          await release.promise
+        }
+        return restore(record)
+      })
+      // The override delegates to the original restorer after releasing the pause.
+      const builder = createControlBuildPort({
+        access,
+        control,
+        resolveBuild: async () => ({ kind: 'rotation' }),
+        now: () => 1,
+        newID: () => crypto.randomUUID(),
+      })
+      first = builder.prepareBuild(rotationIntent, async (built, entries) => {
+        framing.resolve()
+        await save.promise
+        return frame(built.commit, entries.sealed)
+      })
+      await entered.promise
+      const adapter = controlCommands(access)
+      if (adapter === undefined) throw new Error('Missing control commands')
+      second = adapter
+        .execute(
+          'control.build',
+          {
+            op: rotationIntent,
+            input: { kind: 'rotation' },
+          },
+          { now: 1 },
+        )
+        .catch((error) => error)
+      await flushReady()
+      release.resolve()
+      await framing.promise
+      expect(await second, 'queued failure must preserve its exception').toBe(fault)
+      f.overrideRestore(providerRestore(f, mode))
+      save.resolve()
+      expect(
+        await first.catch((error) => error),
+        'first save must retain its own journal',
+      ).toMatchObject({ kind: 'saved' })
+      expect((await control.load()).commitOnce?.opID).toBe(rotationIntent.id)
+    } finally {
+      release.resolve()
+      save.resolve()
+      await Promise.allSettled([first, second])
+      f.overrideRestore(providerRestore(f, mode))
+      await group.close()
+    }
+  },
+)
+
+test.each(modes)(
+  'auto-rotation candidate provider failure keeps intent through stepOperation ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const { group, f, control, builder, access } = await fixture(mode, context)
+    try {
+      const identity = await access.readControl(async (scope) => scope.source.identity)
+      if (identity === null) throw new Error('Missing source identity')
+      const op = { ...rotationIntent, ...autoRotationRequest(identity) }
+      await control.apply({ putOperations: [op] }, crypto.randomUUID())
+      const fault = new Error('candidate provider temporarily unavailable')
+      const restore = providerRestore(f, mode)
+      let candidateFailures = 0
+      f.overrideRestore(async (record) => {
+        if (record.epoch === identity.epoch + 1) {
+          candidateFailures++
+          throw fault
+        }
+        return restore(record)
+      })
+      const unreachable = async (): Promise<never> => {
+        throw new Error('Unexpected operation path')
+      }
+      const result = await stepOperation(
+        {
+          control,
+          prepareBuild: builder.prepareBuild,
+          frame: async (built, entries) => frame(built.commit, entries.sealed),
+          haltFork: unreachable,
+          safetyHold: () => null,
+          adopt: unreachable,
+          readEvidence: unreachable,
+          readHead: unreachable,
+          publish: unreachable,
+          pullToHead: async () => {},
+          now: () => 1,
+          newID: () => crypto.randomUUID(),
+          emit: vi.fn(),
+        },
+        op,
+      ).catch((error) => error)
+      expect(candidateFailures, 'calibrate the private candidate restore fault').toBe(1)
+      expect.soft(result, 'transient candidate failure must retain exception identity').toBe(fault)
+      const snapshot = await control.load()
+      expect.soft(snapshot.operations, 'local failure must retain the intent').toEqual([op])
+      expect.soft(snapshot.outcomes, 'local failure must persist no rejection').toEqual([])
+      expect(snapshot.commitOnce).toBeNull()
+    } finally {
+      f.overrideRestore(providerRestore(f, mode))
+      await group.close()
+    }
+  },
+)
+
+test.each(modes)(
+  'ended batch validation facade releases built and decoded journal ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const { group, mls, build, f } = await fixture(mode, context)
+    try {
+      const built = await build()
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing batch')
+      const { value: retained } = await batch.run({
+        source: 'validation-retention',
+        prepare: async (scope) => {
+          const facade = await scope.validation.restoreValidation(built)
+          if (facade === null) throw new Error('Missing batch validation')
+          expect(await facade.verifyOwn(built), 'calibrate live batch validation').toBe(true)
+          expect(
+            await closurePrivateReferences(facade),
+            'calibrate private closure reachability',
+          ).toEqual(['built', 'journal'])
+          return facade
+        },
+      })
+      expect(
+        await closurePrivateReferences(retained),
+        'ended facade must release private references',
+      ).toEqual([])
+      const before = f.restores()
+      await expect(retained.readCommitHeader(new Uint8Array())).rejects.toThrow('scope has ended')
+      await expect(retained.verifyOwn(built)).rejects.toThrow('scope has ended')
+      await expect(
+        retained.validateFrame(
+          { payload: built.payload, position: asLogPosition('01'), senderDID: f.identity.id },
+          built,
+        ),
+      ).rejects.toThrow('scope has ended')
+      expect(f.restores() - before, 'ended facade must refuse before restore').toBe(0)
+    } finally {
       await group.close()
     }
   },

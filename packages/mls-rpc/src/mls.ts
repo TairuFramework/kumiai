@@ -42,6 +42,7 @@ import type {
   CommitContext,
   CommitHeader,
   ControlStore,
+  ControlValidation,
   ForkRecoveryAttempt,
   ForkRecoveryAuthorisation,
   GroupKey,
@@ -119,6 +120,27 @@ export const registryRosterSealers = new WeakMap<
 export const groupHandleAccess = new WeakMap<GroupMLS, ControlHandleAccess>()
 
 const recoveryAcceptances = new WeakMap<ControlHandleAccess, Map<string, Promise<void>>>()
+
+// Ended facades keep only public source data and a cleared, revocable reference.
+function scopedControlValidation(validation: ControlValidation) {
+  let retained: ControlValidation | undefined = validation
+  const current = () => {
+    if (retained === undefined) throw new Error('Control prepare scope has ended')
+    return retained
+  }
+  const facade: ControlValidation = {
+    source: copyStoredValue(validation.source),
+    readCommitHeader: async (...args) => current().readCommitHeader(...args),
+    validateFrame: async (...args) => current().validateFrame(...args),
+    verifyOwn: async (...args) => current().verifyOwn(...args),
+  }
+  return {
+    facade,
+    release: () => {
+      retained = undefined
+    },
+  }
+}
 
 const utf8 = new TextEncoder()
 
@@ -1113,6 +1135,7 @@ function createGroupMLSBase(
             const preparedNotifications: Array<() => void> = []
             notifications = preparedNotifications
             let active = true
+            const validationReleases: Array<() => void> = []
             const assertActive = () => {
               if (!active) throw new Error('Control prepare scope has ended')
             }
@@ -1180,14 +1203,15 @@ function createGroupMLSBase(
                     assertActive()
                     const restored = await validation.restoreValidation(built)
                     assertActive()
-                    return restored === null
-                      ? null
-                      : {
-                          ...restored,
-                          readCommitHeader: call(restored.readCommitHeader),
-                          validateFrame: call(restored.validateFrame),
-                          verifyOwn: call(restored.verifyOwn),
-                        }
+                    if (restored === null) return null
+                    const scoped = scopedControlValidation({
+                      ...restored,
+                      readCommitHeader: call(restored.readCommitHeader),
+                      validateFrame: call(restored.validateFrame),
+                      verifyOwn: call(restored.verifyOwn),
+                    })
+                    validationReleases.push(scoped.release)
+                    return scoped.facade
                   },
                 },
                 prepareCommit: call(isolated.processCommit),
@@ -1216,6 +1240,8 @@ function createGroupMLSBase(
               return result
             } finally {
               active = false
+              for (const release of validationReleases) release()
+              validationReleases.length = 0
             }
           },
         })
