@@ -34,6 +34,8 @@ import {
 import type {
   AdoptionExpected,
   AdoptionWriteFactory,
+  AnchorSlot,
+  AnchorStore,
   AppliedRecovery,
   AuthenticatedRosterAbsence,
   CapturedRecapture,
@@ -41,8 +43,11 @@ import type {
   CapturedRejoinRecord,
   CommitContext,
   CommitHeader,
+  ControlAdoptionPort,
+  ControlSnapshot,
   ControlStore,
   ControlValidation,
+  ControlValidationPort,
   ForkRecoveryAttempt,
   ForkRecoveryAuthorisation,
   GroupKey,
@@ -50,6 +55,7 @@ import type {
   LogPosition,
   OpenedRecoveryVerdict,
   ProcessCommitResult,
+  ReadyControlScope,
   RecoveryConfirmationBinding,
   RecoveryReconciliation,
   RecoveryRefusalReason,
@@ -121,21 +127,97 @@ export const groupHandleAccess = new WeakMap<GroupMLS, ControlHandleAccess>()
 
 const recoveryAcceptances = new WeakMap<ControlHandleAccess, Map<string, Promise<void>>>()
 
-// Ended facades keep only public source data and a cleared, revocable reference.
-function scopedControlValidation(validation: ControlValidation) {
-  let retained: ControlValidation | undefined = validation
+type ControlPrepareState = {
+  source: AdoptionExpected
+  snapshot: ControlSnapshot
+  anchor: AnchorSlot | null
+  control: ControlStore
+  anchorStore: AnchorStore
+  isolated: GroupMLS
+  crypto: ReturnType<typeof createGroupCryptoBase>
+  adoption: ControlAdoptionPort
+  validation: ControlValidationPort
+  validations: Map<number, ControlValidation>
+  writes: Array<Promise<void>>
+}
+
+// Every handed-out closure reaches private batch state through this one revocable reference.
+function scopedControlPrepare(state: ControlPrepareState) {
+  let retained: ControlPrepareState | undefined = state
   const current = () => {
     if (retained === undefined) throw new Error('Control prepare scope has ended')
     return retained
   }
-  const facade: ControlValidation = {
-    source: copyStoredValue(validation.source),
-    readCommitHeader: async (...args) => current().readCommitHeader(...args),
-    validateFrame: async (...args) => current().validateFrame(...args),
-    verifyOwn: async (...args) => current().verifyOwn(...args),
+  const call =
+    <TArgs extends Array<unknown>, TResult>(
+      select: (state: ControlPrepareState) => (...args: TArgs) => TResult | Promise<TResult>,
+    ) =>
+    async (...args: TArgs): Promise<TResult> => {
+      const result = await select(current())(...args)
+      const state = current()
+      state.snapshot = await state.control.load()
+      state.anchor = await state.anchorStore.load()
+      return result
+    }
+  const currentValidation = (id: number) => {
+    const validation = current().validations.get(id)
+    if (validation === undefined) throw new Error('Unknown control validation')
+    return validation
+  }
+  const validationFacade = (id: number, source: AdoptionExpected): ControlValidation => {
+    return {
+      source: copyStoredValue(source),
+      readCommitHeader: call(() => currentValidation(id).readCommitHeader),
+      validateFrame: call(() => currentValidation(id).validateFrame),
+      verifyOwn: call(() => currentValidation(id).verifyOwn),
+    }
+  }
+  const scope: ReadyControlScope = {
+    source: copyStoredValue(state.source),
+    control: () => copyStoredValue(current().snapshot),
+    anchor: () => copyStoredValue(current().anchor),
+    readEpoch: call((state) => state.isolated.readEpoch),
+    readCommitHeader: call((state) => state.isolated.readCommitHeader),
+    rosterEntries: call((state) => state.isolated.rosterEntries),
+    isLedgerComplete: call((state) => state.isolated.isLedgerComplete),
+    openEntries: call((state) => state.crypto.openEntries),
+    exportSecret: call((state) => state.crypto.exportSecret),
+    validation: {
+      restoreValidation: async (built) => {
+        const restored = await current().validation.restoreValidation(built)
+        const state = current()
+        if (restored === null) return null
+        const id = state.validations.size
+        state.validations.set(id, restored)
+        return validationFacade(id, restored.source)
+      },
+    },
+    prepareCommit: call((state) => state.isolated.processCommit),
+    prepareOwn: call((state) => state.adoption.adopt),
+    stageControl: (changes, mutationID) => {
+      const state = current()
+      state.snapshot = applyChanges(
+        state.snapshot,
+        changes,
+        state.source.identity === null ? null : { kind: 'cursor', source: state.source.identity },
+        state.source.key,
+      )
+      state.writes.push(
+        state.control.apply(changes, mutationID).then(async () => {
+          const state = current()
+          state.snapshot = await state.control.load()
+        }),
+      )
+    },
+    stageAnchor: (slot) => {
+      const state = current()
+      state.anchor = copyStoredValue(slot)
+      state.writes.push(state.anchorStore.save(slot))
+    },
   }
   return {
-    facade,
+    scope,
+    drain: () => Promise.all(current().writes),
     release: () => {
       retained = undefined
     },
@@ -1134,15 +1216,9 @@ function createGroupMLSBase(
           prepare: async (local) => {
             const preparedNotifications: Array<() => void> = []
             notifications = preparedNotifications
-            let active = true
-            const validationReleases: Array<() => void> = []
-            const assertActive = () => {
-              if (!active) throw new Error('Control prepare scope has ended')
-            }
             const source = await local.access.readControl(async (scope) => scope.source)
-            let snapshot = await local.control.load()
-            let anchor = await local.anchor.load()
-            const writes: Array<Promise<void>> = []
+            const snapshot = await local.control.load()
+            const anchor = await local.anchor.load()
             const isolated = createGroupMLSBase(
               {
                 ...params,
@@ -1161,18 +1237,6 @@ function createGroupMLSBase(
               control: local.control,
               restoreCandidate,
             })
-            const call =
-              <TArgs extends Array<unknown>, TResult>(
-                fn: (...args: TArgs) => TResult | Promise<TResult>,
-              ) =>
-              async (...args: TArgs): Promise<TResult> => {
-                assertActive()
-                const result = await fn(...args)
-                assertActive()
-                snapshot = await local.control.load()
-                anchor = await local.anchor.load()
-                return result
-              }
             const validation = createControlValidationPort({
               assertNotTerminal: () => assertNotTerminal(access),
               identity,
@@ -1181,67 +1245,25 @@ function createGroupMLSBase(
               restoreCandidate,
               restoreSource: controlSourceRestore(local.access),
             })
+            const scoped = scopedControlPrepare({
+              source,
+              snapshot,
+              anchor,
+              control: local.control,
+              anchorStore: local.anchor,
+              isolated,
+              crypto,
+              adoption,
+              validation,
+              validations: new Map(),
+              writes: [],
+            })
             try {
-              const result = await input.prepare({
-                source,
-                control: () => {
-                  assertActive()
-                  return copyStoredValue(snapshot)
-                },
-                anchor: () => {
-                  assertActive()
-                  return copyStoredValue(anchor)
-                },
-                readEpoch: call(isolated.readEpoch),
-                readCommitHeader: call(isolated.readCommitHeader),
-                rosterEntries: call(isolated.rosterEntries),
-                isLedgerComplete: call(isolated.isLedgerComplete),
-                openEntries: call(crypto.openEntries),
-                exportSecret: call(crypto.exportSecret),
-                validation: {
-                  restoreValidation: async (built) => {
-                    assertActive()
-                    const restored = await validation.restoreValidation(built)
-                    assertActive()
-                    if (restored === null) return null
-                    const scoped = scopedControlValidation({
-                      ...restored,
-                      readCommitHeader: call(restored.readCommitHeader),
-                      validateFrame: call(restored.validateFrame),
-                      verifyOwn: call(restored.verifyOwn),
-                    })
-                    validationReleases.push(scoped.release)
-                    return scoped.facade
-                  },
-                },
-                prepareCommit: call(isolated.processCommit),
-                prepareOwn: call(adoption.adopt),
-                stageControl: (changes, mutationID) => {
-                  assertActive()
-                  snapshot = applyChanges(
-                    snapshot,
-                    changes,
-                    source.identity === null ? null : { kind: 'cursor', source: source.identity },
-                    source.key,
-                  )
-                  writes.push(
-                    local.control.apply(changes, mutationID).then(async () => {
-                      snapshot = await local.control.load()
-                    }),
-                  )
-                },
-                stageAnchor: (slot) => {
-                  assertActive()
-                  anchor = copyStoredValue(slot)
-                  writes.push(local.anchor.save(slot))
-                },
-              })
-              await Promise.all(writes)
+              const result = await input.prepare(scoped.scope)
+              await scoped.drain()
               return result
             } finally {
-              active = false
-              for (const release of validationReleases) release()
-              validationReleases.length = 0
+              scoped.release()
             }
           },
         })

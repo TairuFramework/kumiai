@@ -1,6 +1,7 @@
 import { commitLedgerEntries, decodeClientState, restoreGroup, signLedgerEntry } from '@kumiai/mls'
 import {
   asLogPosition,
+  type ControlValidation,
   closeControlBuild,
   controlBatch,
   encodeCommitFrame,
@@ -9,6 +10,7 @@ import {
   FrameTooLargeError,
   HANDSHAKE_KIND,
   OperationRejectedError,
+  type ReadyControlScope,
 } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
@@ -603,36 +605,47 @@ test.each(modes)(
   },
 )
 
-test.each(modes)(
-  'ended batch validation facade releases built and decoded journal ($mode, context=$context)',
-  async ({ mode, context }) => {
+test.each(modes.flatMap((mode) => [false, true].map((fail) => ({ ...mode, fail }))))(
+  'ended batch scope releases all private state ($mode, context=$context, fail=$fail)',
+  async ({ mode, context, fail }) => {
     const { group, mls, build, f } = await fixture(mode, context)
     try {
       const built = await build()
       const batch = controlBatch(mls)
       if (batch === undefined) throw new Error('Missing batch')
-      const { value: retained } = await batch.run({
-        source: 'validation-retention',
-        prepare: async (scope) => {
-          const facade = await scope.validation.restoreValidation(built)
-          if (facade === null) throw new Error('Missing batch validation')
-          expect(await facade.verifyOwn(built), 'calibrate live batch validation').toBe(true)
-          expect(
-            await closurePrivateReferences(facade),
-            'calibrate private closure reachability',
-          ).toEqual(['built', 'journal'])
-          return facade
-        },
-      })
+      const fault = new Error('Preparation failed after retaining scope')
+      let retained: { scope: ReadyControlScope; facade: ControlValidation } | undefined
+      const result = await batch
+        .run({
+          source: 'scope-retention',
+          prepare: async (scope) => {
+            const facade = await scope.validation.restoreValidation(built)
+            if (facade === null) throw new Error('Missing batch validation')
+            expect(await facade.verifyOwn(built), 'calibrate live batch validation').toBe(true)
+            // Keep the whole handed-out scope, including every nested object and method.
+            retained = { scope, facade }
+            expect(
+              await closurePrivateReferences(retained, true),
+              'calibrate whole-scope private reachability',
+            ).toEqual(['built', 'journal', 'snapshot', 'snapshot.commitOnce.journal'])
+            if (fail) throw fault
+            return retained
+          },
+        })
+        .catch((error: unknown) => error)
+      if (fail) expect(result).toBe(fault)
+      else expect(result).toMatchObject({ value: retained })
+      if (retained === undefined) throw new Error('Missing retained scope')
+      const { facade } = retained
       expect(
         await closurePrivateReferences(retained),
-        'ended facade must release private references',
+        'ended scope and all handed-out methods must release private state',
       ).toEqual([])
       const before = f.restores()
-      await expect(retained.readCommitHeader(new Uint8Array())).rejects.toThrow('scope has ended')
-      await expect(retained.verifyOwn(built)).rejects.toThrow('scope has ended')
+      await expect(facade.readCommitHeader(new Uint8Array())).rejects.toThrow('scope has ended')
+      await expect(facade.verifyOwn(built)).rejects.toThrow('scope has ended')
       await expect(
-        retained.validateFrame(
+        facade.validateFrame(
           { payload: built.payload, position: asLogPosition('01'), senderDID: f.identity.id },
           built,
         ),

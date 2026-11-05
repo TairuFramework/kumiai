@@ -1,7 +1,10 @@
 import { Session } from 'node:inspector/promises'
 
 /** Follow object properties and captured closure contexts, excluding module/global roots. */
-export async function closurePrivateReferences(value: object): Promise<Array<string>> {
+export async function closurePrivateReferences(
+  value: object,
+  calibration = false,
+): Promise<Array<string>> {
   const session = new Session()
   session.connect()
   const key = `validation-retention-${crypto.randomUUID()}`
@@ -34,7 +37,8 @@ export async function closurePrivateReferences(value: object): Promise<Array<str
         returnByValue: true,
       })
       if (seen.result.value === true) continue
-      if (++count > 500) throw new Error('Validation closure traversal exceeded its bound')
+      if (++count > 2_000)
+        throw new Error(`Validation closure traversal exceeded its bound: ${[...found].sort()}`)
       const properties = await session.post('Runtime.getProperties', {
         objectId: current.objectId,
         ownProperties: true,
@@ -44,9 +48,28 @@ export async function closurePrivateReferences(value: object): Promise<Array<str
       for (const property of properties.result) {
         const item = property.value
         if (item?.objectId === undefined) continue
-        if (property.name === 'built' || property.name === 'journal') {
+        if (
+          property.name === 'snapshot' ||
+          property.name === 'built' ||
+          property.name === 'journal'
+        ) {
           found.add(property.name)
-          if (found.size === 2) return [...found].sort()
+          if (property.name === 'snapshot') {
+            const snapshot = await session.post('Runtime.getProperties', {
+              objectId: item.objectId,
+              ownProperties: true,
+            })
+            const commitOnce = snapshot.result.find((item) => item.name === 'commitOnce')?.value
+            if (commitOnce?.objectId !== undefined) {
+              const built = await session.post('Runtime.getProperties', {
+                objectId: commitOnce.objectId,
+                ownProperties: true,
+              })
+              if (built.result.some((item) => item.name === 'journal' && item.value?.objectId))
+                found.add('snapshot.commitOnce.journal')
+            }
+          }
+          if (found.size >= (calibration ? 4 : 1)) return [...found].sort()
           continue
         }
         if (item.description?.match(/^(Global|Module|Script)( |$)/)) continue
