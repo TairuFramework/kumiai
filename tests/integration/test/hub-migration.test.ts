@@ -31,6 +31,10 @@ import { createRegistryCheckpointService } from '../../../packages/mls-rpc/src/c
 import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
 import * as api from '../../../packages/mls-rpc/src/index.js'
 import { decodeStoredValue } from '../../../packages/mls-rpc/src/persistence-codec.js'
+import {
+  bindControlCommands,
+  controlCommands,
+} from '../../../packages/mls-rpc/src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../../../packages/mls-rpc/src/registry/trust.js'
 import { createForkRecoveryRealFixture } from '../../../packages/mls-rpc/test/fixtures/captured-recovery.js'
 import { createAsyncLocalOwnershipContext } from '../../../packages/mls-rpc/test/fixtures/ownership-context.js'
@@ -94,6 +98,7 @@ async function start(
         recovery: { timeoutMs: 100, deadlineMs: 500, getDelayMs: () => 100 },
         readEvidence: () => fixture.device.groups.readEvidence(current),
         validation: api.createControlValidationPort({
+          access,
           identity: fixture.identity,
           options: fixture.environment.options,
           restoreCandidate: async () => {
@@ -272,6 +277,7 @@ async function liveOwner(
       const capability = entryCapability(fixture.device.groups)
       if (capability === null) throw new Error('Missing registry capability')
       const access: api.RegistryHandleAccess = {
+        createInvite: async (params) => (await opened()).createInvite(params),
         get key() {
           return current
         },
@@ -311,6 +317,14 @@ async function liveOwner(
           complete: async (id) => (await opened()).pending.complete(id),
         },
       }
+      bindControlCommands(access, {
+        async execute(command, input, configuration) {
+          capability.assertRoot()
+          const commands = controlCommands(await opened())
+          if (commands === undefined) throw new TypeError('Missing managed control access')
+          return commands.execute(command, input, configuration)
+        },
+      })
       const restoreCandidate = async (bytes: Uint8Array) => {
         let value: {
           state: Uint8Array
@@ -350,6 +364,7 @@ async function liveOwner(
           throw new Error('No operations are queued')
         },
         validation: api.createControlValidationPort({
+          access,
           identity: fixture.identity,
           options: fixture.environment.options,
           restoreCandidate,

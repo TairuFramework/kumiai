@@ -1,4 +1,4 @@
-import type { GroupHandle } from '@kumiai/mls'
+import type { CreateInviteResult, GroupHandle } from '@kumiai/mls'
 import type {
   AdoptionExpected,
   AdoptionWrite,
@@ -31,6 +31,7 @@ import type {
   PendingAppFrame,
   PendingAppFrames,
 } from '../persistence-types.js'
+import type { ManagedInviteParams } from './source-control-commands.js'
 import type { RecoveryEnvironment } from './validation.js'
 
 export type GroupRuntimeSnapshot = EpochIdentity & {
@@ -72,6 +73,7 @@ export type ReceiveResult =
       error?: unknown
     }
 export type RegistryHandleAccess = {
+  createInvite(params: ManagedInviteParams): Promise<CreateInviteResult>
   assertPublicationEntry(): void
   preparePublication(entry: AppOutboxEntry, floor: string | null): Promise<PreparedAppPublication>
   publicationSnapshot(protocol: string): Promise<AppPublicationSnapshot | null>

@@ -145,6 +145,7 @@ async function setup(
     handlers: Object.fromEntries(names.map((name) => [name, { posted: handler }])),
     readEvidence: () => f.device.groups.readEvidence(key),
     validation: createControlValidationPort({
+      access,
       identity: f.identity,
       options: f.environment.options,
       restoreCandidate: async () => {

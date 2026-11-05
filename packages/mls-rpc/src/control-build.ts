@@ -18,8 +18,8 @@ import {
   ControlWriteNotCommittedError,
   controlSafetyHeld,
   digestAppliedCommit,
+  encodeLedgerEntries,
   executableOperations,
-  GroupSafetyHeldError,
   type HostBuilt,
   type Operation,
   OperationRejectedError,
@@ -50,6 +50,11 @@ import {
   ReentrantOwnershipError,
 } from './persistence-errors.js'
 import type { GroupKey, GroupPersistence, GroupTransaction } from './persistence-types.js'
+import {
+  controlCommands,
+  type ManagedBuildInput,
+  managedControlBuild,
+} from './registry/source-control-commands.js'
 import { assertNotTerminal } from './terminal-admission.js'
 
 export type { SaveControlBuild } from '@kumiai/rpc'
@@ -214,7 +219,7 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
   }
 }
 
-export function createControlBuildPort(params: {
+export type StandaloneControlBuildParams = {
   access: ControlHandleAccess
   control: ControlStore
   /** Accept host journals and the library envelope decoded by decodeAutoRotationCandidate. */
@@ -231,7 +236,11 @@ export function createControlBuildPort(params: {
   newID: () => string
   entryLabel?: string
   runtime?: Runtime
-}): ControlBuildPort {
+}
+
+export function createStandaloneControlBuildPort(
+  params: StandaloneControlBuildParams,
+): ControlBuildPort {
   const normalisedSources = new WeakSet<GroupHandle['state']>()
   const read = () =>
     params.access.readControl(async (scope) => ({
@@ -414,12 +423,13 @@ export function createControlBuildPort(params: {
         )
           return { kind: 'moved', operation: saved }
         if ((await safetyHeld()) !== null) return { kind: 'occupied', operation: saved }
-        const framed = await frame(host, async (bytes) => {
-          const held = await safetyHeld()
-          if (held !== null) throw new GroupSafetyHeldError(held)
-          assertNotTerminal(params.access)
-          return { sealed: sealEntries(key, bytes, params.runtime), epoch: identity.epoch }
-        })
+        const { journal: _privateJournal, ...publicBuilt } = host
+        assertNotTerminal(params.access)
+        const entries = {
+          sealed: sealEntries(key, encodeLedgerEntries(host.bodies), params.runtime),
+          epoch: identity.epoch,
+        }
+        const framed = await frame(publicBuilt, entries)
         const { commit: _commit, ...retained } = host
         built = {
           ...retained,
@@ -512,4 +522,22 @@ export function createControlBuildPort(params: {
       }
     },
   }
+}
+
+export type ManagedControlBuildParams = {
+  access: ControlHandleAccess
+  control: ControlStore
+  resolveBuild(operation: Operation): Promise<ManagedBuildInput>
+  now: () => number
+  newID: () => string
+  entryLabel?: string
+  runtime?: Runtime
+}
+export function createControlBuildPort(
+  params: StandaloneControlBuildParams | ManagedControlBuildParams,
+): ControlBuildPort {
+  if ('resolveBuild' in params) return managedControlBuild(params)
+  if (controlCommands(params.access) !== undefined)
+    throw new TypeError('Managed builders require resolveBuild')
+  return createStandaloneControlBuildPort(params)
 }

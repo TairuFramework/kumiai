@@ -11,12 +11,14 @@ import {
   type GroupPeer,
   type GroupProtocolDefinition,
   type HostBuilt,
+  type ManagedBuiltFrame,
   type Operation,
   OperationOutcomeError,
   OperationRejectedError,
 } from '@kumiai/rpc'
 
 import { groupHandleAccess } from './mls.js'
+import { controlCommands } from './registry/source-control-commands.js'
 import { assertNotTerminal } from './terminal-admission.js'
 
 const proofResults = new Map<
@@ -40,14 +42,33 @@ export type PublishRevokeProofParams<Protocols extends Record<string, GroupProto
 }
 
 /** Host build routing for a durable proof request. */
-export async function buildRevokeProofOperation(params: {
+type StandaloneRevokeBuildParams = {
   mls: GroupMLS
   group: GroupHandle
   op: Operation
   options: RevokeJournalOptions
-}): Promise<HostBuilt> {
+}
+export function buildRevokeProofOperation(params: {
+  mls: GroupMLS
+  op: Operation
+}): Promise<ManagedBuiltFrame>
+export function buildRevokeProofOperation(params: StandaloneRevokeBuildParams): Promise<HostBuilt>
+export async function buildRevokeProofOperation(
+  params: { mls: GroupMLS; op: Operation } | StandaloneRevokeBuildParams,
+): Promise<ManagedBuiltFrame | HostBuilt> {
   const access = groupHandleAccess.get(params.mls)
   if (access == null) throw new Error('Proof operations require an adapter-created GroupMLS')
+  const commands = controlCommands(access)
+  if (commands !== undefined) {
+    if ('group' in params) throw new TypeError('Managed proof builds accept public parameters')
+    const body = JSON.parse(new TextDecoder().decode(params.op.body)) as {
+      type: string
+      input: RevokeWithProofParams
+    }
+    if (body.type !== 'revoke-proof') throw new OperationRejectedError('Not a proof operation')
+    return commands.execute('control.revoke', { op: params.op, input: body.input })
+  }
+  if (!('group' in params)) throw new TypeError('Standalone proof builds require a group')
   const incarnation = await access.readControl(async ({ source }) => source.key.incarnation)
   assertNotTerminal(access)
   return buildRevokeProofOnHandle({
@@ -62,12 +83,16 @@ export async function buildRevokeProofOnHandle(params: {
   group: GroupHandle
   incarnation: number
   op: Operation
+  input?: RevokeWithProofParams
   options: RevokeJournalOptions
 }): Promise<HostBuilt> {
-  const body = JSON.parse(new TextDecoder().decode(params.op.body)) as {
-    type: string
-    input: RevokeWithProofParams
-  }
+  const body =
+    params.input === undefined
+      ? (JSON.parse(new TextDecoder().decode(params.op.body)) as {
+          type: string
+          input: RevokeWithProofParams
+        })
+      : { type: 'revoke-proof', input: params.input }
   if (body.type !== 'revoke-proof') throw new OperationRejectedError('Not a proof operation')
   const { group, incarnation } = params
   const priorTokens = new Set(group.ledgerTokens)

@@ -81,6 +81,10 @@ import {
 import { decodeControlJournal } from '../../src/control-journal.js'
 import { ENTRY_SEAL_LABEL, openEntries } from '../../src/crypto.js'
 import { decodeStoredValue, encodeStoredValue } from '../../src/persistence-codec.js'
+import {
+  bindSourceControlPrimitives,
+  type ManagedBuildInput,
+} from '../../src/registry/source-control-commands.js'
 import { requireValue } from './require-value.js'
 
 type MemoryMLS = GroupMLS & {
@@ -1114,17 +1118,24 @@ export async function restoreMemoryControlHandle(params: {
   const verified = verifiedLedgers.get(mls)
   if (verified === undefined) throw new Error('Missing memory verification cache')
   for (const entry of restored.ledger) verified.set(entry.token, entry.verified)
-  return restrictCommitAuthoring(
-    new MemoryControlHandle({
-      state,
-      credential: restored.credential,
-      context: restored.context,
-      ledger: restored.ledger,
-      commitPolicy: options.commitPolicy,
-      resolveLedgerEntries: options.resolveLedgerEntries,
-      onLedgerEntries: options.onLedgerEntries,
-      model: mls,
-    }),
+  return bindSourceControlPrimitives(
+    restrictCommitAuthoring(
+      new MemoryControlHandle({
+        state,
+        credential: restored.credential,
+        context: restored.context,
+        ledger: restored.ledger,
+        commitPolicy: options.commitPolicy,
+        resolveLedgerEntries: options.resolveLedgerEntries,
+        onLedgerEntries: options.onLedgerEntries,
+        model: mls,
+      }),
+    ),
+    {
+      restoreSource: restoreMemoryControlSource,
+      build: (op, input, handle) => buildSealedMemoryOperation(op, handle, false, input),
+      validation: sealedMemoryValidation,
+    },
   )
 }
 
@@ -1147,6 +1158,7 @@ export async function buildSealedMemoryOperation(
   op: Operation,
   handle: GroupHandle,
   namedEntries = false,
+  managed?: ManagedBuildInput,
 ): Promise<HostBuilt> {
   const rotationIdentity = isAutoRotation(op) ? assertAutoRotation(op, handle) : null
   return authorPrivateCommit(handle, async () => {
@@ -1159,30 +1171,55 @@ export async function buildSealedMemoryOperation(
     const before = mls.serializeState()
     const epoch = mls.epoch()
     const authenticatorBefore = mls.authenticator()
-    const rotation = op.kind === 'rotation'
-    const target = rotation ? null : (decodeStoredValue(op.body) as { target: string }).target
+    const rotation =
+      managed?.kind === 'rotation' || (managed === undefined && op.kind === 'rotation')
+    const target =
+      rotation || managed?.kind === 'ledger'
+        ? null
+        : managed?.kind === 'invite'
+          ? managed.invite.recipientDID
+          : managed?.kind === 'remove'
+            ? (handle.listMembers().find((member) => member.leafIndex === managed.leafIndex)?.id ??
+              null)
+            : (decodeStoredValue(op.body) as { target: string }).target
     const bodies =
-      target === null || !namedEntries
-        ? []
-        : [
-            await signLedgerEntry(createFullIdentity(sourceState.signaturePrivateKey), {
-              type: 'note',
-              groupID: handle.groupID,
-              subject: handle.credential.id,
-              value: target,
-            }),
-          ]
-    const commit = mls.buildCommit(bodies, target === null ? {} : { adds: [target] })
+      managed?.kind === 'ledger'
+        ? managed.tokens
+        : managed?.kind === 'invite'
+          ? managed.invite.ledgerEntries
+          : managed?.kind === 'remove'
+            ? (managed.ledgerEntries ?? [])
+            : target === null || !namedEntries
+              ? []
+              : [
+                  await signLedgerEntry(createFullIdentity(sourceState.signaturePrivateKey), {
+                    type: 'note',
+                    groupID: handle.groupID,
+                    subject: handle.credential.id,
+                    value: target,
+                  }),
+                ]
+    const commit = mls.buildCommit(
+      bodies,
+      target === null
+        ? {}
+        : managed?.kind === 'remove'
+          ? { removes: [target] }
+          : { adds: [target] },
+    )
     let candidate: Uint8Array
     let candidateAuthenticator: Uint8Array
+    let candidateLedger: Array<string>
     try {
       await mls.adopt(commit)
       candidate = encodeClientState(envelope(sourceState, mls))
       candidateAuthenticator = mls.authenticator().slice()
+      candidateLedger = mls.ledgerTokens()
     } finally {
       mls.restoreState(before)
     }
-    const welcome = target === null ? null : new TextEncoder().encode(target)
+    const welcome =
+      target === null || managed?.kind === 'remove' ? null : new TextEncoder().encode(target)
     return {
       receipt: {
         commit,
@@ -1196,12 +1233,12 @@ export async function buildSealedMemoryOperation(
         commit,
         bodies,
         journal:
-          rotationIdentity === null
+          rotationIdentity === null && managed === undefined
             ? candidate
             : encodeStoredValue({
                 state: candidate,
                 credential: handle.credential,
-                ledger: handle.ledgerTokens,
+                ledger: candidateLedger,
               }),
         welcome:
           welcome === null || target === null ? null : { bytes: welcome, recipients: [target] },
@@ -1214,7 +1251,7 @@ export async function buildSealedMemoryOperation(
   })
 }
 
-export function sealedMemoryValidation(): ControlValidationPort {
+export function sealedMemoryValidation(entryLabel = ENTRY_SEAL_LABEL): ControlValidationPort {
   return {
     async restoreValidation(built) {
       const journal = decodeControlJournal(built.journal)
@@ -1239,7 +1276,7 @@ export function sealedMemoryValidation(): ControlValidationPort {
           resolveLedgerEntries: async () =>
             decodeLedgerEntries(
               openEntries(
-                exportedSecret(state, working, ENTRY_SEAL_LABEL, new Uint8Array(), 32),
+                exportedSecret(state, working, entryLabel, new Uint8Array(), 32),
                 sealedEntries,
               ),
             ),
@@ -1251,9 +1288,12 @@ export function sealedMemoryValidation(): ControlValidationPort {
         readCommitHeader: (commit) => source().readCommitHeader(commit),
         verifyOwn: async (value) => {
           if (toB64U(value.payload) !== toB64U(built.payload)) return false
-          const candidateBytes = isAutoRotation({ id: built.opID })
-            ? decodeAutoRotationCandidate(journal.candidate).state
-            : journal.candidate
+          let candidateBytes = journal.candidate
+          try {
+            candidateBytes = decodeAutoRotationCandidate(candidateBytes).state
+          } catch {
+            // Standalone hosts may retain the raw client-state encoding.
+          }
           const candidate = decodeClientState(candidateBytes)
           if (candidate === undefined) return false
           const checked = await check(value.payload)

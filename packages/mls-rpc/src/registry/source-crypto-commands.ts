@@ -60,6 +60,7 @@ export type SourceCryptoScope = {
   assertLive(): void
   call<T>(fn: () => T): T
   onRevoke(fn: () => void): () => void
+  authority<T extends object>(value: T): T
   protect(handle: GroupHandle): GroupHandle
 }
 export type SourceCryptoBodies = {
@@ -111,9 +112,23 @@ export type SourceEntryCommand =
   | 'app.publication'
   | 'app.publicationSnapshot'
   | 'app.maintain'
-export function isSourceEntryCommand(
-  name: keyof CryptoCommands | 'source.inspect',
-): name is SourceEntryCommand {
+const cryptoCommandNames = new Set<string>([
+  'source.load',
+  'app.open',
+  'app.publication',
+  'app.publicationSnapshot',
+  'app.maintain',
+  'app.handoff',
+  'app.seal',
+  'app.receive',
+  'crypto.export',
+  'crypto.sealEntries',
+  'crypto.openEntries',
+] satisfies Array<keyof CryptoCommands>)
+export function isSourceCryptoCommand(name: string): name is keyof CryptoCommands {
+  return cryptoCommandNames.has(name)
+}
+export function isSourceEntryCommand(name: string): name is SourceEntryCommand {
   return (
     name === 'app.open' ||
     name === 'app.publication' ||
@@ -232,6 +247,7 @@ export function sourceCryptoScope(
   }
   return {
     assertLive,
+    authority: guarded,
     protect,
     onRevoke(fn) {
       assertLive()

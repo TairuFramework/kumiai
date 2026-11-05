@@ -216,18 +216,26 @@ export async function authoringAccessFixture(
     }
   }
   const port = (builder = build) =>
-    createControlBuildPort({
-      access,
-      control: control(),
-      build: builder,
-      restoreCandidate,
-      saveBuilt:
-        kind === 'transactional'
-          ? store.saveBuilt
-          : createPersistenceBuildSaver({ persistence: f.device.groups, key }),
-      now: () => 1,
-      newID: () => crypto.randomUUID(),
-    })
+    kind === 'registry'
+      ? createControlBuildPort({
+          access,
+          control: control(),
+          resolveBuild: async () => ({ kind: 'rotation' }),
+          now: () => 1,
+          newID: () => crypto.randomUUID(),
+        })
+      : createControlBuildPort({
+          access,
+          control: control(),
+          build: builder,
+          restoreCandidate,
+          saveBuilt:
+            kind === 'transactional'
+              ? store.saveBuilt
+              : createPersistenceBuildSaver({ persistence: f.device.groups, key }),
+          now: () => 1,
+          newID: () => crypto.randomUUID(),
+        })
   const owe = async () => {
     await control().apply({ putOperations: [rotationIntent] }, 'intent')
     return port().prepareBuild(rotationIntent, async (built) => ({

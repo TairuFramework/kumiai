@@ -11,7 +11,6 @@ import {
   digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
-  encodeLedgerEntries,
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
 import { expect, test } from 'vitest'
@@ -113,7 +112,7 @@ test('standalone operation adoption co-commits the anchor landed mark with contr
   const prepared = await host.prepareBuild(op, async (built, seal) => ({
     payload: encodeHandshakeFrame(
       HANDSHAKE_KIND.commit,
-      encodeCommitFrame(built.commit, (await seal(encodeLedgerEntries(built.bodies))).sealed),
+      encodeCommitFrame(built.commit, seal.sealed),
     ),
     publishID: 'own-publish',
     expectedHead: null,

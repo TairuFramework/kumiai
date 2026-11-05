@@ -8,7 +8,6 @@ import {
   digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
-  encodeLedgerEntries,
   HANDSHAKE_KIND,
   protocolTopic,
   type RecoveryEvent,
@@ -211,7 +210,7 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
   const intent = operationIntent(deferred)
   await bob.control.apply({ putOperations: [intent] }, crypto.randomUUID())
   const prepared = await bob.prepareBuild(intent, async (built, seal) => {
-    const sealed = await seal(encodeLedgerEntries(built.bodies))
+    const sealed = seal
     return {
       payload: encodeHandshakeFrame(
         HANDSHAKE_KIND.commit,

@@ -34,13 +34,9 @@ import type * as AppLaneModule from '../../rpc/lib/app-lane.js'
 import type * as BufferedControlModule from '../../rpc/lib/buffered-control.js'
 import type * as HostBoundaryModule from '../../rpc/lib/host-boundary.js'
 import type * as HubMuxModule from '../../rpc/lib/hub-mux.js'
-import {
-  autoRotationRequest,
-  buildKeyRotation as controlBuildRotation,
-} from '../src/auto-rotation.js'
+import { autoRotationRequest } from '../src/auto-rotation.js'
 import * as checkpoint from '../src/checkpoint.js'
 import { retirementDomain } from '../src/closing-preparation.js'
-import * as controlBuild from '../src/control-build.js'
 import * as entryCrypto from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
@@ -387,10 +383,6 @@ for (const mode of ['real-mls', 'double'] as const) {
             (['at-least-once', 'transactional'] as const).flatMap((policy) =>
               [
                 'builder-continuation',
-                'builder-safety-pending',
-                'builder-source-pending',
-                'builder-build-pending',
-                'builder-candidate-pending',
                 'crypto-access-pending',
                 'receive-between-frames',
                 'mls-creation-pending',
@@ -430,10 +422,6 @@ for (const mode of ['real-mls', 'double'] as const) {
             'preparation-timer',
             'control-continuation',
             'builder-continuation',
-            'builder-safety-pending',
-            'builder-source-pending',
-            'builder-build-pending',
-            'builder-candidate-pending',
             'crypto-access-pending',
             'receive-between-frames',
             'mls-creation-pending',
@@ -520,10 +508,6 @@ for (const mode of ['real-mls', 'double'] as const) {
           const builderEntered = Promise.withResolvers<void>()
           const releaseBuilder = Promise.withResolvers<void>()
           const builderFinished = Promise.withResolvers<void>()
-          const builderSeal = vi.fn()
-          const builderRestore = vi.fn()
-          const builderHost = vi.fn()
-          let builderKey: Uint8Array | undefined
           let builderError: unknown
           let queuedCrypto: Promise<unknown> | undefined
           const senderReads = vi.fn()
@@ -531,67 +515,6 @@ for (const mode of ['real-mls', 'double'] as const) {
           const captureLive = vi.spyOn(liveSendModule, 'createLiveSend')
           const captureCold = vi.spyOn(coldModule, 'loadValidatedGroup')
           const rawSeal = vi.spyOn(entryCrypto, 'sealEntries')
-          let sealing = false
-          const createBuild = controlBuild.createControlBuildPort
-          const captureBuild = vi
-            .spyOn(controlBuild, 'createControlBuildPort')
-            .mockImplementation((params) => {
-              const pause = async () => {
-                builderEntered.resolve()
-                await releaseBuilder.promise
-              }
-              const read = params.access.readControl.bind(params.access)
-              const restoreSource = params.restoreSource
-              const build =
-                (host: typeof params.build): typeof params.build =>
-                async (...args) => {
-                  builderHost()
-                  const result = await host(...args)
-                  if (interruption === 'builder-candidate-pending') await pause()
-                  return result
-                }
-              return createBuild({
-                ...params,
-                access: {
-                  ...params.access,
-                  readControl: async (fn) => {
-                    const result = await read(fn)
-                    if (
-                      typeof result === 'object' &&
-                      result !== null &&
-                      'key' in result &&
-                      result.key instanceof Uint8Array
-                    )
-                      builderKey = result.key
-                    if (
-                      (interruption === 'builder-safety-pending' && sealing) ||
-                      (interruption === 'builder-source-pending' &&
-                        typeof result === 'object' &&
-                        result !== null &&
-                        'kind' in result &&
-                        result.kind === 'captured')
-                    )
-                      await pause()
-                    return result
-                  },
-                },
-                build: build(params.build),
-                rotate: build(params.rotate ?? controlBuildRotation),
-                restoreCandidate: (...args) => {
-                  builderRestore()
-                  return params.restoreCandidate(...args)
-                },
-                restoreSource:
-                  restoreSource === undefined
-                    ? undefined
-                    : async (...args) => {
-                        builderRestore()
-                        const result = await restoreSource(...args)
-                        if (interruption === 'builder-build-pending') await pause()
-                        return result
-                      },
-              })
-            })
           let localMux: HubMuxModule.HubMux | undefined
           const inbound = new Map<string, Parameters<HubMuxModule.HubMux['onInbound']>[1]>()
           const muxModule = (await import(
@@ -645,15 +568,8 @@ for (const mode of ['real-mls', 'double'] as const) {
                         builderEntered.resolve()
                         await releaseBuilder.promise
                       }
-                      return frame(built, async (...args) => {
-                        builderSeal()
-                        sealing = true
-                        try {
-                          return await seal(...args)
-                        } finally {
-                          sealing = false
-                        }
-                      })
+                      expect(seal.sealed).toBeInstanceOf(Uint8Array)
+                      return frame(built, seal)
                     })
                   } catch (error) {
                     builderError = error
@@ -1236,8 +1152,6 @@ for (const mode of ['real-mls', 'double'] as const) {
             const fetch = running === undefined ? vi.fn() : vi.spyOn(running.hub, 'fetchTopic')
             const publish = running === undefined ? vi.fn() : vi.spyOn(running.hub, 'publish')
             rawSeal.mockClear()
-            builderRestore.mockClear()
-            builderHost.mockClear()
             senderReads.mockClear()
             receiveDecrypt.mockClear()
             expect(await fixture.device.groups.loadState(key)).toMatchObject({ terminal: true })
@@ -1364,13 +1278,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               if (interruption.startsWith('builder-')) {
                 releaseBuilder.resolve()
                 await builderFinished.promise
-                if (interruption === 'builder-continuation')
-                  expect(builderSeal).not.toHaveBeenCalled()
                 expect(rawSeal).not.toHaveBeenCalled()
-                expect(builderHost).not.toHaveBeenCalled()
-                expect(builderRestore).not.toHaveBeenCalled()
                 expect(builderError).toMatchObject({ name: 'PeerRemovedError' })
-                expect(builderKey).toEqual(new Uint8Array(32))
               }
               if (interruption === 'control-continuation') {
                 releaseControl.resolve()
@@ -1589,7 +1498,6 @@ for (const mode of ['real-mls', 'double'] as const) {
             await queuedCrypto
             captureLive.mockRestore()
             captureCold.mockRestore()
-            captureBuild.mockRestore()
             rawSeal.mockRestore()
             releaseControl.resolve()
             releaseFetch.resolve()

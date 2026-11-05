@@ -30,19 +30,15 @@ for (const kind of accessKinds) {
       }
       if (move === 'own sends after capture') {
         await f.control().apply({ putOperations: [rotationIntent] }, 'intent')
-        const port = f.port(async (op, permitted) => {
-          const frame = await send(new Uint8Array([11]))
-          expect(readMessageEpoch(frame)).toBe(permitted.epoch)
-          await f.remote.handle.decrypt(frame)
-          return f.build(op, permitted)
-        })
+        const port = f.port()
         expect(
           (
-            await port.prepareBuild(rotationIntent, async (host) => ({
-              payload: host.commit,
-              publishID: 'own-send',
-              expectedHead: null,
-            }))
+            await port.prepareBuild(rotationIntent, async (host) => {
+              const encrypted = await send(new Uint8Array([11]))
+              expect(readMessageEpoch(encrypted)).toBe(BigInt(host.epoch))
+              await f.remote.handle.decrypt(encrypted)
+              return { payload: host.commit, publishID: 'own-send', expectedHead: null }
+            })
           ).kind,
         ).toBe('saved')
       } else expect((await f.owe()).kind).toBe('saved')

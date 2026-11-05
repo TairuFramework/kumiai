@@ -28,7 +28,12 @@ function calls(source: ts.SourceFile): Array<ts.CallExpression | ts.NewExpressio
 function wrapped(node: ts.Node): boolean {
   let parent = node.parent
   while (parent !== undefined) {
-    if (ts.isCallExpression(parent) && parent.expression.getText() === 'restrictCommitAuthoring')
+    if (
+      ts.isCallExpression(parent) &&
+      ['restrictCommitAuthoring', 'scope.protect', 'context.scope.protect'].includes(
+        parent.expression.getText(),
+      )
+    )
       return true
     if (
       ts.isVariableDeclaration(parent) ||
@@ -122,6 +127,9 @@ test('every access creation site restricts its handle before issuance', async ()
       // restoreValidated owns restriction. The control builder's source restore owns the permit.
       if (
         name === 'restoreValidated' ||
+        (name === 'environment.restore' &&
+          path.pathname.endsWith('/registry/access.ts') &&
+          call.getText().includes('input.state')) ||
         (path.pathname.endsWith('/control-build.ts') && name === 'restoreGroup')
       )
         continue

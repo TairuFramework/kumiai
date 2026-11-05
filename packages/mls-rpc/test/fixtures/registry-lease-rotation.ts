@@ -1,4 +1,4 @@
-import { decodeClientState, type GroupHandle, restoreGroup } from '@kumiai/mls'
+import { decodeClientState, encodeClientState, type GroupHandle, restoreGroup } from '@kumiai/mls'
 import {
   type AppOutbox,
   createGroupPeer,
@@ -14,14 +14,8 @@ import { expect } from 'vitest'
 import { decodeAutoRotationCandidate } from '../../src/auto-rotation.js'
 import * as api from '../../src/index.js'
 import type { GroupKey, MemoryTransaction } from '../../src/persistence-types.js'
-import { assertNotTerminal } from '../../src/terminal-admission.js'
-import type { createRegistryFixture } from './registry.js'
-import {
-  buildSealedMemoryOperation,
-  restoreMemoryControlHandle,
-  restoreMemoryControlSource,
-  sealedMemoryValidation,
-} from './sealed-memory-mls.js'
+import { type createRegistryFixture, registryFixtureObserveRestoredControl } from './registry.js'
+import { restoreMemoryControlHandle } from './sealed-memory-mls.js'
 
 export async function startLeaseRotationPeer(params: {
   mode: 'real-mls' | 'double'
@@ -59,6 +53,18 @@ export async function startLeaseRotationPeer(params: {
   const target = { targetID: 'lease-rotation-hub', topicID: 'lease-rotation-commits' }
   let mls: GroupMLS | undefined
   let receiver: GroupHandle | undefined
+  let receiverSnapshot:
+    | { state: Uint8Array; credential: GroupHandle['credential']; ledger: Array<string> }
+    | undefined
+  // The fixture provider independently retains raw keys before sender reservation.
+  registryFixtureObserveRestoredControl(fixture, (handle) => {
+    if (receiverSnapshot !== undefined || handle.epoch === 0n) return
+    receiverSnapshot = {
+      state: encodeClientState(handle.state),
+      credential: structuredClone(handle.credential),
+      ledger: handle.ledgerTokens,
+    }
+  })
   const restore = async (bytes: Uint8Array) => {
     const candidate = decodeAutoRotationCandidate(bytes)
     const state = decodeClientState(candidate.state)
@@ -102,22 +108,7 @@ export async function startLeaseRotationPeer(params: {
       const build = api.createControlBuildPort({
         access,
         control: ports.control,
-        build: async () => {
-          throw new Error('Automatic rotation reached the host builder')
-        },
-        rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
-        restoreCandidate: restore,
-        restoreSource: async ({ state, credential, ledgerEntries }) => {
-          const decoded = decodeClientState(state)
-          if (decoded === undefined) throw new Error('Missing rotation source state')
-          return (mode === 'double' ? restoreMemoryControlSource : restoreGroup)({
-            state: decoded,
-            credential,
-            ledgerEntries,
-            options: fixture.environment.options,
-          })
-        },
-        saveBuilt: api.createPersistenceBuildSaver({ persistence: fixture.device.groups, key }),
+        resolveBuild: async () => ({ kind: 'rotation' }),
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })
@@ -137,15 +128,12 @@ export async function startLeaseRotationPeer(params: {
         protocols: { chat: { posted: { type: 'event', retain: 'log', data: { type: 'object' } } } },
         handlers: { chat: { posted: params.handler ?? (async () => {}) } },
         prepareBuild: build.prepareBuild,
-        validation:
-          mode === 'double'
-            ? sealedMemoryValidation()
-            : api.createControlValidationPort({
-                assertNotTerminal: () => assertNotTerminal(access),
-                identity: fixture.identity,
-                options: fixture.environment.options,
-                restoreCandidate: restore,
-              }),
+        validation: api.createControlValidationPort({
+          access,
+          identity: fixture.identity,
+          options: fixture.environment.options,
+          restoreCandidate: restore,
+        }),
         readEvidence: () => fixture.device.groups.readEvidence(key),
         adopt: api.createControlAdoptionPort({
           access,
@@ -170,7 +158,17 @@ export async function startLeaseRotationPeer(params: {
       })
     },
     async open(frame: { payload: Uint8Array }) {
-      if (receiver === undefined) throw new Error('Missing rotated receiver')
+      if (receiver === undefined) {
+        if (receiverSnapshot === undefined) throw new Error('Missing independent receiver snapshot')
+        const state = decodeClientState(receiverSnapshot.state)
+        if (state === undefined) throw new Error('Invalid independent receiver snapshot')
+        receiver = await (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
+          state,
+          credential: receiverSnapshot.credential,
+          ledgerEntries: receiverSnapshot.ledger,
+          options: fixture.environment.options,
+        })
+      }
       const aad = groupCrypto.frameAAD(frame.payload)
       if (aad === null) throw new Error('Missing application AAD')
       expect(groupCrypto.frameEpoch(frame.payload)).toBe(1)

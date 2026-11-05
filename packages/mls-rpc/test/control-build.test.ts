@@ -206,10 +206,13 @@ async function setup(member?: RealMember) {
     }
   }
   const framed = { payload: new Uint8Array([1, 2, 3]), publishID: 'publish', expectedHead: null }
-  const frame = async (_built: HostBuilt, seal: GroupCrypto['sealEntries']) => {
+  const frame = async (
+    _built: Omit<HostBuilt, 'journal'>,
+    seal: Awaited<ReturnType<GroupCrypto['sealEntries']>>,
+  ) => {
     expect(inTransaction).toBe(false)
     frameCalls++
-    const result = await seal(new Uint8Array([4]))
+    const result = seal
     expect(result.epoch).toBe(seed.state.epoch)
     return framed
   }

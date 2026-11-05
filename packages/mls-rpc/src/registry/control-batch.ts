@@ -1,19 +1,31 @@
 import type { GroupHandle } from '@kumiai/mls'
-import type { AnchorSlot, AnchorStore, ControlSnapshot, ControlStore, GroupKey } from '@kumiai/rpc'
+import type {
+  AnchorSlot,
+  AnchorStore,
+  ControlSnapshot,
+  ControlStore,
+  GroupKey,
+  SaveControlBuild,
+} from '@kumiai/rpc'
 
 import type { ControlHandleAccess } from '../access.js'
 import type { createControlValidationPort } from '../control-validation.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
+import type { SourceBinding } from './source-executor-types.js'
 import type { RegistryHandleAccess } from './types.js'
 
 export type RegistryControlBatchEntry = {
   key: GroupKey
   run<T>(input: {
+    binding?: SourceBinding
     source: string
     signal?: AbortSignal
     prepare(scope: {
       access: ControlHandleAccess
       control: ControlStore
       anchor: AnchorStore
+      saveBuilt: SaveControlBuild
+      sourceScope: SourceCryptoScope
     }): Promise<T>
   }): Promise<{ value: T; epoch: number; control: ControlSnapshot; anchor: AnchorSlot | null }>
 }

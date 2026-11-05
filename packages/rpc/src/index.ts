@@ -108,7 +108,10 @@ export {
 } from './commit-frame.js'
 export type {
   ControlBuildPort,
+  ControlFrameInput,
+  ControlFrameResult,
   FrameControlBuild,
+  ManagedBuiltFrame,
   PrepareControlResult,
   SaveControlBuild,
 } from './control/build.js'

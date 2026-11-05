@@ -216,6 +216,7 @@ export {
   listRetiredOutcomes,
   serveRetiredObligations,
 } from './registry/retired.js'
+export type { ManagedBuildInput, ManagedInviteParams } from './registry/source-control-commands.js'
 export { createRecoverySwitchFactory, toRegistrySwitchWrite } from './registry/switch-write.js'
 export type {
   GroupEpochRuntime,

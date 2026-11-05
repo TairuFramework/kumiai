@@ -84,6 +84,7 @@ import {
 import { createRegistrySeed } from './seed.js'
 import { readRecoverySource } from './source.js'
 import { readSourceAdmission } from './source-command-runtime.js'
+import { copyControlCommands } from './source-control-commands.js'
 import { registerSourceLoader, sourceCryptoScope } from './source-crypto-commands.js'
 import {
   admitOwnedSource,
@@ -854,6 +855,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         },
       })
       owner.access = {
+        createInvite: access.createInvite,
         get key() {
           return access.key
         },
@@ -883,6 +885,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         adopt: access.adopt,
         onRetire: access.onRetire,
       }
+      copyControlCommands(access, owner.access)
       const batch = registryStreamingOpen(access)
       if (batch !== undefined) bindRegistryStreamingOpen(owner.access, batch)
       const controlBatch = registryControlBatch(access)

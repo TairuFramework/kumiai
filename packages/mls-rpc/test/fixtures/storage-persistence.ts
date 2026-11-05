@@ -23,7 +23,6 @@ import {
   digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
-  encodeLedgerEntries,
   type GroupMLS,
   HANDSHAKE_KIND,
   type Operation,
@@ -50,7 +49,7 @@ import {
   memoryTransactionEntry,
   memoryTransactionFailureSignal,
 } from '../../src/memory-group-state.js'
-import { groupOwnerKey } from '../../src/memory-incarnation-stores.js'
+import { groupOwnerKey, sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import * as packageReads from '../../src/memory-package-stores.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
 import { type OwnerEntry, ownerEntryFailureSignal } from '../../src/owner-queue.js'
@@ -1119,6 +1118,11 @@ export async function createControlCrashHarness(
     const persistBuild = createPersistenceBuildSaver({ persistence: groups, key })
     const saveBuilt: typeof persistBuild = async (intent, built, expected, mutationID) => {
       hooks.beforeSave?.(built)
+      if (registryBound) {
+        const current = (await groups.readEvidence(key)).source
+        const saved = (await control.load()).commitOnce
+        if (sameStoredValue(current, expected) && sameStoredValue(saved, built)) return 'saved'
+      }
       return persistBuild(intent, built, expected, mutationID)
     }
     const apply = control.apply.bind(control)
@@ -1257,25 +1261,41 @@ export async function createControlCrashHarness(
         digest: digestAppliedCommit(built.commitMessage),
       }
     }
-    const buildPort = createControlBuildPort({
-      access,
-      control,
-      build: buildHost,
-      rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
-      restoreCandidate,
-      restoreSource: async ({ state, credential, ledgerEntries }) => {
-        const decoded = decodeClientState(state)
-        if (decoded === undefined) throw new TypeError('Invalid control source state')
-        return (mode === 'double' ? restoreMemoryControlSource : restoreGroup)({
-          state: decoded,
-          credential,
-          ledgerEntries,
+    const resolveBuild = async (op: Operation) => {
+      observations.builds++
+      const { invite, publicPackage } = decodeStoredValue(op.body) as {
+        invite: Parameters<typeof commitInvite>[2]
+        publicPackage: Parameters<typeof commitInvite>[1]
+      }
+      return { kind: 'invite' as const, invite, keyPackage: publicPackage }
+    }
+    const buildPort = registryBound
+      ? createControlBuildPort({
+          access,
+          control,
+          resolveBuild,
+          now: Date.now,
+          newID: () => crypto.randomUUID(),
         })
-      },
-      saveBuilt,
-      now: Date.now,
-      newID: () => crypto.randomUUID(),
-    })
+      : createControlBuildPort({
+          access,
+          control,
+          build: buildHost,
+          rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
+          restoreCandidate,
+          restoreSource: async ({ state, credential, ledgerEntries }) => {
+            const decoded = decodeClientState(state)
+            if (decoded === undefined) throw new TypeError('Invalid control source state')
+            return (mode === 'double' ? restoreMemoryControlSource : restoreGroup)({
+              state: decoded,
+              credential,
+              ledgerEntries,
+            })
+          },
+          saveBuilt,
+          now: Date.now,
+          newID: () => crypto.randomUUID(),
+        })
     const cryptoPort =
       registryAccess === undefined
         ? createGroupCrypto({ access: host.access })
@@ -1308,8 +1328,9 @@ export async function createControlCrashHarness(
               identity,
               entrySlot,
             })
-    const validation =
-      mode === 'double'
+    const validation = registryBound
+      ? createControlValidationPort({ access, identity, restoreCandidate, options })
+      : mode === 'double'
         ? sealedMemoryValidation()
         : createControlValidationPort({ identity, restoreCandidate, options: {} })
     let running: ReturnType<typeof createGroupPeerWithControlWalk> | undefined
@@ -1367,14 +1388,17 @@ export async function createControlCrashHarness(
       if (retained?.stage === 'intent') return retained
       const invitee = randomIdentity()
       const body = await (async () => {
-        if (mode === 'double') return encodeStoredValue({ target: invitee.id })
+        if (mode === 'double' && !registryBound) return encodeStoredValue({ target: invitee.id })
         const bundle = await createKeyPackageBundle(invitee)
-        const { invite } = await createInvite({
-          group: host.live(),
-          identity,
-          recipientDID: invitee.id,
-          permission: 'member',
-        })
+        const { invite } =
+          registryAccess === undefined
+            ? await createInvite({
+                group: host.live(),
+                identity,
+                recipientDID: invitee.id,
+                permission: 'member',
+              })
+            : await registryAccess.createInvite({ recipientDID: invitee.id, permission: 'member' })
         return encodeStoredValue({ invite, publicPackage: bundle.publicPackage })
       })()
       const op: Operation & { stage: 'intent' } = {
@@ -1395,6 +1419,19 @@ export async function createControlCrashHarness(
     }
     const build = async () => {
       const op = await intent()
+      if (registryBound) {
+        await buildPort.prepareBuild(op, async (built, entries) => ({
+          payload: encodeHandshakeFrame(
+            HANDSHAKE_KIND.commit,
+            encodeCommitFrame(built.commit, entries.sealed),
+          ),
+          publishID: crypto.randomUUID(),
+          expectedHead: null,
+        }))
+        const slot = (await control.load()).commitOnce
+        if (slot === null) throw new Error('Missing saved control preparation')
+        return { intent: op, slot, expected: await source() }
+      }
       let slot: ControlSlot | undefined
       let expected: AdoptionExpected | undefined
       const preparation = createControlBuildPort({
@@ -1423,7 +1460,7 @@ export async function createControlCrashHarness(
       await preparation.prepareBuild(op, async (built, seal) => ({
         payload: encodeHandshakeFrame(
           HANDSHAKE_KIND.commit,
-          encodeCommitFrame(built.commit, (await seal(encodeLedgerEntries(built.bodies))).sealed),
+          encodeCommitFrame(built.commit, seal.sealed),
         ),
         publishID: crypto.randomUUID(),
         expectedHead: null,

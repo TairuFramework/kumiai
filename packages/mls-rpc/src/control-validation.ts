@@ -43,10 +43,12 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import { CodecError } from 'ts-mls'
 
+import type { ControlHandleAccess } from './access.js'
 import { decodeControlJournal } from './control-journal.js'
 import { deriveEntryKey, openEntries } from './crypto.js'
 import { createLedgerEntrySlot } from './mls.js'
 import { decodeStoredValue, encodeStoredValue } from './persistence-codec.js'
+import { controlCommands } from './registry/source-control-commands.js'
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index])
@@ -161,6 +163,7 @@ export async function validateRecoveryCommit(
 }
 
 export function createControlValidationPort(params: {
+  access?: ControlHandleAccess
   identity: OwnIdentity
   options: GroupOptions
   entryLabel?: string
@@ -169,6 +172,15 @@ export function createControlValidationPort(params: {
   restoreSource?: typeof restoreGroup
   assertNotTerminal?: () => void
 }): ControlValidationPort {
+  const commands = params.access === undefined ? undefined : controlCommands(params.access)
+  if (commands !== undefined)
+    return {
+      restoreValidation: (built) =>
+        commands.execute('control.restoreValidation', [built], {
+          now: Date.now(),
+          entryLabel: params.entryLabel,
+        }),
+    }
   const assertNotTerminal = params.assertNotTerminal ?? (() => {})
   return {
     async restoreValidation(built) {

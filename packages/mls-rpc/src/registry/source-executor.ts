@@ -6,6 +6,7 @@ import {
   type EntryCapability,
   type EntryReads,
   entryCapability,
+  entryReadsAttempt,
 } from '../entry-capability.js'
 import { groupBatchFor } from '../group-batch-binding.js'
 import { copyStoredValue } from '../memory-incarnation-stores.js'
@@ -23,8 +24,18 @@ import {
   type SourceAdmission,
   SourceProjectionUnavailableError,
 } from './source-command-runtime.js'
+import {
+  type ControlCommands,
+  isControlCommand,
+  isControlEntryCommand,
+  releaseSourceControl,
+  runSourceControlEntry,
+  runSourceControlRead,
+  sourceControlConfiguration,
+} from './source-control-commands.js'
 import type { CryptoCommands, SourceEntryCommand } from './source-crypto-commands.js'
 import {
+  isSourceCryptoCommand,
   isSourceEntryCommand,
   loadSourceCrypto,
   releaseSourceCrypto,
@@ -248,8 +259,15 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       assertRoot()
       const binding = copyStoredValue(request.binding)
       const command = request.command
+      if (
+        command !== 'source.inspect' &&
+        !isControlCommand(command) &&
+        !isSourceCryptoCommand(command)
+      )
+        throw new GroupStateConflictError('Unregistered source command')
       const input = copyStoredValue(request.input)
       const configuration = sourceCryptoConfiguration(request)
+      const controlConfiguration = sourceControlConfiguration(request)
       const expected =
         command === 'app.publication'
           ? copyStoredValue(
@@ -264,6 +282,17 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
         ...(request.signal === undefined ? [] : [request.signal]),
       ])
       try {
+        if (isControlCommand(command) && isControlEntryCommand(command)) {
+          const value = await runSourceControlEntry({
+            coordinator,
+            binding,
+            command,
+            input: input as ControlCommands[typeof command]['input'],
+            configuration: controlConfiguration,
+            signal: signals.signal,
+          })
+          return { binding: copyStoredValue(binding), value }
+        }
         return await groupBatchFor(coordinator, binding.key.groupID).schedule({
           source: command,
           kind:
@@ -288,6 +317,30 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                   binding: copyStoredValue(binding),
                   value: copyStoredValue(projection.source),
                 }
+              })
+            }
+            if (isControlCommand(command)) {
+              return await entry.read(binding.key.groupID, async (reads) => {
+                const cell = cells.get(binding.key.groupID)
+                if (cell === undefined || cell.generation !== binding.generation)
+                  throw new DisplacedGroupHandleError('Source binding is superseded')
+                cell.projection = await readSourceAdmission(reads, binding.key)
+                assertBinding(binding, true)
+                const value = await runSourceControlRead({
+                  coordinator,
+                  binding,
+                  command,
+                  input: input as ControlCommands[typeof command]['input'],
+                  reads,
+                  source: cell.projection.source,
+                  configuration: controlConfiguration,
+                  scope: sourceCryptoScope(entryReadsAttempt(reads), () => {
+                    if (signals.signal.aborted) throw signals.signal.reason
+                    assertBinding(binding, true)
+                  }),
+                })
+                assertBinding(binding, true)
+                return { binding: copyStoredValue(binding), value }
               })
             }
             if (isSourceEntryCommand(command)) {
@@ -321,7 +374,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                         coordinator,
                         binding,
                         command,
-                        input,
+                        input: input as CryptoCommands[keyof CryptoCommands]['input'],
                         configuration,
                         scope: sourceCryptoScope(attempt, () => {
                           assertBinding(binding, true)
@@ -371,6 +424,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     for (const unsubscribe of observers.splice(0)) unsubscribe()
     cells.clear()
     releaseSourceCrypto(coordinator)
+    releaseSourceControl(coordinator)
   })
   return source
 }

@@ -22,6 +22,10 @@ import {
   type RegistryPeer,
 } from '../../../packages/mls-rpc/src/index.js'
 import { decodeStoredValue } from '../../../packages/mls-rpc/src/persistence-codec.js'
+import {
+  bindControlCommands,
+  controlCommands,
+} from '../../../packages/mls-rpc/src/registry/source-control-commands.js'
 import { createForkRecoveryRealFixture } from '../../../packages/mls-rpc/test/fixtures/captured-recovery.js'
 import type { RegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { createGroupPeerWithControlWalk } from '../../../packages/rpc/src/peer.js'
@@ -160,6 +164,7 @@ async function startPeerOwner(
       const capability = entryCapability(fixture.device.groups)
       if (capability === null) throw new Error('Missing registry capability')
       const access: RegistryHandleAccess = {
+        createInvite: async (params) => (await opened()).createInvite(params),
         get key() {
           return key
         },
@@ -199,6 +204,14 @@ async function startPeerOwner(
           complete: async (id) => (await opened()).pending.complete(id),
         },
       }
+      bindControlCommands(access, {
+        async execute(command, input, configuration) {
+          capability.assertRoot()
+          const commands = controlCommands(await opened())
+          if (commands === undefined) throw new TypeError('Missing managed control access')
+          return commands.execute(command, input, configuration)
+        },
+      })
       const restoreCandidate = async (bytes: Uint8Array) => {
         let value: {
           state: Uint8Array

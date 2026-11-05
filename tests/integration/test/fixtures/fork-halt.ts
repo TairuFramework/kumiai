@@ -23,7 +23,6 @@ import {
 } from '@kumiai/mls-rpc'
 import {
   commitTopic,
-  digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -49,7 +48,6 @@ import {
   createControlBuildPort,
   createGroupCrypto,
   createLedgerEntrySlot,
-  createPersistenceBuildSaver,
   createRecoveryContinuationPort,
   createRegistryGroupMLS,
   createRegistryPeer,
@@ -57,10 +55,11 @@ import {
   type RegistryPeer,
 } from '../../../../packages/mls-rpc/src/index.js'
 import { sameStoredValue } from '../../../../packages/mls-rpc/src/memory-incarnation-stores.js'
+import { decodeStoredValue } from '../../../../packages/mls-rpc/src/persistence-codec.js'
 import {
-  decodeStoredValue,
-  encodeStoredValue,
-} from '../../../../packages/mls-rpc/src/persistence-codec.js'
+  bindControlCommands,
+  controlCommands,
+} from '../../../../packages/mls-rpc/src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../../../../packages/mls-rpc/src/registry/trust.js'
 import {
   bareTestHandle,
@@ -178,6 +177,7 @@ export async function createCapturedRecoveryFixture(
           const capability = entryCapability(fixture.device.groups)
           if (capability === null) throw new Error('Missing registry capability')
           const access: RegistryHandleAccess = {
+            createInvite: async (params) => (await opened()).createInvite(params),
             get key() {
               return current
             },
@@ -217,6 +217,14 @@ export async function createCapturedRecoveryFixture(
               complete: async (id) => (await opened()).pending.complete(id),
             },
           }
+          bindControlCommands(access, {
+            async execute(command, input, configuration) {
+              capability.assertRoot()
+              const commands = controlCommands(await opened())
+              if (commands === undefined) throw new TypeError('Missing managed control access')
+              return commands.execute(command, input, configuration)
+            },
+          })
           const restoreCandidate = async (bytes: Uint8Array) => {
             let saved: {
               state: Uint8Array
@@ -242,37 +250,15 @@ export async function createCapturedRecoveryFixture(
           const build = createControlBuildPort({
             access,
             control: ports.control,
-            restoreCandidate,
-            saveBuilt: createPersistenceBuildSaver({
-              persistence: fixture.device.groups,
-              key: current,
-            }),
-            now: Date.now,
-            newID: () => crypto.randomUUID(),
-            build: async (operation, handle) => {
+            resolveBuild: async (operation) => {
               const body = JSON.parse(new TextDecoder().decode(operation.body)) as {
                 tokens?: Array<string>
               }
               const tokens = body.tokens ?? []
-              const rotated =
-                tokens.length === 0
-                  ? await commitKeyRotation(handle)
-                  : await commitLedgerEntries(handle, tokens)
-              return {
-                commit: rotated.commitMessage,
-                bodies: tokens,
-                welcome: null,
-                epoch: Number(handle.epoch),
-                incarnation: current.incarnation,
-                authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
-                digest: digestAppliedCommit(rotated.commitMessage),
-                journal: encodeStoredValue({
-                  state: encodeClientState(rotated.newGroup.state),
-                  credential: rotated.newGroup.credential,
-                  ledger: rotated.newGroup.ledgerTokens,
-                }),
-              }
+              return tokens.length === 0 ? { kind: 'rotation' } : { kind: 'ledger', tokens }
             },
+            now: Date.now,
+            newID: () => crypto.randomUUID(),
           })
           const peer = createGroupPeerWithControlWalk<Protocols>({
             openedDeliveryContext,
@@ -291,6 +277,7 @@ export async function createCapturedRecoveryFixture(
             control: ports.control,
             prepareBuild: build.prepareBuild,
             validation: createControlValidationPort({
+              access,
               identity: realMember.identity,
               options: fixture.environment.options,
               restoreCandidate,
@@ -539,6 +526,7 @@ export async function makeCheckpointPeer(
     })
   }
   const validation = createControlValidationPort({
+    access,
     identity: real.identity,
     options: { resolveLedgerEntries: real.slot.resolve },
     restoreCandidate,

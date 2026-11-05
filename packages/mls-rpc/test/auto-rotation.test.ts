@@ -32,7 +32,6 @@ import {
   buildSealedMemoryOperation,
   restoreMemoryControlHandle,
   restoreMemoryControlSource,
-  sealedMemoryValidation,
 } from './fixtures/sealed-memory-mls.js'
 import {
   makeStorageSeed,
@@ -206,10 +205,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       const port = api.createControlBuildPort({
         access: api.createRegistryHandleAccess({ access: f.access() }),
         control,
-        build: unreachable,
-        rotate: unreachable,
-        restoreCandidate: unreachable,
-        saveBuilt: unreachable,
+        resolveBuild: async () => ({ kind: 'rotation' }),
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })
@@ -245,23 +241,21 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       const restoreCandidate = vi.fn(async (): Promise<never> => {
         throw new TypeError('Host adapter cannot decode the library envelope')
       })
+      f.fixture().overrideRestore(async (record) => {
+        if (record.epoch === 1) return restoreCandidate()
+        const state = decodeClientState(record.state)
+        if (state === undefined) throw new Error('Missing source')
+        return (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
+          state,
+          credential: record.credential,
+          ledgerEntries: record.ledger,
+          options: f.fixture().environment.options,
+        })
+      })
       const port = api.createControlBuildPort({
         access: api.createRegistryHandleAccess({ access: f.access() }),
         control,
-        build: unreachable,
-        rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
-        restoreSource: async ({ state, credential, ledgerEntries }) => {
-          const decoded = decodeClientState(state)
-          if (decoded === undefined) throw new Error('Missing source')
-          return (mode === 'double' ? restoreMemoryControlSource : restoreGroup)({
-            state: decoded,
-            credential,
-            ledgerEntries,
-            options: f.fixture().environment.options,
-          })
-        },
-        restoreCandidate,
-        saveBuilt: unreachable,
+        resolveBuild: async () => ({ kind: 'rotation' }),
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })
@@ -391,20 +385,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
           const buildPort = api.createControlBuildPort({
             access,
             control: ports.control,
-            build: hostBuild,
-            rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
-            restoreCandidate: restore,
-            restoreSource: async ({ state, credential, ledgerEntries }) => {
-              const decoded = decodeClientState(state)
-              if (decoded === undefined) throw new Error('Missing source')
-              return (mode === 'double' ? restoreMemoryControlSource : restoreGroup)({
-                state: decoded,
-                credential,
-                ledgerEntries,
-                options: fixture.environment.options,
-              })
-            },
-            saveBuilt: api.createPersistenceBuildSaver({ persistence: fixture.device.groups, key }),
+            resolveBuild: async () => ({ kind: 'rotation' }),
             now: Date.now,
             newID: () => crypto.randomUUID(),
           })
@@ -441,14 +422,12 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
               }
               return result
             },
-            validation:
-              mode === 'double'
-                ? sealedMemoryValidation()
-                : api.createControlValidationPort({
-                    identity: fixture.identity,
-                    options: fixture.environment.options,
-                    restoreCandidate: restore,
-                  }),
+            validation: api.createControlValidationPort({
+              access,
+              identity: fixture.identity,
+              options: fixture.environment.options,
+              restoreCandidate: restore,
+            }),
             readEvidence: () => fixture.device.groups.readEvidence(key),
             adopt: api.createControlAdoptionPort({
               access,

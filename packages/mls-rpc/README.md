@@ -59,11 +59,18 @@ The `prepare(current)` callback checks source identity and carries ratchet progr
 replacement gate. The adapter saves before publishing the replacement and publishes its synchronous
 epoch hint after a successful save.
 
-Access-issued handles and their derivatives permanently refuse private commit builders and
+Registry control builders accept `resolveBuild(operation)`, which returns public invite, remove, ledger, rotation or revoke parameters.
+Create invitations through `registryAccess.createInvite({ recipientDID, permission })` before enqueueing.
+The executor owns source restoration, building and entry sealing. Framing receives public built data and presealed entries.
+Framing runs after the build releases ownership. Save revalidates the original source binding and transition guards.
+Managed validation factories take `access`. Returned facades retain IDs and re-enter ownership for each operation.
+Managed builders reject raw-group build, rotate and journal-serialisation callbacks.
+
+Standalone access-issued handles and their derivatives permanently refuse private commit builders and
 `proposeSelfRemoval` with MLS's `CommitAuthoringRefusedError`. This includes a host handle once
-`simpleHandleAccess` issues it. `createControlBuildPort` requires `restoreCandidate` and optionally
+`simpleHandleAccess` issues it. Standalone `createControlBuildPort` requires `restoreCandidate` and optionally
 accepts `restoreSource`. Its `build(op, group)` receives a fresh permit handle restored from journal
-`sourceState`. Pass that `group` to `buildRevokeProofOperation`. The receipt binds commit, candidate
+`sourceState`. Pass that `group` to `buildRevokeProofOnHandle`. The receipt binds commit, candidate
 and Welcome. MLS exports `CommitReceipt`, `restrictCommitAuthoring` and `withCommitPermit`.
 The commit construction gate is internal and cannot accept host receipts.
 Candidate restore throws exported `InvalidCandidateError` for undecodable candidates. Other restore faults propagate.

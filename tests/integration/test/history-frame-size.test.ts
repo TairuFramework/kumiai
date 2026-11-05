@@ -97,14 +97,11 @@ test('a final frame one byte above the hub cap settles rejected before publishin
     localDID: identity.id,
     ...host,
     prepareBuild: (op, frame) =>
-      host.prepareBuild(op, (built, seal) =>
-        frame(built, async (bytes) => {
-          const result = await seal(bytes)
-          const sealed = new Uint8Array(786433 - built.commit.length - 9)
-          sealed.set(result.sealed)
-          return { ...result, sealed }
-        }),
-      ),
+      host.prepareBuild(op, (built, entries) => {
+        const sealed = new Uint8Array(786433 - built.commit.length - 9)
+        sealed.set(entries.sealed)
+        return frame(built, { ...entries, sealed })
+      }),
     protocols: { chat },
     handlers: {
       chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/double': () => ({}) },

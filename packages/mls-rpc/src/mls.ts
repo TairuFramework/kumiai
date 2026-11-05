@@ -105,6 +105,7 @@ import {
   controlSourceRestore,
   registryControlBatch,
 } from './registry/control-batch.js'
+import { controlCommands } from './registry/source-control-commands.js'
 import type { RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 import { assertNotTerminal } from './terminal-admission.js'
@@ -1089,6 +1090,15 @@ function createGroupMLSBase(
       }
       return secret
     },
+  }
+  const commands = controlCommands(access)
+  if (commands !== undefined) {
+    port.readCommitHeader = (...args) => commands.execute('control.header', args)
+    port.validateRecoveryCommit = (...args) =>
+      commands.execute('control.validateRecoveryCommit', args)
+    port.sealLedger = (...args) => commands.execute('ledger.seal', args)
+    port.openSealedLedger = (...args) => commands.execute('ledger.open', args)
+    port.bootstrapLedger = (...args) => commands.execute('ledger.bootstrap', args)
   }
   groupHandleAccess.set(port, access)
   const batch = registryControlBatch(access)

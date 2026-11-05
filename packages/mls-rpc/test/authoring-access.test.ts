@@ -27,11 +27,11 @@ import { decodeControlJournal } from '../src/control-journal.js'
 import { InvalidCandidateError } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import { encodeStoredValue } from '../src/persistence-codec.js'
-import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { buildRevokeProofOperation, publishRevokeProof } from '../src/revoke.js'
 import { accessKinds, authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import { testGroupMLSDependencies } from './fixtures/real-group.js'
 import { createRegistryFixture, restoreHost } from './fixtures/registry.js'
+import { createSealedControlAccess } from './fixtures/sealed-control-access.js'
 import {
   buildSealedMemoryOperation,
   memoryModel,
@@ -366,7 +366,25 @@ test('overlapping double builds refuse before construction and after model resto
     groupID: 'double-permit',
   })
   try {
-    const access = createRegistryHandleAccess({ access: await f.registry.access('double-permit') })
+    const row = await f.device.groups.loadState({ groupID: 'double-permit', incarnation: 1 })
+    if (row === null || row.deleted || row.state === null)
+      throw new Error('Missing standalone source')
+    const state = decodeClientState(row.state)
+    if (state === undefined) throw new Error('Invalid standalone source')
+    const initial = await restoreMemoryControlHandle({
+      state,
+      credential: row.credential,
+      ledgerEntries: row.ledger,
+      options: f.environment.options,
+    })
+    const { access } = await createSealedControlAccess(
+      f.device.groups,
+      { groupID: 'double-permit', incarnation: 1 },
+      () => {},
+      () => {},
+      initial,
+      restoreMemoryControlHandle,
+    )
     const control = f.device.groups.ports({ groupID: 'double-permit', incarnation: 1 }).control
     const intent = { ...rotationIntent, body: encodeStoredValue({ target: randomIdentity().id }) }
     await control.apply({ putOperations: [intent] }, 'intent')
@@ -768,7 +786,7 @@ test('a durable proof facade returns the accepted build effects and epoch', asyn
         mls,
         group,
         op: { ...request, seq: 1, enqueuedAt: 0, deadline: 30_000, stage: 'intent' },
-        options: { serializeJournal: (next) => encodeClientState(next.state) },
+        options: { serializeJournal: (next: GroupHandle) => encodeClientState(next.state) },
       })
       await accepted
       return { position: asLogPosition('accepted-proof') }

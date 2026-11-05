@@ -137,7 +137,7 @@ for (const mode of ['real-mls', 'double'] as const) {
   })
 }
 
-for (const kind of accessKinds) {
+for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
   test(`control-build permit clones refuse application sending for ${kind} hosts`, async () => {
     const f = await authoringAccessFixture(kind)
     try {

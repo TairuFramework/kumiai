@@ -142,7 +142,7 @@ async function firstValidRunner(withPastPrefix = false) {
     frame: async (built, seal) => ({
       payload: encodeHandshakeFrame(
         HANDSHAKE_KIND.commit,
-        encodeCommitFrame(built.commit, (await seal(encodeLedgerEntries(built.bodies))).sealed),
+        encodeCommitFrame(built.commit, seal.sealed),
       ),
       publishID: 'saved-invite',
       expectedHead: await head(),

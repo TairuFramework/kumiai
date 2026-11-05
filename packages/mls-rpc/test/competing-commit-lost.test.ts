@@ -50,12 +50,12 @@ import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createRealGroup, createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
+import { createSealedControlAccess } from './fixtures/sealed-control-access.js'
 import {
   buildSealedMemoryOperation,
   memoryModel,
   restoreMemoryControlHandle,
   restoreMemoryControlSource,
-  sealedMemoryValidation,
 } from './fixtures/sealed-memory-mls.js'
 
 const { FakeHub } = (await import(
@@ -125,7 +125,9 @@ async function setup(
   let builds = 0
   const restoreCandidate = async (bytes: Uint8Array): Promise<GroupHandle> => {
     const state = decodeClientState(
-      automatic ? (decodeStoredValue(bytes) as { state: Uint8Array }).state : bytes,
+      !withoutBuild || automatic
+        ? (decodeStoredValue(bytes) as { state: Uint8Array }).state
+        : bytes,
     )
     if (state === undefined) throw new Error('Invalid candidate')
     const saved = await fixture.device.groups.loadState(key)
@@ -137,68 +139,105 @@ async function setup(
       options: fixture.environment.options,
     })
   }
-  const access = createRegistryHandleAccess({ access: await fixture.registry.access(key.groupID) })
+  const rawAccess = await fixture.registry.access(key.groupID)
+  const managedAccess = createRegistryHandleAccess({ access: rawAccess })
+  const access = withoutBuild
+    ? (
+        await createSealedControlAccess(
+          fixture.device.groups,
+          key,
+          () => {},
+          () => {},
+          local.handle,
+          mode === 'double' ? restoreMemoryControlHandle : restoreGroup,
+        )
+      ).access
+    : managedAccess
   const ports = fixture.device.groups.ports(key)
   let preparedSlot: ControlSlot | undefined
-  const build = createControlBuildPort({
-    access,
-    control: ports.control,
-    rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
-    restoreCandidate,
-    ...(mode === 'double'
-      ? {
-          restoreSource: async ({ state, credential, ledgerEntries }) => {
-            const decoded = decodeClientState(state)
-            if (decoded === undefined) throw new Error('Invalid source')
-            return restoreMemoryControlSource({ state: decoded, credential, ledgerEntries })
-          },
-        }
-      : {}),
-    build: async (op, handle): Promise<HostBuilt> => {
-      builds++
-      if (mode === 'double') return buildSealedMemoryOperation(op, handle)
-      if (kind === 'rotation') {
-        const result = await commitKeyRotation(handle)
-        return {
-          commit: result.commitMessage,
-          digest: digestAppliedCommit(result.commitMessage),
-          incarnation: key.incarnation,
-          epoch: Number(handle.epoch),
-          authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
-          bodies: [],
-          welcome: null,
-          journal: encodeClientState(result.newGroup.state),
-        }
-      }
-      const invitee = randomIdentity()
-      const bundle = await createKeyPackageBundle(invitee)
-      const { invite } = await createInvite({
-        group: handle,
-        identity: local.identity,
-        recipientDID: invitee.id,
-        permission: 'member',
+  const material =
+    kind !== 'invite' || withoutBuild
+      ? undefined
+      : await (async () => {
+          const invitee = randomIdentity()
+          const bundle = await createKeyPackageBundle(invitee)
+          const { invite } = await rawAccess.createInvite({
+            recipientDID: invitee.id,
+            permission: 'member',
+          })
+          return { invite, keyPackage: bundle.publicPackage }
+        })()
+  const build = !withoutBuild
+    ? createControlBuildPort({
+        access,
+        control: ports.control,
+        resolveBuild: async () => {
+          builds++
+          if (material !== undefined) return { kind: 'invite', ...material }
+          return { kind: 'rotation' }
+        },
+        now: Date.now,
+        newID: () => crypto.randomUUID(),
       })
-      const result = await commitInvite(handle, bundle.publicPackage, invite)
-      return {
-        commit: result.commitMessage,
-        digest: digestAppliedCommit(result.commitMessage),
-        incarnation: key.incarnation,
-        epoch: Number(handle.epoch),
-        authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
-        bodies: invite.ledgerEntries,
-        welcome: { bytes: result.welcomeMessage, recipients: [invitee.id] },
-        journal: encodeClientState(result.newGroup.state),
-      }
-    },
-    saveBuilt: withoutBuild
-      ? async (_intent, built) => {
-          preparedSlot = built
-          return 'saved'
-        }
-      : createPersistenceBuildSaver({ persistence: fixture.device.groups, key }),
-    now: Date.now,
-    newID: () => crypto.randomUUID(),
-  })
+    : createControlBuildPort({
+        access,
+        control: ports.control,
+        rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
+        restoreCandidate,
+        ...(mode === 'double'
+          ? {
+              restoreSource: async ({ state, credential, ledgerEntries }) => {
+                const decoded = decodeClientState(state)
+                if (decoded === undefined) throw new Error('Invalid source')
+                return restoreMemoryControlSource({ state: decoded, credential, ledgerEntries })
+              },
+            }
+          : {}),
+        build: async (op, handle): Promise<HostBuilt> => {
+          builds++
+          if (mode === 'double') return buildSealedMemoryOperation(op, handle)
+          if (kind === 'rotation') {
+            const result = await commitKeyRotation(handle)
+            return {
+              commit: result.commitMessage,
+              digest: digestAppliedCommit(result.commitMessage),
+              incarnation: key.incarnation,
+              epoch: Number(handle.epoch),
+              authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
+              bodies: [],
+              welcome: null,
+              journal: encodeClientState(result.newGroup.state),
+            }
+          }
+          const invitee = randomIdentity()
+          const bundle = await createKeyPackageBundle(invitee)
+          const { invite } = await createInvite({
+            group: handle,
+            identity: local.identity,
+            recipientDID: invitee.id,
+            permission: 'member',
+          })
+          const result = await commitInvite(handle, bundle.publicPackage, invite)
+          return {
+            commit: result.commitMessage,
+            digest: digestAppliedCommit(result.commitMessage),
+            incarnation: key.incarnation,
+            epoch: Number(handle.epoch),
+            authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
+            bodies: invite.ledgerEntries,
+            welcome: { bytes: result.welcomeMessage, recipients: [invitee.id] },
+            journal: encodeClientState(result.newGroup.state),
+          }
+        },
+        saveBuilt: withoutBuild
+          ? async (_intent, built) => {
+              preparedSlot = built
+              return 'saved'
+            }
+          : createPersistenceBuildSaver({ persistence: fixture.device.groups, key }),
+        now: Date.now,
+        newID: () => crypto.randomUUID(),
+      })
   const op: Operation & { stage: 'intent' } = {
     id: 'local-work',
     kind,
@@ -220,7 +259,7 @@ async function setup(
   expect(
     (
       await build.prepareBuild(op, async (built, seal) => {
-        const { sealed } = await seal(encodeLedgerEntries(built.bodies))
+        const { sealed } = seal
         return {
           payload: encodeHandshakeFrame(
             HANDSHAKE_KIND.commit,
@@ -234,7 +273,11 @@ async function setup(
   ).toBe('saved')
   const slot = (await ports.control.load()).commitOnce ?? preparedSlot
   if (slot == null) throw new Error('Missing prepared slot')
-  const candidate = decodeControlJournal(slot.journal).candidate
+  const retainedCandidate = decodeControlJournal(slot.journal).candidate
+  const candidate =
+    !withoutBuild || automatic
+      ? (decodeStoredValue(retainedCandidate) as { state: Uint8Array }).state
+      : retainedCandidate
   const source = await fixture.device.groups.loadState(key)
   if (source === null || source.deleted) throw new Error('Missing source')
   const inbound = await (async () => {
@@ -295,14 +338,12 @@ async function setup(
       appPublication: createRegistryAppPublication(registryAccess),
       appOutboxLimit: 16,
       prepareBuild: build.prepareBuild,
-      validation:
-        mode === 'double'
-          ? sealedMemoryValidation()
-          : createControlValidationPort({
-              identity: local.identity,
-              options: fixture.environment.options,
-              restoreCandidate,
-            }),
+      validation: createControlValidationPort({
+        access: controlAccess,
+        identity: local.identity,
+        options: fixture.environment.options,
+        restoreCandidate,
+      }),
       readEvidence: () => fixture.device.groups.readEvidence(key),
       adopt: createControlAdoptionPort({
         access: controlAccess,
@@ -434,7 +475,7 @@ async function setup(
     emitted,
     delivered,
     attempts,
-    access,
+    access: managedAccess,
     fixture: () => fixture,
     start,
     append,

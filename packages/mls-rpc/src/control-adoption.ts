@@ -12,6 +12,7 @@ import type { ControlHandleAccess } from './access.js'
 import { controlCompatible } from './control-compat.js'
 import { decodeControlJournal } from './control-journal.js'
 import { sameStoredValue } from './memory-incarnation-stores.js'
+import { controlCommands } from './registry/source-control-commands.js'
 import { assertNotTerminal } from './terminal-admission.js'
 
 export function createControlAdoptionPort(params: {
@@ -20,6 +21,8 @@ export function createControlAdoptionPort(params: {
   /** Accept host journals and the library envelope decoded by decodeAutoRotationCandidate. */
   restoreCandidate: (candidate: Uint8Array) => Promise<GroupHandle>
 }): ControlAdoptionPort {
+  const commands = controlCommands(params.access)
+  if (commands !== undefined) return { adopt: (...args) => commands.execute('control.adopt', args) }
   return {
     async adopt(bytes, expected, write) {
       const held = await params.access.readControl(async (scope) =>

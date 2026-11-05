@@ -4039,11 +4039,15 @@ export function createGroupPeerWithControlWalk<
         }
         return adoptionResult.value
       },
-      frame: async (built, seal) => {
+      frame: async (built, entries) => {
         assertLive()
-        // A builder may resume after removal with its own seal, outside the crypto port.
         if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
-        const { payload } = await frameCommit(built.commit, built.bodies, built.epoch, seal)
+        if (entries.epoch !== built.epoch) throw new Error('Control entries name a different epoch')
+        const payload = encodeHandshakeFrame(
+          HANDSHAKE_KIND.commit,
+          encodeCommitFrame(built.commit, entries.sealed),
+        )
+        assertFrameFits(payload)
         return { payload, publishID: newPublishID(), expectedHead: commitLogHead }
       },
       publish: async (payload, publishID, expectedHead) => {

@@ -16,7 +16,6 @@ import {
   digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
-  encodeLedgerEntries,
   forkEventID,
   HANDSHAKE_KIND,
   type Operation,
@@ -108,7 +107,7 @@ async function liveRotation(size = 1) {
         await prepare.prepareBuild(intent, async (built, seal) => ({
           payload: encodeHandshakeFrame(
             HANDSHAKE_KIND.commit,
-            encodeCommitFrame(built.commit, (await seal(encodeLedgerEntries(built.bodies))).sealed),
+            encodeCommitFrame(built.commit, seal.sealed),
           ),
           publishID: 'rotation-publish',
           expectedHead: null,

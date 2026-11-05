@@ -19,6 +19,7 @@ import {
   controlOccurrenceCoverage,
   controlOwnConsumptionAllowed,
   controlSafetyHeld,
+  executableOperations,
   GroupSafetyHeldError,
   PeerRemovedError,
   type SafetyHold,
@@ -68,6 +69,8 @@ import {
   bindControlCandidateRestore,
   bindControlSourceRestore,
   bindRegistryControlBatch,
+  controlCandidateRestore,
+  controlSourceRestore,
   type RegistryControlBatchEntry,
 } from './control-batch.js'
 import { createLiveReceive, registryReceiveSlots } from './live-receive.js'
@@ -89,7 +92,14 @@ import type { createRegistryRuntime } from './runtime.js'
 import { RetainedTrustUnavailableError, readRetainedTrust } from './safety.js'
 import { readRecoverySource } from './source.js'
 import {
+  bindControlCommands,
+  createControlCommandAdapter,
+  registerSourceControl,
+  type SourceControlContext,
+} from './source-control-commands.js'
+import {
   registerSourceCrypto,
+  type SourceCryptoScope,
   sourceCryptoAdapter,
   sourceCryptoScope,
 } from './source-crypto-commands.js'
@@ -102,6 +112,17 @@ import type {
 import { recoveryTrustFor } from './trust.js'
 import type { GroupRuntimeSnapshot, ReadableGroupState, RegistryHandleAccess } from './types.js'
 import { ordinaryCandidateMatches, validateRegistryHandle } from './validation.js'
+
+class ControlReadResult<TValue> extends Error {
+  #value: TValue
+  constructor(value: TValue) {
+    super('Read-only control result')
+    this.#value = value
+  }
+  get value(): TValue {
+    return this.#value
+  }
+}
 
 export type RegistryOwner = {
   sourceBinding: SourceBinding
@@ -195,16 +216,23 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   async function isolated(
     reads: EntryReads,
     assertMutationSafety?: () => void,
+    providedScope?: SourceCryptoScope,
   ): Promise<ControlRead> {
     try {
       const value = await params.load(reads, () => {
         assertPrivateAdmission()
+        providedScope?.assertLive()
         assertMutationSafety?.()
       })
       if (value.key.incarnation !== owner.key.incarnation)
         throw new DisplacedGroupHandleError('Registry access belongs to a retired incarnation')
       assertMutationSafety?.()
-      const scope = sourceCryptoScope(entryReadsAttempt(reads), params.assertCurrent)
+      const scope =
+        providedScope ??
+        sourceCryptoScope(entryReadsAttempt(reads), () => {
+          params.assertCurrent()
+          assertMutationSafety?.()
+        })
       const handle = await scope.call(() => restoreValidated(value, environment))
       scope.assertLive()
       params.assertCurrent()
@@ -941,7 +969,14 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       return handle
     },
   })
+  const controlAdapter = createControlCommandAdapter({
+    ...params.source,
+    capability,
+    binding: owner.sourceBinding,
+    assertAvailable: params.assertAvailable,
+  })
   const access: RegistryHandleAccess = {
+    createInvite: (input) => controlAdapter.execute('control.createInvite', input),
     assertPublicationEntry: publication.assertPublicationEntry,
     preparePublication: async (entry, floor) => {
       capability.assertRoot()
@@ -1045,7 +1080,11 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 params.assertAvailable()
                 assertSafety()
                 if (input.signal?.aborted) throw input.signal.reason
-                const initial = await isolated(reads, assertSafety)
+                if (input.binding !== undefined) assertSourceBinding(input.binding)
+                const initial = await isolated(reads, () => {
+                  assertSafety()
+                  if (input.signal?.aborted) throw input.signal.reason
+                })
                 const source = copyStoredValue(initial.source)
                 const value = owner.value
                 const lifetime = await reads.lifetime()
@@ -1273,6 +1312,69 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   result = await input.prepare({
                     access: local,
                     control,
+                    sourceScope: sourceCryptoScope(entryReadsAttempt(reads), () => {
+                      assertActive()
+                      if (input.binding !== undefined) assertSourceBinding(input.binding)
+                    }),
+                    saveBuilt: async (intent, built, expected, id) => {
+                      assertActive()
+                      const journal = decodeControlJournal(built.journal)
+                      const identity = source.identity
+                      if (
+                        identity === null ||
+                        !sameStoredValue(expected.key, source.key) ||
+                        !sameStoredValue(expected.identity, identity) ||
+                        !sameStoredValue(journal.source.identity, identity) ||
+                        !sameStoredValue(journal.source.key, source.key) ||
+                        built.epoch !== identity.epoch ||
+                        built.incarnation !== source.key.incarnation ||
+                        built.opID !== intent.id ||
+                        built.kind !== intent.kind ||
+                        built.revokes !== intent.revokes ||
+                        built.enqueuedAt !== intent.enqueuedAt ||
+                        built.deadline !== intent.deadline ||
+                        !sameStoredValue(built.authenticatorBefore, identity.authenticator) ||
+                        journal.checkpoint !== built.head ||
+                        built.head !== (snapshot.cursor?.position ?? null) ||
+                        snapshot.cursor?.incomplete === true ||
+                        snapshot.cursor?.stranded === true ||
+                        (snapshot.cursor !== null && snapshot.cursor.epoch !== identity.epoch) ||
+                        !sameStoredValue(executableOperations(snapshot)[0], intent)
+                      )
+                        return 'moved'
+                      if (
+                        controlSafetyHeld(snapshot) !== null ||
+                        snapshot.controlHold !== null ||
+                        snapshot.spentSource?.epoch === identity.epoch ||
+                        (snapshot.commitOnce !== null &&
+                          snapshot.commitOnce.epoch >= identity.epoch)
+                      )
+                        return 'occupied'
+                      if (
+                        snapshot.cursor === null &&
+                        !sameStoredValue(
+                          (await reads.metadata(owner.key.incarnation))?.initialIdentity,
+                          identity,
+                        )
+                      )
+                        return 'moved'
+                      if (expected.stateVersion !== source.stateVersion) {
+                        const original = decodeClientState(journal.sourceState)
+                        if (
+                          original === undefined ||
+                          !controlCompatible(original, handle.state, journal.referencedProposals)
+                        )
+                          return 'moved'
+                      }
+                      context = {
+                        kind: 'build',
+                        source: copyStoredValue(source),
+                        queueHeadID: intent.id,
+                        checkpoint: journal.checkpoint,
+                      }
+                      await stageControl({ deleteOperations: [intent.id], commitOnce: built }, id)
+                      return 'saved'
+                    },
                     anchor: {
                       load: async () => {
                         assertActive()
@@ -1290,6 +1392,13 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   active = false
                 }
                 preparedResult = { value: result }
+                if (saved === undefined && changes.length === 0 && !anchorChanged)
+                  throw new ControlReadResult({
+                    value: result,
+                    epoch: value.record.epoch,
+                    control: copyStoredValue(snapshot),
+                    anchor: copyStoredValue(anchor),
+                  })
                 return {
                   expected: lifetime,
                   mutationID,
@@ -1372,6 +1481,13 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
               },
             )
           } catch (error) {
+            if (error instanceof ControlReadResult)
+              return error.value as {
+                value: Awaited<ReturnType<typeof input.prepare>>
+                epoch: number
+                control: ControlSnapshot
+                anchor: Awaited<ReturnType<Parameters<typeof input.prepare>[0]['anchor']['load']>>
+              }
             await params.diagnoseFailure(error)
             throw error
           } finally {
@@ -1381,6 +1497,126 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       })
     },
   }
+  bindControlCommands(access, controlAdapter)
+  registerSourceControl(params.binding, owner.key, {
+    adapter: controlAdapter,
+    batch: controlBatch,
+    context(local) {
+      return {
+        ...local,
+        scope: local.sourceScope,
+        restorePermitSource: async (input) => {
+          local.sourceScope.assertLive()
+          return local.sourceScope.protect(
+            await local.sourceScope.call(() =>
+              environment.restore({
+                ...owner.value.record,
+                state: encodeClientState(input.state),
+                credential: input.credential,
+                ledger: input.ledgerEntries ?? [],
+                epoch: Number(input.state.groupContext.epoch),
+                epochAuthenticator: input.state.keySchedule.epochAuthenticator.slice(),
+              }),
+            ),
+          )
+        },
+        identity: environment.recovery.identity,
+        options: environment.recovery.options,
+        restoreCandidate: async (bytes) => {
+          const restore = controlCandidateRestore(local.access)
+          return restore(bytes)
+        },
+        restoreSource: async (input) => {
+          const restore = controlSourceRestore(local.access)
+          if (restore === undefined) throw new Error('Missing owned source restore')
+          return restore(input)
+        },
+      }
+    },
+    async read(reads, scope): Promise<SourceControlContext> {
+      assertSourceBinding(owner.sourceBinding)
+      const { handle: restored, source } = await isolated(reads, assertSafety, scope)
+      const handle = scope.protect(restored)
+      const snapshot = await reads.control(owner.key.incarnation)
+      const lastMutation = await reads.controlMutation(owner.key.incarnation)
+      const forbidden = () => {
+        throw new Error('Read commands cannot mutate state')
+      }
+      const loadControl = async () => {
+        scope.assertLive()
+        return copyStoredValue(snapshot)
+      }
+      const local: ControlHandleAccess = {
+        epoch: () => {
+          scope.assertLive()
+          return Number(handle.epoch)
+        },
+        admission: () => {
+          scope.assertLive()
+          return live.admission()
+        },
+        read: async (fn) => {
+          scope.assertLive()
+          const result = await scope.call(() => fn(handle))
+          scope.assertLive()
+          return result
+        },
+        readControl: async (fn) => {
+          scope.assertLive()
+          const refresh = async () => {
+            scope.assertLive()
+            return { handle, source: copyStoredValue(source) }
+          }
+          const result = await fn({
+            handle,
+            source: copyStoredValue(source),
+            refresh,
+            loadControl,
+            loadCheckpoints: async () => {
+              scope.assertLive()
+              return reads.checkpoints()
+            },
+          })
+          scope.assertLive()
+          return result
+        },
+        mutate: forbidden,
+        replace: forbidden,
+      }
+      return {
+        scope,
+        access: local,
+        control: {
+          key: { ...owner.key },
+          load: loadControl,
+          lastMutation: async () => lastMutation,
+          apply: forbidden,
+        },
+        identity: environment.recovery.identity,
+        options: environment.recovery.options,
+        restoreSource: async (input) => {
+          scope.assertLive()
+          const handle = await scope.call(() =>
+            environment.restore({
+              ...owner.value.record,
+              state: encodeClientState(input.state),
+              credential: input.credential,
+              ledger: input.ledgerEntries ?? [],
+              epoch: Number(input.state.groupContext.epoch),
+              epochAuthenticator: input.state.keySchedule.epochAuthenticator.slice(),
+            }),
+          )
+          return scope.protect(handle)
+        },
+        restoreCandidate: async (bytes) => {
+          scope.assertLive()
+          return scope.protect(
+            restrictCommitAuthoring(await scope.call(() => params.restoreCandidate(bytes))),
+          )
+        },
+      }
+    },
+  })
   bindRegistryControlBatch(access, controlBatch)
   registryLiveSend.set(access, live)
   registryReceiveSlots.set(access, params.live)

@@ -41,6 +41,7 @@ import {
 import { accountedRuntime } from './registry/runtime-facts.js'
 import { registrySafety } from './registry/safety.js'
 import { readRecoverySource, recoverySourceIdentity } from './registry/source.js'
+import { bindControlCommands, controlCommands } from './registry/source-control-commands.js'
 import { toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
@@ -297,6 +298,14 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       }
     },
   }
+  bindControlCommands(lazy, {
+    async execute(command, input, configuration) {
+      capability.entry.assertRoot()
+      const commands = controlCommands(await access())
+      if (commands === undefined) throw new TypeError('Missing registry control commands')
+      return commands.execute(command, input, configuration)
+    },
+  })
   const ordinaryControl: ControlStore = {
     key: { ...key },
     load: () =>

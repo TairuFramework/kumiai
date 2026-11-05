@@ -548,8 +548,8 @@ test('transactional build uses committed open state before delayed publication',
   try {
     expect(
       (
-        await port.prepareBuild(intent, async (built, seal) => ({
-          payload: (await seal(built.commit)).sealed,
+        await port.prepareBuild(intent, async (_built, seal) => ({
+          payload: seal.sealed,
           publishID: 'rotation',
           expectedHead: null,
         }))

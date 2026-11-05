@@ -1,13 +1,6 @@
-import {
-  commitKeyRotation,
-  decodeClientState,
-  encodeClientState,
-  GroupHandle,
-  restoreGroup,
-} from '@kumiai/mls'
+import { commitKeyRotation, decodeClientState, GroupHandle, restoreGroup } from '@kumiai/mls'
 import {
   controlBatch,
-  digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -20,12 +13,12 @@ import { expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlAdoptionPort } from '../src/control-adoption.js'
-import { createControlBuildPort, createPersistenceBuildSaver } from '../src/control-build.js'
+import { createControlBuildPort } from '../src/control-build.js'
 import { decodeControlJournal } from '../src/control-journal.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto, deriveEntryKey, sealEntries } from '../src/crypto.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
-import { decodeStoredValue, encodeStoredValue } from '../src/persistence-codec.js'
+import { decodeStoredValue } from '../src/persistence-codec.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
@@ -84,25 +77,7 @@ async function fixture() {
   const build = createControlBuildPort({
     access,
     control: ports.control,
-    restoreCandidate,
-    build: async (_op, handle) => {
-      const result = await commitKeyRotation(handle)
-      return {
-        commit: result.commitMessage,
-        digest: digestAppliedCommit(result.commitMessage),
-        incarnation: key.incarnation,
-        epoch: Number(handle.epoch),
-        authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
-        bodies: [],
-        welcome: null,
-        journal: encodeStoredValue({
-          state: encodeClientState(result.newGroup.state),
-          credential: result.newGroup.credential,
-          ledger: result.newGroup.ledgerTokens,
-        }),
-      }
-    },
-    saveBuilt: createPersistenceBuildSaver({ persistence: f.device.groups, key }),
+    resolveBuild: async () => ({ kind: 'rotation' }),
     now: Date.now,
     newID: () => crypto.randomUUID(),
   })
@@ -117,6 +92,7 @@ async function fixture() {
     entrySlot: createLedgerEntrySlot(),
   })
   const validation = createControlValidationPort({
+    access,
     identity: local.identity,
     options: f.environment.options,
     restoreCandidate,
@@ -162,7 +138,7 @@ async function fixture() {
     expect(
       (
         await build.prepareBuild(intent, async (built, seal) => {
-          const { sealed } = await seal(encodeLedgerEntries(built.bodies))
+          const { sealed } = seal
           return {
             payload: encodeHandshakeFrame(
               HANDSHAKE_KIND.commit,

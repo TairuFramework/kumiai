@@ -13,6 +13,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlAdoptionPort } from '../src/control-adoption.js'
 import * as api from '../src/index.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { restoreHost } from './fixtures/registry.js'
@@ -270,12 +271,16 @@ for (const mode of ['real-mls', 'double'] as const) {
     })
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const replace = access.replace.bind(access)
-    vi.spyOn(access, 'replace').mockImplementation(async (...args) => {
-      entered.resolve()
-      await release.promise
-      return replace(...args)
-    })
+    const execute = registrySourceExecutor(fixture.registry).executor.execute
+    vi.spyOn(registrySourceExecutor(fixture.registry).executor, 'execute').mockImplementation(
+      async (request) => {
+        if (request.command === 'control.adopt') {
+          entered.resolve()
+          await release.promise
+        }
+        return execute(request)
+      },
+    )
     const adopt = vi.spyOn(adoption, 'adopt')
     const occurrence = write.expected?.occurrence
     const journal = write.expected?.journal

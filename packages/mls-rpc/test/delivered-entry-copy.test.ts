@@ -1,4 +1,4 @@
-import { randomIdentity } from '@kokuin/token'
+import { createFullIdentity, randomIdentity } from '@kokuin/token'
 import {
   commitLedgerEntries,
   createKeyPackageBundle,
@@ -30,7 +30,11 @@ import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import { requireValue } from './fixtures/require-value.js'
-import { restoreMemoryControlHandle, seedMemoryControlState } from './fixtures/sealed-memory-mls.js'
+import {
+  memoryModel,
+  restoreMemoryControlHandle,
+  seedMemoryControlState,
+} from './fixtures/sealed-memory-mls.js'
 import { createControlCrashHarness } from './fixtures/storage-persistence.js'
 import { makeStorageSeed } from './fixtures/storage-seed.js'
 
@@ -156,21 +160,24 @@ for (const mode of ['double', 'real-mls'] as const) {
       let commit: Uint8Array
       let blob: Uint8Array
       if (mode === 'double') {
-        const saved = decodeCommitFrame(decodeHandshakeFrame(built.slot.payload).payload)
-        const parsed = decodeMemoryCommit(saved.commit)
-        if (parsed === null || foreignDID === undefined) throw new Error('Missing competitor')
+        if (foreignDID === undefined) throw new Error('Missing foreign member')
+        const token = await signLedgerEntry(createFullIdentity(source.state.signaturePrivateKey), {
+          type: 'note',
+          groupID: h.key.groupID,
+          subject: foreignDID,
+          value: 'foreign entry',
+        })
+        const parsed = decodeMemoryCommit(memoryModel(source).buildCommit([token]))
+        if (parsed === null) throw new Error('Missing foreign commit')
         commit = tagMemoryCommit(
           new TextEncoder().encode(
-            JSON.stringify({
-              ...parsed,
-              adds: [],
-              committerDID: foreignDID,
-              signerDID: foreignDID,
-            }),
+            JSON.stringify({ ...parsed, committerDID: foreignDID, signerDID: foreignDID }),
           ),
           source.state.keySchedule.epochAuthenticator,
         )
-        blob = saved.sealedEntries
+        const key = await deriveEntryKey(source)
+        blob = sealEntries(key, encodeLedgerEntries([token]))
+        key.fill(0)
       } else {
         if (competitor === undefined) throw new Error('Missing competitor')
         const token = await signLedgerEntry(competitor.identity, {
@@ -261,19 +268,19 @@ for (const mode of ['double', 'real-mls'] as const) {
         let validBlob: Uint8Array = saved.sealedEntries
         if (mode === 'double') {
           if (foreignDID === undefined) throw new Error('Missing foreign member')
-          const parsed = decodeMemoryCommit(saved.commit)
-          if (parsed === null) throw new Error('Missing model commit')
+          const token = await signLedgerEntry(
+            createFullIdentity(handle.state.signaturePrivateKey),
+            { type: 'note', groupID: h.key.groupID, subject: foreignDID, value: 'foreign entry' },
+          )
+          const parsed = decodeMemoryCommit(memoryModel(handle).buildCommit([token]))
+          if (parsed === null) throw new Error('Missing foreign commit')
           commit = tagMemoryCommit(
             new TextEncoder().encode(
-              JSON.stringify({
-                ...parsed,
-                adds: [],
-                committerDID: foreignDID,
-                signerDID: foreignDID,
-              }),
+              JSON.stringify({ ...parsed, committerDID: foreignDID, signerDID: foreignDID }),
             ),
             row.epochAuthenticator,
           )
+          validBlob = sealEntries(key, encodeLedgerEntries([token]))
         } else {
           if (competitor === undefined) throw new Error('Missing foreign member')
           const token = await signLedgerEntry(competitor.identity, {

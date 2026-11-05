@@ -1,23 +1,11 @@
 import { randomIdentity } from '@kokuin/token'
-import {
-  commitKeyRotation,
-  decodeClientState,
-  encodeClientState,
-  type GroupHandle,
-  GroupRestoreError as InvalidCandidateError,
-  restoreGroup,
-} from '@kumiai/mls'
-import {
-  type ControlBuildPort,
-  type ControlSlot,
-  digestAppliedCommit,
-  type Operation,
-} from '@kumiai/rpc'
+import { encodeClientState } from '@kumiai/mls'
+import type { ControlBuildPort, Operation } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import type { ControlReadScope } from '../src/access.js'
 import { createControlAdoptionPort } from '../src/control-adoption.js'
-import { createControlBuildPort, createPersistenceBuildSaver } from '../src/control-build.js'
+import { createControlBuildPort } from '../src/control-build.js'
 import { decodeControlJournal } from '../src/control-journal.js'
 import {
   bindEntryCapability,
@@ -34,11 +22,6 @@ import {
 import { copyEntryReads } from './fixtures/entry-reads.js'
 import { createGatedRegistryFixture as createRegistryFixture } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
-import {
-  buildSealedMemoryOperation,
-  restoreMemoryControlHandle,
-  restoreMemoryControlSource,
-} from './fixtures/sealed-memory-mls.js'
 
 for (const mode of ['real-mls', 'double'] as const) {
   test(`registry control scope reads its entry and expires (${mode})`, async () => {
@@ -90,77 +73,30 @@ for (const mode of ['real-mls', 'double'] as const) {
         stage: 'intent',
       }
       await control.apply({ putOperations: [intent] }, 'enqueue')
-      const saver = createPersistenceBuildSaver({
-        persistence: f.device.groups,
-        key: registryAccess.key,
-      })
-      const prepared: Array<ControlSlot> = []
-      const build = vi.fn(async (_op: Operation, handle: GroupHandle) => {
-        // Root access here requires the captured Read to have released ownership.
-        await access.read((current) => current.epoch)
+      const resolveBuild = vi.fn(async () => {
         await control.load()
-        if (mode === 'double') return buildSealedMemoryOperation(_op, handle)
-        const rotated = await commitKeyRotation(handle)
-        const candidate = rotated.newGroup
-        return {
-          commit: rotated.commitMessage,
-          digest: digestAppliedCommit(rotated.commitMessage),
-          bodies: [],
-          welcome: null,
-          incarnation: 1,
-          epoch: Number(handle.epoch),
-          authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
-          journal: f.stateBytes(candidate),
-        }
+        return { kind: 'rotation' as const }
       })
       const port = createControlBuildPort({
         access,
         control,
-        build,
-        restoreSource: async ({ state, credential, ledgerEntries }) => {
-          const decoded = decodeClientState(state)
-          if (decoded === undefined) throw new TypeError('Invalid control source state')
-          return (mode === 'double' ? restoreMemoryControlSource : restoreGroup)({
-            state: decoded,
-            credential,
-            ledgerEntries,
-            options: f.environment.options,
-          })
-        },
-        restoreCandidate: async (bytes) => {
-          const state = decodeClientState(bytes)
-          if (state === undefined) throw new InvalidCandidateError('Invalid candidate')
-          return access.read((current) =>
-            (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
-              state,
-              credential: current.credential,
-              ledgerEntries: mode === 'double' ? undefined : current.ledgerTokens,
-              options: f.environment.options,
-            }),
-          )
-        },
+        resolveBuild,
         now: () => 10,
         newID: () => crypto.randomUUID(),
-        saveBuilt: async (op, slot, source, id) => {
-          prepared.push(structuredClone(slot))
-          if (prepared.length === 1) await control.apply({}, 'head-only-move')
-          return saver(op, slot, source, id)
+      })
+      const frame = vi.fn<Parameters<ControlBuildPort['prepareBuild']>[1]>(
+        async (built, entries) => {
+          expect(built).not.toHaveProperty('journal')
+          await control.apply({}, 'head-only-move')
+          return { payload: entries.sealed, publishID: 'publish', expectedHead: null }
         },
-      })
-      const frame = vi.fn<Parameters<ControlBuildPort['prepareBuild']>[1]>(async (_built, seal) => {
-        await control.load()
-        return {
-          payload: (await seal(new Uint8Array([3]))).sealed,
-          publishID: 'publish',
-          expectedHead: null,
-        }
-      })
+      )
       expect((await port.prepareBuild(intent, frame)).kind).toBe('saved')
-      expect(prepared).toHaveLength(2)
-      expect(prepared[1]).toEqual(prepared[0])
-      expect(build).toHaveBeenCalledTimes(1)
+      const saved = (await control.load()).commitOnce
+      expect(saved?.payload).toEqual((await frame.mock.results[0]?.value)?.payload)
+      expect(saved?.opID).toBe(intent.id)
+      expect(resolveBuild).toHaveBeenCalledTimes(1)
       expect(frame).toHaveBeenCalledTimes(1)
-      expect((await control.load()).commitOnce).toEqual(prepared[0])
     } finally {
       await f.close()
     }

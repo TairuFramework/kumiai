@@ -667,7 +667,9 @@ export function memoryControlPorts(
           !(await sameSource())
         )
           return { kind: 'moved' as const, operation: op }
-        const framed = await frame(host, retainedCrypto.sealEntries)
+        const { journal: _journal, ...publicBuilt } = host
+        const entries = await retainedCrypto.sealEntries(encodeLedgerEntries(host.bodies))
+        const framed = await frame(publicBuilt, entries)
         if (Date.now() >= op.deadline) return { kind: 'expired' as const, operation: op }
         if (!(await sameSource())) return { kind: 'moved' as const, operation: op }
         const slot: ControlSlot = {
@@ -735,7 +737,7 @@ export async function seedBuiltOperation(
   await member.control.apply({ putOperations: [op] }, crypto.randomUUID())
   const ports = memoryControlPorts(member.mls, member.crypto, member.buildOperation)
   const result = await ports.prepareBuild(op, async (host, seal) => {
-    const sealed = await seal(encodeLedgerEntries(host.bodies))
+    const sealed = seal
     const payload = encodeHandshakeFrame(
       HANDSHAKE_KIND.commit,
       encodeCommitFrame(host.commit, sealed.sealed),

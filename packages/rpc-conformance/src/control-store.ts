@@ -88,6 +88,20 @@ export type ConformanceHostBuilt<Position extends string = string> = Pick<
   'incarnation' | 'epoch' | 'authenticatorBefore' | 'digest' | 'bodies' | 'journal' | 'welcome'
 > & { commit: Uint8Array }
 
+export type ConformanceControlFrameInput<Position extends string = string> = Omit<
+  ConformanceHostBuilt<Position>,
+  'journal'
+>
+export type ConformanceControlFrameResult<Position extends string = string> = {
+  payload: Uint8Array
+  publishID: string
+  expectedHead: Position | null
+}
+export type ConformanceFrameControlBuild<Position extends string = string> = (
+  built: ConformanceControlFrameInput<Position>,
+  entries: { sealed: Uint8Array; epoch: number },
+) => Promise<ConformanceControlFrameResult<Position>>
+
 export type ConformanceControlSnapshot<Position extends string = string> = {
   schemaVersion: 1
   commitOnce: ConformanceControlSlot<Position> | null

@@ -6,7 +6,6 @@ import {
   type MemberCredential,
 } from '@kumiai/mls'
 import {
-  controlSafetyHeld,
   digestAppliedCommit,
   type HostBuilt,
   INTERNAL_OPERATION_PREFIX,
@@ -22,6 +21,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { sameStoredValue } from './memory-incarnation-stores.js'
 import { decodeStoredValue, encodeStoredValue } from './persistence-codec.js'
 import type { EpochIdentity } from './persistence-types.js'
+import { controlCommands } from './registry/source-control-commands.js'
 import type { RegistryHandleAccess } from './registry/types.js'
 
 export type AutoRotationCandidate = {
@@ -166,22 +166,19 @@ export function createAutoRotationScheduler(params: {
       )
         return
       active = true
-      const request = autoRotationRequest(identity)
-      const captured = await access.readControl(async (scope) => ({
-        snapshot: await scope.loadControl(),
-        eligibility: encodeStoredValue({
-          id: request.id,
-          available: identity.available,
-          condition: identity.condition ?? null,
-          members: [...identity.members].sort(),
-          proposals: scope.handle.state.unappliedProposals,
-          active: scope.handle.state.groupActiveState.kind,
-          admission: scope.handle.sendAdmission(),
-        }),
-      }))
-      const { snapshot } = captured
-      if (!sameStoredValue(eligibility, captured.eligibility)) {
-        eligibility = captured.eligibility
+      const commands = controlCommands(access)
+      if (commands === undefined) throw new TypeError('Rotation requires managed commands')
+      const request = await commands.execute('control.rotate', undefined)
+      if (request === null) return
+      const captured = encodeStoredValue({
+        id: request.id,
+        available: identity.available,
+        condition: identity.condition ?? null,
+        members: [...identity.members].sort(),
+        admission,
+      })
+      if (!sameStoredValue(eligibility, captured)) {
+        eligibility = captured
         backoff = 250
         notBefore = 0
         liveID = null
@@ -196,15 +193,6 @@ export function createAutoRotationScheduler(params: {
         autoRotationRequest(current).id !== request.id ||
         freshAdmission.admissible ||
         freshAdmission.reason !== 'rotation-required'
-      )
-        return
-      if (
-        controlSafetyHeld(snapshot) !== null ||
-        snapshot.controlHold !== null ||
-        snapshot.rejoin !== null ||
-        snapshot.commitOnce !== null ||
-        snapshot.operations.length !== 0 ||
-        snapshot.spentSource?.epoch === identity.epoch
       )
         return
       if (liveID === request.id) return

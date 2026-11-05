@@ -750,6 +750,7 @@ async function liveManualPeer(
         recovery,
         readEvidence: () => fixture.device.groups.readEvidence(key),
         validation: api.createControlValidationPort({
+          access,
           identity: fixture.identity,
           options: fixture.environment.options,
           restoreCandidate: async () => {
