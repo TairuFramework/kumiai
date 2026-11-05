@@ -42,7 +42,7 @@ function putRows<Row, Key>(
   return [...result.values()]
 }
 
-function cloneControlValue<TValue>(value: TValue): TValue {
+export function cloneControlValue<TValue>(value: TValue): TValue {
   if (value instanceof Uint8Array) return Uint8Array.from(value) as TValue
   if (Array.isArray(value)) return value.map(cloneControlValue) as TValue
   if (value instanceof Map)
@@ -111,8 +111,8 @@ function sameValue(left: unknown, right: unknown): boolean {
 
 /** Coverage belongs to the consuming transaction's pre-state. */
 export function controlOccurrenceCoverage(
-  snapshot: ControlSnapshot,
-  slot: ControlSlot,
+  snapshot: Pick<ControlSnapshot, 'cursor'>,
+  slot: Pick<ControlSlot, 'skipped' | 'head'>,
   position: LogPosition,
 ): 'complete' | 'incomplete' {
   return snapshot.cursor?.incomplete !== true &&
@@ -774,7 +774,10 @@ async function abortable<TValue>(promise: Promise<TValue>, signal?: AbortSignal)
   }
 }
 
-export function pruneWindow(snapshot: ControlSnapshot, newestEpoch: number): ControlChanges {
+export function pruneWindow(
+  snapshot: Pick<ControlSnapshot, 'applied' | 'responses'>,
+  newestEpoch: number,
+): ControlChanges {
   const oldestEpoch = newestEpoch - 63
   const changes: ControlChanges = {}
   if (snapshot.applied.some((row) => row.epoch < oldestEpoch)) {

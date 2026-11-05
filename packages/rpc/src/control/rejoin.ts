@@ -50,7 +50,9 @@ export type SourceScan = {
   }>
 }
 
-export function rejoinBarrier(record: StoredRejoinRecord | null): LogPosition | null {
+export function rejoinBarrier(
+  record: Pick<StoredRejoinRecord, 'stage' | 'position'> | null,
+): LogPosition | null {
   return record != null && (record.stage === 'published' || record.stage === 'confirmed')
     ? (record.position ?? null)
     : null

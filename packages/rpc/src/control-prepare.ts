@@ -9,9 +9,8 @@ import { classifyCommit, digestAppliedCommit } from './classify.js'
 import { decodeCommitFrame, isUnsupportedCommitFrameVersion } from './commit-frame.js'
 import { appliedRows } from './control/forks.js'
 import { controlSafetyHeld } from './control/safety.js'
-import { consumeOwnOccurrence } from './control/slot.js'
 import { pruneWindow } from './control/store.js'
-import type { AdoptionWriteFactory, ControlSnapshot, ControlStore } from './control/types.js'
+import type { AdoptionWriteFactory, PublicControlSnapshot } from './control/types.js'
 import type { ReadyControlScope } from './control-batch.js'
 import { isMissingLedgerEntries } from './crypto.js'
 import { asLogPosition } from './cursor.js'
@@ -27,7 +26,7 @@ import { detectLeafAdmission, detectRosterChange } from './roster.js'
 import { APP_TOPIC_LABEL } from './topic.js'
 
 type AdoptionInput = {
-  snapshot: ControlSnapshot
+  snapshot: PublicControlSnapshot
   epoch: number
   digest: string
   payloadDigest: string
@@ -98,20 +97,14 @@ export async function prepareControlOccurrence(params: {
     scope.stageControl(
       {
         ...pruneWindow(snapshot, Math.max(epoch, ...snapshot.applied.map((row) => row.epoch))),
-        ...(slot !== null &&
-        (incomplete || occurrenceEpoch === undefined || occurrenceEpoch === slot.epoch) &&
-        (slot.head === null || position > slot.head)
-          ? {
-              commitOnce: {
-                ...slot,
-                skipped: true,
-                retryForbidden: retryForbidden || (slot.retryForbidden ?? slot.skipped === true),
-              },
-            }
-          : {}),
         cursor: { position, epoch, ...(incomplete ? { incomplete: true } : {}) },
       },
       newID(),
+      slot !== null &&
+        (incomplete || occurrenceEpoch === undefined || occurrenceEpoch === slot.epoch) &&
+        (slot.head === null || position > slot.head)
+        ? { retryForbidden }
+        : undefined,
     )
     return { consumed: true, advanced: false, ...(diagnostic === undefined ? {} : { diagnostic }) }
   }
@@ -222,12 +215,6 @@ export async function prepareControlOccurrence(params: {
         advance: digest,
       },
     })
-  const control: ControlStore = {
-    key: scope.source.key,
-    load: async () => scope.control(),
-    lastMutation: async () => null,
-    apply: async (changes, mutationID) => scope.stageControl(changes, mutationID),
-  }
   if (disposition.row === 'own-unmerged') {
     const slot = initial.commitOnce
     if (slot === null) {
@@ -248,16 +235,11 @@ export async function prepareControlOccurrence(params: {
       if (originalAnchor !== null) scope.stageAnchor(originalAnchor)
       return skip(header?.epoch)
     }
-    const result = await consumeOwnOccurrence(
-      {
-        control,
-        validation: scope.validation,
-        adoption: { adopt: scope.prepareOwn },
-        now: Date.now,
-        newID,
-        emit: () => {},
-      },
+    const result = await scope.consumeOwnOccurrence(
       { position, payload: message.payload, senderDID: message.senderDID },
+      Date.now(),
+      newID(),
+      newID(),
     )
     if (result === 'unavailable' || result === 'moved') {
       if (originalAnchor !== null) scope.stageAnchor(originalAnchor)

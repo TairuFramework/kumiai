@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 
 import { encodeCommitFrame } from '../src/commit-frame.js'
-import type { ReadyControlScope } from '../src/control-batch.js'
+import { publicControlSnapshot, type ReadyControlScope } from '../src/control-batch.js'
 import { prepareControlOccurrence } from '../src/control-prepare.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { UnsupportedLedgerEntriesVersionError } from '../src/ledger-entries.js'
@@ -35,6 +35,9 @@ test.each(['commit', 'entries-outer', 'entries-inner', 'malformed'] as const)(
       prepareCommit: async (_commit, options) => {
         await options?.resolveLedgerEntries?.(['missing-body'])
         throw new Error('Unsupported entries must refuse')
+      },
+      consumeOwnOccurrence: async () => {
+        throw new Error('No own commit')
       },
       stageControl(changes) {
         snapshot = { ...snapshot, ...changes }
@@ -75,5 +78,87 @@ test.each(['commit', 'entries-outer', 'entries-inner', 'malformed'] as const)(
     expect(result.diagnostic?.kind).toBe(kind === 'malformed' ? undefined : 'unknown-version')
     expect(snapshot.strand).toBeNull()
     expect(snapshot.controlHold).toBeNull()
+  },
+)
+
+test.each(['legacy', 'captured'] as const)(
+  'public control projection removes private %s row fields and copies public data',
+  async (kind) => {
+    const mls = createMemoryGroupMLS()
+    const snapshot = await mls.control().load()
+    const marker = new TextEncoder().encode('private-row-marker')
+    snapshot.outcomes = [
+      {
+        id: 'lost',
+        opID: null,
+        at: 1,
+        kind: 'unknown',
+        lostCommit: { kind: 'invite', journal: marker },
+      },
+    ]
+    snapshot.rejoin = {
+      id: 'rejoin',
+      stage: 'built',
+      publishID: 'publish',
+      expectedHead: null,
+      payload: new Uint8Array([1]),
+      payloadDigest: 'digest',
+      requestID: 'request',
+      request: new Uint8Array([2]),
+      requestKey: marker,
+      candidate: marker,
+      source: { key: mls.control().key, epoch: 0, authenticator: new Uint8Array([3]), head: null },
+      digest: 'commit',
+      epochAfter: 1,
+      ledgerBefore: [],
+      conflictEpoch: null,
+    }
+    if (kind === 'captured')
+      snapshot.rejoin = {
+        ...snapshot.rejoin,
+        format: 2,
+        source: {
+          key: mls.control().key,
+          identity: null,
+          stateVersion: 1,
+          trust: { credential: marker },
+          trustDigest: 'trust',
+          lifetimeRevision: 1,
+        },
+        target: {
+          targetID: 'hub',
+          topicID: 'commits',
+          groupInfoEpoch: 0,
+          groupInfoAuthenticator: new Uint8Array([3]),
+          captureHead: null,
+        },
+        captureHead: null,
+        searchFrom: null,
+        trigger: 'automatic',
+        authorisationID: null,
+        switchMutationID: null,
+        destinationKey: null,
+      }
+    const projected = publicControlSnapshot(snapshot)
+    expect(projected.rejoin).not.toHaveProperty('requestKey')
+    expect(projected.rejoin).not.toHaveProperty('candidate')
+    expect(projected.rejoin).not.toHaveProperty('source.trust')
+    expect(projected.outcomes[0]).not.toHaveProperty('lostCommit.journal')
+    expect(projected.rejoin?.id).toBe('rejoin')
+    projected.rejoin?.payload.fill(99)
+    expect(snapshot.rejoin.payload).toEqual(new Uint8Array([1]))
+    if (process.env.TYPE_TEST_ONLY === '1') {
+      // @ts-expect-error Private journals are absent from public snapshots.
+      projected.commitOnce?.journal
+      // @ts-expect-error Recovery candidates remain private.
+      projected.rejoin?.candidate
+      // @ts-expect-error Recovery request keys remain private.
+      projected.rejoin?.requestKey
+      const lost = projected.outcomes[0]
+      if (lost?.kind === 'unknown') {
+        // @ts-expect-error Lost-commit journals remain private.
+        lost.lostCommit?.journal
+      }
+    }
   },
 )

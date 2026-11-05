@@ -1,5 +1,5 @@
 import type { LogPosition } from '../cursor.js'
-import type { ControlChanges, ControlSnapshot } from './types.js'
+import type { ControlChanges, PublicControlSnapshot } from './types.js'
 
 export type BuildClosure =
   | { kind: 'landed'; position: LogPosition }
@@ -8,7 +8,7 @@ export type BuildClosure =
 
 /** Executable material dies here. Independent obligations never share its lifetime. */
 export function closeControlBuild(
-  snapshot: ControlSnapshot,
+  snapshot: PublicControlSnapshot,
   result: BuildClosure,
   at: number,
   outcomeID: string,

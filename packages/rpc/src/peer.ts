@@ -69,6 +69,7 @@ import type {
   Operation,
   OperationRequest,
   Outcome,
+  PublicControlSnapshot,
 } from './control/types.js'
 import { executableOperations } from './control/types.js'
 import { deliverObligations } from './control/welcome.js'
@@ -3509,7 +3510,7 @@ export function createGroupPeerWithControlWalk<
   }
   const refreshControl = async (
     freshEvidence?: ControlEvidenceSnapshot,
-    proven?: { control: ControlSnapshot; epoch: number },
+    proven?: { control: PublicControlSnapshot; epoch: number },
   ): Promise<void> => {
     if (control == null) return
     const generation = safetyGeneration
@@ -3741,7 +3742,7 @@ export function createGroupPeerWithControlWalk<
   }
 
   const adoptionWrite = (input: {
-    snapshot: ControlSnapshot
+    snapshot: PublicControlSnapshot
     epoch: number
     digest: string
     payloadDigest: string
@@ -4147,7 +4148,7 @@ export function createGroupPeerWithControlWalk<
     }
   }
   function hasUnresolvedControlSlot(
-    snapshot: ControlSnapshot,
+    snapshot: Pick<PublicControlSnapshot, 'commitOnce'>,
     evidence: ControlEvidenceSnapshot,
   ): boolean {
     return (

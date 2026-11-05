@@ -1,17 +1,20 @@
 import type { AnchorSlot } from './anchor.js'
-import type { ControlValidationPort } from './control/search.js'
+import type { ControlLogFrame, ControlValidationPort } from './control/search.js'
+import type { consumeOwnOccurrence } from './control/slot.js'
+import { cloneControlValue } from './control/store.js'
 import type {
   AdoptionExpected,
   ControlAdoptionPort,
   ControlChanges,
   ControlSnapshot,
   GroupKey,
+  PublicControlSnapshot,
 } from './control/types.js'
 import type { GroupCrypto, GroupMLS } from './crypto.js'
 
 export type ReadyControlScope = {
   source: AdoptionExpected
-  control(): ControlSnapshot
+  control(): PublicControlSnapshot
   anchor(): AnchorSlot | null
   readEpoch: GroupMLS['readEpoch']
   readCommitHeader: GroupMLS['readCommitHeader']
@@ -22,7 +25,17 @@ export type ReadyControlScope = {
   validation: ControlValidationPort
   prepareCommit: GroupMLS['processCommit']
   prepareOwn: ControlAdoptionPort['adopt']
-  stageControl(changes: ControlChanges, mutationID: string): void
+  consumeOwnOccurrence(
+    frame: ControlLogFrame,
+    at: number,
+    mutationID: string,
+    outcomeID: string,
+  ): ReturnType<typeof consumeOwnOccurrence>
+  stageControl(
+    changes: ControlChanges,
+    mutationID: string,
+    skipBuild?: { retryForbidden: boolean },
+  ): void
   stageAnchor(slot: AnchorSlot): void
 }
 export type ControlBatchBinding = {
@@ -31,7 +44,12 @@ export type ControlBatchBinding = {
     source: string
     signal?: AbortSignal
     prepare(scope: ReadyControlScope): Promise<T>
-  }): Promise<{ value: T; epoch: number; control: ControlSnapshot; anchor: AnchorSlot | null }>
+  }): Promise<{
+    value: T
+    epoch: number
+    control: PublicControlSnapshot
+    anchor: AnchorSlot | null
+  }>
 }
 
 const bindings = new WeakMap<GroupMLS, ControlBatchBinding>()
@@ -45,4 +63,35 @@ export function bindControlBatch(mls: GroupMLS, binding: ControlBatchBinding): v
 
 export function controlBatch(mls: GroupMLS): ControlBatchBinding | undefined {
   return bindings.get(mls)
+}
+
+export function publicControlSnapshot(snapshot: ControlSnapshot): PublicControlSnapshot {
+  const { commitOnce, rejoin, outcomes, ...publicRows } = snapshot
+  return cloneControlValue({
+    ...publicRows,
+    commitOnce: commitOnce === null ? null : omitJournal(commitOnce),
+    outcomes: outcomes.map((outcome) => {
+      if (outcome.kind !== 'unknown' || outcome.lostCommit === undefined) return outcome
+      const { lostCommit: _lostCommit, ...publicOutcome } = outcome
+      return publicOutcome
+    }),
+    rejoin: rejoin === null ? null : publicRejoin(rejoin),
+  })
+}
+
+function omitJournal<T extends { journal: Uint8Array }>(value: T): Omit<T, 'journal'> {
+  const { journal: _journal, ...publicValue } = value
+  return publicValue
+}
+
+function publicRejoin(
+  value: NonNullable<ControlSnapshot['rejoin']>,
+): PublicControlSnapshot['rejoin'] {
+  const { candidate: _candidate, requestKey: _requestKey, ...publicValue } = value
+  if ('format' in publicValue) {
+    const { source, ...publicRows } = publicValue
+    const { trust: _trust, ...publicSource } = source
+    return { ...publicRows, source: publicSource }
+  }
+  return publicValue
 }

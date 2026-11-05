@@ -2,9 +2,9 @@ import type { GroupHandle } from '@kumiai/mls'
 import type {
   AnchorSlot,
   AnchorStore,
-  ControlSnapshot,
   ControlStore,
   GroupKey,
+  PublicControlSnapshot,
   SaveControlBuild,
 } from '@kumiai/rpc'
 
@@ -27,7 +27,12 @@ export type RegistryControlBatchEntry = {
       saveBuilt: SaveControlBuild
       sourceScope: SourceCryptoScope
     }): Promise<T>
-  }): Promise<{ value: T; epoch: number; control: ControlSnapshot; anchor: AnchorSlot | null }>
+  }): Promise<{
+    value: T
+    epoch: number
+    control: PublicControlSnapshot
+    anchor: AnchorSlot | null
+  }>
 }
 
 const bindings = new WeakMap<

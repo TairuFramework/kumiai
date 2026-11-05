@@ -8,11 +8,11 @@ import type {
   AppliedCommit,
   ControlAdoptionPort,
   ControlChanges,
-  ControlSnapshot,
   ControlStore,
   Operation,
   OperationRequest,
   Outcome,
+  PublicControlSnapshot,
 } from './types.js'
 
 const DEFAULT_OPERATION_TIMEOUT_MS = 30_000
@@ -36,7 +36,9 @@ export function landedChanges(
   }
 }
 
-export function revokeHeld(snapshot: ControlSnapshot): boolean {
+export function revokeHeld(
+  snapshot: Pick<PublicControlSnapshot, 'operations' | 'commitOnce'>,
+): boolean {
   return snapshot.operations.some((op) => op.revokes) || snapshot.commitOnce?.revokes === true
 }
 export type { HostBuilt } from './types.js'

@@ -68,9 +68,11 @@ import {
   applyChanges,
   bindControlBatch,
   ControlWriteNotCommittedError,
+  consumeOwnOccurrence,
   controlSafetyHeld,
   GroupSafetyHeldError,
   isHardControlHold,
+  publicControlSnapshot,
   RecoveryTargetBehindError,
   StorageOutcomeUnknownError,
 } from '@kumiai/rpc'
@@ -154,9 +156,10 @@ function scopedControlPrepare(state: ControlPrepareState) {
     ) =>
     async (...args: TArgs): Promise<TResult> => {
       const result = await select(current())(...args)
-      const state = current()
-      state.snapshot = await state.control.load()
-      state.anchor = await state.anchorStore.load()
+      const snapshot = await current().control.load()
+      current().snapshot = snapshot
+      const anchor = await current().anchorStore.load()
+      current().anchor = anchor
       return result
     }
   const currentValidation = (id: number) => {
@@ -174,7 +177,7 @@ function scopedControlPrepare(state: ControlPrepareState) {
   }
   const scope: ReadyControlScope = {
     source: copyStoredValue(state.source),
-    control: () => copyStoredValue(current().snapshot),
+    control: () => publicControlSnapshot(current().snapshot),
     anchor: () => copyStoredValue(current().anchor),
     readEpoch: call((state) => state.isolated.readEpoch),
     readCommitHeader: call((state) => state.isolated.readCommitHeader),
@@ -192,10 +195,41 @@ function scopedControlPrepare(state: ControlPrepareState) {
         return validationFacade(id, restored.source)
       },
     },
+    consumeOwnOccurrence: call((state) => (frame, at, mutationID, outcomeID) => {
+      const ids = [outcomeID, mutationID]
+      return consumeOwnOccurrence(
+        {
+          control: state.control,
+          validation: scope.validation,
+          adoption: { adopt: scope.prepareOwn },
+          now: () => at,
+          newID: () => {
+            const id = ids.shift()
+            if (id === undefined) throw new Error('Unexpected own occurrence ID')
+            return id
+          },
+          emit: () => {},
+        },
+        frame,
+      )
+    }),
     prepareCommit: call((state) => state.isolated.processCommit),
     prepareOwn: call((state) => state.adoption.adopt),
-    stageControl: (changes, mutationID) => {
+    stageControl: (inputChanges, mutationID, skipBuild) => {
       const state = current()
+      const built = state.snapshot.commitOnce
+      const changes: Parameters<ControlStore['apply']>[0] =
+        skipBuild !== undefined && built !== null
+          ? {
+              ...inputChanges,
+              commitOnce: {
+                ...built,
+                skipped: true,
+                retryForbidden:
+                  skipBuild.retryForbidden || (built.retryForbidden ?? built.skipped === true),
+              },
+            }
+          : inputChanges
       state.snapshot = applyChanges(
         state.snapshot,
         changes,
@@ -204,8 +238,8 @@ function scopedControlPrepare(state: ControlPrepareState) {
       )
       state.writes.push(
         state.control.apply(changes, mutationID).then(async () => {
-          const state = current()
-          state.snapshot = await state.control.load()
+          const snapshot = await current().control.load()
+          current().snapshot = snapshot
         }),
       )
     },

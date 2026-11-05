@@ -55,7 +55,7 @@ export function recoveryUnavailableEventID(key: GroupKey): string {
 }
 
 export function controlSafetyHeld(
-  snapshot: ControlSnapshot,
+  snapshot: Pick<ControlSnapshot, 'forkHalt' | 'recoveryUnavailable'>,
   condition?: GroupCondition | null,
 ): SafetyHold {
   if (snapshot.forkHalt !== null) return 'fork-halted'

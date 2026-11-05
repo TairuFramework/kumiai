@@ -57,6 +57,17 @@ export type ControlSnapshot = {
   responses: Array<ExternalResponse> // applied only, newest 64 epochs; legacy negatives are advisory
   cursor: CommitCursor | null // {position, epoch, stranded?}
 }
+type PublicOutcome<T> = T extends { kind: 'unknown' } ? Omit<T, 'lostCommit'> : T
+type PublicRejoin<T> = T extends { source: infer TSource }
+  ? Omit<T, 'candidate' | 'requestKey' | 'source'> & { source: Omit<TSource, 'trust'> }
+  : never
+
+/** Metadata and wire artifacts only. Private adoption and recovery material stays in storage. */
+export type PublicControlSnapshot = Omit<ControlSnapshot, 'commitOnce' | 'outcomes' | 'rejoin'> & {
+  commitOnce: Omit<ControlSlot, 'journal'> | null
+  outcomes: Array<PublicOutcome<Outcome>>
+  rejoin: PublicRejoin<StoredRejoinRecord> | null
+}
 export type ControlChanges = {
   commitOnce?: ControlSlot | null
   spentSource?: { epoch: number; opID?: string } | null

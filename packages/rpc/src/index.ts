@@ -15,6 +15,7 @@ export {
   bindControlBatch,
   type ControlBatchBinding,
   controlBatch,
+  publicControlSnapshot,
   type ReadyControlScope,
 } from './control-batch.js'
 export { RecoveryTargetBehindError, SavedControlCompatibilityError } from './errors.js'
@@ -190,6 +191,7 @@ export type {
   OperationRequest,
   Outcome,
   OwnOccurrence,
+  PublicControlSnapshot,
   RecoveryRefusal,
   RejoinRecord,
   StagedAdoption,

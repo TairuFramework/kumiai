@@ -22,6 +22,8 @@ import {
   executableOperations,
   GroupSafetyHeldError,
   PeerRemovedError,
+  type PublicControlSnapshot,
+  publicControlSnapshot,
   type SafetyHold,
   SavedControlCompatibilityError,
   type SendAdmission,
@@ -1399,7 +1401,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   throw new ControlReadResult({
                     value: result,
                     epoch: value.record.epoch,
-                    control: copyStoredValue(snapshot),
+                    control: publicControlSnapshot(snapshot),
                     anchor: copyStoredValue(anchor),
                   })
                 return {
@@ -1478,7 +1480,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 return {
                   value: preparedResult.value,
                   epoch: prepared.record.epoch,
-                  control: copyStoredValue(prepared.snapshot),
+                  control: publicControlSnapshot(prepared.snapshot),
                   anchor: copyStoredValue(prepared.anchor),
                 }
               },
@@ -1488,7 +1490,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
               return error.value as {
                 value: Awaited<ReturnType<typeof input.prepare>>
                 epoch: number
-                control: ControlSnapshot
+                control: PublicControlSnapshot
                 anchor: Awaited<ReturnType<Parameters<typeof input.prepare>[0]['anchor']['load']>>
               }
             await params.diagnoseFailure(error)

@@ -15,11 +15,17 @@ import {
 import { expect, test, vi } from 'vitest'
 
 import { type OperationDeps, stepOperation } from '../../rpc/lib/control/operations.js'
+import { prepareControlOccurrence } from '../../rpc/lib/control-prepare.js'
 import { autoRotationRequest } from '../src/auto-rotation.js'
 import { createControlBuildPort } from '../src/control-build.js'
+import { decodeControlJournal } from '../src/control-journal.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto, deriveEntryKey, sealEntries } from '../src/crypto.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
+import {
+  type RegistryControlBatchEntry,
+  registryControlBatch,
+} from '../src/registry/control-batch.js'
 import { controlCommands } from '../src/registry/source-control-commands.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
@@ -47,7 +53,11 @@ function frame(commit: Uint8Array, sealed: Uint8Array) {
   }
 }
 
-async function fixture(mode: 'real-mls' | 'double', context: boolean) {
+async function fixture(
+  mode: 'real-mls' | 'double',
+  context: boolean,
+  configureBatch?: (batch: RegistryControlBatchEntry) => void,
+) {
   const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
     backgroundMaintenance: 'gated',
     ...(context ? { ownershipContext: createAsyncLocalOwnershipContext() } : {}),
@@ -56,6 +66,9 @@ async function fixture(mode: 'real-mls' | 'double', context: boolean) {
   const access = createRegistryHandleAccess({ access: group.access() })
   const control = f.device.groups.ports(group.key).control
   createGroupCrypto({ access: group.access(), entryLabel })
+  const privateBatch = registryControlBatch(access)
+  if (privateBatch === undefined) throw new Error('Missing private batch')
+  configureBatch?.(privateBatch)
   const mls = await createRegistryGroupMLS({
     registry: f.registry,
     key: group.key,
@@ -636,12 +649,23 @@ test.each(modes.flatMap((mode) => [false, true].map((fail) => ({ ...mode, fail }
       if (fail) expect(result).toBe(fault)
       else expect(result).toMatchObject({ value: retained })
       if (retained === undefined) throw new Error('Missing retained scope')
-      const { facade } = retained
+      const { facade, scope } = retained
       expect(
         await closurePrivateReferences(retained),
         'ended scope and all handed-out methods must release private state',
       ).toEqual([])
       const before = f.restores()
+      expect(() => scope.stageControl({}, 'ended-skip', { retryForbidden: false })).toThrow(
+        'scope has ended',
+      )
+      await expect(
+        scope.consumeOwnOccurrence(
+          { position: asLogPosition('01'), payload: built.payload, senderDID: f.identity.id },
+          1,
+          'mutation',
+          'outcome',
+        ),
+      ).rejects.toThrow('scope has ended')
       await expect(facade.readCommitHeader(new Uint8Array())).rejects.toThrow('scope has ended')
       await expect(facade.verifyOwn(built)).rejects.toThrow('scope has ended')
       await expect(
@@ -651,6 +675,272 @@ test.each(modes.flatMap((mode) => [false, true].map((fail) => ({ ...mode, fail }
         ),
       ).rejects.toThrow('scope has ended')
       expect(f.restores() - before, 'ended facade must refuse before restore').toBe(0)
+    } finally {
+      await group.close()
+    }
+  },
+)
+
+// Inspect API-visible data, including non-enumerable Error.cause, without closure inspection.
+function containsMarker(value: unknown, marker: Uint8Array, seen = new Set<unknown>()): boolean {
+  if (value instanceof Uint8Array) {
+    if (value.some((_, offset) => marker.every((byte, index) => value[offset + index] === byte)))
+      return true
+    try {
+      return containsMarker(JSON.parse(new TextDecoder().decode(value)), marker, seen)
+    } catch {
+      return false
+    }
+  }
+  if (seen.has(value) || value === null || typeof value !== 'object') return false
+  seen.add(value)
+  if (
+    Array.isArray(value) &&
+    value.some((_, offset) => marker.every((byte, index) => value[offset + index] === byte))
+  )
+    return true
+  if (value instanceof Map)
+    return [...value].some(
+      ([key, child]) => containsMarker(key, marker, seen) || containsMarker(child, marker, seen),
+    )
+  return Reflect.ownKeys(value).some((key) => containsMarker(Reflect.get(value, key), marker, seen))
+}
+
+test.each(modes.flatMap((mode) => [false, true].map((write) => ({ ...mode, write }))))(
+  'batch snapshots expose no private journal or candidate bytes ($mode, context=$context, write=$write)',
+  async ({ mode, context, write }) => {
+    const { group, mls, build, control } = await fixture(mode, context)
+    try {
+      const built = await build()
+      const journal = decodeControlJournal(built.journal)
+      const source = decodeClientState(journal.sourceState)
+      if (source === undefined) throw new Error('Missing journal source')
+      const markers = [source.signaturePrivateKey, journal.candidate]
+      for (const marker of markers) {
+        expect(marker.length, 'calibrate a nonempty private marker').toBeGreaterThan(16)
+        expect(
+          containsMarker(await control.load(), marker),
+          'calibrate marker in private row',
+        ).toBe(true)
+      }
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing batch')
+      const result = await batch.run({
+        source: 'public-snapshot',
+        prepare: async (scope) => {
+          const snapshot = scope.control()
+          if (process.env.TYPE_TEST_ONLY === '1') {
+            // @ts-expect-error Scope projections never expose a private journal.
+            snapshot.commitOnce?.journal
+          }
+          if (write)
+            scope.stageControl(
+              { cursor: { position: null, epoch: await scope.readEpoch() } },
+              crypto.randomUUID(),
+            )
+          return snapshot
+        },
+      })
+      if (process.env.TYPE_TEST_ONLY === '1') {
+        // @ts-expect-error Both batch result paths expose only public projections.
+        result.control.commitOnce?.journal
+      }
+      for (const [name, snapshot] of Object.entries({
+        scope: result.value,
+        batch: result.control,
+      })) {
+        expect
+          .soft(snapshot.commitOnce?.publishID, `${name} metadata remains available`)
+          .toBe(built.publishID)
+        expect
+          .soft(Reflect.has(snapshot.commitOnce ?? {}, 'journal'), `${name} has no journal`)
+          .toBe(false)
+      }
+      for (const [name, value] of Object.entries({
+        scope: result.value,
+        batch: result.control,
+        cause: new Error('retained result', { cause: result }),
+        settled: await Promise.resolve(result),
+        rejected: await Promise.reject(new Error('retained rejection', { cause: result })).catch(
+          (error: unknown) => error,
+        ),
+      })) {
+        for (const marker of markers)
+          expect
+            .soft(containsMarker(value, marker), `${name} contains no private marker`)
+            .toBe(false)
+      }
+    } finally {
+      await group.close()
+    }
+  },
+)
+
+test.each(
+  modes.flatMap((mode) =>
+    (['operation', 'control', 'anchor'] as const).flatMap((pause) =>
+      (['live', 'return', 'throw'] as const).map((exit) => ({ ...mode, pause, exit })),
+    ),
+  ),
+)(
+  'batch continuation rechecks release after $pause await ($mode, context=$context, exit=$exit)',
+  async ({ mode, context, pause, exit }) => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    let armed = false
+    let controlLoads = 0
+    let anchorLoads = 0
+    const { group, mls } = await fixture(mode, context, (batch) => {
+      const run = batch.run.bind(batch)
+      vi.spyOn(batch, 'run').mockImplementation((input) =>
+        run({
+          ...input,
+          prepare: async (local) => {
+            const read = local.access.read.bind(local.access)
+            vi.spyOn(local.access, 'read').mockImplementation(async (fn) => {
+              const result = await read(fn)
+              if (armed && pause === 'operation') {
+                entered.resolve()
+                await release.promise
+              }
+              return result
+            })
+            const loadControl = local.control.load.bind(local.control)
+            vi.spyOn(local.control, 'load').mockImplementation(async () => {
+              if (armed) controlLoads++
+              const result = await loadControl()
+              if (armed) {
+                if (pause === 'control') {
+                  entered.resolve()
+                  await release.promise
+                }
+              }
+              return result
+            })
+            const loadAnchor = local.anchor.load.bind(local.anchor)
+            vi.spyOn(local.anchor, 'load').mockImplementation(async () => {
+              if (armed) anchorLoads++
+              const result = await loadAnchor()
+              if (armed) {
+                if (pause === 'anchor') {
+                  entered.resolve()
+                  await release.promise
+                }
+              }
+              return result
+            })
+            return input.prepare(local)
+          },
+        }),
+      )
+    })
+    let pending: Promise<unknown> | undefined
+    try {
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing batch')
+      const fault = new Error('exit with call in flight')
+      const result = await batch
+        .run({
+          source: 'in-flight-continuation',
+          prepare: async (scope) => {
+            const epoch = await scope.readEpoch()
+            armed = true
+            pending = scope.readEpoch().catch((error: unknown) => error)
+            await entered.promise
+            if (exit === 'live') {
+              release.resolve()
+              expect(await pending, 'live suspended reader succeeds').toBe(epoch)
+            }
+            if (exit === 'throw') throw fault
+            return epoch
+          },
+        })
+        .catch((error: unknown) => error)
+      if (exit === 'throw') expect(result).toBe(fault)
+      const before = { controlLoads, anchorLoads }
+      release.resolve()
+      const resumed = await pending
+      if (exit === 'live') {
+        expect(controlLoads, 'live reader reloads control').toBe(1)
+        expect(anchorLoads, 'live reader reloads anchor').toBe(1)
+      } else {
+        expect
+          .soft({ controlLoads, anchorLoads }, 'released continuation initiates no further loads')
+          .toEqual(before)
+        expect(resumed, 'released continuation rejects').toMatchObject({
+          message: 'Control prepare scope has ended',
+        })
+      }
+    } finally {
+      release.resolve()
+      await pending
+      await group.close()
+    }
+  },
+)
+
+test.each(modes)(
+  'buffered own consumption and skip use the private row behind the public snapshot ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const { group, mls, build, f, control } = await fixture(mode, context)
+    try {
+      const built = await build()
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing batch')
+      const skipped = await batch.run({
+        source: 'skip-private-build',
+        prepare: async (scope) => {
+          scope.stageControl(
+            { cursor: { position: asLogPosition('00'), epoch: built.epoch } },
+            crypto.randomUUID(),
+            { retryForbidden: false },
+          )
+          return scope.control()
+        },
+      })
+      expect(skipped.value.commitOnce).not.toHaveProperty('journal')
+      expect(skipped.control.commitOnce).toMatchObject({ skipped: true, retryForbidden: false })
+      expect((await control.load()).commitOnce?.journal).toEqual(built.journal)
+      const result = await batch.run({
+        source: 'consume-private-build',
+        prepare: (scope) =>
+          prepareControlOccurrence({
+            scope,
+            page: {
+              topicID: 'commits',
+              generation: 0,
+              after: null,
+              result: {
+                messages: [
+                  {
+                    topicID: 'commits',
+                    sequenceID: '01',
+                    senderDID: f.identity.id,
+                    payload: built.payload,
+                  },
+                ],
+                head: '01',
+                oldest: '01',
+                gap: false,
+              },
+            },
+            index: 0,
+            localDID: f.identity.id,
+            ownCommitDigest: mls.ownCommitDigest,
+            adoption: () => {
+              throw new Error('Own consumption uses the private adoption')
+            },
+            newID: () => crypto.randomUUID(),
+          }),
+      })
+      expect(result.value).toMatchObject({ consumed: true, advanced: true })
+      expect(result.control.commitOnce).toBeNull()
+      expect(result.control.applied).toContainEqual(
+        expect.objectContaining({ opID: built.opID, sequenceID: '01' }),
+      )
+      expect(result.control.outcomes).toContainEqual(
+        expect.objectContaining({ opID: built.opID, kind: 'unknown' }),
+      )
     } finally {
       await group.close()
     }
