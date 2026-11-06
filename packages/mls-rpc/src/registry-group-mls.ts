@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import type { ControllerBinding } from '@kumiai/mls'
 import {
   decodeClientState,
   decodeGroupAnchor,
@@ -9,29 +10,39 @@ import {
   sealRosterAbsenceReply,
 } from '@kumiai/mls'
 import {
+  type AdoptionWriteFactory,
   type ControlStore,
   controlSafetyHeld,
   type GroupMLS,
   isHardControlHold,
+  type LogPosition,
+  PeerRemovedError,
   RecoveryTargetBehindError,
   type SendAdmission,
 } from '@kumiai/rpc'
 
 import type { ControlHandleAccess, ControlReadScope } from './access.js'
+import { guardedReplace } from './access.js'
 import { provenCheckpointFacts } from './checkpoint-store.js'
 import { registerRegistryControlEntryLabel, registryControlEntryLabels } from './crypto.js'
 import type { AccountedGroupObservation, EntryReads } from './entry-capability.js'
-import { manualRecoveryAttempt } from './manual-recovery.js'
-import { sameStoredValue } from './memory-incarnation-stores.js'
+import { manualRecoveryAttempt, readManualRecoveryControlInReads } from './manual-recovery.js'
+import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import {
   createGroupMLS,
+  createOwnedRecoveryMLS,
   type GroupMLSParams,
   type RecoveryRouting,
   registryRosterSealers,
 } from './mls.js'
 import { DisplacedGroupHandleError, GroupUnavailableError } from './persistence-errors.js'
 import type { GroupKey, GroupTransaction } from './persistence-types.js'
-import { inspectRecoveryCapture, reconcileRecoveryCapture } from './recovery.js'
+import {
+  type RecoveryCandidate,
+  reconcileRecoveryCapture,
+  recoveryBindingMemory,
+  restoreRecoveryCandidate,
+} from './recovery.js'
 import { bindRegistryControlBatch, registryControlBatch } from './registry/control-batch.js'
 import { committedNext } from './registry/live-send.js'
 import {
@@ -48,15 +59,25 @@ import {
   controlCommands,
   copyControlInput,
 } from './registry/source-control-commands.js'
+import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 import {
   admitOwnedSource,
   assertCryptoBinding,
   registrySourceExecutor,
 } from './registry/source-executor.js'
 import type { SourceBinding } from './registry/source-executor-types.js'
+import {
+  configureRecoveryRequest,
+  ownedRecoveryScope,
+  RecoveryBindingRenewal,
+  type RecoveryCommands,
+  registerRecoveryCommands,
+  scopedRecoveryEnvironment,
+} from './registry/source-recovery-commands.js'
 import { toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
+import { validateRegistryHandle } from './registry/validation.js'
 import { createRegistryHandleAccess } from './registry-handle-access.js'
 import { clearGroupCondition } from './safety-conditions.js'
 
@@ -135,6 +156,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     return source
   }
   const sourceEntry = capability.entry
+  let recoveryBinding: SourceBinding | undefined
   let sourceBinding: SourceBinding | undefined
   let admission: SendAdmission
   let baseAdmission: SendAdmission
@@ -190,6 +212,13 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   try {
     baseAdmission = await capability.entry.read(key.groupID, async (reads) => {
       const source = await readSource(reads)
+      if ((await reads.metadata(key.incarnation))?.terminal)
+        return {
+          epoch: source.trust.installed.epoch,
+          admissible: false,
+          reason: 'terminal',
+        } as const
+      recoveryBinding = await admitOwnedSource(sourceExecutor.executor, key, reads)
       const control = await reads.control(key.incarnation)
       const epoch = source.trust.installed.epoch
       capability.observeHold(key, control)
@@ -396,63 +425,71 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       : registryRecoveryCoordinator(registry)
           .manualStore(key)
           .manualRecoveryControl(manualRecovery.authorisationID)
-  registryRosterSealers.set(lazy, (request, captureHead) =>
-    capability.entry.read(key.groupID, async (reads) => {
-      if (sourceBinding === undefined) return null
-      assertCryptoBinding(sourceExecutor.executor, sourceBinding)
-      const source = await readSource(reads)
-      const control = await reads.control(key.incarnation)
-      if (
-        controlSafetyHeld(control) !== null ||
-        isHardControlHold(control.controlHold) ||
-        capability.held(key) !== null
-      )
-        return null
-      if (
-        source.identity === null ||
-        (control.cursor?.position ?? null) !== captureHead ||
-        (control.cursor !== null && control.cursor.epoch !== source.identity.epoch) ||
-        control.cursor?.stranded === true ||
-        control.cursor?.incomplete === true ||
-        control.strand !== null
-      )
-        return null
-      const record = await reads.state(key.incarnation)
-      if (record === null || record.deleted || record.state === null) return null
-      const state = decodeClientState(record.state)
-      if (state == null) return null
-      const records = await reads.checkpoints()
-      const facts = provenCheckpointFacts(records, key.groupID).sort((a, b) => a.epoch - b.epoch)
-      const lineage = facts
-        .filter((fact) => fact.key.incarnation === key.incarnation)
-        .flatMap((fact) =>
-          records.flatMap((row) =>
-            row.kind === 'publication' && row.factID === fact.id && row.frame !== null
-              ? [row.frame.slice()]
-              : [],
-          ),
-        )
-      const group = denyApplicationSend(
-        restrictCommitAuthoring(
-          await restoreGroup({
-            state,
-            credential: record.credential,
-            ledgerEntries: record.ledger,
-            options: params.recovery.options,
-          }),
+  async function sealRosterInReads(
+    reads: EntryReads,
+    request: Uint8Array,
+    captureHead: string | null,
+    environment: RecoveryEnvironment,
+  ) {
+    if (sourceBinding === undefined) return null
+    assertCryptoBinding(sourceExecutor.executor, sourceBinding)
+    const source = await readSource(reads)
+    const control = await reads.control(key.incarnation)
+    if (
+      controlSafetyHeld(control) !== null ||
+      isHardControlHold(control.controlHold) ||
+      capability?.held(key) !== null
+    )
+      return null
+    if (
+      source.identity === null ||
+      (control.cursor?.position ?? null) !== captureHead ||
+      (control.cursor !== null && control.cursor.epoch !== source.identity.epoch) ||
+      control.cursor?.stranded === true ||
+      control.cursor?.incomplete === true ||
+      control.strand !== null
+    )
+      return null
+    const record = await reads.state(key.incarnation)
+    if (record === null || record.deleted || record.state === null) return null
+    const state = decodeClientState(record.state)
+    if (state == null) return null
+    const records = await reads.checkpoints()
+    const facts = provenCheckpointFacts(records, key.groupID).sort((a, b) => a.epoch - b.epoch)
+    const lineage = facts
+      .filter((fact) => fact.key.incarnation === key.incarnation)
+      .flatMap((fact) =>
+        records.flatMap((row) =>
+          row.kind === 'publication' && row.factID === fact.id && row.frame !== null
+            ? [row.frame.slice()]
+            : [],
         ),
       )
-      return await sealRosterAbsenceReply({
-        group,
-        identity: params.identity,
-        request: new TextDecoder().decode(request),
-        captureHead,
-        retainedRosterFacts: facts.flatMap((row) => (row.kind === 'fact' ? [row.canonical] : [])),
-        lineage,
-      })
-    }),
+    const group = denyApplicationSend(
+      restrictCommitAuthoring(
+        await restoreGroup({
+          state,
+          credential: record.credential,
+          ledgerEntries: record.ledger,
+          options: environment.options,
+        }),
+      ),
+    )
+    return await sealRosterAbsenceReply({
+      group,
+      identity: environment.identity,
+      request: new TextDecoder().decode(request),
+      captureHead,
+      retainedRosterFacts: facts.flatMap((row) => (row.kind === 'fact' ? [row.canonical] : [])),
+      lineage,
+    })
+  }
+  registryRosterSealers.set(lazy, (request, head) =>
+    capability.entry.read(key.groupID, (reads) =>
+      sealRosterInReads(reads, request, head, params.recovery),
+    ),
   )
-  const groupMLS = createGroupMLS({
+  const baseParams: GroupMLSParams = {
     ...params,
     access: lazy,
     denySend: true,
@@ -530,17 +567,272 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     },
     onSafetyHold: (latch) => capability.onSafetyHold(key, latch),
     onSafetyChanged: (sink) => capability.onSafetyChanged(key, sink),
-  })
+  }
+  const groupMLS = createGroupMLS(baseParams)
+  if (recoveryBinding === undefined) {
+    const refuse = async () => {
+      sourceEntry.assertRoot()
+      throw new PeerRemovedError()
+    }
+    Object.assign(groupMLS, {
+      createRecoveryRequest: refuse,
+      signRecoveryConfirmation: refuse,
+      exportRecoverySecret: refuse,
+      openRecoveryVerdict: refuse,
+      sealGroupInfo: refuse,
+      sealRecoveryVerdict: refuse,
+      confirmationKey: refuse,
+      prepareRecovery: refuse,
+      applyRecovery: refuse,
+      restoreRecovery: refuse,
+    })
+    if (groupMLS.capturedRecovery !== undefined)
+      Object.assign(groupMLS.capturedRecovery, {
+        inspectCapture: refuse,
+        checkRosterAbsence: refuse,
+        applyRecovery: refuse,
+        restoreRecovery: refuse,
+        reconcileCapture: refuse,
+        sealRosterAbsence: refuse,
+        sealGroupInfo: refuse,
+        authoriseForkRecovery: refuse,
+      })
+    return groupMLS
+  }
+  const origin = recoveryBinding
+  const hostSecret = params.recoverySecretFromTrust
+  const adoption = baseParams.recoveryAdoption
+  if (adoption === undefined) throw new TypeError('Missing recovery adoption dependencies')
+  const registration = {
+    binding: origin,
+    acceptLegacy: (candidate: RecoveryCandidate, write: AdoptionWriteFactory) =>
+      guardedReplace(lazy, candidate.group, write),
+    assertCurrent: () => assertCryptoBinding(sourceExecutor.executor, origin),
+    async port(
+      reads: EntryReads,
+      source: RegistryRecoverySource,
+      scope: SourceCryptoScope,
+      renewed?: ControllerBinding | null,
+    ) {
+      await checkManual(reads)
+      assertKey(source)
+      if (normalizeDID(source.trust.credential.id) !== normalizeDID(params.identity.id))
+        throw new GroupUnavailableError({ reason: 'invalid' })
+      if (renewed !== undefined) {
+        const memory = recoveryBindingMemory(lazy)
+        memory.binding = renewed ?? undefined
+        memory.prepared = true
+      }
+      const environment: RecoveryEnvironment = {
+        ...scopedRecoveryEnvironment({ ...params.recovery, identity: params.identity }, scope),
+        recoveryBinding: async (request) => {
+          scope.assertLive()
+          if (renewed !== undefined) return renewed
+          throw new RecoveryBindingRenewal(copyStoredValue(request), source)
+        },
+      }
+      let handle: Awaited<ReturnType<typeof restoreGroup>> | undefined
+      const readHandle = async () => {
+        scope.assertLive()
+        if (handle !== undefined) return handle
+        if ((await reads.diagnoseState(key.incarnation)) !== 'readable')
+          throw new GroupUnavailableError({ reason: 'state-unreadable' })
+        scope.assertLive()
+        const record = await reads.state(key.incarnation)
+        scope.assertLive()
+        if (record === null || record.deleted || record.state === null)
+          throw new GroupUnavailableError({ reason: 'state-unreadable' })
+        const state = decodeClientState(record.state)
+        if (state == null) throw new GroupUnavailableError({ reason: 'state-unreadable' })
+        handle = scope.protect(
+          await scope.call(() =>
+            restoreGroup({
+              state,
+              credential: record.credential,
+              ledgerEntries: record.ledger,
+              options: environment.options,
+            }),
+          ),
+        )
+        scope.assertLive()
+        const restored = handle
+        scope.call(() =>
+          validateRegistryHandle({
+            handle: restored,
+            key,
+            record,
+            trust: source.trust,
+            environment,
+            ownerDID: params.identity.id,
+          }),
+        )
+        return handle
+      }
+      const ownedAccess: ControlHandleAccess = {
+        epoch: () => source.trust.installed.epoch,
+        admission: () => ({ epoch: source.trust.installed.epoch, admissible: true }),
+        read: async (fn) => {
+          const value = await scope.call(() => readHandle())
+          return await scope.call(() => fn(value))
+        },
+        readControl: async (fn) => {
+          const current = async () => ({
+            handle: await readHandle(),
+            source: recoverySourceIdentity(source),
+          })
+          return await scope.call(async () =>
+            fn({
+              ...(await current()),
+              refresh: current,
+              loadControl: () => reads.control(key.incarnation),
+              loadCheckpoints: () => reads.checkpoints(),
+            }),
+          )
+        },
+        mutate: async () => {
+          throw new TypeError('Recovery read cannot mutate source')
+        },
+        replace: async () => {
+          throw new TypeError('Recovery read cannot replace source')
+        },
+      }
+      const snapshot =
+        manualRecovery === undefined
+          ? await reads.control(key.incarnation)
+          : await readManualRecoveryControlInReads(reads, key, manualRecovery.authorisationID)
+      const ownedControl: ControlStore = {
+        key,
+        load: async () => copyStoredValue(snapshot),
+        lastMutation: () => reads.controlMutation(key.incarnation),
+        apply: async () => {
+          throw new TypeError('Recovery read cannot write control')
+        },
+      }
+      registryRosterSealers.set(ownedAccess, (request, head) =>
+        sealRosterInReads(reads, request, head, environment),
+      )
+      const port = createOwnedRecoveryMLS(
+        {
+          ...baseParams,
+          access: ownedAccess,
+          identity: environment.identity,
+          control: ownedControl,
+          recoverySecretFromTrust:
+            hostSecret === undefined
+              ? undefined
+              : (trust) => scope.call(() => hostSecret(copyStoredValue(trust))),
+          recoveryBinding: environment.recoveryBinding,
+          readRecoverySource: async () => recoverySourceIdentity(source),
+          recoveryAdoption: {
+            ...adoption,
+            bindingOwner: lazy,
+            environment,
+            readRecoverySource: async () => copyStoredValue(source),
+            ...(manualRecovery === undefined
+              ? {}
+              : { manualRecovery: { ...manualRecovery, check: () => checkManual(reads) } }),
+          },
+          checkForkRecoveryCapture: (input) =>
+            checkForkRecoveryCaptureInReads(reads, input.attempt, input.reply, environment),
+          settleForkRecoveryCapture: undefined,
+          authoriseForkRecovery: undefined,
+          readInstalledRecoveryLineage: async ({ comparisonEpoch, throughEpoch }) => {
+            const records = await reads.checkpoints()
+            const facts = provenCheckpointFacts(records, key.groupID)
+              .filter(
+                (fact) =>
+                  fact.key.incarnation === key.incarnation &&
+                  fact.epoch >= comparisonEpoch &&
+                  fact.epoch <= throughEpoch,
+              )
+              .sort((a, b) => a.epoch - b.epoch)
+            return facts.flatMap((fact) =>
+              records.flatMap((row) =>
+                row.kind === 'publication' && row.factID === fact.id && row.frame !== null
+                  ? [copyStoredValue(row.frame)]
+                  : [],
+              ),
+            )
+          },
+        },
+        scope,
+      )
+      return {
+        port,
+        restoreCandidate: (bytes: Uint8Array, requestKey: Uint8Array) =>
+          restoreRecoveryCandidate({
+            source,
+            candidate: bytes,
+            requestKey,
+            environment: {
+              ...environment,
+              bindingOwner: lazy,
+              assertNotTerminal: scope.assertLive,
+              denySend: true,
+              accept: adoption.accept,
+            },
+          }),
+      }
+    },
+    async execute<T extends keyof RecoveryCommands>(
+      command: T,
+      input: RecoveryCommands[T]['input'],
+    ): Promise<RecoveryCommands[T]['output']> {
+      capability.entry.assertRoot()
+      const admitted = copyStoredValue(input)
+      async function submit(
+        renewed?: ControllerBinding | null,
+        expectedSource?: RecoveryBindingRenewal['expectedSource'],
+      ) {
+        const request = { binding: origin, command, input: admitted }
+        configureRecoveryRequest(request, registration, renewed, expectedSource)
+        return (await sourceExecutor.executor.execute(request)).value
+      }
+      try {
+        return await submit()
+      } catch (error) {
+        if (!(error instanceof RecoveryBindingRenewal)) throw error
+        // Resolve only public binding data outside G, then re-admit the original exact generation.
+        const replacement =
+          (await (params.recovery.recoveryBinding ?? params.recoveryBinding)?.(
+            copyStoredValue(error.request),
+          )) ?? null
+        registration.assertCurrent()
+        return await submit(replacement, error.expectedSource)
+      }
+    },
+  }
+  registerRecoveryCommands(sourceExecutor.executor, registration)
+  groupMLS.applyRecovery = (...args) => registration.execute('recovery.legacyBuild', args)
+  groupMLS.restoreRecovery = (...args) => registration.execute('recovery.legacyRestore', args)
+  groupMLS.createRecoveryRequest = (...args) => registration.execute('recovery.request', args)
+  groupMLS.signRecoveryConfirmation = (...args) => registration.execute('recovery.sign', args)
+  groupMLS.exportRecoverySecret = (...args) => registration.execute('recovery.export', args)
+  groupMLS.openRecoveryVerdict = (...args) => registration.execute('recovery.openVerdict', args)
+  groupMLS.sealGroupInfo = (request: Uint8Array, head?: LogPosition | null) =>
+    head === undefined
+      ? registration.execute('recovery.sealLegacyInfo', [request])
+      : registration.execute('recovery.sealInfo', [request, head])
+  groupMLS.sealRecoveryVerdict = (...args) => registration.execute('recovery.sealVerdict', args)
+  groupMLS.confirmationKey = (...args) => registration.execute('recovery.confirmation', args)
+  groupMLS.prepareRecovery = (...args) => registration.execute('recovery.prepare', args)
+  const routed = groupMLS.capturedRecovery
+  if (routed !== undefined) {
+    routed.inspectCapture = (...args) => registration.execute('recovery.inspect', args)
+    routed.checkRosterAbsence = (...args) => registration.execute('recovery.absence', args)
+    routed.applyRecovery = (...args) => registration.execute('recovery.build', args)
+    routed.restoreRecovery = (...args) => registration.execute('recovery.restore', args)
+    routed.sealRosterAbsence = (...args) => registration.execute('recovery.sealAbsence', args)
+    routed.reconcileCapture = (record, reply) =>
+      record.forkRecovery === undefined
+        ? registration.execute('recovery.reconcile', [record, reply])
+        : registryRecoveryCoordinator(registry).settleForkRecoveryCapture(
+            { record, reply },
+            params.recovery,
+          )
+  }
   const captured = groupMLS.capturedRecovery
   if (captured !== undefined) {
-    captured.inspectCapture = (reply) =>
-      capability.entry.read(key.groupID, async (reads) =>
-        inspectRecoveryCapture({
-          source: await readSource(reads),
-          reply,
-          environment: params.recovery,
-        }),
-      )
     const reconcile = captured.reconcileCapture
     captured.reconcileCapture = async (record, reply) => {
       const result = await reconcile(record, reply)
@@ -550,13 +842,15 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       await capability.entry.run(
         { groupID: key.groupID, mutationID },
         async (reads) => {
+          const scope = await ownedRecoveryScope(sourceExecutor.executor, origin, reads)
+          const environment = scopedRecoveryEnvironment(params.recovery, scope)
           const source = await readSource(reads)
           if (record.forkRecovery !== undefined) {
             const attempt = (await reads.control(key.incarnation)).forkRecoveryAttempt
             if (
               attempt == null ||
               attempt.id !== record.id ||
-              !(await checkForkRecoveryCaptureInReads(reads, attempt, reply, params.recovery))
+              !(await checkForkRecoveryCaptureInReads(reads, attempt, reply, environment))
             )
               throw new RecoveryTargetBehindError('Fork recovery capture is target-behind')
           }
@@ -566,7 +860,8 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
             record,
             reply,
             environment: {
-              ...params.recovery,
+              ...environment,
+              assertNotTerminal: scope.assertLive,
               denySend: true,
               accept: async () => {
                 throw new Error('Head reconciliation cannot install')

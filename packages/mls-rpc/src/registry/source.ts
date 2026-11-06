@@ -1,5 +1,6 @@
 import type { AdoptionExpected } from '@kumiai/rpc'
 
+import { copyBytes } from '../bytes.js'
 import type { EntryReads, StateMetadata } from '../entry-capability.js'
 import { decodeStoredValue, encodeStoredValue, isStoredOpenFailure } from '../persistence-codec.js'
 import { GroupStateConflictError, GroupUnavailableError } from '../persistence-errors.js'
@@ -17,7 +18,7 @@ export function recoverySourceIdentity(source: RegistryRecoverySource): Adoption
         ? null
         : {
             ...source.identity,
-            authenticator: source.identity.authenticator.slice(),
+            authenticator: copyBytes(source.identity.authenticator),
           },
   }
 }
@@ -53,12 +54,12 @@ export async function readRecoverySource(
     throw new GroupUnavailableError({ reason: 'invalid' })
 
   let metadata: StateMetadata | null
-  const trust = await readRetainedTrust(reads, key)
   try {
     metadata = await reads.metadata(key.incarnation)
   } catch (cause) {
     refuseUnreadable(cause)
   }
+  const trust = await readRetainedTrust(reads, key)
   try {
     if (
       metadata === null ||
@@ -73,7 +74,7 @@ export async function readRecoverySource(
     return {
       key,
       stateVersion: metadata.version,
-      identity: { ...trust.installed, authenticator: trust.installed.authenticator.slice() },
+      identity: { ...trust.installed, authenticator: copyBytes(trust.installed.authenticator) },
       trust: decodeStoredValue(encodeStoredValue(trust)) as GroupRecoveryTrust,
       lifetimeRevision: lifetime.revision,
       trustDigest: recoveryTrustDigest(trust),

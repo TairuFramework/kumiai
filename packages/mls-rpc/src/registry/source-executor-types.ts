@@ -2,12 +2,14 @@ import type { AdoptionExpected, GroupKey } from '@kumiai/rpc'
 
 import type { ControlCommands } from './source-control-commands.js'
 import type { CryptoCommands } from './source-crypto-commands.js'
+import type { RecoveryCommands } from './source-recovery-commands.js'
 
 export type SourceBinding = { key: GroupKey; generation: number }
 export type BoundSourceResult<TValue> = { binding: SourceBinding; value: TValue }
 export type SourceCommand<TInput, TOutput> = { input: TInput; output: TOutput }
 export type SourceCommands = CryptoCommands &
-  ControlCommands & {
+  ControlCommands &
+  RecoveryCommands & {
     'source.inspect': SourceCommand<undefined, AdoptionExpected>
   }
 export type SourceExecutor = {

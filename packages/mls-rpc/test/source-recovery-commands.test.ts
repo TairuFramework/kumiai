@@ -1,0 +1,694 @@
+import * as Mls from '@kumiai/mls'
+import { PeerRemovedError } from '@kumiai/rpc'
+import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
+import { expect, test, vi } from 'vitest'
+
+import { entryCapability } from '../src/entry-capability.js'
+import { createLedgerEntrySlot } from '../src/mls.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
+import type { RecoveryCommands } from '../src/registry/source-recovery-commands.js'
+import { recoveryTrustInputs } from '../src/registry/trust.js'
+import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
+import { deferred } from '../src/runtime.js'
+import { createCapturedFormerMember } from './fixtures/captured-recovery.js'
+import { copyEntryReads } from './fixtures/entry-reads.js'
+import { createRegistryFixture, registryFixtureRemoveMetadata } from './fixtures/registry.js'
+import { flushReady } from './fixtures/source-executor.js'
+
+async function fixture() {
+  const s = await createCapturedFormerMember(true)
+  const group = s.requester.handle
+  const key = { groupID: group.groupID, incarnation: 1 }
+  const f = await createRegistryFixture({
+    mode: 'real-mls',
+    setup: 'empty',
+    groupID: key.groupID,
+    identity: s.requester.identity,
+    backgroundMaintenance: 'gated',
+  })
+  await f.installRows({
+    key,
+    trust: s.trust,
+    state: {
+      ...key,
+      version: 1,
+      deleted: false,
+      terminal: false,
+      epoch: Number(group.epoch),
+      epochAuthenticator: group.state.keySchedule.epochAuthenticator,
+      state: Mls.encodeClientState(group.state),
+      credential: group.credential,
+      ledger: group.ledgerTokens,
+      senderHWM: 0,
+    },
+  })
+  const registered = entryCapability(f.device.groups)
+  if (registered === null) throw new Error('Missing entry')
+  const entry = registered
+  let renew: (() => Promise<Mls.ControllerBinding | null>) | undefined
+  const open = () =>
+    createRegistryGroupMLS({
+      registry: f.registry,
+      key,
+      recovery: { ...f.environment, recoveryBinding: async () => (await renew?.()) ?? null },
+      identity: f.identity,
+      entrySlot: createLedgerEntrySlot(),
+      target: { targetID: 'hub', topicID: 'commits' },
+    })
+  const mls = await open()
+  async function remove() {
+    const mutationID = crypto.randomUUID()
+    await entry.run(
+      { groupID: key.groupID, mutationID },
+      async (reads, closing) => {
+        const state = await reads.state(1)
+        if (state === null || state.deleted) throw new Error('Missing source')
+        const terminal = { ...state, version: state.version + 1, terminal: true }
+        return await closing.freeze({
+          source: key,
+          reason: 'terminal',
+          prepared: { expected: await reads.lifetime(), value: terminal },
+          domain: { states: [terminal], lifetime: null },
+        })
+      },
+      async (stores, state) => {
+        await stores.incarnation(1).state.save(state)
+      },
+    )
+  }
+  async function capture() {
+    const held = await mls.createRecoveryRequest('owned-recovery')
+    const sealed = await Mls.sealCapturedGroupInfo({
+      group: s.responder.handle,
+      identity: s.responder.identity,
+      request: new TextDecoder().decode(held.request),
+      captureHead: null,
+    })
+    return { ...held, sealed }
+  }
+  return {
+    f,
+    key,
+    entry,
+    mls,
+    remove,
+    capture,
+    open,
+    group,
+    responder: s.responder,
+    renew: (fn: NonNullable<typeof renew>) => {
+      renew = fn
+    },
+  }
+}
+
+for (const pause of ['suite', 'extract'] as const) {
+  test(`recovery derivation owns nested HKDF continuations (${pause})`, async () => {
+    const s = await fixture()
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    let work: Promise<unknown> | undefined
+    let removal: Promise<void> | undefined
+    const expand = vi.fn()
+    let extractOwned = false
+    s.f.environment.options.cryptoProvider = {
+      async getCiphersuiteImpl(id) {
+        const suite = await Mls.nobleCryptoProvider.getCiphersuiteImpl(id)
+        if (pause === 'suite') {
+          entered.resolve()
+          await release.promise
+        }
+        return {
+          ...suite,
+          kdf: {
+            ...suite.kdf,
+            async extract(...args) {
+              try {
+                s.entry.assertRoot()
+              } catch {
+                extractOwned = true
+              }
+              entered.resolve()
+              await release.promise
+              return suite.kdf.extract(...args)
+            },
+            async expand(...args) {
+              expand()
+              return suite.kdf.expand(...args)
+            },
+          },
+        }
+      },
+    }
+    try {
+      work = Promise.resolve(s.mls.exportRecoverySecret())
+      await entered.promise
+      let removed = false
+      removal = s.remove().then(() => {
+        removed = true
+      })
+      await flushReady()
+      expect(removed, 'removal must wait for the entire derivation').toBe(false)
+      release.resolve()
+      expect(await work).toHaveLength(32)
+      await removal
+      expect(expand).toHaveBeenCalledOnce()
+      expect(extractOwned, 'HKDF runs under G').toBe(true)
+    } finally {
+      release.resolve()
+      await Promise.allSettled([work, removal])
+      await s.f.close()
+    }
+  })
+}
+
+test('recovery derivation revokes before the next HKDF continuation', async () => {
+  const s = await fixture()
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  const expand = vi.fn()
+  let work: Promise<unknown> | undefined
+  s.f.environment.options.cryptoProvider = {
+    async getCiphersuiteImpl(id) {
+      const suite = await Mls.nobleCryptoProvider.getCiphersuiteImpl(id)
+      return {
+        ...suite,
+        kdf: {
+          ...suite.kdf,
+          async extract(...args) {
+            entered.resolve()
+            await release.promise
+            return suite.kdf.extract(...args)
+          },
+          async expand(...args) {
+            expand()
+            return suite.kdf.expand(...args)
+          },
+        },
+      }
+    },
+  }
+  try {
+    work = Promise.resolve(s.mls.exportRecoverySecret()).catch((error: unknown) => error)
+    await entered.promise
+    registrySourceExecutor(s.f.registry).control.invalidate(s.key, new PeerRemovedError())
+    release.resolve()
+    expect(await work).toBeInstanceOf(PeerRemovedError)
+    expect(expand, 'revoked extract cannot invoke expand').not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+    await work
+    await s.f.close()
+  }
+})
+
+test('binding renewal releases ownership and requires fresh admission', async () => {
+  const s = await fixture()
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  let work: Promise<unknown> | undefined
+  let callbackOutside = false
+  try {
+    const held = await s.capture()
+    const pending = await s.mls.capturedRecovery?.applyRecovery(
+      held.sealed,
+      'owned-recovery',
+      held.requestKey,
+    )
+    if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+    pending.markBindingUnusable()
+    s.renew(async () => {
+      try {
+        s.entry.assertRoot()
+        callbackOutside = true
+      } catch {}
+      entered.resolve()
+      await release.promise
+      return null
+    })
+    work = s.mls.capturedRecovery
+      ?.applyRecovery(held.sealed, 'owned-recovery', held.requestKey)
+      .catch((error: unknown) => error)
+    await entered.promise
+    expect(callbackOutside, 'renewal runs outside G').toBe(true)
+    await s.remove()
+    const join = vi.spyOn(Mls, 'joinGroupExternal')
+    try {
+      release.resolve()
+      expect(await work, 'removed source cannot resume a renewal').toBeInstanceOf(PeerRemovedError)
+      expect(join).not.toHaveBeenCalled()
+    } finally {
+      join.mockRestore()
+    }
+  } finally {
+    release.resolve()
+    await work
+    await s.f.close()
+  }
+})
+
+test('unreadable source state permits only admitted retained-trust recovery', async () => {
+  const s = await fixture()
+  const sourceStateReads = vi.fn()
+  const nativeRead = s.entry.read.bind(s.entry)
+  const read = vi.spyOn(s.entry, 'read').mockImplementation((groupID, fn) =>
+    nativeRead(groupID, (reads) =>
+      fn(
+        copyEntryReads(reads, {
+          state: async (incarnation) => {
+            sourceStateReads()
+            return await reads.state(incarnation)
+          },
+        }),
+      ),
+    ),
+  )
+  try {
+    const held = await s.capture()
+    const live = await s.mls.capturedRecovery?.applyRecovery(
+      held.sealed,
+      'owned-recovery',
+      held.requestKey,
+    )
+    if (live == null || 'renewalRequired' in live) throw new Error('Missing candidate')
+    const bytes = live.serialize()
+    await s.entry.read(s.key.groupID, (reads) => reads.state(1))
+    expect(sourceStateReads, 'calibrate the actual entry-bound source reader').toHaveBeenCalled()
+    await s.f.corruptState(s.key)
+    const port = await s.open()
+    sourceStateReads.mockClear()
+    const restore = vi.spyOn(Mls, 'restoreGroup')
+    try {
+      expect(await port.exportRecoverySecret()).toHaveLength(32)
+      expect(await port.createRecoveryRequest('damaged')).toHaveProperty('requestKey')
+      const restoration = await port.capturedRecovery?.restoreRecovery(bytes, held.requestKey).then(
+        (candidate) => candidate.serialize(),
+        (error: unknown) => error,
+      )
+      expect(
+        restoration,
+        'non-terminal retained trust admits candidate restoration',
+      ).toBeInstanceOf(Uint8Array)
+      expect(restore, 'calibrate the actual candidate restoration').toHaveBeenCalled()
+      expect(s.f.restores(), 'recovery never restores source state').toBe(0)
+      expect(sourceStateReads, 'recovery never reads source private state').not.toHaveBeenCalled()
+    } finally {
+      restore.mockRestore()
+    }
+  } finally {
+    read.mockRestore()
+    await s.f.close()
+  }
+})
+
+for (const damage of [
+  'terminal',
+  'terminal metadata',
+  'metadata',
+  'unreadable metadata',
+  'missing trust',
+] as const) {
+  test(`terminal or unreadable admission metadata refuses recovery (${damage})`, async () => {
+    const s = await fixture()
+    try {
+      await s.mls.exportRecoverySecret()
+      const held = await s.capture()
+      const pending = await s.mls.capturedRecovery?.applyRecovery(
+        held.sealed,
+        'owned-recovery',
+        held.requestKey,
+      )
+      if (pending == null || 'renewalRequired' in pending)
+        throw new Error('Missing calibrated candidate')
+      const candidate = pending.serialize()
+      if (damage === 'terminal') await s.remove()
+      else if (damage === 'terminal metadata')
+        await s.f.mutateMetadata(s.key, (row) => ({ ...(row as object), terminal: true }))
+      else if (damage === 'metadata') await registryFixtureRemoveMetadata(s.f, s.key)
+      else if (damage === 'unreadable metadata')
+        await s.f.mutateMetadata(s.key, () => ({ damaged: true }))
+      else await s.f.removeTrust(s.key.groupID)
+      const sign = vi.spyOn(s.f.identity, 'signToken')
+      const suite = vi.spyOn(Mls.nobleCryptoProvider, 'getCiphersuiteImpl')
+      const restore = vi.spyOn(Mls, 'restoreGroup')
+      try {
+        await expect(s.mls.exportRecoverySecret()).rejects.toThrow()
+        await expect(s.mls.createRecoveryRequest('refused')).rejects.toThrow()
+        await expect(
+          s.mls.capturedRecovery?.restoreRecovery(candidate, held.requestKey),
+        ).rejects.toThrow()
+        await expect(
+          s.mls.capturedRecovery?.inspectCapture({
+            sealed: held.sealed,
+            requestID: 'owned-recovery',
+            requestKey: held.requestKey,
+            epochFloor: null,
+          }),
+        ).rejects.toThrow()
+        await expect(
+          s.mls.openRecoveryVerdict(held.sealed, 'owned-recovery', held.requestKey),
+        ).rejects.toThrow()
+        expect(restore).not.toHaveBeenCalled()
+        expect(sign).not.toHaveBeenCalled()
+        expect(suite).not.toHaveBeenCalled()
+        expect(s.f.restores()).toBe(0)
+      } finally {
+        sign.mockRestore()
+        suite.mockRestore()
+        restore.mockRestore()
+      }
+    } finally {
+      await s.f.close()
+    }
+  })
+}
+
+test('public verification survives terminal without granting authority', async () => {
+  const s = await fixture()
+  try {
+    const held = await s.capture()
+    const binding = {
+      groupID: s.key.groupID,
+      requestID: 'owned-recovery',
+      position: 'p',
+      commitDigest: 'd',
+    }
+    const signature = await s.mls.signRecoveryConfirmation(binding)
+    const source = await s.f.registry.recoverySource(s.key.groupID)
+    const reply = await Mls.authenticateRecoveryReply({
+      trust: recoveryTrustInputs(source.trust),
+      sealed: held.sealed,
+      requestID: 'owned-recovery',
+      requestKey: held.requestKey,
+      options: {},
+    })
+    if (reply === null) throw new Error('Missing authenticated public GroupInfo')
+    const info = decode(mlsMessageDecoder, reply.groupInfo)
+    if (info?.wireformat !== wireformats.mls_group_info) throw new Error('Missing public GroupInfo')
+    const suite = await Mls.nobleCryptoProvider.getCiphersuiteImpl(
+      s.responder.handle.context.cipherSuite.id,
+    )
+    expect(await Mls.verifyRecoveryPublicGroupInfo(info, suite)).toBe(true)
+    expect(await s.mls.verifyRecoveryConfirmation(binding, signature, s.f.identity.id)).toBe(true)
+    await s.remove()
+    const read = vi.spyOn(s.entry, 'read')
+    expect(
+      await Mls.verifyRecoveryPublicGroupInfo(info, suite),
+      'public GroupInfo verification survives terminal',
+    ).toBe(true)
+    expect(await s.mls.verifyRecoveryRequest(held.request)).toMatchObject({
+      groupID: s.key.groupID,
+    })
+    expect(await s.mls.verifyRecoveryConfirmation(binding, signature, s.f.identity.id)).toBe(true)
+    expect(read, 'public verification obtains no source admission').not.toHaveBeenCalled()
+    read.mockRestore()
+    await expect(s.mls.sealGroupInfo(held.request, null)).rejects.toThrow()
+    await expect(s.mls.createRecoveryRequest('after-terminal')).rejects.toThrow()
+    await expect(s.mls.exportRecoverySecret()).rejects.toThrow()
+  } finally {
+    await s.f.close()
+  }
+})
+
+test('candidate facades cache encrypted serialization and re-enter candidate crypto', async () => {
+  const s = await fixture()
+  const codec = await import('../src/recovery-codec.js')
+  const encode = vi.spyOn(codec, 'encodeCapturedRecoveryCandidate')
+  const restore = vi.spyOn(Mls, 'restoreGroup')
+  try {
+    const held = await s.capture()
+    const pending = await s.mls.capturedRecovery?.applyRecovery(
+      held.sealed,
+      'owned-recovery',
+      held.requestKey,
+    )
+    if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+    expect(restore).toHaveBeenCalled()
+    encode.mockClear()
+    restore.mockClear()
+    expect(pending.serialize()).toEqual(pending.serialize())
+    expect(
+      encode,
+      'serialization outside G returns only its cached envelope',
+    ).not.toHaveBeenCalled()
+    const first = await pending
+      .confirmationKey('position', 'digest')
+      .catch((error: unknown) => error)
+    expect(first, 'a fresh candidate continuation derives successfully').toBeInstanceOf(Uint8Array)
+    expect(await pending.confirmationKey('position', 'digest')).toEqual(first)
+    expect(
+      restore,
+      'candidate crypto restores privately on each fresh command',
+    ).toHaveBeenCalledTimes(2)
+    await s.remove()
+    restore.mockClear()
+    encode.mockClear()
+    expect(() => pending.serialize()).toThrow()
+    await expect(pending.confirmationKey('position', 'digest')).rejects.toThrow()
+    expect(restore).not.toHaveBeenCalled()
+    expect(encode).not.toHaveBeenCalled()
+  } finally {
+    encode.mockRestore()
+    restore.mockRestore()
+    await s.f.close()
+  }
+})
+
+test('legacy recovery delegates cannot return private candidates', async () => {
+  const s = await fixture()
+  try {
+    const held = await Mls.createRecoveryRequest({
+      group: s.group,
+      identity: s.f.identity,
+      requestID: 'legacy',
+    })
+    const sealed = await Mls.sealGroupInfo({
+      group: s.responder.handle,
+      identity: s.responder.identity,
+      request: held.request,
+    })
+    const pending = await s.mls.applyRecovery(sealed, 'legacy', held.ephemeralPrivateKey)
+    if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+    expect(pending, 'legacy adapters must expose only the candidate facade').not.toHaveProperty(
+      'group',
+    )
+    const saved = pending.serialize()
+    await s.remove()
+    await expect(s.mls.restoreRecovery(saved, held.ephemeralPrivateKey)).rejects.toThrow()
+  } finally {
+    await s.f.close()
+  }
+})
+
+test('binding renewal revalidates the expected source before retry crypto', async () => {
+  const s = await fixture()
+  const authenticate = vi.spyOn(Mls, 'authenticateRecoveryReply')
+  try {
+    const held = await s.capture()
+    const pending = await s.mls.capturedRecovery?.applyRecovery(
+      held.sealed,
+      'owned-recovery',
+      held.requestKey,
+    )
+    if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+    pending.markBindingUnusable()
+    s.renew(async () => {
+      expect(
+        authenticate,
+        'calibrate actual reply authentication before resetting',
+      ).toHaveBeenCalled()
+      const state = await s.f.device.groups.loadState(s.key)
+      if (state === null || state.deleted) throw new Error('Missing source')
+      await s.f.installRows({ key: s.key, state: { ...state, version: state.version + 1 } })
+      authenticate.mockClear()
+      return null
+    })
+    const result = await s.mls.capturedRecovery
+      ?.applyRecovery(held.sealed, 'owned-recovery', held.requestKey)
+      .catch((error: unknown) => error)
+    expect(result, 'changed source refuses before retry authentication').toMatchObject({
+      name: 'DisplacedGroupHandleError',
+    })
+    expect(
+      authenticate,
+      'fresh admission compares the expected source before private work',
+    ).not.toHaveBeenCalled()
+  } finally {
+    authenticate.mockRestore()
+    await s.f.close()
+  }
+})
+
+test('legacy candidate binding refusals survive fresh command scopes', async () => {
+  const s = await fixture()
+  try {
+    const held = await Mls.createRecoveryRequest({
+      group: s.group,
+      identity: s.f.identity,
+      requestID: 'legacy-binding',
+    })
+    const sealed = await Mls.sealGroupInfo({
+      group: s.responder.handle,
+      identity: s.responder.identity,
+      request: held.request,
+    })
+    const first = await s.mls.applyRecovery(sealed, 'legacy-binding', held.ephemeralPrivateKey)
+    if (first == null || 'renewalRequired' in first) throw new Error('Missing candidate')
+    first.markBindingUnusable()
+    const renew = vi.fn(async () => null)
+    s.renew(renew)
+    expect(await s.mls.applyRecovery(sealed, 'legacy-binding', held.ephemeralPrivateKey)).toEqual({
+      renewalRequired: true,
+    })
+    expect(
+      renew,
+      'a marked legacy binding must renew under fresh command authority',
+    ).toHaveBeenCalledOnce()
+  } finally {
+    await s.f.close()
+  }
+})
+
+test('live recovery crypto validates source state against retained metadata', async () => {
+  const s = await fixture()
+  const confirmation = vi.spyOn(Mls, 'confirmationKey')
+  try {
+    expect((await s.mls.confirmationKey('p', 'd')).key).toHaveLength(32)
+    expect(confirmation).toHaveBeenCalledOnce()
+    await s.f.corruptState(s.key, 'identity')
+    confirmation.mockClear()
+    await expect(s.mls.confirmationKey('p', 'd')).rejects.toThrow()
+    expect(
+      confirmation,
+      'source identity validation precedes live confirmation derivation',
+    ).not.toHaveBeenCalled()
+  } finally {
+    confirmation.mockRestore()
+    await s.f.close()
+  }
+})
+
+test('standalone public verification uses immutable public group identity', async () => {
+  const s = await fixture()
+  const { createGroupMLS } = await import('../src/mls.js')
+  const { testHandleAccess, testGroupMLSDependencies } = await import('./fixtures/real-group.js')
+  const access = testHandleAccess({ handle: () => s.group, adopt: () => {} })
+  const dependencies = testGroupMLSDependencies(access)
+  const readSource = vi.fn(dependencies.readRecoverySource)
+  const port = createGroupMLS({
+    ...dependencies,
+    readRecoverySource: readSource,
+    identity: s.f.identity,
+    entrySlot: createLedgerEntrySlot(),
+  })
+  try {
+    const held = await port.createRecoveryRequest('public-standalone')
+    const binding = {
+      groupID: s.key.groupID,
+      requestID: 'public-standalone',
+      position: 'p',
+      commitDigest: 'd',
+    }
+    const signature = await port.signRecoveryConfirmation(binding)
+    expect(readSource, 'calibrate the ordinary source reader').toHaveBeenCalled()
+    readSource.mockClear()
+    readSource.mockRejectedValue(new PeerRemovedError())
+    vi.spyOn(access, 'admission').mockReturnValue({
+      epoch: Number(s.group.epoch),
+      admissible: false,
+      reason: 'terminal',
+    })
+    expect(
+      await port.verifyRecoveryRequest(held.request),
+      'public request verification needs no source read',
+    ).toMatchObject({ groupID: s.key.groupID })
+    expect(await port.verifyRecoveryConfirmation(binding, signature, s.f.identity.id)).toBe(true)
+    expect(readSource).not.toHaveBeenCalled()
+  } finally {
+    await s.f.close()
+  }
+})
+
+test.each(['queued', 'private-await'] as const)(
+  'recovery coordinator commands revoke %s cancellation before crypto',
+  async (phase) => {
+    const { createForkRecoveryRealFixture } = await import('./fixtures/captured-recovery.js')
+    const f = await createForkRecoveryRealFixture(true)
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    let work: Promise<unknown> | undefined
+    try {
+      const reply = await f.reply()
+      const authority = await f
+        .requester()
+        .capturedRecovery?.authoriseForkRecovery?.(reply, f.noticeID)
+      if (authority == null) throw new Error('Missing real fork authority')
+      const attempt = (await f.snapshot()).forkRecoveryAttempt
+      if (attempt == null) throw new Error('Missing real fork attempt')
+      const source = registrySourceExecutor(f.local().registry)
+      const binding = await source.control.admit(f.key, 'recovery')
+      let pause = false
+      const suites = vi.fn()
+      const verifies = vi.fn()
+      const environment = {
+        ...f.local().environment,
+        options: {
+          ...f.local().environment.options,
+          cryptoProvider: {
+            async getCiphersuiteImpl(id: number) {
+              suites()
+              const suite = await Mls.nobleCryptoProvider.getCiphersuiteImpl(id)
+              if (pause) {
+                entered.resolve()
+                await release.promise
+              }
+              return {
+                ...suite,
+                signature: {
+                  ...suite.signature,
+                  async verify(...args: Parameters<typeof suite.signature.verify>) {
+                    verifies()
+                    return await suite.signature.verify(...args)
+                  },
+                },
+              }
+            },
+          },
+        },
+      }
+      const input: RecoveryCommands['recovery.checkFork']['input'] = [
+        { attempt, reply },
+        environment,
+      ]
+      expect(
+        (await source.executor.execute({ binding, command: 'recovery.checkFork', input })).value,
+      ).toBe(true)
+      expect(verifies, 'calibrate the actual GroupInfo signature primitive').toHaveBeenCalled()
+      suites.mockClear()
+      verifies.mockClear()
+      const controller = new AbortController()
+      const reason = new Error('Cancelled recovery command')
+      if (phase === 'queued') controller.abort(reason)
+      else pause = true
+      work = source.executor
+        .execute({ binding, command: 'recovery.checkFork', input, signal: controller.signal })
+        .catch((error: unknown) => error)
+      if (phase === 'private-await') {
+        await entered.promise
+        controller.abort(reason)
+        release.resolve()
+      }
+      const result = await work
+      expect(
+        verifies,
+        'cancelled recovery cannot invoke a later private primitive',
+      ).not.toHaveBeenCalled()
+      if (phase === 'queued') expect(suites).not.toHaveBeenCalled()
+      expect(result).toBe(reason)
+    } finally {
+      release.resolve()
+      await work
+      await f.close()
+    }
+  },
+)

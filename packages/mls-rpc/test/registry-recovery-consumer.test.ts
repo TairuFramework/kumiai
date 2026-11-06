@@ -13,6 +13,7 @@ import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createGatedRegistryFixture as createRegistryFixture } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
+import { flushReady } from './fixtures/source-executor.js'
 
 for (const damage of ['null', 'unreadable', 'client-state', 'identity'] as const) {
   test(`registry requests and authentication never restore ${damage} private state`, async () => {
@@ -310,7 +311,7 @@ test.each(['epoch', 'stranded', 'strand'] as const)(
   },
 )
 
-test('captured sealing releases ownership before signing and retains the captured snapshot', async () => {
+test('captured sealing retains ownership through signing and retains the captured snapshot', async () => {
   const groupID = 'consumer-capture-release'
   const f = await createRegistryFixture({ mode: 'real-mls', setup: 'seeded', groupID })
   const release = Promise.withResolvers<void>()
@@ -342,7 +343,10 @@ test('captured sealing releases ownership before signing and retains the capture
       readCompleted = true
     })
     try {
-      await vi.waitFor(() => expect(readCompleted).toBe(true), { timeout: 200 })
+      await flushReady()
+      expect(readCompleted, 'the private signature retains G').toBe(false)
+      release.resolve()
+      await signing
       await reading
       const ordinary = await f.acceptedOrdinary(access, { accepted: true })
       expect(await access.adopt(ordinary.candidate, ordinary.expected, ordinary.write)).toBe(

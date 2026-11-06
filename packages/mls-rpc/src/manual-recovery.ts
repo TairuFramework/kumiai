@@ -14,6 +14,7 @@ import {
   type SuccessorTombstone,
 } from '@kumiai/rpc'
 
+import type { EntryReads } from './entry-capability.js'
 import { coordinatorBinding } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import { GroupStateConflictError } from './persistence-errors.js'
@@ -293,6 +294,17 @@ export function manualRecoveryAttempt(
   return record
 }
 
+export async function readManualRecoveryControlInReads(
+  reads: EntryReads,
+  key: GroupKey,
+  id: string,
+): Promise<ControlSnapshot> {
+  const records = await reads.checkpoints()
+  const record = findManualRecovery(records, key, id)
+  assertNotSuperseded(records, record)
+  return overlay(await reads.control(key.incarnation), record)
+}
+
 export type ManualRecoveryStore = {
   authoriseManualRecovery(
     key: GroupKey,
@@ -454,13 +466,7 @@ export function createManualRecoveryStore<TTx extends GroupTransaction>(params: 
       return {
         key: { ...key },
         load: () =>
-          entry.read(key.groupID, async (reads) => {
-            const records = await reads.checkpoints()
-            const record = findManualRecovery(records, key, id)
-            // A superseded attempt must not feed a live peer its stale candidate.
-            assertNotSuperseded(records, record)
-            return overlay(await reads.control(key.incarnation), record)
-          }),
+          entry.read(key.groupID, (reads) => readManualRecoveryControlInReads(reads, key, id)),
         lastMutation: () =>
           entry.read(
             key.groupID,

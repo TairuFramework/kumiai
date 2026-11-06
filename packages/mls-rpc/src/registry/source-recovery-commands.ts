@@ -1,0 +1,463 @@
+import type { ControllerBinding } from '@kumiai/mls'
+import { nobleCryptoProvider } from '@kumiai/mls'
+import type {
+  AdoptionWriteFactory,
+  CapturedPendingRecovery,
+  CapturedRecoveryPort,
+  GroupMLS,
+  PendingRecovery,
+} from '@kumiai/rpc'
+
+import type { EntryReads } from '../entry-capability.js'
+import { entryReadsAttempt } from '../entry-capability.js'
+import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
+import { DisplacedGroupHandleError, GroupStateConflictError } from '../persistence-errors.js'
+import type { RecoveryBindingRequest, RecoveryCandidate } from '../recovery.js'
+import type { RegistryRecoveryCoordinator } from './recovery-coordinator.js'
+import { SourceProjectionUnavailableError } from './source-command-runtime.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
+import { sourceCryptoScope } from './source-crypto-commands.js'
+import { admitOwnedSource, assertCryptoBinding } from './source-executor.js'
+import type { SourceBinding, SourceCommand, SourceExecutor } from './source-executor-types.js'
+import type { RegistryRecoverySource } from './types.js'
+import type { RecoveryEnvironment } from './validation.js'
+
+type CommandFor<F extends (...args: never) => unknown> = SourceCommand<
+  Parameters<F>,
+  Awaited<ReturnType<F>>
+>
+export type RecoveryCommands = {
+  'recovery.legacyBuild': CommandFor<GroupMLS['applyRecovery']>
+  'recovery.legacyRestore': CommandFor<GroupMLS['restoreRecovery']>
+  'recovery.request': CommandFor<GroupMLS['createRecoveryRequest']>
+  'recovery.sign': CommandFor<GroupMLS['signRecoveryConfirmation']>
+  'recovery.export': CommandFor<GroupMLS['exportRecoverySecret']>
+  'recovery.inspect': CommandFor<CapturedRecoveryPort['inspectCapture']>
+  'recovery.absence': CommandFor<NonNullable<CapturedRecoveryPort['checkRosterAbsence']>>
+  'recovery.openVerdict': CommandFor<GroupMLS['openRecoveryVerdict']>
+  'recovery.build': CommandFor<CapturedRecoveryPort['applyRecovery']>
+  'recovery.restore': CommandFor<CapturedRecoveryPort['restoreRecovery']>
+  'recovery.reconcile': CommandFor<CapturedRecoveryPort['reconcileCapture']>
+  'recovery.authoriseFork': CommandFor<RegistryRecoveryCoordinator['authoriseForkRecovery']>
+  'recovery.checkFork': CommandFor<RegistryRecoveryCoordinator['checkForkRecoveryCapture']>
+  'recovery.settleFork': CommandFor<RegistryRecoveryCoordinator['settleForkRecoveryCapture']>
+  'recovery.sealAbsence': CommandFor<NonNullable<CapturedRecoveryPort['sealRosterAbsence']>>
+  'recovery.sealInfo': CommandFor<GroupMLS['sealGroupInfo']>
+  'recovery.sealLegacyInfo': SourceCommand<[request: Uint8Array], Uint8Array>
+  'recovery.sealVerdict': CommandFor<GroupMLS['sealRecoveryVerdict']>
+  'recovery.confirmation': CommandFor<GroupMLS['confirmationKey']>
+  'recovery.prepare': CommandFor<GroupMLS['prepareRecovery']>
+  'recovery.candidateKey': SourceCommand<
+    { id: string; args: Parameters<CapturedPendingRecovery['confirmationKey']> },
+    Uint8Array
+  >
+}
+const names = new Set<string>([
+  'recovery.legacyBuild',
+  'recovery.legacyRestore',
+  'recovery.request',
+  'recovery.sign',
+  'recovery.export',
+  'recovery.inspect',
+  'recovery.absence',
+  'recovery.openVerdict',
+  'recovery.build',
+  'recovery.restore',
+  'recovery.reconcile',
+  'recovery.authoriseFork',
+  'recovery.checkFork',
+  'recovery.settleFork',
+  'recovery.sealAbsence',
+  'recovery.sealInfo',
+  'recovery.sealLegacyInfo',
+  'recovery.sealVerdict',
+  'recovery.confirmation',
+  'recovery.prepare',
+  'recovery.candidateKey',
+] satisfies Array<keyof RecoveryCommands>)
+export const isRecoveryCommand = (name: string): name is keyof RecoveryCommands => names.has(name)
+
+// A failed private attempt returns a public renewal request only after its owner is released.
+type RecoveryExpectation = Omit<RegistryRecoverySource, 'trust'>
+function expectation(source: RegistryRecoverySource): RecoveryExpectation {
+  const { trust: _trust, ...value } = source
+  return copyStoredValue(value)
+}
+export class RecoveryBindingRenewal extends Error {
+  #request: RecoveryBindingRequest
+  #expectedSource: RecoveryExpectation
+  constructor(request: RecoveryBindingRequest, source: RegistryRecoverySource) {
+    super('Recovery binding renewal required')
+    this.#request = copyStoredValue(request)
+    this.#expectedSource = expectation(source)
+  }
+  get expectedSource(): RecoveryExpectation {
+    return copyStoredValue(this.#expectedSource)
+  }
+  get request(): RecoveryBindingRequest {
+    return copyStoredValue(this.#request)
+  }
+}
+type RecoveryRegistration = {
+  binding: SourceBinding
+  port(
+    reads: EntryReads,
+    source: RegistryRecoverySource,
+    scope: SourceCryptoScope,
+    binding?: ControllerBinding | null,
+  ): Promise<{
+    port: GroupMLS
+    restoreCandidate(bytes: Uint8Array, key: Uint8Array): Promise<CapturedPendingRecovery>
+  }>
+  execute<T extends keyof RecoveryCommands>(
+    command: T,
+    input: RecoveryCommands[T]['input'],
+  ): Promise<RecoveryCommands[T]['output']>
+  acceptLegacy(candidate: RecoveryCandidate, write: AdoptionWriteFactory): Promise<void>
+  assertCurrent(): void
+}
+const registrations = new WeakMap<SourceExecutor, Map<string, RecoveryRegistration>>()
+const requests = new WeakMap<object, RecoveryRegistration>()
+const renewals = new WeakMap<object, ControllerBinding | null>()
+const expectations = new WeakMap<object, RecoveryExpectation>()
+export function configureRecoveryRequest(
+  request: object,
+  registration: RecoveryRegistration,
+  binding?: ControllerBinding | null,
+  expectedSource?: RecoveryExpectation,
+): void {
+  requests.set(request, registration)
+  if (binding !== undefined) renewals.set(request, binding)
+  if (expectedSource !== undefined) expectations.set(request, copyStoredValue(expectedSource))
+}
+export function recoveryRequestConfiguration(request: object) {
+  return requests.get(request)
+}
+export function recoveryRequestExpectation(request: object) {
+  return expectations.get(request)
+}
+export function recoveryRequestBinding(request: object) {
+  return renewals.get(request)
+}
+export function registerRecoveryCommands(
+  executor: SourceExecutor,
+  registration: RecoveryRegistration,
+): void {
+  const groups = registrations.get(executor) ?? new Map<string, RecoveryRegistration>()
+  groups.set(JSON.stringify(registration.binding), registration)
+  registrations.set(executor, groups)
+}
+export function releaseRecoveryCommands(executor: SourceExecutor): void {
+  registrations.delete(executor)
+  entryRunners.delete(executor)
+}
+
+type Candidate = {
+  binding: SourceBinding
+  pending: CapturedPendingRecovery | RecoveryCandidate
+  envelope: Uint8Array
+  requestKey: Uint8Array
+  legacy: boolean
+}
+const candidates = new WeakMap<RecoveryRegistration, Map<string, Candidate>>()
+export async function runRecoveryCommand<T extends keyof RecoveryCommands>(params: {
+  executor: SourceExecutor
+  binding: SourceBinding
+  command: T
+  input: RecoveryCommands[T]['input']
+  reads: EntryReads
+  source: RegistryRecoverySource
+  scope: SourceCryptoScope
+  configuration?: RecoveryRegistration
+  renewal?: ControllerBinding | null
+  expectedSource?: RecoveryExpectation
+}): Promise<RecoveryCommands[T]['output']> {
+  const { scope, command, binding } = params
+  const registration =
+    params.configuration ?? registrations.get(params.executor)?.get(JSON.stringify(binding))
+  if (
+    registration === undefined ||
+    JSON.stringify(registration.binding) !== JSON.stringify(binding)
+  )
+    throw new DisplacedGroupHandleError('Recovery facade belongs to another source')
+  scope.assertLive()
+  if (
+    params.expectedSource !== undefined &&
+    !sameStoredValue(expectation(params.source), params.expectedSource)
+  )
+    throw new DisplacedGroupHandleError('Recovery source changed during binding renewal')
+  const { port, restoreCandidate } = await registration.port(
+    params.reads,
+    params.source,
+    scope,
+    params.renewal,
+  )
+  scope.assertLive()
+  const captured = port.capturedRecovery
+  if (captured === undefined) throw new GroupStateConflictError('Captured recovery port required')
+  const input = params.input
+  let result: unknown
+  switch (command) {
+    case 'recovery.legacyBuild':
+      result = await port.applyRecovery(
+        ...(input as RecoveryCommands['recovery.legacyBuild']['input']),
+      )
+      break
+    case 'recovery.legacyRestore':
+      result = await port.restoreRecovery(
+        ...(input as RecoveryCommands['recovery.legacyRestore']['input']),
+      )
+      break
+    case 'recovery.request':
+      result = await port.createRecoveryRequest(
+        ...(input as RecoveryCommands['recovery.request']['input']),
+      )
+      break
+    case 'recovery.sign':
+      result = await port.signRecoveryConfirmation(
+        ...(input as RecoveryCommands['recovery.sign']['input']),
+      )
+      break
+    case 'recovery.export':
+      result = await port.exportRecoverySecret()
+      break
+    case 'recovery.inspect':
+      result = await captured.inspectCapture(
+        ...(input as RecoveryCommands['recovery.inspect']['input']),
+      )
+      break
+    case 'recovery.absence':
+      result = await captured.checkRosterAbsence?.(
+        ...(input as RecoveryCommands['recovery.absence']['input']),
+      )
+      break
+    case 'recovery.openVerdict':
+      result = await port.openRecoveryVerdict(
+        ...(input as RecoveryCommands['recovery.openVerdict']['input']),
+      )
+      break
+    case 'recovery.build':
+      result = await captured.applyRecovery(
+        ...(input as RecoveryCommands['recovery.build']['input']),
+      )
+      break
+    case 'recovery.restore':
+      result = await captured.restoreRecovery(
+        ...(input as RecoveryCommands['recovery.restore']['input']),
+      )
+      break
+    case 'recovery.reconcile':
+      result = await captured.reconcileCapture(
+        ...(input as RecoveryCommands['recovery.reconcile']['input']),
+      )
+      break
+    case 'recovery.sealAbsence':
+      result =
+        (await captured.sealRosterAbsence?.(
+          ...(input as RecoveryCommands['recovery.sealAbsence']['input']),
+        )) ?? null
+      break
+    case 'recovery.sealInfo':
+      result = await port.sealGroupInfo(
+        ...(input as RecoveryCommands['recovery.sealInfo']['input']),
+      )
+      break
+    case 'recovery.sealLegacyInfo':
+      result = await port.sealGroupInfo(
+        ...(input as RecoveryCommands['recovery.sealLegacyInfo']['input']),
+      )
+      break
+    case 'recovery.sealVerdict':
+      result = await port.sealRecoveryVerdict(
+        ...(input as RecoveryCommands['recovery.sealVerdict']['input']),
+      )
+      break
+    case 'recovery.confirmation':
+      result = await port.confirmationKey(
+        ...(input as RecoveryCommands['recovery.confirmation']['input']),
+      )
+      break
+    case 'recovery.prepare':
+      result = await port.prepareRecovery()
+      break
+    case 'recovery.candidateKey': {
+      const { id, args } = input as RecoveryCommands['recovery.candidateKey']['input']
+      const saved = candidates.get(registration)?.get(id)
+      if (saved === undefined) throw new GroupStateConflictError('Unknown recovery candidate')
+      if (!sameStoredValue(saved.binding, binding))
+        throw new DisplacedGroupHandleError('Recovery candidate source is superseded')
+      // Restore under this command's authority. Old suites and continuations are never revived.
+      const pending = saved.legacy
+        ? ((await port.restoreRecovery(
+            saved.envelope,
+            copyStoredValue(saved.requestKey),
+          )) as RecoveryCandidate)
+        : await restoreCandidate(saved.envelope, copyStoredValue(saved.requestKey))
+      result = await pending.confirmationKey(...args)
+      scope.assertLive()
+      saved.envelope = pending.serialize()
+      saved.pending = pending
+      break
+    }
+    default:
+      throw new GroupStateConflictError('Recovery entry command requires its coordinator')
+  }
+  scope.assertLive()
+  if (
+    [
+      'recovery.build',
+      'recovery.restore',
+      'recovery.legacyBuild',
+      'recovery.legacyRestore',
+    ].includes(command) &&
+    result !== null &&
+    !('renewalRequired' in (result as object))
+  ) {
+    const pending = result as CapturedPendingRecovery | RecoveryCandidate
+    const id = crypto.randomUUID()
+    const legacy = command === 'recovery.legacyBuild' || command === 'recovery.legacyRestore'
+    const key =
+      command === 'recovery.build' || command === 'recovery.legacyBuild'
+        ? (input as RecoveryCommands['recovery.build']['input'])[2]
+        : (input as RecoveryCommands['recovery.restore']['input'])[1]
+    const saved: Candidate = {
+      binding: copyStoredValue(binding),
+      pending,
+      envelope: pending.serialize(),
+      requestKey: copyStoredValue(key),
+      legacy,
+    }
+    const rows = candidates.get(registration) ?? new Map<string, Candidate>()
+    rows.set(id, saved)
+    candidates.set(registration, rows)
+    const commit = copyStoredValue(pending.commit)
+    const common = {
+      get commit() {
+        return copyStoredValue(commit)
+      },
+      epoch: pending.epoch,
+      serialize() {
+        registration.assertCurrent()
+        return copyStoredValue(saved.envelope)
+      },
+      confirmationKey: (...args: Parameters<CapturedPendingRecovery['confirmationKey']>) =>
+        registration.execute('recovery.candidateKey', { id, args }),
+      markBindingUnusable: () => {
+        registration.assertCurrent()
+        saved.pending.markBindingUnusable()
+      },
+      judgeVerdict: (opened: Parameters<CapturedPendingRecovery['judgeVerdict']>[0]) => {
+        registration.assertCurrent()
+        return saved.pending.judgeVerdict(opened)
+      },
+    }
+    if (legacy) {
+      result = {
+        ...common,
+        onAccepted: (write) => {
+          registration.assertCurrent()
+          return registration.acceptLegacy(saved.pending as RecoveryCandidate, write)
+        },
+      } satisfies PendingRecovery
+    } else {
+      const captured = pending as CapturedPendingRecovery
+      const source = copyStoredValue(captured.source)
+      const target = copyStoredValue(captured.target)
+      result = {
+        ...common,
+        get source() {
+          return copyStoredValue(source)
+        },
+        get target() {
+          return copyStoredValue(target)
+        },
+        // The internal raw-candidate accept hook is retained until switch orchestration migrates.
+        onAccepted: (...args: Parameters<CapturedPendingRecovery['onAccepted']>) => {
+          return (saved.pending as CapturedPendingRecovery).onAccepted(...args)
+        },
+      } satisfies CapturedPendingRecovery
+    }
+  }
+  return result as RecoveryCommands[T]['output']
+}
+export type RecoveryEntryCommand =
+  | 'recovery.authoriseFork'
+  | 'recovery.checkFork'
+  | 'recovery.settleFork'
+export function isRecoveryEntryCommand(command: string): command is RecoveryEntryCommand {
+  return (
+    command === 'recovery.authoriseFork' ||
+    command === 'recovery.checkFork' ||
+    command === 'recovery.settleFork'
+  )
+}
+type RecoveryEntryRunner = <T extends RecoveryEntryCommand>(
+  binding: SourceBinding,
+  command: T,
+  input: RecoveryCommands[T]['input'],
+  signal: AbortSignal,
+) => Promise<RecoveryCommands[T]['output']>
+const entryRunners = new WeakMap<SourceExecutor, RecoveryEntryRunner>()
+export function registerRecoveryEntryRunner(
+  executor: SourceExecutor,
+  runner: RecoveryEntryRunner,
+): void {
+  entryRunners.set(executor, runner)
+}
+export function runRecoveryEntry<T extends RecoveryEntryCommand>(
+  executor: SourceExecutor,
+  binding: SourceBinding,
+  command: T,
+  input: RecoveryCommands[T]['input'],
+  signal: AbortSignal,
+): Promise<RecoveryCommands[T]['output']> {
+  const run = entryRunners.get(executor)
+  if (run === undefined) throw new GroupStateConflictError('Missing recovery entry runner')
+  return run(binding, command, input, signal)
+}
+export function copyRecoveryInput<T>(command: string, input: T): T {
+  if (!isRecoveryEntryCommand(command)) return copyStoredValue(input)
+  const args = input as Array<unknown>
+  return [...copyStoredValue(args.slice(0, -1)), args.at(-1)] as T
+}
+export function scopedRecoveryEnvironment(
+  environment: RecoveryEnvironment,
+  scope: SourceCryptoScope,
+): RecoveryEnvironment {
+  const provider = environment.options.cryptoProvider ?? nobleCryptoProvider
+  return {
+    ...environment,
+    identity: scope.authority(environment.identity),
+    options: {
+      ...environment.options,
+      cryptoProvider: {
+        async getCiphersuiteImpl(id) {
+          const suite = await scope.call(() => provider.getCiphersuiteImpl(id))
+          scope.assertLive()
+          return scope.authority(suite)
+        },
+      },
+    },
+  }
+}
+export async function ownedRecoveryScope(
+  executor: SourceExecutor,
+  binding: SourceBinding,
+  reads: EntryReads,
+  signal?: AbortSignal,
+): Promise<SourceCryptoScope> {
+  if (signal?.aborted) throw signal.reason
+  try {
+    assertCryptoBinding(executor, binding)
+  } catch (error) {
+    if (!(error instanceof SourceProjectionUnavailableError)) throw error
+  }
+  const admitted = await admitOwnedSource(executor, binding.key, reads)
+  if (admitted.generation !== binding.generation)
+    throw new DisplacedGroupHandleError('Recovery source is superseded')
+  if (signal?.aborted) throw signal.reason
+  return sourceCryptoScope(entryReadsAttempt(reads), () => {
+    if (signal?.aborted) throw signal.reason
+    assertCryptoBinding(executor, binding)
+  })
+}

@@ -100,6 +100,7 @@ async function setup(
     identity: f.identity,
     entrySlot: createLedgerEntrySlot(),
   })
+  const controlTopicID = commitTopic(await mls.exportRecoverySecret())
   const scheduler = appBatch(groupCrypto)?.scheduler
   const selectedControl = vi.fn()
   const recording: ControlBatchBinding = {
@@ -123,9 +124,7 @@ async function setup(
     else controlReady.mockImplementation(recording.run)
   }
   if (startupControl)
-    messages.set(commitTopic(await mls.exportRecoverySecret()), [
-      { sequenceID: '10', payload: new Uint8Array([255]) },
-    ])
+    messages.set(controlTopicID, [{ sequenceID: '10', payload: new Uint8Array([255]) }])
   const { peer, controlWalk } = createGroupPeerWithControlWalk({
     hub,
     onStrand,
@@ -188,6 +187,7 @@ async function setup(
     hub,
     mls,
     controlReady,
+    controlTopicID,
     selectedControl,
     f,
     key,
@@ -216,7 +216,7 @@ for (const mode of ['real-mls', 'double'] as const)
       const s = await setup(mode, async () => {})
       try {
         expect((await s.controlWalk.reconcileCommitPrefix()).kind).toBe('complete')
-        const topicID = commitTopic(await s.mls.exportRecoverySecret())
+        const topicID = s.controlTopicID
         const epoch = s.group.access().epoch()
         const commit = await s.group.prepareCommit()
         s.messages.set(topicID, [
@@ -274,7 +274,7 @@ for (const mode of ['real-mls', 'double'] as const)
             }
             return fetch(input)
           })
-          const topic = commitTopic(await s.mls.exportRecoverySecret())
+          const topic = s.controlTopicID
           const before = s.group.access().epoch()
           const commit = await s.group.prepareCommit()
           s.peer.retryAppDelivery()
@@ -356,7 +356,7 @@ for (const mode of ['real-mls', 'double'] as const)
           }
           return publish(input)
         })
-        const controlTopic = commitTopic(await s.mls.exportRecoverySecret())
+        const controlTopic = s.controlTopicID
         s.messages.set(controlTopic, [{ sequenceID: '10', payload: new Uint8Array([255]) }])
         await s.hub.publish({
           topicID: controlTopic,
@@ -468,7 +468,7 @@ for (const mode of ['real-mls', 'double'] as const)
               }
             })
             const before = s.group.access().epoch()
-            const topic = commitTopic(await s.mls.exportRecoverySecret())
+            const topic = s.controlTopicID
             const commit = await s.group.prepareCommit()
             proofObserved = aProof.resolve
             const cap = requireValue(entryCapability(s.f.device.groups))
@@ -633,7 +633,7 @@ for (const mode of ['real-mls', 'double'] as const)
           parsed.privateMessage.epoch += 3n
           ahead = encode(mlsMessageEncoder, parsed)
         }
-        const topicID = commitTopic(await s.mls.exportRecoverySecret())
+        const topicID = s.controlTopicID
         const payload = encodeHandshakeFrame(
           HANDSHAKE_KIND.commit,
           encodeCommitFrame(ahead, new Uint8Array()),
@@ -719,7 +719,7 @@ for (const mode of ['real-mls', 'double'] as const)
         notice,
       )
       try {
-        const topicID = commitTopic(await s.mls.exportRecoverySecret())
+        const topicID = s.controlTopicID
         const payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array())
         payload[2] = 255
         s.messages.set(topicID, [{ sequenceID: '10', payload }])
@@ -758,7 +758,7 @@ for (const mode of ['real-mls', 'double'] as const)
     test('commit wakeup without fetched bytes advertises no control', async () => {
       const s = await setup(mode, async () => {}, ['chat'], undefined, undefined, true)
       try {
-        const topicID = commitTopic(await s.mls.exportRecoverySecret())
+        const topicID = s.controlTopicID
         const before = s.fetch.mock.calls.length
         await s.hub.publish({
           topicID,
@@ -789,7 +789,7 @@ for (const mode of ['real-mls', 'double'] as const)
           const binding = appBatch(s.groupCrypto)
           if (binding === undefined) throw new Error('Missing app binding')
           const scheduled = vi.spyOn(binding.scheduler, 'schedule')
-          const topic = commitTopic(await s.mls.exportRecoverySecret())
+          const topic = s.controlTopicID
           const anchor = (await s.ports.anchor.load())?.anchor
           if (anchor === undefined) throw new Error('Missing anchor')
           const topics = ['A', 'B'].map((name) => protocolTopic(anchor.secret, anchor.epoch, name))
@@ -922,7 +922,7 @@ for (const mode of ['real-mls', 'double'] as const)
           outstanding += page.result.messages.length
           maximum = Math.max(maximum, outstanding)
         })
-        const topicID = commitTopic(await s.mls.exportRecoverySecret())
+        const topicID = s.controlTopicID
         s.messages.set(s.topicID, [await s.seal('1')])
         let stages = 0
         s.group.observeStage(async () => {

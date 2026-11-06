@@ -17,6 +17,7 @@ import {
 } from '../persistence-errors.js'
 import type { DevicePersistence, GroupKey, GroupTransaction } from '../persistence-types.js'
 import { anySignal } from '../runtime.js'
+import { readRecoverySource } from './source.js'
 import {
   assertSourceAdmission,
   readSourceAdmission,
@@ -54,6 +55,17 @@ import type {
   SourceExecutor,
   SourceExecutorControl,
 } from './source-executor-types.js'
+import {
+  copyRecoveryInput,
+  isRecoveryCommand,
+  isRecoveryEntryCommand,
+  recoveryRequestBinding,
+  recoveryRequestConfiguration,
+  recoveryRequestExpectation,
+  releaseRecoveryCommands,
+  runRecoveryCommand,
+  runRecoveryEntry,
+} from './source-recovery-commands.js'
 import type { RecoveryEnvironment } from './validation.js'
 
 type SourceCell = {
@@ -273,12 +285,18 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       if (
         command !== 'source.inspect' &&
         !isControlCommand(command) &&
-        !isSourceCryptoCommand(command)
+        !isSourceCryptoCommand(command) &&
+        !isRecoveryCommand(command)
       )
         throw new GroupStateConflictError('Unregistered source command')
-      const input = copyControlInput(command, request.input)
+      const input = isRecoveryCommand(command)
+        ? copyRecoveryInput(command, request.input)
+        : copyControlInput(command, request.input)
       const configuration = sourceCryptoConfiguration(request)
       const controlConfiguration = sourceControlConfiguration(request)
+      const recoveryConfiguration = recoveryRequestConfiguration(request)
+      const recoveryBinding = recoveryRequestBinding(request)
+      const recoveryExpectation = recoveryRequestExpectation(request)
       const expected =
         command === 'app.publication'
           ? copyStoredValue(
@@ -293,6 +311,18 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
         ...(request.signal === undefined ? [] : [request.signal]),
       ])
       try {
+        if (signals.signal.aborted) throw signals.signal.reason
+        if (isRecoveryEntryCommand(command)) {
+          const value = await runRecoveryEntry(
+            executor,
+            binding,
+            command,
+            input as never,
+            signals.signal,
+          )
+          if (signals.signal.aborted) throw signals.signal.reason
+          return { binding: copyStoredValue(binding), value }
+        }
         if (isControlCommand(command) && isControlEntryCommand(command)) {
           const value = await runSourceControlEntry({
             coordinator,
@@ -328,6 +358,39 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                   binding: copyStoredValue(binding),
                   value: copyStoredValue(projection.source),
                 }
+              })
+            }
+            if (isRecoveryCommand(command)) {
+              return await entry.read(binding.key.groupID, async (reads) => {
+                const cell = cells.get(binding.key.groupID)
+                try {
+                  assertBinding(binding, true)
+                } catch (error) {
+                  if (!(error instanceof SourceProjectionUnavailableError)) throw error
+                }
+                if (cell === undefined)
+                  throw new DisplacedGroupHandleError('Source binding is superseded')
+                cell.projection = await readSourceAdmission(reads, binding.key)
+                assertBinding(binding, true)
+                const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {
+                  if (signals.signal.aborted) throw signals.signal.reason
+                  assertBinding(binding, true)
+                })
+                const source = await readRecoverySource(reads, binding.key.groupID)
+                const value = await runRecoveryCommand({
+                  executor,
+                  binding,
+                  command,
+                  input: input as never,
+                  reads,
+                  source,
+                  scope,
+                  configuration: recoveryConfiguration,
+                  renewal: recoveryBinding,
+                  expectedSource: recoveryExpectation,
+                })
+                scope.assertLive()
+                return { binding: copyStoredValue(binding), value }
               })
             }
             if (isControlCommand(command)) {
@@ -436,6 +499,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     cells.clear()
     releaseSourceCrypto(coordinator)
     releaseSourceControl(coordinator)
+    releaseRecoveryCommands(executor)
   })
   return source
 }

@@ -95,6 +95,7 @@ import {
   type RecoveryBinding,
   type RecoveryCandidate,
   reconcileRecoveryCapture,
+  recoveryBindingMemory,
   restoreRecoveryCandidate,
   verifyRosterAbsence,
 } from './recovery.js'
@@ -314,6 +315,7 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
 export type RecoveryRouting = { targetID: string; topicID: string }
 
 export type RecoveryAdoptionDependencies = {
+  bindingOwner?: object
   manualRecovery?: { authorisationID: string; source: GroupKey; check(): Promise<void> }
 
   target: RecoveryRouting
@@ -419,6 +421,10 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
   return createGroupMLSBase(params, undefined, params.entryLabel)
 }
 
+export function createOwnedRecoveryMLS(params: GroupMLSParams, scope: SourceCryptoScope): GroupMLS {
+  return createGroupMLSBase(params, undefined, params.entryLabel, scope)
+}
+
 function createGroupMLSBase(
   params: GroupMLSParams,
   deferNotifications?: (notify: () => void) => void,
@@ -426,9 +432,18 @@ function createGroupMLSBase(
   sourceScope?: SourceCryptoScope,
 ): GroupMLS {
   const { access, identity, entrySlot } = params
+  const publicGroupID = params.control.key.groupID
   const recoveryHandle = (handle: GroupHandle) =>
     params.denySend ? denyApplicationSend(handle) : handle
-  const recovery = createRecoveryBindingState(identity, params.recoveryBinding, params.denySend)
+  const recovery = createRecoveryBindingState(
+    identity,
+    params.recoveryBinding,
+    params.denySend,
+    params.recoveryAdoption?.environment.options,
+    params.recoveryAdoption?.bindingOwner === undefined
+      ? undefined
+      : recoveryBindingMemory(params.recoveryAdoption.bindingOwner),
+  )
 
   let acceptances = recoveryAcceptances.get(access)
   if (acceptances == null) {
@@ -453,12 +468,13 @@ function createGroupMLSBase(
       requestID,
       boundCommit,
     })
+    const markBindingUnusable = recovery.candidateBindingMarker(data.group)
     const authenticator = data.group.state.keySchedule.epochAuthenticator
     const id = Array.from(authenticator).join(',')
     let accepted: Promise<void> | undefined
     return {
       ...data,
-      markBindingUnusable: () => recovery.markCandidateBindingUnusable(data.group),
+      markBindingUnusable,
       confirmationKey: judge.confirmationKey,
       judgeVerdict: judge.judgeVerdict,
       serialize: () => {
@@ -509,6 +525,7 @@ function createGroupMLSBase(
       ? undefined
       : {
           ...captured.environment,
+          bindingOwner: captured.bindingOwner,
           assertNotTerminal: () => assertNotTerminal(access),
           denySend: params.denySend,
           accept: captured.accept,
@@ -732,7 +749,7 @@ function createGroupMLSBase(
           value.requestID === binding.requestID &&
           value.position === binding.position &&
           value.commitDigest === binding.commitDigest &&
-          value.groupID === (await params.readRecoverySource()).key.groupID
+          value.groupID === publicGroupID
         )
       } catch {
         return false
@@ -741,8 +758,8 @@ function createGroupMLSBase(
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
         const verified = await verifyRecoveryRequest(new TextDecoder().decode(request))
-        const source = await params.readRecoverySource()
-        return verified.groupID === source.key.groupID
+        const groupID = publicGroupID
+        return verified.groupID === groupID
           ? {
               groupID: verified.groupID,
               requestID: verified.requestID,
@@ -1021,6 +1038,7 @@ function createGroupMLSBase(
                     ciphersuites[name as keyof typeof ciphersuites] ===
                     current.context.cipherSuite.id,
                 ),
+                cryptoProvider: params.recoveryAdoption?.environment.options.cryptoProvider,
                 commitPolicy: current.commitPolicy,
                 resolveLedgerEntries: current.resolveLedgerEntries,
                 onLedgerEntries: current.onLedgerEntries,

@@ -247,15 +247,34 @@ export function knownRecoveryRegistry(
   return { devices, controllers }
 }
 
+export type RecoveryBindingMemory = {
+  binding: ControllerBinding | undefined
+  asked: boolean
+  prepared: boolean
+  unusable: Set<string>
+}
+export function createRecoveryBindingMemory(): RecoveryBindingMemory {
+  return { binding: undefined, asked: false, prepared: false, unusable: new Set() }
+}
+const bindingMemories = new WeakMap<object, RecoveryBindingMemory>()
+export function recoveryBindingMemory(owner: object): RecoveryBindingMemory {
+  let memory = bindingMemories.get(owner)
+  if (memory === undefined) {
+    memory = createRecoveryBindingMemory()
+    bindingMemories.set(owner, memory)
+  }
+  return memory
+}
+
 export function createRecoveryBindingState(
   identity: OwnIdentity,
   host?: RecoveryBinding,
   denySend = false,
+  options: GroupOptions = {},
+  memory: RecoveryBindingMemory = createRecoveryBindingMemory(),
 ) {
-  let binding: ControllerBinding | undefined
-  let asked = false
-  let prepared = false
-  const unusable = new Set<string>()
+  const ownerDID = identity.id
+  const unusable = memory.unusable
   const bindingID = (value: ControllerBinding): string =>
     JSON.stringify([
       value.id,
@@ -285,7 +304,7 @@ export function createRecoveryBindingState(
     }
   }
   function current(group: GroupHandle): ControllerBinding | undefined {
-    const leaf = group.bindingOfDID(identity.id)
+    const leaf = group.bindingOfDID(ownerDID)
     return leaf?.controller == null || leaf.prefix == null
       ? undefined
       : {
@@ -298,8 +317,8 @@ export function createRecoveryBindingState(
         }
   }
   async function request(group: GroupHandle): Promise<ControllerBinding | undefined> {
-    if (asked) return undefined
-    asked = true
+    if (memory.asked) return undefined
+    memory.asked = true
     const held = current(group)
     if (host == null || held == null || group.anchor.controller == null) return undefined
     return (
@@ -313,23 +332,30 @@ export function createRecoveryBindingState(
   return {
     isBindingUnusable: (candidate: ControllerBinding): boolean =>
       unusable.has(bindingID(candidate)),
+    candidateBindingMarker(group: GroupHandle): () => void {
+      const carried = current(group)
+      const id = carried == null ? undefined : bindingID(carried)
+      return () => markBindingUnusable(id)
+    },
     markCandidateBindingUnusable(group: GroupHandle): void {
       const carried = current(group)
       markBindingUnusable(carried == null ? undefined : bindingID(carried))
     },
     async prepare(group: GroupHandle): Promise<'ready' | 'renewal-required'> {
-      asked = false
-      prepared = true
-      binding = current(group)
+      memory.asked = false
+      memory.prepared = true
+      memory.binding = current(group)
       if (group.anchor.controller == null) return 'ready'
-      if (binding != null && (await usable(group, binding))) return 'ready'
-      binding = await request(group)
-      return binding != null && (await usable(group, binding)) ? 'ready' : 'renewal-required'
+      if (memory.binding != null && (await usable(group, memory.binding))) return 'ready'
+      memory.binding = await request(group)
+      return memory.binding != null && (await usable(group, memory.binding))
+        ? 'ready'
+        : 'renewal-required'
     },
     async join(group: GroupHandle, reply: RecoveryReply) {
-      if (!prepared) {
-        prepared = true
-        binding = current(group)
+      if (!memory.prepared) {
+        memory.prepared = true
+        memory.binding = current(group)
       }
       let signerEligible = group.anchor.controller == null
       let candidateSource: GroupHandle | undefined
@@ -358,6 +384,7 @@ export function createRecoveryBindingState(
               throw new LeafBindingError('floating-refused')
           },
           options: {
+            ...options,
             commitPolicy: group.commitPolicy,
             resolveLedgerEntries: group.resolveLedgerEntries,
             onLedgerEntries: group.onLedgerEntries,
@@ -375,7 +402,7 @@ export function createRecoveryBindingState(
         return { ...result, markBindingUnusable: () => markBindingUnusable(id) }
       }
       try {
-        return await candidate(binding)
+        return await candidate(memory.binding)
       } catch (error) {
         if (
           !signerEligible ||
@@ -387,11 +414,15 @@ export function createRecoveryBindingState(
           )
         )
           return null
-        binding = await request(group)
-        if (binding == null || candidateSource == null || !(await usable(candidateSource, binding)))
+        memory.binding = await request(group)
+        if (
+          memory.binding == null ||
+          candidateSource == null ||
+          !(await usable(candidateSource, memory.binding))
+        )
           return { renewalRequired: true } as const
         try {
-          return await candidate(binding)
+          return await candidate(memory.binding)
         } catch (replacementError) {
           if (!signerEligible) return null
           return replacementError instanceof LeafBindingError ||
@@ -472,27 +503,28 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
 }
 
 export type CapturedRecoveryEnvironment = RecoveryEnvironment & {
+  bindingOwner?: object
   assertNotTerminal?: () => void
   denySend?: boolean
   accept: RecoveryAdoptionDependencies['accept']
 }
 
-const capturedBindings = new WeakMap<
-  CapturedRecoveryEnvironment,
-  ReturnType<typeof createRecoveryBindingState>
->()
+const capturedBindings = new WeakMap<object, RecoveryBindingMemory>()
 
 function capturedBindingState(environment: CapturedRecoveryEnvironment) {
-  let state = capturedBindings.get(environment)
-  if (state === undefined) {
-    state = createRecoveryBindingState(
-      environment.identity,
-      environment.recoveryBinding,
-      environment.denySend,
-    )
-    capturedBindings.set(environment, state)
+  const owner = environment.bindingOwner ?? environment
+  let memory = capturedBindings.get(owner)
+  if (memory === undefined) {
+    memory = createRecoveryBindingMemory()
+    capturedBindings.set(owner, memory)
   }
-  return state
+  return createRecoveryBindingState(
+    environment.identity,
+    environment.recoveryBinding,
+    environment.denySend,
+    environment.options,
+    memory,
+  )
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -624,6 +656,7 @@ async function capturedPending(
     if (judge.boundCommit()?.tag !== snapshot.boundCommit.tag)
       throw new RecoveryCandidateError('Captured recovery confirmation tag mismatch')
   }
+  const markBindingUnusable = binding.candidateBindingMarker(group)
   return {
     get source() {
       return copyRecoverySource(source)
@@ -635,7 +668,7 @@ async function capturedPending(
       return copyBytes(snapshot.commit)
     },
     epoch: snapshot.epoch,
-    markBindingUnusable: () => binding.markCandidateBindingUnusable(group),
+    markBindingUnusable,
     confirmationKey: judge.confirmationKey,
     judgeVerdict: judge.judgeVerdict,
     serialize: () => {

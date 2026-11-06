@@ -12,11 +12,17 @@ import { copyBytes } from './bytes.js'
 import { provenCheckpointFacts } from './checkpoint-store.js'
 import type { EntryCapability, EntryReads } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
-import { GroupStateConflictError } from './persistence-errors.js'
+import { DisplacedGroupHandleError, GroupStateConflictError } from './persistence-errors.js'
 import type { GroupKey, GroupTransaction } from './persistence-types.js'
 import { verifyRosterAbsence } from './recovery.js'
 import { registrySafety } from './registry/safety.js'
 import { readRecoverySource } from './registry/source.js'
+import { registrySourceExecutor } from './registry/source-executor.js'
+import type { SourceBinding } from './registry/source-executor-types.js'
+import {
+  ownedRecoveryScope,
+  scopedRecoveryEnvironment,
+} from './registry/source-recovery-commands.js'
 import type { GroupHandleRegistry } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 
@@ -133,17 +139,27 @@ export function createNotMemberHandler(params: {
       requestKey: copyBytes(input.requestKey),
     }
     try {
+      const sourceExecutor = registrySourceExecutor(params.registry)
+      let binding: SourceBinding
+      try {
+        binding = await sourceExecutor.control.admit(key, 'recovery')
+      } catch (error) {
+        if (error instanceof DisplacedGroupHandleError) return
+        throw error
+      }
       await entry.run(
         { groupID: key.groupID, mutationID: crypto.randomUUID() },
         async (reads: EntryReads) => {
           if (!params.current()) throw new ConditionNoop()
           const lifetime = await reads.lifetime()
           if (lifetime?.activeIncarnation !== key.incarnation) throw new ConditionNoop()
+          const scope = await ownedRecoveryScope(sourceExecutor.executor, binding, reads)
+          const environment = scopedRecoveryEnvironment(params.recovery, scope)
           const source = await readRecoverySource(reads, key.groupID)
           const verified = await verifyRosterAbsence({
             ...proof,
             trust: source.trust,
-            options: params.recovery.options,
+            options: environment.options,
           })
           if (
             !params.current() ||

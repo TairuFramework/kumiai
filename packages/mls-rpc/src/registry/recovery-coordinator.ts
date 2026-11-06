@@ -37,6 +37,7 @@ import {
 import { branchAbandonmentPreparer } from '../branch-history.js'
 import { provenCheckpointFacts } from '../checkpoint-store.js'
 import type { EntryCapability, EntryReads } from '../entry-capability.js'
+import { entryReadsAttempt } from '../entry-capability.js'
 import {
   createManualRecoveryStore,
   hasActiveManualRecovery,
@@ -57,6 +58,18 @@ import { recoveryCompletionContexts } from '../recovery-completion-context.js'
 import type { RecoveryTarget } from '../safety.js'
 import { readRetainedTrust } from './safety.js'
 import { readRecoverySource } from './source.js'
+import { readSourceMetadata } from './source-command-runtime.js'
+import { sourceCryptoScope } from './source-crypto-commands.js'
+import { registrySourceExecutor } from './source-executor.js'
+import type { SourceBinding } from './source-executor-types.js'
+import {
+  copyRecoveryInput,
+  ownedRecoveryScope,
+  type RecoveryCommands,
+  type RecoveryEntryCommand,
+  registerRecoveryEntryRunner,
+  scopedRecoveryEnvironment,
+} from './source-recovery-commands.js'
 import { recoveryTrustInputs } from './trust.js'
 import type { GroupHandleRegistry } from './types.js'
 import type { RecoveryEnvironment } from './validation.js'
@@ -153,7 +166,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
         throw new GroupStateConflictError('Registered recovery peer required')
       return await runner(saved)
     },
-    async settleForkRecoveryCapture({ record, reply }, environment) {
+    async settleForkRecoveryCapture({ record, reply }, rawEnvironment) {
       const key = record.source.key
       const mutationID = crypto.randomUUID()
       return entry.run<
@@ -162,6 +175,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
       >(
         { groupID: key.groupID, mutationID },
         async (reads) => {
+          const environment = await recoveryEnvironmentInReads(reads, key, rawEnvironment)
           const snapshot = await reads.control(key.incarnation)
           const attempt = snapshot.forkRecoveryAttempt
           if (
@@ -240,7 +254,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
           (await checkForkRecoveryCaptureInReads(reads, attempt, reply, environment))
         )
       }),
-    async authoriseForkRecovery(key, input, noticeID, environment) {
+    async authoriseForkRecovery(key, input, noticeID, rawEnvironment) {
       const reply = copyStoredValue(input)
       const mutationID = crypto.randomUUID()
       try {
@@ -276,6 +290,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
         >(
           { groupID: key.groupID, mutationID },
           async (reads) => {
+            const environment = await recoveryEnvironmentInReads(reads, key, rawEnvironment)
             const lifetime = await reads.lifetime()
             if (lifetime?.activeIncarnation !== key.incarnation) throw new ForkRecoveryRefused()
             const control = await reads.control(key.incarnation)
@@ -588,6 +603,41 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
       })
     },
   }
+  const raw = {
+    'recovery.authoriseFork': coordinator.authoriseForkRecovery,
+    'recovery.checkFork': coordinator.checkForkRecoveryCapture,
+    'recovery.settleFork': coordinator.settleForkRecoveryCapture,
+  }
+  async function execute<T extends RecoveryEntryCommand>(
+    command: T,
+    supplied: RecoveryCommands[T]['input'],
+  ): Promise<RecoveryCommands[T]['output']> {
+    entry.assertRoot()
+    const input = copyRecoveryInput(command, supplied)
+    const source = registrySourceExecutor(params.registry)
+    const key =
+      command === 'recovery.authoriseFork'
+        ? (input as RecoveryCommands['recovery.authoriseFork']['input'])[0]
+        : command === 'recovery.checkFork'
+          ? (input as RecoveryCommands['recovery.checkFork']['input'])[0].attempt.source
+          : (input as RecoveryCommands['recovery.settleFork']['input'])[0].record.source.key
+    const binding = await source.control.admit(key, 'recovery')
+    registerRecoveryEntryRunner(source.executor, async (origin, command, input, signal) => {
+      const args = [...input]
+      const environment = args.at(-1) as RecoveryEnvironment
+      const tagged = { ...environment }
+      environmentBindings.set(tagged, { executor: source.executor, binding: origin, signal })
+      args[args.length - 1] = tagged
+      const run = raw[command] as (
+        ...args: Array<unknown>
+      ) => Promise<RecoveryCommands[typeof command]['output']>
+      return await run(...args)
+    })
+    return (await source.executor.execute({ binding, command, input })).value
+  }
+  coordinator.authoriseForkRecovery = (...args) => execute('recovery.authoriseFork', args)
+  coordinator.checkForkRecoveryCapture = (...args) => execute('recovery.checkFork', args)
+  coordinator.settleForkRecoveryCapture = (...args) => execute('recovery.settleFork', args)
   coordinators.set(params.registry, coordinator)
 }
 
@@ -601,8 +651,9 @@ export async function checkForkRecoveryCaptureInReads(
   reads: EntryReads,
   attempt: ForkRecoveryAttempt,
   reply: CapturedRecapture,
-  environment: RecoveryEnvironment,
+  rawEnvironment: RecoveryEnvironment,
 ): Promise<boolean> {
+  const environment = await recoveryEnvironmentInReads(reads, attempt.source, rawEnvironment)
   const authority = attempt.forkRecovery
   if (attempt.id !== authority.attemptID || !sameStoredValue(attempt.source, authority.source))
     return false
@@ -762,4 +813,29 @@ export function forkCaptureTranscriptPermitted(params: {
       offered !== undefined &&
       offered.confirmedTranscriptHash !== params.confirmedTranscriptHash)
   )
+}
+
+const environmentBindings = new WeakMap<
+  RecoveryEnvironment,
+  {
+    executor: ReturnType<typeof registrySourceExecutor>['executor']
+    binding: SourceBinding
+    signal: AbortSignal
+  }
+>()
+async function recoveryEnvironmentInReads(
+  reads: EntryReads,
+  key: GroupKey,
+  environment: RecoveryEnvironment,
+): Promise<RecoveryEnvironment> {
+  const bound = environmentBindings.get(environment)
+  if (bound === undefined) {
+    await readSourceMetadata(reads, key)
+    return scopedRecoveryEnvironment(
+      environment,
+      sourceCryptoScope(entryReadsAttempt(reads), () => {}),
+    )
+  }
+  const scope = await ownedRecoveryScope(bound.executor, bound.binding, reads, bound.signal)
+  return scopedRecoveryEnvironment(environment, scope)
 }

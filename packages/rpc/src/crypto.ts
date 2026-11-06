@@ -433,7 +433,7 @@ export type LegacyPendingRecovery = {
    * Standard groups still need ledger bootstrap after adoption.
    */
   onAccepted(write: AdoptionWriteFactory): Promise<void>
-  /** Sealed restorable candidate, including verdict and binding evidence. */
+  /** Sealed restorable candidate. Managed facades return cached bytes after checking their original binding. */
   serialize(): Uint8Array
 }
 
@@ -498,12 +498,14 @@ export type GroupMLS = {
   /** Verify the signed ask without requiring its issuer to remain in the current tree. */
   /** Sign the saved publication tuple with the requester's identity key. */
   signRecoveryConfirmation(binding: RecoveryConfirmationBinding): Promise<Uint8Array>
+  /** Public verification remains available after terminal and grants no recovery authority. */
   /** Verify the tuple and require the original signed request's issuer. */
   verifyRecoveryConfirmation(
     binding: RecoveryConfirmationBinding,
     signature: Uint8Array,
     requesterDID: string,
   ): Promise<boolean>
+  /** Verify public request bytes against immutable group identity, including after terminal. */
   verifyRecoveryRequest(request: Uint8Array): Promise<VerifiedRecoveryRequest | null>
   confirmationKey(position: string, commitDigest: string): Promise<RecoveryConfirmationKey>
   sealRecoveryVerdict(request: Uint8Array, verdict: RecoveryVerdict): Promise<Uint8Array>
@@ -690,6 +692,7 @@ export type GroupMLS = {
   /**
    * The epoch-independent secret for the non-rotating handshake/recovery topic. Stable for the
    * group's whole life so a stranded peer on any epoch can always derive the rendezvous.
+   * Managed derivation requires current non-terminal recovery admission throughout its crypto awaits.
    */
   exportRecoverySecret(): Uint8Array | Promise<Uint8Array>
 }
