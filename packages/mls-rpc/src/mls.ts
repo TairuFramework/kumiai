@@ -95,6 +95,7 @@ import {
   type RecoveryBinding,
   type RecoveryCandidate,
   reconcileRecoveryCapture,
+  reconcileRecoveryCaptureInScope,
   recoveryBindingMemory,
   restoreRecoveryCandidate,
   verifyRosterAbsence,
@@ -696,7 +697,11 @@ function createGroupMLSBase(
                   params.settleForkRecoveryCapture !== undefined
                 )
                   return await params.settleForkRecoveryCapture({ record, reply })
-                return await reconcileRecoveryCapture({
+                const reconcile =
+                  sourceScope === undefined
+                    ? reconcileRecoveryCapture
+                    : reconcileRecoveryCaptureInScope
+                return await reconcile({
                   source: await captured.readRecoverySource(),
                   target: captured.target,
                   record,

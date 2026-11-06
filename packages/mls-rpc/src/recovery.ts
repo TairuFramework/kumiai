@@ -71,6 +71,7 @@ import {
   verifyOfferedGroupInfo,
 } from './recovery-public-state.js'
 import { validateCapturedRecoveryRecord } from './recovery-record.js'
+import type { SourceBinding, SourceExecutor } from './registry/source-executor-types.js'
 import { recoveryTrustInputs } from './registry/trust.js'
 import type { RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
@@ -823,14 +824,34 @@ export async function restoreRecoveryCandidate(params: {
   return await capturedPending(snapshot, params.requestKey, params.environment)
 }
 
-export async function reconcileRecoveryCapture(params: {
+type RecoveryCaptureInput = {
   source: RegistryRecoverySource
   target: RecoveryRouting
   record: CapturedRejoinRecord
   forkAuthorisation?: ForkRecoveryAuthorisation
   reply: CapturedRecapture
   environment: CapturedRecoveryEnvironment
-}): Promise<RecoveryReconciliation> {
+}
+type RecoveryCaptureCommand = {
+  executor: SourceExecutor
+  request: {
+    binding: SourceBinding
+    command: 'recovery.reconcile'
+    input: [CapturedRejoinRecord, CapturedRecapture]
+  }
+}
+// The orchestration seam settles only after the source command has released its owner.
+export async function reconcileRecoveryCapture(
+  params: RecoveryCaptureInput | RecoveryCaptureCommand,
+): Promise<RecoveryReconciliation> {
+  if ('executor' in params) return (await params.executor.execute(params.request)).value
+  return await reconcileRecoveryCaptureInScope(params)
+}
+
+// Managed callers already hold G here; never call the outer orchestration seam from a scope.
+export async function reconcileRecoveryCaptureInScope(
+  params: RecoveryCaptureInput,
+): Promise<RecoveryReconciliation> {
   const { record, reply, environment } = params
   const source = validateRecoverySource(params.source)
   assertOwner(source, environment)

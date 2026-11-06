@@ -52,7 +52,7 @@ import {
   RegistryResyncRefusedError,
 } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
-import { authenticateRecoveryReply, reconcileRecoveryCapture } from '../recovery.js'
+import { authenticateRecoveryReply, reconcileRecoveryCaptureInScope } from '../recovery.js'
 import { decodeCapturedRecoveryCandidate } from '../recovery-codec.js'
 import { recoveryCompletionContexts } from '../recovery-completion-context.js'
 import type { RecoveryTarget } from '../safety.js'
@@ -120,6 +120,22 @@ export function bindRegistryManualRunner(
   return () => {
     if (runners.get(groupID) === runner) runners.delete(groupID)
   }
+}
+type BoundRecoveryEntry = <T extends RecoveryEntryCommand>(
+  binding: SourceBinding,
+  command: T,
+  input: RecoveryCommands[T]['input'],
+) => Promise<RecoveryCommands[T]['output']>
+const boundRecoveryEntries = new WeakMap<GroupHandleRegistry, BoundRecoveryEntry>()
+export function executeBoundRecoveryEntry<T extends RecoveryEntryCommand>(
+  registry: GroupHandleRegistry,
+  binding: SourceBinding,
+  command: T,
+  input: RecoveryCommands[T]['input'],
+): Promise<RecoveryCommands[T]['output']> {
+  const execute = boundRecoveryEntries.get(registry)
+  if (execute === undefined) throw new TypeError('Registered recovery coordinator required')
+  return execute(binding, command, input)
 }
 const coordinators = new WeakMap<GroupHandleRegistry, RegistryRecoveryCoordinator>()
 export function registryRecoveryCoordinator(
@@ -190,7 +206,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
               expected: await reads.lifetime(),
               value: { result: { kind: 'retry', reason: 'target-behind' }, changes: null },
             }
-          const result = await reconcileRecoveryCapture({
+          const result = await reconcileRecoveryCaptureInScope({
             source: await readRecoverySource(reads, key.groupID),
             target: record.target,
             record,
@@ -622,6 +638,16 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
           ? (input as RecoveryCommands['recovery.checkFork']['input'])[0].attempt.source
           : (input as RecoveryCommands['recovery.settleFork']['input'])[0].record.source.key
     const binding = await source.control.admit(key, 'recovery')
+    return await executeBound(binding, command, input)
+  }
+  async function executeBound<T extends RecoveryEntryCommand>(
+    binding: SourceBinding,
+    command: T,
+    supplied: RecoveryCommands[T]['input'],
+  ): Promise<RecoveryCommands[T]['output']> {
+    entry.assertRoot()
+    const input = copyRecoveryInput(command, supplied)
+    const source = registrySourceExecutor(params.registry)
     registerRecoveryEntryRunner(source.executor, async (origin, command, input, signal) => {
       const args = [...input]
       const environment = args.at(-1) as RecoveryEnvironment
@@ -638,6 +664,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
   coordinator.authoriseForkRecovery = (...args) => execute('recovery.authoriseFork', args)
   coordinator.checkForkRecoveryCapture = (...args) => execute('recovery.checkFork', args)
   coordinator.settleForkRecoveryCapture = (...args) => execute('recovery.settleFork', args)
+  boundRecoveryEntries.set(params.registry, executeBound)
   coordinators.set(params.registry, coordinator)
 }
 

@@ -1,21 +1,28 @@
 import * as Mls from '@kumiai/mls'
-import { PeerRemovedError } from '@kumiai/rpc'
+import { forkEventID, PeerRemovedError } from '@kumiai/rpc'
 import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
+import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
+import * as Recovery from '../src/recovery.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { RecoveryCommands } from '../src/registry/source-recovery-commands.js'
 import { recoveryTrustInputs } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { deferred } from '../src/runtime.js'
-import { createCapturedFormerMember } from './fixtures/captured-recovery.js'
+import {
+  capturedRecord,
+  createCapturedFormerMember,
+  createForkRecoveryRealFixture,
+} from './fixtures/captured-recovery.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
+import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRegistryFixture, registryFixtureRemoveMetadata } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
 
-async function fixture() {
+async function fixture(ownership: 'supplied' | 'absent' = 'absent') {
   const s = await createCapturedFormerMember(true)
   const group = s.requester.handle
   const key = { groupID: group.groupID, incarnation: 1 }
@@ -25,6 +32,7 @@ async function fixture() {
     groupID: key.groupID,
     identity: s.requester.identity,
     backgroundMaintenance: 'gated',
+    ownershipContext: ownership === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
   })
   await f.installRows({
     key,
@@ -692,3 +700,158 @@ test.each(['queued', 'private-await'] as const)(
     }
   },
 )
+
+for (const ownership of ['supplied', 'absent'] as const) {
+  for (const operation of ['reconcile', 'authorise'] as const) {
+    test.each(['live', 'stale'] as const)(
+      `retained fork facade ${operation} uses its original binding / ${ownership}: %s`,
+      async (lifecycle) => {
+        const f = await createForkRecoveryRealFixture(true, {
+          ownership,
+          backgroundMaintenance: 'gated',
+        })
+        const authenticate = vi.spyOn(Mls, 'authenticateRecoveryReply')
+        try {
+          const facade = f.requester().capturedRecovery
+          if (facade?.authoriseForkRecovery === undefined) throw new Error('Missing fork facade')
+          const first = await f.reply(12)
+          expect(await f.inspect(first)).not.toBeNull()
+          expect(
+            authenticate,
+            'calibrate the real reply authentication primitive',
+          ).toHaveBeenCalled()
+          const authority =
+            operation === 'reconcile' ? await facade.authoriseForkRecovery(first, f.noticeID) : null
+          const built = authority === null ? null : await f.build(authority, first)
+          if (operation === 'reconcile' && built === null)
+            throw new Error('Missing saved fork record')
+          const later = await f.reply(13)
+          const before = await f.snapshot()
+          const source = registrySourceExecutor(f.local().registry)
+          const origin = await source.control.admit(f.key, 'recovery')
+          if (lifecycle === 'stale') {
+            source.control.invalidate(f.key, new DisplacedGroupHandleError('Revoked fork facade'))
+            // A fresh admission must never revive the retained facade.
+            expect((await source.control.admit(f.key, 'recovery')).generation).not.toBe(
+              origin.generation,
+            )
+            await expect(f.requester().exportRecoverySecret()).rejects.toBeInstanceOf(
+              DisplacedGroupHandleError,
+            )
+          }
+          authenticate.mockClear()
+          const result = await (built === null
+            ? facade.authoriseForkRecovery(later, f.noticeID)
+            : facade.reconcileCapture(built.record, later)
+          ).catch((error: unknown) => error)
+          const after = await f.snapshot()
+          if (lifecycle === 'stale') {
+            expect(
+              authenticate,
+              'stale facade refuses before authentication',
+            ).not.toHaveBeenCalled()
+            expect(result).toBeInstanceOf(DisplacedGroupHandleError)
+            expect(after.rejoin, 'saved record survives stale reconciliation').toEqual(
+              before.rejoin,
+            )
+            expect(after.settledRejoins, 'stale facade writes no settlement').toEqual(
+              before.settledRejoins,
+            )
+            expect(after.forkRecoveryAttempt, 'stale facade creates no fork attempt').toEqual(
+              before.forkRecoveryAttempt,
+            )
+            expect(after).toEqual(before)
+          } else {
+            expect(authenticate, 'live facade reaches real reply authentication').toHaveBeenCalled()
+            if (operation === 'reconcile') {
+              expect(result).toMatchObject({ kind: 'unapplied-later' })
+              expect(after.rejoin).toBeNull()
+              expect(after.settledRejoins).toHaveLength(before.settledRejoins.length + 1)
+            } else {
+              expect(result).toMatchObject({ source: f.key, splitEpoch: 10 })
+              expect(after.forkRecoveryAttempt).not.toBeNull()
+            }
+          }
+        } finally {
+          authenticate.mockRestore()
+          await f.close()
+        }
+      },
+    )
+  }
+}
+
+for (const ownership of ['supplied', 'absent'] as const) {
+  test(`reconciliation releases G before follow-up root work / ${ownership}`, async () => {
+    const s = await fixture(ownership)
+    let followup: Promise<unknown> | undefined
+    const original = Recovery.reconcileRecoveryCapture
+    const reconcile = vi.spyOn(Recovery, 'reconcileRecoveryCapture')
+    try {
+      const held = await s.capture()
+      const captured = s.mls.capturedRecovery
+      if (captured === undefined) throw new Error('Missing captured port')
+      const pending = await captured.applyRecovery(held.sealed, 'owned-recovery', held.requestKey)
+      if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+      const record = capturedRecord(pending, held.request, held.requestKey, 'owned-recovery')
+      const reply = {
+        sealed: held.sealed,
+        requestID: 'owned-recovery',
+        requestKey: held.requestKey,
+        epochFloor: null,
+      }
+      expect(await captured.reconcileCapture(record, reply)).toEqual({
+        kind: 'head-only',
+        head: null,
+      })
+      const before = await s.f.device.groups.ports(s.key).control.load()
+      let calls = 0
+      let rootProgress = false
+      reconcile.mockImplementation(async (params) => {
+        const result = await original(params)
+        if (++calls === 1) {
+          let completed = false
+          followup = s.entry
+            .read(s.key.groupID, async () => {
+              completed = true
+            })
+            .catch((error: unknown) => error)
+          await flushReady()
+          rootProgress = completed
+          if (!completed) throw new Error('Follow-up root depends on held G')
+          await followup
+          followup = s.f.installRows({
+            key: s.key,
+            control: {
+              forkHalt: {
+                eventID: forkEventID(s.key),
+                detectedAt: Date.now(),
+                evidence: {
+                  kind: 'unexplained-own-commit',
+                  epoch: record.target.groupInfoEpoch,
+                  position: 'held-position',
+                  digest: record.digest,
+                },
+              },
+            },
+          })
+          await followup
+        }
+        return result
+      })
+      const result = await captured.reconcileCapture(record, reply).catch((error: unknown) => error)
+      expect(rootProgress, 'follow-up root entry progresses after reconciliation releases G').toBe(
+        true,
+      )
+      expect(calls, 'the orchestration seam runs outside the source command').toBeGreaterThan(0)
+      expect(result).toEqual({ kind: 'head-only', head: null })
+      const after = await s.f.device.groups.ports(s.key).control.load()
+      expect(after.cursor).toEqual(before.cursor)
+      expect(after.forkHalt?.eventID).toBe(forkEventID(s.key))
+    } finally {
+      reconcile.mockRestore()
+      await followup
+      await s.f.close()
+    }
+  })
+}

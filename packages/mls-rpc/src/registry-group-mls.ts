@@ -40,6 +40,7 @@ import type { GroupKey, GroupTransaction } from './persistence-types.js'
 import {
   type RecoveryCandidate,
   reconcileRecoveryCapture,
+  reconcileRecoveryCaptureInScope,
   recoveryBindingMemory,
   restoreRecoveryCandidate,
 } from './recovery.js'
@@ -47,6 +48,7 @@ import { bindRegistryControlBatch, registryControlBatch } from './registry/contr
 import { committedNext } from './registry/live-send.js'
 import {
   checkForkRecoveryCaptureInReads,
+  executeBoundRecoveryEntry,
   registryRecoveryCoordinator,
 } from './registry/recovery-coordinator.js'
 import { accountedRuntime } from './registry/runtime-facts.js'
@@ -823,13 +825,28 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     routed.applyRecovery = (...args) => registration.execute('recovery.build', args)
     routed.restoreRecovery = (...args) => registration.execute('recovery.restore', args)
     routed.sealRosterAbsence = (...args) => registration.execute('recovery.sealAbsence', args)
-    routed.reconcileCapture = (record, reply) =>
-      record.forkRecovery === undefined
-        ? registration.execute('recovery.reconcile', [record, reply])
-        : registryRecoveryCoordinator(registry).settleForkRecoveryCapture(
-            { record, reply },
-            params.recovery,
-          )
+    routed.reconcileCapture = async (record, reply) => {
+      if (record.forkRecovery !== undefined)
+        return await executeBoundRecoveryEntry(registry, origin, 'recovery.settleFork', [
+          { record, reply },
+          params.recovery,
+        ])
+      sourceEntry.assertRoot()
+      const request = {
+        binding: origin,
+        command: 'recovery.reconcile' as const,
+        input: copyStoredValue([record, reply]) as RecoveryCommands['recovery.reconcile']['input'],
+      }
+      configureRecoveryRequest(request, registration)
+      return await reconcileRecoveryCapture({ executor: sourceExecutor.executor, request })
+    }
+    routed.authoriseForkRecovery = (reply, noticeID) =>
+      executeBoundRecoveryEntry(registry, origin, 'recovery.authoriseFork', [
+        key,
+        reply,
+        noticeID,
+        params.recovery,
+      ])
   }
   const captured = groupMLS.capturedRecovery
   if (captured !== undefined) {
@@ -854,7 +871,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
             )
               throw new RecoveryTargetBehindError('Fork recovery capture is target-behind')
           }
-          const verified = await reconcileRecoveryCapture({
+          const verified = await reconcileRecoveryCaptureInScope({
             source,
             target,
             record,
