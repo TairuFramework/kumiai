@@ -16,6 +16,7 @@ import type { RegistryHandleAccess } from './types.js'
 
 export type RegistryControlBatchEntry = {
   key: GroupKey
+  entryLabelKey: object
   run<T>(input: {
     binding?: SourceBinding
     source: string

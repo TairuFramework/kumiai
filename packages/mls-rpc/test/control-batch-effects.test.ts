@@ -28,8 +28,10 @@ afterEach(() => vi.restoreAllMocks())
 
 for (const mode of ['real-mls', 'double'] as const) {
   test(`buffered control opens new ledger bodies with a custom entry label (${mode})`, async () => {
+    const entryLabel = 'custom-control-entries'
     const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
       backgroundMaintenance: 'gated',
+      entryLabel,
     })
     try {
       const f = group.fixture()
@@ -46,7 +48,6 @@ for (const mode of ['real-mls', 'double'] as const) {
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token])
           : (await commitLedgerEntries(author.handle, [token])).commitMessage
-      const entryLabel = 'custom-control-entries'
       const sender = createGroupCrypto({
         access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
         entryLabel,
@@ -56,6 +57,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const { sealed } = await sender.sealEntries(entries)
       await expect(receiver.openEntries(sealed)).resolves.toEqual(entries)
       const mls = await createRegistryGroupMLS({
+        entryLabel,
         registry: f.registry,
         key: group.key,
         recovery: f.environment,

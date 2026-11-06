@@ -19,7 +19,7 @@ import {
 
 import type { ControlHandleAccess, ControlReadScope } from './access.js'
 import { provenCheckpointFacts } from './checkpoint-store.js'
-import { registryControlEntryLabels } from './crypto.js'
+import { registerRegistryControlEntryLabel, registryControlEntryLabels } from './crypto.js'
 import type { AccountedGroupObservation, EntryReads } from './entry-capability.js'
 import { manualRecoveryAttempt } from './manual-recovery.js'
 import { sameStoredValue } from './memory-incarnation-stores.js'
@@ -103,6 +103,8 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   )
     throw new TypeError('Invalid registry GroupMLS parameters')
   const { registry } = params
+  const sourceExecutor = registrySourceExecutor(registry)
+  registerRegistryControlEntryLabel(sourceExecutor.executor, params.entryLabel)
   await capability.settleAppPublications(key.groupID)
   const target = { ...params.target }
   function assertKey(source: { key: GroupKey }): void {
@@ -132,7 +134,6 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       throw new GroupUnavailableError({ reason: 'invalid' })
     return source
   }
-  const sourceExecutor = registrySourceExecutor(registry)
   const sourceEntry = capability.entry
   let sourceBinding: SourceBinding | undefined
   let admission: SendAdmission
@@ -347,9 +348,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
           ? {
               ...configuration,
               now: configuration?.now ?? Date.now(),
-              entryLabel: registryControlEntryLabels.get(
-                registryControlBatch(selectedAccess) ?? selectedAccess,
-              ),
+              entryLabel: registryControlEntryLabels.get(sourceExecutor.executor),
             }
           : configuration,
       )
@@ -382,12 +381,10 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   if (readableSource && manualRecovery === undefined) {
     const batch: NonNullable<ReturnType<typeof registryControlBatch>> = {
       key: { ...key },
+      entryLabelKey: sourceExecutor.executor,
       async run(input) {
         const selected = registryControlBatch(await access())
         if (selected === undefined) throw new TypeError('Missing registry control batch')
-        const label = registryControlEntryLabels.get(selected)
-        if (label === undefined) registryControlEntryLabels.delete(batch)
-        else registryControlEntryLabels.set(batch, label)
         return await selected.run({ ...input, binding: sourceBinding })
       },
     }

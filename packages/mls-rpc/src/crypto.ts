@@ -63,6 +63,13 @@ const ENTRY_VERSION = 1
 
 export const registryControlEntryLabels = new WeakMap<object, string>()
 
+export function registerRegistryControlEntryLabel(key: object, label = ENTRY_SEAL_LABEL): void {
+  const registered = registryControlEntryLabels.get(key)
+  if (registered !== undefined && registered !== label)
+    throw new TypeError('Registry entry label conflicts with its registered label')
+  registryControlEntryLabels.set(key, label)
+}
+
 export function assertOpenableEpoch(group: GroupHandle, bytes: Uint8Array): void {
   const frameEpoch = readMessageEpoch(bytes)
   const epoch = Number(group.epoch)

@@ -32,6 +32,7 @@ export async function createRegistryCryptoGroup(
   config: {
     batch?: GroupBatchOptions
     backgroundMaintenance?: 'gated'
+    entryLabel?: string
     options?: GroupOptions
     ownershipContext?: OwnershipContextPort
     beforeRegistry?(capability: EntryCapability<MemoryTransaction>): void
@@ -74,6 +75,7 @@ export async function createRegistryCryptoGroup(
   const receiver = () =>
     createGroupCrypto({
       access: hintOffset === 0 ? access : { ...access, epoch: () => access.epoch() + hintOffset },
+      entryLabel: config.entryLabel,
     })
   const sender = group.members[1] ?? group.committer
   const memberAccesses = group.members.map((member, index) =>
@@ -131,6 +133,7 @@ export async function createRegistryCryptoGroup(
             ? receiver()
             : createGroupCrypto({
                 access: { ...memberAccess, epoch: () => memberAccess.epoch() + hintOffset },
+                entryLabel: config.entryLabel,
               }),
       }
     }),

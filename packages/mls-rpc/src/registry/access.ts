@@ -1067,6 +1067,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   })
   const controlBatch: RegistryControlBatchEntry = {
     key: { ...owner.key },
+    entryLabelKey: params.source.executor,
     run(input) {
       capability.assertRoot()
       params.assertAvailable()

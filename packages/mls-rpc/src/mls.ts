@@ -1147,7 +1147,9 @@ function createGroupMLSBase(
         {
           now: Date.now(),
           entrySlot,
-          entryLabel: registryControlEntryLabels.get(registryControlBatch(access) ?? access),
+          entryLabel: registryControlEntryLabels.get(
+            registryControlBatch(access)?.entryLabelKey ?? access,
+          ),
         },
       )
     port.readCommitHeader = (...args) => commands.execute('control.header', args)
@@ -1172,7 +1174,7 @@ function createGroupMLSBase(
             const source = await local.access.readControl(async (scope) => scope.source)
             const snapshot = await local.control.load()
             const anchor = await local.anchor.load()
-            const entryLabel = registryControlEntryLabels.get(batch)
+            const entryLabel = registryControlEntryLabels.get(batch.entryLabelKey)
             const isolated = createGroupMLSBase(
               {
                 ...params,

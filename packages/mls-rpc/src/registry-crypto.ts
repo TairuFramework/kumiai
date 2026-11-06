@@ -17,7 +17,7 @@ import {
   createGroupCryptoBase,
   ENTRY_SEAL_LABEL,
   type RegistryGroupCryptoParams,
-  registryControlEntryLabels,
+  registerRegistryControlEntryLabel,
 } from './crypto.js'
 import {
   MAX_OPEN_BATCH_FRAMES,
@@ -35,16 +35,15 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
   unwrapBatch(frames: Array<OpenAppInput>): Promise<Array<OpenAppResult>>
 } {
   const { access } = params
+  const control = registryControlBatch(access)
+  if (control !== undefined)
+    registerRegistryControlEntryLabel(control.entryLabelKey, params.entryLabel)
   const base = createGroupCryptoBase(params)
   const managed = managedEntryCrypto(
     access.runtime,
     params.entryLabel ?? ENTRY_SEAL_LABEL,
     params.runtime ?? createRuntime(),
   )
-  const control = registryControlBatch(access)
-  if (control !== undefined)
-    registryControlEntryLabels.set(control, params.entryLabel ?? ENTRY_SEAL_LABEL)
-
   async function unwrapBatch(frames: Array<OpenAppInput>): Promise<Array<OpenAppResult>> {
     assertDurableCryptoSafety(access)
     if (frames.length > MAX_OPEN_BATCH_FRAMES) throw new RangeError('App batch exceeds 64 frames')

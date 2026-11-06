@@ -60,6 +60,7 @@ async function fixture(
 ) {
   const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
     backgroundMaintenance: 'gated',
+    entryLabel,
     ...(context ? { ownershipContext: createAsyncLocalOwnershipContext() } : {}),
   })
   const f = group.fixture()
@@ -70,6 +71,7 @@ async function fixture(
   if (privateBatch === undefined) throw new Error('Missing private batch')
   configureBatch?.(privateBatch)
   const mls = await createRegistryGroupMLS({
+    entryLabel,
     registry: f.registry,
     key: group.key,
     recovery: f.environment,

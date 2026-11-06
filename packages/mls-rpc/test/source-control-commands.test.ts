@@ -1022,8 +1022,10 @@ test.each(
 )(
   '$path named-entry commit uses one source owner ($mode, context=$context)',
   async ({ mode, context, path }) => {
+    const label = 'private-delivered-entry-label'
     const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
       backgroundMaintenance: 'gated',
+      entryLabel: label,
       ownershipContext: context ? createAsyncLocalOwnershipContext() : undefined,
     })
     const release = deferred<void>()
@@ -1044,7 +1046,6 @@ test.each(
       const authored =
         mode === 'real-mls' ? await Mls.commitLedgerEntries(author.handle, [token]) : undefined
       const commit = authored?.commitMessage ?? memoryModel(author.handle).buildCommit([token])
-      const label = 'private-delivered-entry-label'
       const sender = cryptoCommands.createGroupCrypto({
         access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
         entryLabel: label,
@@ -1063,6 +1064,7 @@ test.each(
       }
 
       const mls = await createRegistryGroupMLS({
+        entryLabel: label,
         registry: f.registry,
         key: group.key,
         recovery: f.environment,
@@ -1197,8 +1199,10 @@ test.each(
 )(
   'peer applies delivered entries through its selected owner ($mode, context=$context, buffered=$buffered)',
   async ({ mode, context, buffered }) => {
+    const label = 'peer-delivered-entry-label'
     const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
       backgroundMaintenance: 'gated',
+      entryLabel: label,
       ownershipContext: context ? createAsyncLocalOwnershipContext() : undefined,
     })
     let peer: ReturnType<typeof createGroupPeerWithControlWalk>['peer'] | undefined
@@ -1223,7 +1227,6 @@ test.each(
                 token,
               ])
             ).commitMessage
-      const label = 'peer-delivered-entry-label'
       const cryptoPort = cryptoCommands.createGroupCrypto({
         access: group.access(),
         entryLabel: label,
@@ -1235,6 +1238,7 @@ test.each(
         })
         .sealEntries(encodeLedgerEntries([token]))
       const mls = await createRegistryGroupMLS({
+        entryLabel: label,
         registry: f.registry,
         key: group.key,
         recovery: f.environment,

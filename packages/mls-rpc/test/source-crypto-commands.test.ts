@@ -1058,16 +1058,22 @@ describe('managed crypto commands', () => {
     },
   )
 
-  test('managed entry labels remain local to their originating crypto adapter', async () => {
-    const group = await fixture()
+  test('managed entry labels share one registry configuration', async () => {
+    const group = await createRegistryCryptoGroup('real-mls', crypto.randomUUID(), 2, {
+      backgroundMaintenance: 'gated',
+      entryLabel: 'entry-one',
+    })
     try {
       const first = createGroupCrypto({ access: group.access(), entryLabel: 'entry-one' })
-      const second = createGroupCrypto({ access: group.access(), entryLabel: 'entry-two' })
+      expect(() => createGroupCrypto({ access: group.access(), entryLabel: 'entry-two' })).toThrow(
+        TypeError,
+      )
+      const second = createGroupCrypto({ access: group.access(), entryLabel: 'entry-one' })
       const sealed = await first.sealEntries(bytes)
       expect(await first.openEntries(sealed.sealed)).toEqual(bytes)
-      await expect(second.openEntries(sealed.sealed)).rejects.toThrow()
+      expect(await second.openEntries(sealed.sealed)).toEqual(bytes)
       expect(() => first.exportSecret('entry-one')).toThrow('reserved')
-      expect(await second.exportSecret('entry-one')).toMatchObject({
+      expect(await second.exportSecret('entry-two')).toMatchObject({
         secret: expect.any(Uint8Array),
       })
     } finally {
