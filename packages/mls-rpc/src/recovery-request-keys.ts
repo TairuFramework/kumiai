@@ -35,7 +35,17 @@ type Saved = {
   key: Uint8Array
   record: RequestAssociation
 }
+export type RecoveryRequestAssociation = {
+  record?: RequestAssociation
+}
+type TrackedAssociation = RecoveryRequestAssociation & {
+  executor: SourceExecutor
+  binding: SourceBinding
+  reference: Uint8Array
+  slot: string
+}
 type Vault = Map<string, Flight>
+const candidateAssociations = new WeakMap<Vault, Set<TrackedAssociation>>()
 type KeyReads = {
   vault: Vault
   binding?: SourceBinding
@@ -246,6 +256,32 @@ export async function recoveryCandidateRequestKey(
     association: expected.association,
   })
 }
+// Live candidates retain the first proven committed association, before another entry can replace it.
+export function trackRecoveryCandidateRecord(
+  reads: EntryReads,
+  binding: SourceBinding,
+  reference: Uint8Array,
+  slot: string,
+  executor: SourceExecutor,
+  record?: RequestAssociation,
+): RecoveryRequestAssociation {
+  const state = readers.get(entryReadsAttempt(reads))
+  if (state === undefined) throw new GroupStateConflictError('Recovery key ownership required')
+  const association: TrackedAssociation = {
+    executor,
+    binding: copyStoredValue(binding),
+    reference: copyBytes(reference),
+    slot,
+    record: copyStoredValue(record),
+  }
+  if (association.record === undefined) {
+    const tracked = candidateAssociations.get(state.vault) ?? new Set<TrackedAssociation>()
+    tracked.add(association)
+    candidateAssociations.set(state.vault, tracked)
+  }
+  executors.set(executor, state.vault)
+  return association
+}
 export async function recoveryRecordKey(
   reads: EntryReads,
   record: StoredRejoinRecord,
@@ -303,6 +339,19 @@ export async function saveRecoveryRequestRecord(params: {
       record: copyStoredValue(next),
     })
     tx.onCommit(() => {
+      if (next.candidate !== undefined) {
+        for (const association of candidateAssociations.get(map) ?? []) {
+          if (
+            association.record === undefined &&
+            association.slot === slot &&
+            sameStoredValue(association.binding.key, key) &&
+            sameStoredValue(association.reference, next.requestKey)
+          ) {
+            association.record = copyStoredValue(next)
+            candidateAssociations.get(map)?.delete(association)
+          }
+        }
+      }
       const current = map.get(id)
       current?.key.fill(0)
       map.delete(id)
@@ -333,6 +382,7 @@ export function disposeRecoveryRequests(executor: SourceExecutor): void {
   if (map !== undefined) {
     for (const request of map.values()) request.key.fill(0)
     map.clear()
+    candidateAssociations.delete(map)
   }
   executors.delete(executor)
 }

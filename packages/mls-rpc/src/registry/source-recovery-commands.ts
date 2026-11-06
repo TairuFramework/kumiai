@@ -27,10 +27,12 @@ import {
 import {
   bindRecoveryKeyScope,
   disposeRecoveryRequests,
+  type RecoveryRequestAssociation,
   recoveryCandidateRequestKey,
   recoveryRecordKey,
   recoveryRequestKey,
   retainRecoveryRequest,
+  trackRecoveryCandidateRecord,
 } from '../recovery-request-keys.js'
 import type { RegistryRecoveryCoordinator } from './recovery-coordinator.js'
 import { readRecoveryRecordInReads } from './recovery-coordinator.js'
@@ -85,6 +87,7 @@ export type RecoveryCommands = RecoveryValidationCommands & {
   'recovery.sealVerdict': CommandFor<GroupMLS['sealRecoveryVerdict']>
   'recovery.confirmation': CommandFor<GroupMLS['confirmationKey']>
   'recovery.prepare': CommandFor<GroupMLS['prepareRecovery']>
+  'recovery.candidateReplay': SourceCommand<{ id: string }, ManagedRecoveryCandidate>
   'recovery.candidateKey': SourceCommand<
     { id: string; args: Parameters<CapturedPendingRecovery['confirmationKey']> },
     Uint8Array
@@ -117,6 +120,7 @@ const names = new Set<string>([
   'recovery.confirmation',
   'recovery.prepare',
   'recovery.candidateKey',
+  'recovery.candidateReplay',
 ] satisfies Array<keyof RecoveryCommands>)
 export const isRecoveryCommand = (name: string): name is keyof RecoveryCommands => names.has(name)
 
@@ -158,6 +162,7 @@ type RecoveryRegistration = {
     input: RecoveryCommands[T]['input'],
   ): Promise<RecoveryCommands[T]['output']>
   acceptManaged(
+    candidate: ManagedRecoveryCandidate,
     source: RegistryRecoverySource,
     proof: ResyncProof,
     write: AdoptionWriteFactory,
@@ -208,7 +213,7 @@ type Candidate = {
   envelope: Uint8Array
   admittedEnvelope: Uint8Array
   requestKey: Uint8Array
-  record?: Awaited<ReturnType<typeof recoveryCandidateRequestKey>>['record']
+  association: RecoveryRequestAssociation
   legacy: boolean
 }
 const candidates = new WeakMap<RecoveryRegistration, Map<string, Candidate>>()
@@ -311,7 +316,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   const captured = port.capturedRecovery
   if (captured === undefined) throw new GroupStateConflictError('Captured recovery port required')
   const input = copyStoredValue(params.input)
-  let candidateRecord: Candidate['record']
+  let candidateRecord: RecoveryRequestAssociation['record']
   const resolveKey = (reference: Uint8Array, requestID?: string) =>
     recoveryRequestKey(params.reads, binding, reference, {
       requestID,
@@ -439,6 +444,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     case 'recovery.prepare':
       result = await port.prepareRecovery()
       break
+    case 'recovery.candidateReplay':
     case 'recovery.candidateKey': {
       const { id, args } = input as RecoveryCommands['recovery.candidateKey']['input']
       const saved = candidates.get(registration)?.get(id)
@@ -452,10 +458,27 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         saved.requestKey,
         [saved.admittedEnvelope, saved.envelope],
         registration.candidateSlot,
-        { association: saved.record },
+        { association: saved.association.record },
       )
       if (resolved.candidate !== undefined) saved.admittedEnvelope = resolved.candidate
-      saved.record ??= resolved.record
+      if (command === 'recovery.candidateReplay') {
+        const record = resolved.record
+        if (record === undefined || !('id' in record))
+          throw new GroupStateConflictError('Recorded recovery candidate required')
+        result = await replayRecoveryInScope({
+          ...params,
+          input: {
+            key: binding.key,
+            recordID: record.id as string,
+            authorisationID:
+              registration.candidateSlot === 'control'
+                ? undefined
+                : registration.candidateSlot.slice('manual:'.length),
+          },
+          environment,
+        })
+        break
+      }
       const key = resolved.key
       const pending = saved.legacy
         ? ((await port.restoreRecovery(saved.envelope, copyStoredValue(key))) as RecoveryCandidate)
@@ -498,7 +521,14 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
           : envelope,
       ),
       requestKey: copyStoredValue(key),
-      record: candidateRecord,
+      association: trackRecoveryCandidateRecord(
+        params.reads,
+        binding,
+        key,
+        registration.candidateSlot,
+        params.executor,
+        candidateRecord,
+      ),
       legacy,
     }
     const rows = candidates.get(registration) ?? new Map<string, Candidate>()
@@ -532,8 +562,9 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     if (legacy) {
       result = {
         ...common,
-        onAccepted: (write) => {
+        onAccepted: async (write) => {
           registration.assertCurrent()
+          await registration.execute('recovery.candidateReplay', { id })
           return registration.acceptLegacy(saved.pending as RecoveryCandidate, write)
         },
       } satisfies PendingRecovery
@@ -549,9 +580,15 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         get target() {
           return copyStoredValue(target)
         },
-        onAccepted: (...args: Parameters<CapturedPendingRecovery['onAccepted']>) => {
+        onAccepted: async (...args: Parameters<CapturedPendingRecovery['onAccepted']>) => {
           registration.assertCurrent()
-          return registration.acceptManaged(args[0] as RegistryRecoverySource, args[1], args[2])
+          const candidate = await registration.execute('recovery.candidateReplay', { id })
+          return registration.acceptManaged(
+            candidate,
+            args[0] as RegistryRecoverySource,
+            args[1],
+            args[2],
+          )
         },
       } satisfies CapturedPendingRecovery
     }

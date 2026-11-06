@@ -52,6 +52,7 @@ import {
 } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
 import { authenticateRecoveryReply, reconcileRecoveryCaptureInScope } from '../recovery.js'
+import { RecoveryCandidateError } from '../recovery-codec.js'
 import { recoveryCompletionContexts } from '../recovery-completion-context.js'
 import {
   borrowRecoveryRequest,
@@ -331,13 +332,19 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
             const environment = await recoveryEnvironmentInReads(reads, key, rawEnvironment)
             if (bound === undefined)
               throw new GroupStateConflictError('Recovery source binding required')
-            borrowed = await borrowRecoveryRequest(
-              reads,
-              bound.binding,
-              reply.requestID,
-              reply.requestKey,
-              bound.executor,
-            )
+            try {
+              borrowed = await borrowRecoveryRequest(
+                reads,
+                bound.binding,
+                reply.requestID,
+                reply.requestKey,
+                bound.executor,
+              )
+            } catch (error) {
+              if (error instanceof RecoveryCandidateError)
+                throw new ForkRecoveryRefused('Recovery request refused', { cause: error })
+              throw error
+            }
             reply.requestKey = borrowed
             const lifetime = await reads.lifetime()
             if (lifetime?.activeIncarnation !== key.incarnation) throw new ForkRecoveryRefused()

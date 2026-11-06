@@ -12,9 +12,10 @@ import * as Keys from '../src/recovery-request-keys.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
+import { createRecoverySwitchFactory } from '../src/registry/switch-write.js'
 import { recoveryTrustInputs } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
+import { capturedRecord, createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
 import { registryFixtureSourceDiagnostics } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
@@ -458,6 +459,73 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       }
     },
   )
+
+  test('retained candidate acceptance refuses a replacement before replay', async () => {
+    const s = await sourceReplayFixture(mode)
+    const decode = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
+    const restore = vi.spyOn(Mls, 'restoreGroup')
+    try {
+      if (!('sealCapture' in s.recovery)) throw new Error('Missing captured fixture')
+      const pending = await captured(await open(s)).restoreRecovery(
+        s.record.candidate,
+        s.record.requestKey,
+      )
+      const replacement = { ...s.record, id: 'replacement-record' }
+      await s.f.device.groups
+        .ports(s.key)
+        .control.apply({ putRejoin: replacement }, crypto.randomUUID())
+      const source = await s.f.registry.recoverySource(s.key.groupID)
+      decode.mockClear()
+      restore.mockClear()
+      await expect(
+        pending.onAccepted(source, s.recovery.proof, createRecoverySwitchFactory(replacement)),
+        'acceptance must validate the retained association before replay',
+      ).rejects.toBeInstanceOf(RecoveryCandidateError)
+      expect(decode, 'replacement acceptance cannot decode').not.toHaveBeenCalled()
+      expect(restore, 'replacement acceptance cannot restore').not.toHaveBeenCalled()
+      expect((await s.f.registry.recoverySource(s.key.groupID)).key).toEqual(s.key)
+    } finally {
+      vi.restoreAllMocks()
+      await s.f.close()
+    }
+  })
+
+  test('live candidate pins its first committed record before any derivation', async () => {
+    const s = await sourceReplayFixture(mode)
+    const decode = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
+    const restore = vi.spyOn(Mls, 'restoreGroup')
+    try {
+      if (!('sealCapture' in s.recovery)) throw new Error('Missing captured fixture')
+      const port = await open(s)
+      const requestID = 'live-association'
+      const held = await port.createRecoveryRequest(requestID)
+      const sealed = await s.recovery.sealCapture(held.request)
+      const pending = await captured(port).applyRecovery(sealed, requestID, held.requestKey)
+      if (pending === null || 'renewalRequired' in pending)
+        throw new Error('Missing live candidate')
+      const built = {
+        ...capturedRecord(pending, held.request, held.requestKey, requestID),
+        id: 'first-live-record',
+      }
+      const control = s.f.device.groups.ports(s.key).control
+      await control.apply({ putRejoin: built }, crypto.randomUUID())
+      await control.apply(
+        { putRejoin: { ...built, id: 'replacement-record' } },
+        crypto.randomUUID(),
+      )
+      decode.mockClear()
+      restore.mockClear()
+      await expect(
+        pending.confirmationKey('001', built.digest),
+        'the first committed association must be pinned before the first derivation',
+      ).rejects.toBeInstanceOf(RecoveryCandidateError)
+      expect(decode, 'live replacement cannot decode').not.toHaveBeenCalled()
+      expect(restore, 'live replacement cannot restore').not.toHaveBeenCalled()
+    } finally {
+      vi.restoreAllMocks()
+      await s.f.close()
+    }
+  })
 
   test('retained candidates permit publication and confirmation record updates', async () => {
     const s = await sourceReplayFixture(mode)

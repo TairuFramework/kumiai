@@ -1033,12 +1033,12 @@ export async function createForkRecoveryRealFixture(
       }
       if (stage === 'confirmed' || stage === 'adopted') {
         await pending.confirmationKey('001', record.digest)
-        record.candidate = pending.serialize()
         const ownHead = ownHeads.get(20)
         if (ownHead === undefined) throw new Error('Missing own head')
         const confirming = await clone(ownHead)
         await confirming.processMessage(pending.commit)
         const confirmation = await pending.confirmationKey('001', record.digest)
+        record.candidate = pending.serialize()
         record.verdict = await sealRecoveryVerdict({
           group: confirming,
           identity: signerIdentity,

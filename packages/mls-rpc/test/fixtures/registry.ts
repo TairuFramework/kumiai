@@ -762,6 +762,10 @@ async function assemble(
       }
     },
     async installRows(setup) {
+      for (const manual of setup.manualRecoveries ?? []) {
+        if (manual.attempt !== null)
+          await storage.seedClonedRecoveryRequest(manual.attempt, `manual:${manual.id}`)
+      }
       const mutationID = crypto.randomUUID()
       if (capability === null) throw new Error('Missing registry capability')
       // Fixture writes bypass production-call instrumentation.

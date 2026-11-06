@@ -795,21 +795,30 @@ const movementRefusals: Array<[string, (fixture: Fixture) => Promise<void>]> = [
   ],
   [
     'pending fork recovery intent',
-    mutate(() => ({
-      forkRecoveryAttempt: {
-        id: 'fork-intent',
-        source: key,
-        forkRecovery: {
-          attemptID: 'fork-intent',
-          noticeID: 'open-notice',
-          splitEpoch: 0,
-          otherAuthHash: 'other',
-          responderKeyHash: 'responder',
+    async (fixture) => {
+      const { record } = await fixture.confirmedRecovery(key)
+      await fixture.installRows({ key, control: {} })
+      await registryFixtureMutateControl(fixture, key, (snapshot) => ({
+        ...snapshot,
+        forkRecoveryAttempt: {
+          id: 'fork-intent',
           source: key,
-          evidence: new Uint8Array([1]),
+          forkRecovery: {
+            attemptID: 'fork-intent',
+            noticeID: 'open-notice',
+            splitEpoch: 0,
+            otherAuthHash: 'other',
+            responderKeyHash: 'responder',
+            source: key,
+            evidence: encodeStoredValue({
+              sealed: new Uint8Array([1]),
+              requestID: record.requestID,
+              requestKey: record.requestKey,
+            }),
+          },
         },
-      },
-    })),
+      }))
+    },
   ],
   ['retention strand', mutate(() => ({ strand: { reason: 'retention-gap' } }))],
   [

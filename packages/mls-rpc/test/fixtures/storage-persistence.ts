@@ -27,9 +27,11 @@ import {
   HANDSHAKE_KIND,
   type Operation,
   type OwnOccurrence,
+  type StoredRejoinRecord,
 } from '@kumiai/rpc'
 import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import type { CommitOnceEvidence, StorageTestPorts } from '@kumiai/rpc-conformance'
+import { toB64U } from '@sozai/codec'
 import { expect, vi } from 'vitest'
 
 import { decodeAutoRotationCandidate } from '../../src/auto-rotation.js'
@@ -186,6 +188,7 @@ export type RegistryStorageFixture = Omit<
   ): void
   failStop(error: GroupStateConflictError): void
   transactionCount(): number
+  seedClonedRecoveryRequest(record: StoredRejoinRecord, slot: string): Promise<void>
   pauseBarrier(): { started: Promise<void>; release(): void }
   entry(): EntryCapability<MemoryTransaction>
   observeCodec(fn: (kind: 'open' | 'seal', namespace: string, bytes: Uint8Array) => void): void
@@ -727,6 +730,47 @@ export async function createStorageFixture(params: {
       const value = { started: deferred<void>(), released: deferred<void>() }
       proofHolds.set(mutationID, value)
       return { started: value.started.promise, release: () => value.released.resolve() }
+    },
+    // Synthetic historical/manual records copy an independently retained fixture key into a new source.
+    async seedClonedRecoveryRequest(record, slot) {
+      for (const [physical, bytes] of db.snapshot()['recovery-request'] ?? []) {
+        const location = address('recovery-request', physical)
+        const saved = decodeStoredValue(
+          await codec.open(bytes as Uint8Array, recordAAD(location)),
+        ) as {
+          reference: Uint8Array
+          requestID: string
+          key: Uint8Array
+          record: StoredRejoinRecord
+        }
+        if (
+          !sameStoredValue(saved.reference, record.requestKey) ||
+          saved.requestID !== record.requestID
+        )
+          continue
+        if (sameStoredValue(saved.record.source.key, record.source.key)) return
+        record.requestKey = crypto.getRandomValues(new Uint8Array(32))
+        const target = {
+          ...record.source.key,
+          namespace: 'recovery-request',
+          recordID: JSON.stringify([toB64U(record.requestKey), slot]),
+        }
+        memoryFaults(db).forceCommittedRow(
+          'recovery-request',
+          physicalRecordKey(target),
+          await codec.seal(
+            encodeStoredValue({
+              slot,
+              reference: record.requestKey,
+              requestID: record.requestID,
+              key: saved.key,
+              record,
+            }),
+            recordAAD(target),
+          ),
+        )
+        return
+      }
     },
     async mutateState(key, fn) {
       active()

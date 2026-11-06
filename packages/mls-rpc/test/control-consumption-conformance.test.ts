@@ -10,6 +10,7 @@ import { createPersistenceBuildSaver } from '../src/control-build.js'
 import { decodeControlJournal } from '../src/control-journal.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { createRealGroup } from './fixtures/real-group.js'
+import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import { createControlCrashHarness } from './fixtures/storage-persistence.js'
 import {
   makeStorageSeed,
@@ -22,7 +23,13 @@ for (const mode of ['real-mls', 'double'] as const) {
   describe(`root provider source closure / ${mode}`, () => {
     testControlConsumptionConformance({
       prepare: async (work) => {
-        const h = await createControlCrashHarness(mode)
+        const h = await createControlCrashHarness(
+          mode,
+          undefined,
+          undefined,
+          false,
+          work === 'rejoin',
+        )
         let candidate: Uint8Array | undefined
         if (work === 'build') {
           const built = await h.build()
@@ -35,7 +42,17 @@ for (const mode of ['real-mls', 'double'] as const) {
               'build',
             ),
           ).toBe('saved')
-        } else await h.control.apply(controlConsumptionRecords(work) as ControlChanges, 'pending')
+        } else {
+          const changes = controlConsumptionRecords(work) as ControlChanges
+          if (changes.putRejoin !== undefined) {
+            const record = changes.putRejoin
+            record.source.key = h.key
+            record.candidateIdentity.groupID = h.key.groupID
+            if (h.registry === undefined) throw new Error('Missing fixture registry')
+            await registerUnmanagedFixtureRequest(h.registry, h.groups, record)
+          }
+          await h.control.apply(changes, 'pending')
+        }
         return {
           snapshot: () => h.fixture.inspectRows(),
           consume: async (transition, write) => {

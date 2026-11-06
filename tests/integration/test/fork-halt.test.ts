@@ -369,36 +369,37 @@ test('ordinary losing replay remains non-fork with real competing commits', asyn
 })
 
 test('ordinary gap recovery still heals and confirms with real MLS', async () => {
-  const f = await setup({ timeoutMs: 1500, deadlineMs: 15_000, getDelayMs: () => 0 })
-  const survivor = await f.survivor()
-  const initial = await commitKeyRotation(await bareTestHandle(f.real.committer.handle))
-  await survivor.access.replace(initial.newGroup)
-  await f.publish(initial.commitMessage, f.real.committer.handle)
-  await f.member.peer.replay()
-  expect(f.member.access.epoch()).toBe(Number(initial.newGroup.epoch))
-  await f.stopPeer()
-  const missed = await commitKeyRotation(await bareTestHandle(initial.newGroup))
-  await survivor.access.replace(missed.newGroup)
-  await f.publish(missed.commitMessage, initial.newGroup)
-  const afterGap = await commitKeyRotation(await bareTestHandle(missed.newGroup))
-  await survivor.access.replace(afterGap.newGroup)
-  const retained = await f.publish(afterGap.commitMessage, missed.newGroup)
-  f.hub.trim(f.topic, retained.sequenceID)
-  const recoveredEpoch = Number(afterGap.newGroup.epoch) + 1
-  await f.restart()
+  const f = await createCapturedRecoveryFixture({ timeoutMs: 1500, deadlineMs: 15_000 })
+  fixtures.push(f)
+  await f.alice.peer.commit(operationRequest('rotation', {}))
+  await f.bob.peer.replay()
+  expect(f.bob.mls.sendAdmission().epoch).toBe(f.alice.mls.sendAdmission().epoch)
+  await f.bob.stop()
+  await f.alice.peer.commit(operationRequest('rotation', {}))
+  await f.alice.peer.commit(operationRequest('rotation', {}))
+  const retained = f.hub.published.filter((frame) => frame.topicID === f.topicID).at(-1)
+  if (retained === undefined) throw new Error('Missing retained commit')
+  f.hub.trim(f.topicID, retained.sequenceID)
+  const recoveredEpoch = f.alice.mls.sendAdmission().epoch + 1
+  await f.bob.restart()
   await vi.waitFor(
     async () => {
-      expect(f.member.access.epoch()).toBe(survivor.access.epoch())
-      expect(f.member.access.epoch()).toBe(recoveredEpoch)
-      expect((await f.member.control.load()).forkHalt).toBeNull()
-      expect(f.member.controlWalk.safetyHold()).toBeNull()
-      expect(f.onRecovery).toHaveBeenCalledWith(expect.objectContaining({ phase: 'succeeded' }))
+      expect(f.bob.mls.sendAdmission().epoch).toBe(f.alice.mls.sendAdmission().epoch)
+      expect(f.bob.mls.sendAdmission().epoch).toBe(recoveredEpoch)
+      expect((await f.bob.control.load()).forkHalt).toBeNull()
+      expect(f.bob.controlWalk.safetyHold()).toBeNull()
+      expect(f.bob.recoveryEvents).toContainEqual(
+        expect.objectContaining({ phase: 'bootstrapped' }),
+      )
     },
     { timeout: 15_000 },
   )
-  expect(await f.safety().events(f.key)).toEqual([])
+  expect(f.bob.owner.installedKey().incarnation).toBe(2)
+  expect(await f.bob.fixture.device.groups.loadState(f.bob.key)).toMatchObject({ deleted: true })
+  expect((await f.bob.control.load()).rejoin).toBeNull()
+  expect(await f.bob.fixture.safety().events(f.bob.owner.installedKey())).toEqual([])
   await expect(
-    f.member.peer.protocol('chat').dispatch('chat/changed', { data: {} }),
+    f.bob.peer.protocol('chat').dispatch('chat/changed', { data: {} }),
   ).resolves.toBeUndefined()
 })
 

@@ -84,7 +84,11 @@ import {
 } from './registry/source-recovery-commands.js'
 import { recoveryCandidateStaged } from './registry/switch.js'
 import { toRegistrySwitchWrite } from './registry/switch-write.js'
-import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
+import type {
+  GroupHandleRegistry,
+  ManagedRecoveryCandidate,
+  RegistryRecoverySource,
+} from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 import { validateRegistryHandle } from './registry/validation.js'
 import { createRegistryHandleAccess } from './registry-handle-access.js'
@@ -617,24 +621,11 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     acceptLegacy: (candidate: RecoveryCandidate, write: AdoptionWriteFactory) =>
       guardedReplace(lazy, candidate.group, write),
     async acceptManaged(
+      candidate: ManagedRecoveryCandidate,
       expected: RegistryRecoverySource,
       proof: ResyncProof,
       write: AdoptionWriteFactory,
     ) {
-      const record = (await control.load()).rejoin
-      if (record === null || !('format' in record))
-        throw new TypeError('Captured recovery record required')
-      const candidate = (
-        await sourceExecutor.executor.execute({
-          binding: origin,
-          command: 'recovery.replay',
-          input: {
-            key,
-            recordID: record.id,
-            authorisationID: manualRecovery?.authorisationID,
-          },
-        })
-      ).value
       await adoption.accept(candidate, { source: expected, proof, write })
     },
     assertCurrent: () => assertCryptoBinding(sourceExecutor.executor, origin),

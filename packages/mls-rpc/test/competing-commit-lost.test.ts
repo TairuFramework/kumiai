@@ -29,6 +29,7 @@ import {
   type LogHub,
   type Operation,
   type Outcome,
+  type StoredRejoinRecord,
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -48,7 +49,7 @@ import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createRealGroup, createTestCompletion } from './fixtures/real-group.js'
-import { createRegistryFixture } from './fixtures/registry.js'
+import { createRegistryFixture, registerFixtureRequest } from './fixtures/registry.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { createSealedControlAccess } from './fixtures/sealed-control-access.js'
 import {
@@ -626,42 +627,39 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('authenticated same-epoch removal co-commits queued intents and pending rejoin cleanup without a build', async () => {
       const h = await setup(mode, 'rotation', true)
       try {
+        const record: StoredRejoinRecord = {
+          id: 'pending-rejoin',
+          stage: 'published',
+          publishID: 'pending-publish',
+          expectedHead: null,
+          payload: new Uint8Array([1]),
+          payloadDigest: 'pending-payload',
+          requestID: 'pending-request',
+          request: new Uint8Array([2]),
+          requestKey: crypto.getRandomValues(new Uint8Array(32)),
+          candidate: h.candidate,
+          candidateIdentity: {
+            ...h.key,
+            incarnation: h.key.incarnation + 1,
+            epoch: h.sourceEpoch + 1,
+            authenticator: h.source.epochAuthenticator,
+          },
+          source: {
+            key: h.key,
+            epoch: h.sourceEpoch,
+            authenticator: h.source.epochAuthenticator,
+            head: null,
+          },
+          digest: 'pending-commit',
+          epochAfter: h.sourceEpoch + 1,
+          ledgerBefore: [],
+          conflictEpoch: null,
+        }
+        await registerFixtureRequest(h.fixture(), record)
         await h
           .fixture()
           .device.groups.ports(h.key)
-          .control.apply(
-            {
-              putRejoin: {
-                id: 'pending-rejoin',
-                stage: 'published',
-                publishID: 'pending-publish',
-                expectedHead: null,
-                payload: new Uint8Array([1]),
-                payloadDigest: 'pending-payload',
-                requestID: 'pending-request',
-                request: new Uint8Array([2]),
-                requestKey: crypto.getRandomValues(new Uint8Array(32)),
-                candidate: h.candidate,
-                candidateIdentity: {
-                  ...h.key,
-                  incarnation: h.key.incarnation + 1,
-                  epoch: h.sourceEpoch + 1,
-                  authenticator: h.source.epochAuthenticator,
-                },
-                source: {
-                  key: h.key,
-                  epoch: h.sourceEpoch,
-                  authenticator: h.source.epochAuthenticator,
-                  head: null,
-                },
-                digest: 'pending-commit',
-                epochAfter: h.sourceEpoch + 1,
-                ledgerBefore: [],
-                conflictEpoch: null,
-              },
-            },
-            crypto.randomUUID(),
-          )
+          .control.apply({ putRejoin: record }, crypto.randomUUID())
         const removal = await h.appendRemoval()
         const result = await h.makeInbound(h.access).processCommit(removal.commit, {
           senderDID: h.remote.identity.id,

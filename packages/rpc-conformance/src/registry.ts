@@ -377,9 +377,11 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
     )
 
     test('restorePending gates start, access, seed, switch and delete', async () => {
-      const fixture = await create()
+      let fixture = await create()
       try {
         const recovery = await fixture.confirmedRecovery(key, { confirm: true })
+        // Managed request admission completes startup. Exercise quarantine on a cold registry.
+        fixture = await fixture.reopen()
         const lifetime = await fixture.device.groups.load(groupID)
         if (lifetime === null) throw new Error('Missing lifetime')
         const mutationID = crypto.randomUUID()

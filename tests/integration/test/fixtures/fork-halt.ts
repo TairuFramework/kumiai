@@ -131,6 +131,10 @@ export async function createCapturedRecoveryFixture(
     })
     let owner: RegistryPeer
     let currentPeer: GroupPeer<Protocols> | null = null
+    let currentWalk:
+      | ReturnType<typeof createGroupPeerWithControlWalk<Protocols>>['controlWalk']
+      | null = null
+    const recoveryEvents: Array<RecoveryEvent> = []
     const controls = new Map<number, ReturnType<typeof fixture.device.groups.ports>>()
     const control = (incarnation: number) => {
       let ports = controls.get(incarnation)
@@ -148,6 +152,9 @@ export async function createCapturedRecoveryFixture(
       owner = await createRegistryPeer({
         openedDeliveryContext,
         registry: fixture.registry,
+        onRecovery: (event) => {
+          recoveryEvents.push(event)
+        },
         key: startKey,
         recovery: fixture.environment,
         target,
@@ -263,7 +270,7 @@ export async function createCapturedRecoveryFixture(
             now: Date.now,
             newID: () => crypto.randomUUID(),
           })
-          const peer = createGroupPeerWithControlWalk<Protocols>({
+          const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
             openedDeliveryContext,
             ...options,
             hub,
@@ -302,7 +309,8 @@ export async function createCapturedRecoveryFixture(
               deadlineMs: params.deadlineMs ?? 10_000,
               getDelayMs: () => 0,
             },
-          }).peer
+          })
+          currentWalk = controlWalk
           currentPeer = peer
           return peer
         },
@@ -311,6 +319,11 @@ export async function createCapturedRecoveryFixture(
     }
     const result = {
       key,
+      recoveryEvents,
+      get controlWalk() {
+        if (currentWalk === null) throw new Error('Missing control walk')
+        return currentWalk
+      },
       created,
       hooks,
       identity: realMember.identity,
