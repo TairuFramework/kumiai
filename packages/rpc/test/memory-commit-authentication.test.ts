@@ -39,7 +39,14 @@ for (const port of ['processCommit', 'validateRecoveryCommit'] as const) {
     for (const kind of ['untagged', 'sibling', 'tagged'] as const) {
       test(`${kind} commit ${kind === 'tagged' ? 'succeeds' : 'is refused without mutation'}`, async () => {
         const source = createMemoryGroupMLS({ localDID: 'alice', members: ['alice', 'bob'] })
-        const receiver = createMemoryGroupMLS({ localDID: 'bob', members: ['alice', 'bob'] })
+        const openEntries = vi.fn(() => {
+          throw new Error('Ineligible or empty commits cannot open entries')
+        })
+        const receiver = createMemoryGroupMLS({
+          localDID: 'bob',
+          members: ['alice', 'bob'],
+          openEntries,
+        })
         const sibling = createMemoryGroupMLS({ localDID: 'alice', members: ['alice', 'bob'] })
         await sibling.adopt(
           encodeMemoryCommit(0, 'alice', [], {
@@ -65,10 +72,10 @@ for (const port of ['processCommit', 'validateRecoveryCommit'] as const) {
         const before = receiver.serializeState()
         const seenBefore = receiver.seen()
         const lastSenderBefore = receiver.lastSender()
-        const resolveLedgerEntries = vi.fn(async () => [])
+        const sealedEntries = new Uint8Array([1])
         const result =
           port === 'processCommit'
-            ? await receiver.processCommit(commit, { senderDID: 'carol', resolveLedgerEntries })
+            ? await receiver.processCommit(commit, { senderDID: 'carol', sealedEntries })
             : await receiver.validateRecoveryCommit(commit)
         if (kind === 'tagged') {
           expect(result).toMatchObject(
@@ -93,7 +100,8 @@ for (const port of ['processCommit', 'validateRecoveryCommit'] as const) {
           })
           expect(receiver.commits()).toBe(1)
         }
-        expect(resolveLedgerEntries).not.toHaveBeenCalled()
+        expect(openEntries).not.toHaveBeenCalled()
+        expect(receiver.ledgerIDs()).toEqual([])
       })
     }
   })

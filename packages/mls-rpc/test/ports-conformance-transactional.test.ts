@@ -26,6 +26,7 @@ import {
   createCapturedRealRecovery,
   createForkRecoveryRealFixture,
 } from './fixtures/captured-recovery.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import {
   buildRealCommit,
   buildRealExternalCommit,
@@ -294,13 +295,17 @@ testGroupMLSConformance({
           }),
         }
       }),
-      buildCommit: async (options) => ({
-        commit: await buildRealCommit(group, options ?? {}),
-        context: {
-          senderDID: group.committer.identity.id,
-          resolveLedgerEntries: group.resolveLedgerEntries,
-        },
-      }),
+      buildCommit: async (options) => {
+        const source = group.committer.handle
+        const commit = await buildRealCommit(group, options ?? {})
+        return {
+          commit,
+          context: {
+            senderDID: group.committer.identity.id,
+            sealedEntries: await sealDeliveredEntries(source, [...group.bodies.values()]),
+          },
+        }
+      },
       buildExternalCommit: async (params) => await buildRealExternalCommit(group, params),
     }
   },

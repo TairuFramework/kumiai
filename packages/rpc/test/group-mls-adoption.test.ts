@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { closeControlBuild } from '../src/control/slot.js'
 import type { ControlSlot, Operation, StagedAdoption } from '../src/control/types.js'
 import { asLogPosition } from '../src/cursor.js'
+import { sealDeliveredEntries } from './fixtures/commits.js'
 import { createMemoryHostDatabase } from './fixtures/host-db.js'
 import {
   createMemoryGroupMLS,
@@ -162,7 +163,7 @@ test.each([false, true])(
     const staged: Array<StagedAdoption> = []
     const mutationID = crypto.randomUUID()
     const result = await reader.processCommit(commit, {
-      resolveLedgerEntries: async () => [token],
+      sealedEntries: await sealDeliveredEntries(reader.epoch(), [token]),
       adoption: (summary) => {
         expect(reader.epoch()).toBe(0)
         expect(reader.leaves()).toContain('reader')
@@ -213,7 +214,7 @@ test.each([false, true])(
     const commit = author.buildCommit([token], { removes: removed ? ['reader'] : [] })
     hostDB.failNext('mid-save')
     const context = {
-      resolveLedgerEntries: async () => [token],
+      sealedEntries: await sealDeliveredEntries(reader.epoch(), [token]),
       adoption: () => ({
         mutationID: crypto.randomUUID(),
         changes: { cursor: { position: asLogPosition('1'), epoch: 1 } },

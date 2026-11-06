@@ -25,6 +25,7 @@ import type { ManualRecoveryStore } from '../src/manual-recovery.js'
 import { createGroupMLS, type GroupMLSDependencies, type GroupMLSParams } from '../src/mls.js'
 import type { RecoveryPendingReason, RegistryPeerStatus } from '../src/registry-peer.js'
 import type { GroupSafety, ManualRecovery, RecoveryTarget } from '../src/safety.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import {
   buildRealCommit,
   createRealGroup,
@@ -455,7 +456,7 @@ test.each(examples)(
     })
     const write = { mutationID: 'documented-adoption', changes: { deleteRejoin: true as const } }
     await mls.processCommit(await buildRealCommit(group), {
-      resolveLedgerEntries: group.resolveLedgerEntries,
+      sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
       adoption: () => write,
     })
     expect(stored.snapshot().mutationID).toBe(write.mutationID)

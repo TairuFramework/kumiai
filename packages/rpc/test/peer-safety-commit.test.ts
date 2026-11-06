@@ -12,8 +12,8 @@ import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import {
   createMemoryGroupMLS,
+  MissingLedgerEntriesError,
   memoryAuthenticator,
-  memoryEntryID,
 } from './fixtures/memory-group-mls.js'
 import { latchPeerSafety, makeMLSPeer, rollBackForkHalt, type TestPeer } from './fixtures/peer.js'
 
@@ -245,10 +245,10 @@ test.each([false, true])(
     // Observe persistence preparation without provider safety gates or changing the atomic save.
     const process = member.mls.processCommit.bind(member.mls)
     vi.spyOn(member.mls, 'processCommit').mockImplementation(async (commit, context) => {
-      const entries = await context.resolveLedgerEntries?.([memoryEntryID('role:carol=admin')])
+      expect(context.sealedEntries).toBeInstanceOf(Uint8Array)
       entered.resolve()
       await release.promise
-      return process(commit, { ...context, resolveLedgerEntries: async () => entries ?? [] })
+      return process(commit, context)
     })
     await append(hub)
     await entered.promise
@@ -273,13 +273,13 @@ test.each([false, true])(
 )
 
 test.each(['fork-halted', 'recovery-unavailable'] as const)(
-  'commit resolver safety refusal stays held (%s)',
+  'commit application safety refusal stays held (%s)',
   async (reason) => {
     const { hub, member } = await fixture()
     const before = await member.control.load()
     const head = member.controlWalk.head()
     const open = vi
-      .spyOn(member.crypto, 'openEntries')
+      .spyOn(member.mls, 'processCommit')
       .mockRejectedValue(new GroupSafetyHeldError(reason))
     await append(hub)
     await vi.waitFor(() => expect(member.controlWalk.safetyHold()).toBe(reason))
@@ -315,16 +315,10 @@ test.each(['fork-halted', 'recovery-unavailable'] as const)(
     const { hub, member } = await fixture()
     const before = await member.control.load()
     let failed = false
-    const process = member.mls.processCommit.bind(member.mls)
-    vi.spyOn(member.mls, 'processCommit').mockImplementation(async (...args) => {
-      try {
-        return await process(...args)
-      } catch (error) {
-        failed = true
-        throw error
-      }
+    vi.spyOn(member.mls, 'processCommit').mockImplementation(async () => {
+      failed = true
+      throw new MissingLedgerEntriesError(['missing-body'])
     })
-    vi.spyOn(member.crypto, 'openEntries').mockRejectedValue(new Error('resolver unavailable'))
     const read = member.mls.readEpoch.bind(member.mls)
     vi.spyOn(member.mls, 'readEpoch').mockImplementation(() => {
       if (failed) return Promise.reject(new GroupSafetyHeldError(reason))

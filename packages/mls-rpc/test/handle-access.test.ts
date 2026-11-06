@@ -8,6 +8,7 @@ import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import { authenticateRecoveryReply } from '../src/recovery.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import {
   buildRealCommit,
   createRealGroup,
@@ -76,7 +77,9 @@ test.each(['simple', 'transactional'] as const)(
     )
     const commit = await buildRealCommit(group)
     expect(
-      await mls.processCommit(commit, { resolveLedgerEntries: group.resolveLedgerEntries }),
+      await mls.processCommit(commit, {
+        sealedEntries: await sealDeliveredEntries(access, [...group.bodies.values()]),
+      }),
     ).toMatchObject({ applied: true, advanced: true })
     const current = await dependencies.readRecoverySource()
     expect(current.identity?.epoch).toBe(source.identity.epoch + 1)

@@ -8,18 +8,26 @@ import {
 } from '@kumiai/mls'
 import {
   type CommitContext,
+  type ControlStore,
+  createLedgerEntryResolver,
   DeliveredEntryCopyError,
+  type ProcessCommitResult,
   type RecoveryRefusalReason,
   type RosterEntry,
 } from '@kumiai/rpc'
 
-import type { PersistContext } from './access.js'
+import type { ControlHandleAccess, PersistContext } from './access.js'
+import { assertSealedEntryBlob, deriveEntryKey, openEntries } from './crypto.js'
+import { inboundCommitContext } from './inbound-commit.js'
 import type { LedgerEntrySlot } from './mls.js'
+import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 
 /** Reserved by `@kumiai/mls` for its own control entries; never surfaced to a host. */
 const CONTROL_TYPE_PREFIX = 'kumiai.'
 
 export type ApplyCommitParams = CommitContext & {
+  /** Standalone host resolver. Managed calls supply only their private owned resolver. */
+  resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
   handle: GroupHandle
   commit: Uint8Array
   entrySlot: LedgerEntrySlot
@@ -186,5 +194,137 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     surfacedEntries: surfaced(),
     ledgerLengthBefore,
     ...(committerDID != null && { committerDID }),
+  }
+}
+
+/** Internal body. Managed callers supply entry-bound access under their existing attempt. */
+export async function processOwnedCommit(params: {
+  access: ControlHandleAccess
+  identity: { id: string }
+  entrySlot: LedgerEntrySlot
+  control?: ControlStore
+  commit: Uint8Array
+  context: CommitContext
+  entryLabel?: string
+  sourceScope?: SourceCryptoScope
+  deferNotifications?: (notify: () => void) => void
+}): Promise<ProcessCommitResult> {
+  const commit = params.commit.slice()
+  const context = { ...params.context, sealedEntries: params.context.sealedEntries?.slice() }
+  const { access, identity, entrySlot, deferNotifications } = params
+  const call: SourceCryptoScope['call'] = params.sourceScope?.call ?? ((fn) => fn())
+  const eligible = await access.readControl(async (scope) => {
+    const group = scope.handle
+    const bindResult =
+      params.control !== undefined && (await scope.loadControl(params.control)).commitOnce !== null
+    let header: Awaited<ReturnType<GroupHandle['readCommitHeader']>>
+    try {
+      header = await group.readCommitHeader(commit)
+    } catch (error) {
+      if (error instanceof CommitValidationUnavailableError)
+        return {
+          eligible: false,
+          epoch: Number(group.epoch),
+          validation: 'unavailable' as const,
+        }
+      throw error
+    }
+    return {
+      eligible: header?.committerDID !== undefined && header.epoch === group.epoch,
+      bindResult,
+      frameEpoch: header?.epoch,
+      epoch: Number(group.epoch),
+      refusal:
+        header != null && header.epoch === group.epoch && header.committerDID === undefined
+          ? ('invalid' as const)
+          : undefined,
+    }
+  })
+  if (!eligible.eligible) {
+    return {
+      applied: false,
+      advanced: false,
+      epochBefore: eligible.epoch,
+      epochAfter: eligible.epoch,
+      ...(eligible.validation === undefined ? {} : { validation: eligible.validation }),
+      ...(eligible.refusal === undefined ? {} : { refusal: eligible.refusal }),
+    }
+  }
+  const frameEpoch = eligible.frameEpoch
+  const ignored = Symbol('ignored commit')
+  let refusedEpoch: number | undefined
+  let refusal: RecoveryRefusalReason | undefined
+  let validation: 'unavailable' | undefined
+  try {
+    return await access.mutate(async (group, persist) => {
+      if (group.epoch !== frameEpoch) {
+        // Standalone access may move between inspection and mutation.
+        refusedEpoch = Number(group.epoch)
+        throw ignored
+      }
+      const before = {
+        epoch: Number(group.epoch),
+        authenticator: group.state.keySchedule.epochAuthenticator.slice(),
+      }
+      const result = await applyCommit({
+        ...context,
+        handle: group,
+        deferNotifications,
+        commit,
+        resolveLedgerEntries: createLedgerEntryResolver(
+          context.sealedEntries ?? new Uint8Array(),
+          async (blob) => {
+            params.sourceScope?.assertLive()
+            assertSealedEntryBlob(blob)
+            const key = await call(() => deriveEntryKey(group, params.entryLabel))
+            try {
+              params.sourceScope?.assertLive()
+              return call(() => openEntries(key, blob))
+            } finally {
+              key.fill(0)
+            }
+          },
+        ),
+        entrySlot,
+        ownDID: identity.id,
+        persist: (candidate, ctx) =>
+          persist(
+            candidate,
+            inboundCommitContext(
+              group,
+              before,
+              candidate,
+              commit,
+              ctx,
+              eligible.bindResult || candidate.state.groupActiveState.kind === 'removedFromGroup',
+            ),
+          ),
+      })
+      // Thrown so the adapter does not save a handle the commit left untouched.
+      if (!result.applied) {
+        refusedEpoch = result.epochBefore
+        refusal = result.refusal
+        validation = result.validation
+        throw ignored
+      }
+      return {
+        applied: result.applied,
+        advanced: result.advanced,
+        epochBefore: result.epochBefore,
+        epochAfter: result.epochAfter,
+        ...(result.validation === undefined ? {} : { validation: result.validation }),
+      }
+    }, context.adoption)
+  } catch (error) {
+    if (error === ignored && refusedEpoch != null)
+      return {
+        applied: false,
+        advanced: false,
+        epochBefore: refusedEpoch,
+        epochAfter: refusedEpoch,
+        ...(refusal == null ? {} : { refusal }),
+        ...(validation === undefined ? {} : { validation }),
+      }
+    throw error
   }
 }

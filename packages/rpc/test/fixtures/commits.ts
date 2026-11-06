@@ -114,7 +114,7 @@ export async function publishNextCommit(
   const commit = encodePublishedCommit(authored)
   const result = await publishCommit({ ...authored, commit })
   const applied = await source.processCommit(commit, {
-    resolveLedgerEntries: async () => params.entries ?? [],
+    sealedEntries: await sealDeliveredEntries(source.epoch(), params.entries ?? []),
   })
   if (!applied.applied) throw new Error('Offline source refused its authored commit')
   return result
@@ -159,4 +159,11 @@ export async function encodeSignedRecoveryConfirmation(
     commitDigest: value.commitDigest,
   })
   return encodeRecoveryConfirmRequest({ ...value, signature })
+}
+
+export async function sealDeliveredEntries(
+  epoch: number,
+  entries: Array<string>,
+): Promise<Uint8Array> {
+  return (await createFakeCrypto({ epoch }).sealEntries(encodeLedgerEntries(entries))).sealed
 }

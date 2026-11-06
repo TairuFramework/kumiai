@@ -44,12 +44,13 @@ import {
 } from '@kumiai/mls/testing'
 import {
   type ControlValidationPort,
-  createLedgerEntryResolver,
   DeliveredEntryCopyError,
   decodeCommitFrame,
   decodeHandshakeFrame,
+  encodeLedgerEntries,
   type GroupMLS,
   type HostBuilt,
+  LedgerEntryRefusedError,
   type Operation,
   OperationRejectedError,
 } from '@kumiai/rpc'
@@ -80,7 +81,7 @@ import {
   isAutoRotation,
 } from '../../src/auto-rotation.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
-import { ENTRY_SEAL_LABEL, openEntries } from '../../src/crypto.js'
+import { ENTRY_SEAL_LABEL, openEntries, sealEntries } from '../../src/crypto.js'
 import { decodeStoredValue, encodeStoredValue } from '../../src/persistence-codec.js'
 import {
   bindSourceControlPrimitives,
@@ -125,6 +126,7 @@ const memoryModule = (await import(
   } | null
   memoryCheckpointFrame(body: Record<string, unknown>, secret: Uint8Array): Uint8Array
   createMemoryGroupMLS(params: {
+    openEntries?: (blob: Uint8Array) => Uint8Array | Promise<Uint8Array>
     deliveredCopyError?: typeof DeliveredEntryCopyError
     groupID: string
     localDID?: string
@@ -190,9 +192,18 @@ function model(
   receiver = false,
   options: GroupOptions = {},
   ledgerEntries: Array<string> = [],
+  entryLabel = ENTRY_SEAL_LABEL,
 ): MemoryMLS {
   const verified = new Map<string, VerifiedLedgerEntry>()
   const mls = createMemoryGroupMLS({
+    openEntries: (blob) => {
+      try {
+        return openEntries(exportedSecret(state, mls, entryLabel, new Uint8Array(), 32), blob)
+      } catch (error) {
+        if (error instanceof LedgerEntryRefusedError) return encodeLedgerEntries([])
+        throw error
+      }
+    },
     deliveredCopyError: DeliveredEntryCopyError,
     groupID: credential.groupID,
     ...(receiver ? {} : { localDID: credential.id }),
@@ -960,11 +971,13 @@ class MemoryControlHandle extends GroupHandle {
         ))
       )
         throw new Error('Unauthenticated memory committer')
-      const entries =
-        commit.entryIDs.length === 0 ? [] : await this.resolveLedgerEntries?.(commit.entryIDs)
-      if (entries === undefined) throw new MissingLedgerEntriesError(commit.entryIDs)
-      const resolved = new Map<string, string>()
+      const resolved = new Map(this.ledgerTokens.map((token) => [ledgerEntryDigest(token), token]))
+      const missing = commit.entryIDs.filter((id) => !resolved.has(id))
+      const entries = missing.length === 0 ? [] : await this.resolveLedgerEntries?.(missing)
+      if (entries === undefined) throw new MissingLedgerEntriesError(missing)
       for (const token of entries) {
+        const id = ledgerEntryDigest(token)
+        if (!missing.includes(id)) continue
         const verified = await verifyLedgerEntry(token)
         if (
           verified === null ||
@@ -972,7 +985,7 @@ class MemoryControlHandle extends GroupHandle {
           verified.entry.groupID !== this.groupID
         )
           throw new Error('Unsupported memory ledger effect')
-        resolved.set(ledgerEntryDigest(token), token)
+        resolved.set(id, token)
       }
       if (commit.entryIDs.some((id) => !resolved.has(id)))
         throw new MissingLedgerEntriesError(commit.entryIDs)
@@ -1022,11 +1035,10 @@ class MemoryControlHandle extends GroupHandle {
       try {
         const result = await this.#mls.processCommit(message, {
           senderDID: header.committerDID,
-          resolveLedgerEntries: async (ids) =>
-            ids.flatMap((id) => {
-              const token = resolved.get(id)
-              return token === undefined ? [] : [token]
-            }),
+          sealedEntries: sealEntries(
+            exportedSecret(this.#view, this.#mls, ENTRY_SEAL_LABEL, new Uint8Array(), 32),
+            encodeLedgerEntries([...resolved.values()]),
+          ),
         })
         if (!result.applied) throw new Error('Memory commit refused')
         Object.assign(this.#view, envelope(this.#view, this.#mls))
@@ -1274,15 +1286,13 @@ export function sealedMemoryValidation(entryLabel = ENTRY_SEAL_LABEL): ControlVa
         toB64U(sha256(built.payload)) !== built.payloadDigest
       )
         return null
-      const source = () => model(state, journal.sourceCredential, true, true)
+      const source = () => model(state, journal.sourceCredential, true, true, {}, [], entryLabel)
       const check = async (payload: Uint8Array) => {
         const { commit, sealedEntries } = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
         if (!verifyMemoryCommitTag(commit, identity.authenticator)) return null
         const working = source()
         const result = await working.processCommit(commit, {
-          resolveLedgerEntries: createLedgerEntryResolver(sealedEntries, async (blob) =>
-            openEntries(exportedSecret(state, working, entryLabel, new Uint8Array(), 32), blob),
-          ),
+          sealedEntries,
         })
         return { working, result, header: await source().readCommitHeader(commit) }
       }

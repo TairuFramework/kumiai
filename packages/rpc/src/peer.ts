@@ -115,7 +115,6 @@ import { createHostBoundary, wrapPeerHost, wrapPendingRecovery } from './host-bo
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
 import {
-  createLedgerEntryResolver,
   DeliveredEntryCopyError,
   encodeLedgerEntries,
   UnsupportedLedgerEntriesVersionError,
@@ -2620,9 +2619,6 @@ export function createGroupPeerWithControlWalk<
                   external: header?.external === true,
                 })
           let applied: ProcessCommitResult
-          let resolverFailed = false
-          let unsupportedEntries = false
-          let deliveredCopyFailed = false
           try {
             // Through the seam, like every other site that ratchets the handle: it reads this
             // epoch's app frames ahead of the apply and takes the anchor if the roster moved.
@@ -2641,25 +2637,7 @@ export function createGroupPeerWithControlWalk<
                 const result = await port.processCommit(commitFrame.commit, {
                   senderDID: message.senderDID,
                   ...(adoption == null ? {} : { adoption }),
-                  // The resolver, not the bodies: the blob opens only if the port asks for entries
-                  // this commit names, and only for a commit it applies — framed at this peer's
-                  // epoch, the epoch the blob is sealed under, making body delivery atomic with the
-                  // commit. Called from INSIDE the apply, so the open must not touch the handle's
-                  // ratchet: `openEntries` reads only the epoch's exporter secret and is pure.
-                  resolveLedgerEntries: async (ids) => {
-                    try {
-                      assertSafetyOpen()
-                      return await createLedgerEntryResolver(
-                        commitFrame.sealedEntries,
-                        crypto.openEntries,
-                      )(ids)
-                    } catch (error) {
-                      resolverFailed = true
-                      deliveredCopyFailed = error instanceof DeliveredEntryCopyError
-                      unsupportedEntries = error instanceof UnsupportedLedgerEntriesVersionError
-                      throw error
-                    }
-                  },
+                  sealedEntries: commitFrame.sealedEntries,
                 })
                 return result
               },
@@ -2676,7 +2654,7 @@ export function createGroupPeerWithControlWalk<
           } catch (error) {
             if (safetyRefusal(error) || safetyHold() !== null) return advancedEpoch
             if (disposed || safetyHold() !== null) return false
-            if (unsupportedEntries) {
+            if (error instanceof UnsupportedLedgerEntriesVersionError) {
               await resolveAnchorRotation({ port, knownUnlanded: true })
               // Unsupported delivered blobs supply coverage uncertainty only.
               await saveCommitCursor(position, undefined, header?.epoch)
@@ -2693,15 +2671,12 @@ export function createGroupPeerWithControlWalk<
                 })
               break
             }
-            if (deliveredCopyFailed || error instanceof DeliveredEntryCopyError) {
+            if (error instanceof DeliveredEntryCopyError) {
               await resolveAnchorRotation({ port, knownUnlanded: true })
               await saveCommitCursor(position, undefined, header?.epoch)
               break
             }
-            if (
-              resolverFailed ||
-              (error instanceof Error && error.name === 'CommitValidationUnavailableError')
-            ) {
+            if (error instanceof Error && error.name === 'CommitValidationUnavailableError') {
               await resolveAnchorRotation({ port, knownUnlanded: true })
               return snapshot?.commitOnce == null
                 ? unprocessable(position, commitDigest, framedEpoch, header?.epoch ?? null)

@@ -6,7 +6,6 @@ import {
   verifyToken,
 } from '@kokuin/token'
 import {
-  CommitValidationUnavailableError,
   confirmationKey,
   createRecoveryRequest,
   decodeClientState,
@@ -14,14 +13,12 @@ import {
   encodeClientState,
   encodeGroupAnchor,
   type GroupHandle,
-  ledgerEntryDigest,
   MissingLedgerEntriesError,
   openRecoveryGroupInfo,
   openRecoveryVerdict,
   openSealedLedger,
   ownCommitDigest,
   type RecoveryGroupInfo,
-  readCommitEntryIDs,
   recoverySignerEligible,
   restoreGroup,
   restrictCommitAuthoring,
@@ -41,7 +38,6 @@ import type {
   CapturedRecapture,
   CapturedRecoveryPort,
   CapturedRejoinRecord,
-  CommitContext,
   CommitHeader,
   ControlAdoptionPort,
   ControlSnapshot,
@@ -54,11 +50,9 @@ import type {
   GroupMLS,
   LogPosition,
   OpenedRecoveryVerdict,
-  ProcessCommitResult,
   ReadyControlScope,
   RecoveryConfirmationBinding,
   RecoveryReconciliation,
-  RecoveryRefusalReason,
   RecoveryVerdict,
   ResyncProof,
   RosterEntry,
@@ -79,11 +73,10 @@ import {
 import { ciphersuites, decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 
 import { type ControlHandleAccess, guardedReplace } from './access.js'
-import { applyCommit } from './apply-commit.js'
+import { processOwnedCommit } from './apply-commit.js'
 import { createControlAdoptionPort } from './control-adoption.js'
 import { createControlValidationPort, validateRecoveryCommit } from './control-validation.js'
 import { createGroupCryptoBase, registryControlEntryLabels } from './crypto.js'
-import { inboundCommitContext } from './inbound-commit.js'
 import { copyStoredValue } from './memory-incarnation-stores.js'
 import { GroupUnavailableError } from './persistence-errors.js'
 import type { GroupRecoveryTrust } from './persistence-types.js'
@@ -115,6 +108,7 @@ import {
   registryControlBatch,
 } from './registry/control-batch.js'
 import { controlCommands } from './registry/source-control-commands.js'
+import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 import type { RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 import { assertNotTerminal } from './terminal-admission.js'
@@ -130,6 +124,7 @@ export const groupHandleAccess = new WeakMap<GroupMLS, ControlHandleAccess>()
 const recoveryAcceptances = new WeakMap<ControlHandleAccess, Map<string, Promise<void>>>()
 
 type ControlPrepareState = {
+  sourceScope: SourceCryptoScope
   source: AdoptionExpected
   snapshot: ControlSnapshot
   anchor: AnchorSlot | null
@@ -146,8 +141,17 @@ type ControlPrepareState = {
 // Every handed-out closure reaches private batch state through this one revocable reference.
 function scopedControlPrepare(state: ControlPrepareState) {
   let retained: ControlPrepareState | undefined = state
+  let unbind: (() => void) | undefined
+  const release = () => {
+    const unsubscribe = unbind
+    unbind = undefined
+    retained = undefined
+    unsubscribe?.()
+  }
+  unbind = state.sourceScope.onRevoke(release)
   const current = () => {
     if (retained === undefined) throw new Error('Control prepare scope has ended')
+    retained.sourceScope.assertLive()
     return retained
   }
   const call =
@@ -183,7 +187,6 @@ function scopedControlPrepare(state: ControlPrepareState) {
     readCommitHeader: call((state) => state.isolated.readCommitHeader),
     rosterEntries: call((state) => state.isolated.rosterEntries),
     isLedgerComplete: call((state) => state.isolated.isLedgerComplete),
-    openEntries: call((state) => state.crypto.openEntries),
     exportSecret: call((state) => state.crypto.exportSecret),
     validation: {
       restoreValidation: async (built) => {
@@ -252,9 +255,7 @@ function scopedControlPrepare(state: ControlPrepareState) {
   return {
     scope,
     drain: () => Promise.all(current().writes),
-    release: () => {
-      retained = undefined
-    },
+    release,
   }
 }
 
@@ -277,7 +278,7 @@ export { RECOVERY_LABEL } from './recovery.js'
  * per commit.
  *
  * WHY THIS EXISTS, and it is a seam rather than a nicety: {@link GroupMLS.processCommit}
- * is handed a `resolveLedgerEntries` scoped to ONE commit's frame — the bodies ride that
+ * is handed sealed entries scoped to ONE commit's frame — the bodies ride that
  * frame and nowhere else — but `@kumiai/mls`'s `GroupHandle` takes its resolver once, in
  * `GroupOptions`, and offers no way to change it afterwards. So a host cannot honour the
  * per-commit contract with a plain handle: it must install this indirection when it BUILDS
@@ -418,6 +419,8 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
 function createGroupMLSBase(
   params: GroupMLSParams,
   deferNotifications?: (notify: () => void) => void,
+  entryLabel?: string,
+  sourceScope?: SourceCryptoScope,
 ): GroupMLS {
   const { access, identity, entrySlot } = params
   const recoveryHandle = (handle: GroupHandle) =>
@@ -832,122 +835,18 @@ function createGroupMLSBase(
       return access.read((group) => validateRecoveryCommit(group, commit, identity.id))
     },
 
-    async processCommit(input: Uint8Array, context: CommitContext): Promise<ProcessCommitResult> {
-      const commit = new Uint8Array(input)
-      const eligible = await access.readControl(async (scope) => {
-        const group = scope.handle
-        const bindResult =
-          params.control !== undefined &&
-          (await scope.loadControl(params.control)).commitOnce !== null
-        let header: Awaited<ReturnType<GroupHandle['readCommitHeader']>>
-        try {
-          header = await group.readCommitHeader(commit)
-        } catch (error) {
-          if (error instanceof CommitValidationUnavailableError)
-            return {
-              eligible: false,
-              epoch: Number(group.epoch),
-              validation: 'unavailable' as const,
-            }
-          throw error
-        }
-        return {
-          eligible: header?.committerDID !== undefined && header.epoch === group.epoch,
-          bindResult,
-          frameEpoch: header?.epoch,
-          epoch: Number(group.epoch),
-          refusal:
-            header != null && header.epoch === group.epoch && header.committerDID === undefined
-              ? ('invalid' as const)
-              : undefined,
-        }
+    processCommit(commit, context) {
+      return processOwnedCommit({
+        access,
+        identity,
+        entrySlot,
+        control: params.control,
+        commit,
+        context,
+        deferNotifications,
+        entryLabel,
+        sourceScope,
       })
-      if (!eligible.eligible) {
-        return {
-          applied: false,
-          advanced: false,
-          epochBefore: eligible.epoch,
-          epochAfter: eligible.epoch,
-          ...(eligible.validation === undefined ? {} : { validation: eligible.validation }),
-          ...(eligible.refusal === undefined ? {} : { refusal: eligible.refusal }),
-        }
-      }
-      const frameEpoch = eligible.frameEpoch
-      const local = controlSourceRestore(access) !== undefined
-      const ids = readCommitEntryIDs(commit)
-      const tokens = local || ids.length === 0 ? [] : await context.resolveLedgerEntries?.(ids)
-      const resolved = new Map<string, string>()
-      for (const token of tokens ?? []) resolved.set(ledgerEntryDigest(token), token)
-      const ignored = Symbol('ignored commit')
-      let refusedEpoch: number | undefined
-      let refusal: RecoveryRefusalReason | undefined
-      let validation: 'unavailable' | undefined
-      try {
-        return await access.mutate(async (group, persist) => {
-          if (group.epoch !== frameEpoch) {
-            // Moved while entries resolved: the caller re-classifies against the epoch it names.
-            refusedEpoch = Number(group.epoch)
-            throw ignored
-          }
-          const before = {
-            epoch: Number(group.epoch),
-            authenticator: group.state.keySchedule.epochAuthenticator.slice(),
-          }
-          const result = await applyCommit({
-            ...context,
-            handle: group,
-            deferNotifications,
-            commit,
-            resolveLedgerEntries: local
-              ? context.resolveLedgerEntries
-              : async (requested) =>
-                  requested.flatMap((id) => {
-                    const token = resolved.get(id)
-                    return token == null ? [] : [token]
-                  }),
-            entrySlot,
-            ownDID: identity.id,
-            persist: (candidate, ctx) =>
-              persist(
-                candidate,
-                inboundCommitContext(
-                  group,
-                  before,
-                  candidate,
-                  commit,
-                  ctx,
-                  eligible.bindResult ||
-                    candidate.state.groupActiveState.kind === 'removedFromGroup',
-                ),
-              ),
-          })
-          // Thrown so the adapter does not save a handle the commit left untouched.
-          if (!result.applied) {
-            refusedEpoch = result.epochBefore
-            refusal = result.refusal
-            validation = result.validation
-            throw ignored
-          }
-          return {
-            applied: result.applied,
-            advanced: result.advanced,
-            epochBefore: result.epochBefore,
-            epochAfter: result.epochAfter,
-            ...(result.validation === undefined ? {} : { validation: result.validation }),
-          }
-        }, context.adoption)
-      } catch (error) {
-        if (error === ignored && refusedEpoch != null)
-          return {
-            applied: false,
-            advanced: false,
-            epochBefore: refusedEpoch,
-            epochAfter: refusedEpoch,
-            ...(refusal == null ? {} : { refusal }),
-            ...(validation === undefined ? {} : { validation }),
-          }
-        throw error
-      }
     },
 
     async createRecoveryRequest(requestID: string, deadlineMs?: number, comparisonEpoch?: number) {
@@ -1231,6 +1130,19 @@ function createGroupMLSBase(
   }
   const commands = controlCommands(access)
   if (commands !== undefined) {
+    port.processCommit = (commit, context) =>
+      commands.execute(
+        'control.processCommit',
+        {
+          commit: commit.slice(),
+          context: { ...context, sealedEntries: context.sealedEntries?.slice() },
+        },
+        {
+          now: Date.now(),
+          entrySlot,
+          entryLabel: registryControlEntryLabels.get(registryControlBatch(access) ?? access),
+        },
+      )
     port.readCommitHeader = (...args) => commands.execute('control.header', args)
     port.validateRecoveryCommit = (...args) =>
       commands.execute('control.validateRecoveryCommit', args)
@@ -1253,6 +1165,7 @@ function createGroupMLSBase(
             const source = await local.access.readControl(async (scope) => scope.source)
             const snapshot = await local.control.load()
             const anchor = await local.anchor.load()
+            const entryLabel = registryControlEntryLabels.get(batch)
             const isolated = createGroupMLSBase(
               {
                 ...params,
@@ -1262,8 +1175,9 @@ function createGroupMLSBase(
                 recoveryAdoption: undefined,
               },
               (notify) => preparedNotifications.push(notify),
+              entryLabel,
+              local.sourceScope,
             )
-            const entryLabel = registryControlEntryLabels.get(batch)
             const crypto = createGroupCryptoBase({ access: local.access, entryLabel })
             const restoreCandidate = controlCandidateRestore(local.access)
             const adoption = createControlAdoptionPort({
@@ -1280,6 +1194,7 @@ function createGroupMLSBase(
               restoreSource: controlSourceRestore(local.access),
             })
             const scoped = scopedControlPrepare({
+              sourceScope: local.sourceScope,
               source,
               snapshot,
               anchor,

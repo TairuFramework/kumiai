@@ -16,7 +16,6 @@ import { isMissingLedgerEntries } from './crypto.js'
 import { asLogPosition } from './cursor.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND, HANDSHAKE_VERSION } from './handshake.js'
 import {
-  createLedgerEntryResolver,
   DeliveredEntryCopyError,
   LedgerEntryRefusedError,
   UnsupportedLedgerEntriesVersionError,
@@ -273,10 +272,7 @@ export async function prepareControlOccurrence(params: {
             write.changes.cursor = { ...write.changes.cursor, incomplete: true }
           return write
         },
-        resolveLedgerEntries: createLedgerEntryResolver(
-          commitFrame.sealedEntries,
-          scope.openEntries,
-        ),
+        sealedEntries: commitFrame.sealedEntries,
       })
     } catch (error) {
       if (

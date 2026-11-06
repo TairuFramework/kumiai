@@ -26,6 +26,7 @@ import type {
 import type {
   CommitContext,
   CommitHeader,
+  GroupCrypto,
   GroupMLS,
   OpenedRecoveryVerdict,
   PendingRecovery,
@@ -40,7 +41,7 @@ import {
   StorageOutcomeUnknownError,
 } from '../../src/errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../../src/handshake.js'
-import { DeliveredEntryCopyError } from '../../src/ledger-entries.js'
+import { createLedgerEntryResolver, DeliveredEntryCopyError } from '../../src/ledger-entries.js'
 import {
   type AuthenticatedRosterAbsence,
   type CapturedPendingRecovery,
@@ -57,7 +58,7 @@ import {
   validateCaptureHead,
 } from '../../src/recovery-types.js'
 import { commitTopic } from '../../src/topic.js'
-import { FAKE_BASE_SECRET, fakeEpochSecret } from './fake-crypto.js'
+import { createFakeCrypto, FAKE_BASE_SECRET, fakeEpochSecret } from './fake-crypto.js'
 import { createMemoryHostDatabase, type MemoryHostDatabase, memoryInboundWrite } from './host-db.js'
 
 export type MemoryGroupMLS = GroupMLS & {
@@ -263,6 +264,7 @@ function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Arra
 }
 
 export type MemoryGroupMLSOptions = {
+  openEntries?: GroupCrypto['openEntries']
   controllerLog?: MemoryControllerLog
   deliveredCopyError?: new (message?: string, options?: ErrorOptions) => Error
   onSafetyHold?: GroupMLS['onSafetyHold']
@@ -2504,8 +2506,10 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         }
         return { epoch, valid: true }
       }),
-    processCommit: (commit: Uint8Array, context: CommitContext) =>
-      serialise(async () => {
+    processCommit: (input: Uint8Array, inputContext: CommitContext) => {
+      const commit = input.slice()
+      const context = { ...inputContext, sealedEntries: inputContext.sealedEntries?.slice() }
+      return serialise(async () => {
         const parsed = decodeMemoryCommit(commit)
         if (parsed == null) {
           return { applied: false, advanced: false, epochBefore: epoch, epochAfter: epoch }
@@ -2573,7 +2577,13 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         const nextBodies = new Map(bodies)
         const missing = parsed.entryIDs.filter((id) => !nextBodies.has(id))
         if (missing.length > 0) {
-          const tokens = (await context.resolveLedgerEntries?.(missing)) ?? []
+          const tokens =
+            context.sealedEntries === undefined
+              ? []
+              : await createLedgerEntryResolver(
+                  context.sealedEntries,
+                  options.openEntries ?? createFakeCrypto({ epoch }).openEntries,
+                )(missing)
           for (const token of tokens) {
             const id = entryDigest(token)
             // Content-addressed: a body binds to the id it hashes to, or it is ignored.
@@ -2687,7 +2697,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         rosterHistory = (JSON.parse(toUTF(state)) as { rosterHistory: Array<RosterFact> })
           .rosterHistory
         return { applied: true, advanced: !removed, epochBefore, epochAfter }
-      }),
+      })
+    },
     async isLedgerComplete() {
       return computeLedgerHead(ledger) === ledgerHead
     },

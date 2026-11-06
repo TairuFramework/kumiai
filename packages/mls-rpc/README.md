@@ -282,10 +282,10 @@ with 0.10 peers. See the `@kumiai/rpc` README for the delivery and retention bou
 
 ## `createLedgerEntrySlot` is mandatory, and must be installed where the handle is built
 
-`GroupMLS.processCommit` is handed a `resolveLedgerEntries` scoped to **one** commit's frame — the
-signed ledger-entry bodies ride that frame and nowhere else. But `GroupHandle` takes its resolver
-once, in `GroupOptions`, and offers no way to change it afterwards. So the indirection has to be
-installed when the group is _built_:
+`GroupMLS.processCommit` receives optional `sealedEntries` from the delivered frame.
+The adapter opens missing named bodies privately while retaining the source owner.
+`GroupHandle` takes its resolver once, in `GroupOptions`, so install the slot when building the group.
+The adapter installs its private resolver for application and clears it afterwards:
 
 ```ts
 import {
@@ -345,9 +345,10 @@ resolution in its persistence and registry layer. The peer resolves only state-f
 
 ## Applying a commit inside a host transaction
 
-`processCommit` is `applyCommit` inside `access.mutate`, plus entry resolution before the lock. A host
-that projects commits into its own tables calls `applyCommit` inside its own transaction instead, from
-its own `GroupMLS.processCommit`, so the peer still sees each result and rotates its anchor:
+Managed `processCommit` runs `applyCommit` with a private lazy resolver under one source owner.
+Buffered control preparation uses its existing owner and attempt.
+Standalone hosts projecting commits into their own tables can call `applyCommit` inside their transaction.
+Its host resolver remains explicit and must not acquire another owner or call public crypto roots:
 
 ```ts
 const result = await applyCommit({

@@ -410,18 +410,8 @@ export type CommitContext = {
    * MLS committer. Auxiliary (logging, rate-limiting), not an authorization boundary.
    */
   senderDID?: string
-  /**
-   * The bodies riding this Commit's own frame: signed control-ledger tokens, sealed under the
-   * epoch the Commit is framed at. Wired into the MLS handle's entry resolver for this commit's
-   * duration, so named entries resolve from the frame that carries them — no prior delivery, no
-   * store.
-   *
-   * A resolver, not a value: it opens the blob only when the port asks, for a Commit it's
-   * applying — at this peer's epoch, the epoch the blob is sealed under. A frame this peer can't
-   * apply never has its blob touched. Each token is bound to the id it was asked for by digest (a
-   * responder can fail to answer, never inject), and yields nothing for a blob it can't open.
-   */
-  resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
+  /** The sealed ledger bodies carried by this delivered frame only. */
+  sealedEntries?: Uint8Array
 }
 
 /**
@@ -580,12 +570,13 @@ export type GroupMLS = {
    * add-commit, the first frame it reads). A Commit at another epoch, or one policy refuses, is
    * also `{ advanced: false }`.
    *
-   * Storage and resolver failures propagate without adopting state. Also throws when the ledger
-   * entries it names won't resolve from the Commit's own frame — the only place they ride. The
-   * lane does NOT retry (no member at that epoch could resolve them either) and treats it as
-   * POISON: cursor advances, never re-read. This distinguishes that case from a port that broke
-   * contract on a frame it should have applied, which the lane DOES re-read. See
-   * {@link isMissingLedgerEntries}.
+   * Copies the commit and delivered blob before awaiting. Missing named entries open lazily
+   * from that frame. An absent blob supplies no bodies.
+   *
+   * Storage and provider failures propagate unchanged for local retry, without adopting state.
+   * DeliveredEntryCopyError and missing bodies skip this copy with coverage uncertainty.
+   * Unsupported entry versions also preserve the upgrade diagnostic. Delivery failure supplies
+   * no membership refusal or authority to retire a live build.
    */
   processCommit(commit: Uint8Array, context: CommitContext): Promise<ProcessCommitResult>
   /** Check lifecycle binding availability once before a recovery attempt requests GroupInfo. */
@@ -704,14 +695,9 @@ export type GroupMLS = {
 }
 
 /**
- * The one throw {@link GroupMLS.processCommit} is allowed: the Commit named ledger entries whose
- * bodies would not resolve from the frame the Commit rides in.
- *
- * The lane treats it as POISON: step over the frame, advance the cursor, never re-read. The
- * bodies are sealed under the Commit's framed epoch, so a peer that cannot resolve them is one no
- * member at that epoch can — nobody applies the commit, and the next honest commit is framed at
- * the same epoch and compare-and-sets behind it. Everything else the port says about a frame it
- * will not apply is `{ advanced: false }`, poison on the same terms.
+ * A delivered-copy failure from {@link GroupMLS.processCommit}: named bodies were unavailable
+ * from this frame. The lane skips the copy with coverage uncertainty, retaining live builds.
+ * Provider and storage exceptions keep their own identity and local retry policy.
  *
  * Matched by NAME, not class: the port is consumer-supplied and its error type is not this
  * package's to import. An error named anything else is treated as an unknown failure — so the

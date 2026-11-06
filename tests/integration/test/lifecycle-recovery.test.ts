@@ -35,6 +35,7 @@ import {
 } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import {
   chat,
@@ -601,7 +602,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
     expect(
       (
         await s.mls.processCommit(first.commitMessage, {
-          resolveLedgerEntries: async () => [firstToken],
+          sealedEntries: await sealDeliveredEntries(s.access, [firstToken]),
         })
       ).advanced,
     ).toBe(true)

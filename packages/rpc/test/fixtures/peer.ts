@@ -36,11 +36,7 @@ import { OperationRejectedError } from '../../src/errors.js'
 import type { GroupTransaction, HandlerCompletion } from '../../src/handler-completion.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../../src/handshake.js'
 import type { SubscribeFailure } from '../../src/hub-mux.js'
-import {
-  createLedgerEntryResolver,
-  DeliveredEntryCopyError,
-  encodeLedgerEntries,
-} from '../../src/ledger-entries.js'
+import { DeliveredEntryCopyError, encodeLedgerEntries } from '../../src/ledger-entries.js'
 import type { AppOutboxCleared } from '../../src/log-delivery.js'
 import type { OpenedDeliveryContext } from '../../src/opened-delivery.js'
 import type { GroupPeer, RecoveryEvent, StrandObservation } from '../../src/peer.js'
@@ -244,6 +240,7 @@ export function makeMLSPeer(
       ...(options.bodies != null ? { bodies: options.bodies } : {}),
       ...(options.members != null ? { members: options.members } : {}),
       ...(options.acceptsCommitter != null ? { acceptsCommitter: options.acceptsCommitter } : {}),
+      openEntries: crypto.openEntries,
       onAdvance: (e) => crypto.setEpoch(e),
     })
   const control = options.control ?? mls.control()
@@ -419,6 +416,7 @@ export async function reconstructMemoryPeer(
     storageID: localDID,
     localDID,
     recoverySecret,
+    openEntries: crypto.openEntries,
     onAdvance: (epoch) => crypto.setEpoch(epoch),
   })
   mls.restoreState(state)
@@ -546,6 +544,7 @@ export function memoryControlPorts(
           groupID: identity.groupID,
           recoverySecret: retainedSecret,
           acceptsCommitter: mls.acceptsCommitter,
+          openEntries: retainedCrypto.openEntries,
         })
         handle.restoreState(journal.sourceState)
         return handle
@@ -555,10 +554,7 @@ export function memoryControlPorts(
         const parsed = decodeMemoryCommit(commit.commit)
         const handle = source()
         const result = await handle.processCommit(commit.commit, {
-          resolveLedgerEntries: createLedgerEntryResolver(
-            commit.sealedEntries,
-            retainedCrypto.openEntries,
-          ),
+          sealedEntries: commit.sealedEntries,
         })
         return { parsed, handle, result }
       }

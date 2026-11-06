@@ -1178,7 +1178,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     throw moved()
                   saved = await recordFor(await relinquishSend(destination), value, destination)
                   assertActive()
-                  handle = saved.handle
+                  handle = sourceScope.protect(saved.handle)
                   trust = recoveryTrustFor(handle, value.key, value.trust)
                   mutationID = proposed?.mutationID ?? mutationID
                   write = proposed
@@ -1259,7 +1259,15 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     assertActive()
                     let persisted = false
                     const persist = async (next: GroupHandle, ctx?: PersistContext) => {
-                      await stage(next, adoption?.(staged(next)), ctx)
+                      await stage(
+                        next,
+                        adoption === undefined
+                          ? undefined
+                          : copyStoredValue(
+                              sourceScope.call(() => adoption(copyStoredValue(staged(next)))),
+                            ),
+                        ctx,
+                      )
                       persisted = true
                     }
                     const result = await fn(handle, persist)
@@ -1280,6 +1288,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   assertActive()
                   if (input.binding !== undefined) assertSourceBinding(input.binding)
                 })
+                handle = sourceScope.protect(handle)
                 bindControlCandidateRestore(local, async (bytes) => {
                   assertActive()
                   const candidate = restrictCommitAuthoring(await params.restoreCandidate(bytes))

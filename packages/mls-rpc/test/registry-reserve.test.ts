@@ -423,7 +423,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const reserve = vi.spyOn(reservations, 'reserveFromBytes')
       const applying =
         mode === 'real-mls'
-          ? mls.processCommit(commit, { resolveLedgerEntries: async () => [] })
+          ? mls.processCommit(commit, {})
           : group.access().mutate((handle, persist) => handle.processMessage(commit, { persist }))
       const bounded = new Promise<never>((_resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('Persist token deadlock')), 2000)

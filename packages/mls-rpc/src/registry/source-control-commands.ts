@@ -21,6 +21,7 @@ import {
 import {
   type AdoptionExpected,
   type BuiltCommit,
+  type CommitContext,
   type ControlAdoptionPort,
   type ControlBuildPort,
   type ControlFrameResult,
@@ -40,6 +41,7 @@ import {
   type Operation,
   type OperationRequest,
   type PrepareControlResult,
+  type ProcessCommitResult,
   type SaveControlBuild,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -47,6 +49,7 @@ import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 
 import type { ControlHandleAccess } from '../access.js'
+import { processOwnedCommit } from '../apply-commit.js'
 import { autoRotationRequest, buildKeyRotation, isAutoRotation } from '../auto-rotation.js'
 import { createControlAdoptionPort } from '../control-adoption.js'
 import {
@@ -58,6 +61,7 @@ import { decodeControlJournal } from '../control-journal.js'
 import { createControlValidationPort, validateRecoveryCommit } from '../control-validation.js'
 import type { EntryCapability, EntryReads } from '../entry-capability.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
+import type { LedgerEntrySlot } from '../mls.js'
 import { encodeStoredValue } from '../persistence-codec.js'
 import { DisplacedGroupHandleError, GroupStateConflictError } from '../persistence-errors.js'
 import type { GroupKey, GroupTransaction } from '../persistence-types.js'
@@ -96,7 +100,19 @@ type ValidationCommand<T extends (...args: never) => unknown> = SourceCommand<
   { id: string; args: Parameters<T> },
   Awaited<ReturnType<T>>
 >
-export type ControlCommands = {
+export type ManagedCommitInput = { commit: Uint8Array; context: CommitContext }
+export function copyControlInput<T>(command: string, value: T): T {
+  if (command !== 'control.processCommit') return copyStoredValue(value)
+  const input = value as ManagedCommitInput
+  return {
+    commit: input.commit.slice(),
+    context: { ...input.context, sealedEntries: input.context.sealedEntries?.slice() },
+  } as T
+}
+export type CommitCommands = {
+  'control.processCommit': SourceCommand<ManagedCommitInput, ProcessCommitResult>
+}
+export type ControlCommands = CommitCommands & {
   'control.createInvite': SourceCommand<ManagedInviteParams, CreateInviteResult>
   'control.build': SourceCommand<{ op: Operation; input: ManagedBuildInput }, ManagedBuiltFrame>
   'control.save': SourceCommand<{ id: string; frame: ControlFrameResult }, PrepareControlResult>
@@ -117,6 +133,7 @@ export type ControlCommands = {
   'control.validation.own': ValidationCommand<ControlValidation['verifyOwn']>
 }
 const controlCommandNames = new Set<string>([
+  'control.processCommit',
   'control.createInvite',
   'control.build',
   'control.save',
@@ -138,6 +155,7 @@ export function isControlCommand(name: string): name is keyof ControlCommands {
 }
 export function isControlEntryCommand(name: keyof ControlCommands): boolean {
   return (
+    name === 'control.processCommit' ||
     name === 'control.build' ||
     name === 'control.revoke' ||
     name === 'control.save' ||
@@ -179,6 +197,7 @@ export function restoreControlValidationSource(
   return (nativePrimitives.get(handle)?.restoreValidationSource ?? restoreGroup)(input)
 }
 type BuildConfiguration = {
+  entrySlot?: LedgerEntrySlot
   now: number
   entryLabel?: string
   enteredAt?: number
@@ -241,7 +260,7 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
     },
     async execute(command, input, configuration) {
       params.capability.assertRoot()
-      const admittedInput = copyStoredValue(input)
+      const admittedInput = copyControlInput(command, input)
       const admittedConfiguration =
         configuration === undefined ? undefined : { ...configuration, enteredAt: Date.now() }
       params.assertAvailable()
@@ -453,6 +472,7 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   signal?: AbortSignal
 }): Promise<ControlCommands[TName]['output']> {
   const registration = registrationFor(params.coordinator, params.binding.key)
+  const notifications: Array<() => void> = []
   const created = new Set<string>()
   let result: { value: ControlCommands[TName]['output'] }
   try {
@@ -469,6 +489,7 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
           params.input,
           params.configuration,
           created,
+          (notify) => notifications.push(notify),
         ),
     })
   } catch (error) {
@@ -477,6 +498,13 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   }
   if (params.command === 'control.save')
     discardBuild(registration, (params.input as ControlCommands['control.save']['input']).id)
+  for (const notify of notifications) {
+    try {
+      notify()
+    } catch {
+      /* Proven adoption survives host notification failure. */
+    }
+  }
   return result.value
 }
 async function runOwned<TName extends keyof ControlCommands>(
@@ -487,12 +515,28 @@ async function runOwned<TName extends keyof ControlCommands>(
   value: ControlCommands[TName]['input'],
   configuration?: BuildConfiguration,
   created?: Set<string>,
+  deferNotifications?: (notify: () => void) => void,
 ): Promise<ControlCommands[TName]['output']> {
-  const input = copyStoredValue(value)
+  const input = copyControlInput(command, value)
   const { access, control } = context
   const native = await access.read((group) => nativePrimitives.get(group))
   let result: unknown
-  if (command === 'control.createInvite') {
+  if (command === 'control.processCommit') {
+    if (configuration?.entrySlot === undefined)
+      throw new TypeError('Missing owned commit entry slot')
+    const commitInput = input as ManagedCommitInput
+    result = await processOwnedCommit({
+      access,
+      control,
+      identity: context.identity,
+      entrySlot: configuration.entrySlot,
+      entryLabel: configuration.entryLabel,
+      commit: commitInput.commit,
+      context: commitInput.context,
+      deferNotifications,
+      sourceScope: context.scope,
+    })
+  } else if (command === 'control.createInvite') {
     result = await access.read((group) =>
       createInvite({
         ...(input as ManagedInviteParams),

@@ -85,7 +85,7 @@ export type ConformanceCommitContext = {
     epochAuthenticator: Uint8Array
   }) => ConformanceAdoptionWrite<never>
   senderDID?: string
-  resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
+  sealedEntries?: Uint8Array
 }
 
 /** The `PendingRecovery` of `@kumiai/rpc`, re-declared structurally. */

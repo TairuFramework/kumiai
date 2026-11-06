@@ -26,6 +26,7 @@ import {
 } from './source-command-runtime.js'
 import {
   type ControlCommands,
+  copyControlInput,
   invalidateSourceControl,
   isControlCommand,
   isControlEntryCommand,
@@ -275,7 +276,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
         !isSourceCryptoCommand(command)
       )
         throw new GroupStateConflictError('Unregistered source command')
-      const input = copyStoredValue(request.input)
+      const input = copyControlInput(command, request.input)
       const configuration = sourceCryptoConfiguration(request)
       const controlConfiguration = sourceControlConfiguration(request)
       const expected =

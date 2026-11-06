@@ -50,6 +50,7 @@ import {
   type GroupMLSDependencies,
   type LedgerEntrySlot,
 } from '../../src/mls.js'
+import { sealDeliveredEntries } from './delivered-entries.js'
 import { createTransactionalStore, type TransactionalStore } from './transactional-access.js'
 
 const controls = new WeakMap<ControlHandleAccess, ControlStore>()
@@ -268,7 +269,7 @@ export async function createRealBoundRecovery(
         const entries = renewed.newGroup.ledgerTokens.slice(current.ledgerTokens.length)
         const applied = await responder.processCommit(renewed.commitMessage, {
           senderDID: bob.id,
-          resolveLedgerEntries: async () => entries,
+          sealedEntries: await sealDeliveredEntries(current, entries),
         })
         if (!applied.advanced) throw new Error('Root-bound requester leaf was not installed')
       }
@@ -294,7 +295,7 @@ export async function createRealBoundRecovery(
         entries,
         context: {
           senderDID: alice.id,
-          resolveLedgerEntries: async () => entries,
+          sealedEntries: await sealDeliveredEntries(author, entries),
         },
       }
     },
@@ -323,7 +324,7 @@ export type RealGroup = {
   members: Array<RealMember>
   /** Every ledger-entry body any commit in this group names, by digest. */
   bodies: Map<string, string>
-  /** What a `CommitContext` carries: the bodies riding a commit's own frame. */
+  /** Standalone host resolver backed by this group's known bodies. */
   resolveLedgerEntries: (ids: Array<string>) => Promise<Array<string>>
 }
 

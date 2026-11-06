@@ -63,7 +63,6 @@ import type {
 } from '@kumiai/rpc'
 import {
   commitTopic,
-  createLedgerEntryResolver,
   decodeAppEntry,
   decodeCommitFrame,
   decodeHandshakeFrame,
@@ -1041,7 +1040,6 @@ export async function runRealCommitOnceScenario(
                 identity: receiver.identity,
                 entrySlot: receiver.slot,
               })
-              const crypto = createGroupCrypto({ access })
               if (pastPrefix !== undefined) {
                 const prior = decodeCommitFrame(decodeHandshakeFrame(pastPrefix).payload)
                 const skipped = await mls.processCommit(prior.commit, {})
@@ -1050,18 +1048,12 @@ export async function runRealCommitOnceScenario(
               for (const payload of competitors) {
                 const prior = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
                 await mls.processCommit(prior.commit, {
-                  resolveLedgerEntries: createLedgerEntryResolver(
-                    prior.sealedEntries,
-                    crypto.openEntries,
-                  ),
+                  sealedEntries: prior.sealedEntries,
                 })
               }
               const frame = decodeCommitFrame(decodeHandshakeFrame(slot.payload).payload)
               const result = await mls.processCommit(frame.commit, {
-                resolveLedgerEntries: createLedgerEntryResolver(
-                  frame.sealedEntries,
-                  crypto.openEntries,
-                ),
+                sealedEntries: frame.sealedEntries,
               })
               const source = await member.mls.readRecoverySource()
               if (source.identity === null) return false

@@ -1,6 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import * as Mls from '@kumiai/mls'
 import { createKeyPackageBundle, GroupHandle } from '@kumiai/mls'
+import type { LogHub } from '@kumiai/rpc'
 import {
   asLogPosition,
   ControlWriteNotCommittedError,
@@ -8,25 +9,39 @@ import {
   digestAppliedCommit,
   encodeCommitFrame,
   encodeHandshakeFrame,
+  encodeLedgerEntries,
   HANDSHAKE_KIND,
   PeerRemovedError,
+  type ReadyControlScope,
 } from '@kumiai/rpc'
+import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlBuildPort, createPersistenceBuildSaver } from '../src/control-build.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import * as cryptoCommands from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
+import { createHandlerCompletion } from '../src/handler-completion.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { deferred } from '../src/runtime.js'
 import { authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
-import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
-import { createRegistryFixture } from './fixtures/registry.js'
+import {
+  createAsyncLocalOwnershipContext,
+  openedDeliveryContext,
+} from './fixtures/ownership-context.js'
+import { testHandleAccess } from './fixtures/real-group.js'
+import {
+  createRegistryFixture,
+  registryFixtureObserveRestoredControl,
+} from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
+import { memoryModel } from './fixtures/sealed-memory-mls.js'
 import { flushReady } from './fixtures/source-executor.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -840,6 +855,308 @@ test.each(
       expect(await fresh.readCommitHeader(commit)).not.toBeNull()
       expect((await remove(fresh)).value).toMatchObject({ applied: true })
     } finally {
+      await group.close()
+    }
+  },
+)
+
+test.each(
+  (['real-mls', 'double'] as const).flatMap((mode) =>
+    [false, true].flatMap((context) =>
+      ['ordinary', 'batched'].map((path) => ({ mode, context, path })),
+    ),
+  ),
+)(
+  '$path named-entry commit uses one source owner ($mode, context=$context)',
+  async ({ mode, context, path }) => {
+    const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
+      backgroundMaintenance: 'gated',
+      ownershipContext: context ? createAsyncLocalOwnershipContext() : undefined,
+    })
+    const release = deferred<void>()
+    const entered = deferred<void>()
+    let work: Promise<unknown> | undefined
+    let competitor: Promise<unknown> | undefined
+    try {
+      const f = group.fixture()
+      const author = group.group.committer
+      const local = group.group.members[0]
+      if (local === undefined) throw new Error('Missing local')
+      const token = await Mls.signLedgerEntry(author.identity, {
+        type: 'note',
+        groupID: group.key.groupID,
+        subject: author.identity.id,
+        value: 'owned delivery',
+      })
+      const authored =
+        mode === 'real-mls' ? await Mls.commitLedgerEntries(author.handle, [token]) : undefined
+      const commit = authored?.commitMessage ?? memoryModel(author.handle).buildCommit([token])
+      const label = 'private-delivered-entry-label'
+      const sender = cryptoCommands.createGroupCrypto({
+        access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
+        entryLabel: label,
+      })
+      cryptoCommands.createGroupCrypto({ access: group.access(), entryLabel: label })
+      const { sealed } = await sender.sealEntries(encodeLedgerEntries([token]))
+      let removalCommit: Uint8Array
+      if (authored !== undefined) {
+        removalCommit = (
+          await Mls.removeMember(authored.newGroup, local.handle.state.privatePath.leafIndex)
+        ).commitMessage
+      } else {
+        const model = memoryModel(author.handle)
+        await model.adopt(commit)
+        removalCommit = model.buildCommit([], { removes: [local.identity.id] })
+      }
+
+      const mls = await createRegistryGroupMLS({
+        registry: f.registry,
+        key: group.key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: local.slot,
+        target: { targetID: 'hub', topicID: 'owned-commits' },
+      })
+      await mls.readCommitHeader(commit)
+      const executor = registrySourceExecutor(f.registry).executor
+      const execute = vi.spyOn(executor, 'execute')
+      const capability = entryCapability(f.device.groups)
+      if (capability === null) throw new Error('Missing capability')
+      const run = vi.spyOn(capability, 'run')
+      const read = vi.spyOn(capability, 'read')
+      let derives = 0
+      registryFixtureObserveRestoredControl(f, (handle) => {
+        const native = handle.exportSecret.bind(handle)
+        handle.exportSecret = async (...args) => {
+          if (args[0] === label) {
+            expect(
+              () => capability.assertRoot(),
+              'private entry callbacks must refuse executor roots',
+            ).toThrow()
+            derives++
+            entered.resolve()
+            await release.promise
+          }
+          return native(...args)
+        }
+      })
+      const input = {
+        sealedEntries: sealed,
+        adoption: (staged: { epochAfter: number }) => ({
+          mutationID: crypto.randomUUID(),
+          changes: { cursor: { position: asLogPosition('01'), epoch: staged.epochAfter } },
+        }),
+      }
+      let retained: ReadyControlScope | undefined
+      work =
+        path === 'ordinary'
+          ? mls.processCommit(commit, input)
+          : controlBatch(mls)?.run({
+              source: 'owned-delivery',
+              prepare: async (scope) => {
+                retained = scope
+                await scope.exportSecret('batch-topic')
+                return scope.prepareCommit(commit, input)
+              },
+            })
+      const milestone = await Promise.race([
+        entered.promise.then(() => 'derive'),
+        work?.then(
+          () => 'settled',
+          () => 'rejected',
+        ),
+      ])
+      expect(execute.mock.calls.length, 'only ordinary admission executes a command').toBe(
+        path === 'ordinary' ? 1 : 0,
+      )
+      expect(run.mock.calls.length, 'the complete application uses one G owner').toBe(1)
+      expect(read.mock.calls.length, 'the private body cannot acquire another G read owner').toBe(0)
+      expect(milestone, 'valid delivered bodies must reach the private entry derivation').toBe(
+        'derive',
+      )
+      let admitted = false
+      const restores = f.restores()
+      competitor = mls
+        .processCommit(removalCommit, {
+          adoption: (staged) => ({
+            mutationID: crypto.randomUUID(),
+            changes: {
+              commitOnce: null,
+              cursor: { position: asLogPosition('02'), epoch: staged.epochAfter },
+              putApplied: [
+                {
+                  epoch: staged.epochAfter,
+                  digest: digestAppliedCommit(removalCommit),
+                  payloadDigest: 'removal',
+                  sequenceID: asLogPosition('02'),
+                  opID: null,
+                  removed: staged.removed,
+                },
+              ],
+            },
+          }),
+        })
+        .then((result) => {
+          admitted = true
+          expect(result).toMatchObject({ applied: true, advanced: false })
+        })
+      await flushReady()
+      expect(admitted, 'removal cannot enter during the private derivation').toBe(false)
+      expect(f.restores() - restores, 'removal cannot restore while the commit owns G').toBe(0)
+      commit.fill(0)
+      sealed.fill(0)
+      release.resolve()
+      const result = await work
+      expect(path === 'ordinary' ? result : (result as { value: unknown }).value).toMatchObject({
+        applied: true,
+        advanced: true,
+      })
+      await competitor
+      expect(derives).toBe(1)
+      expect(await f.device.groups.loadState(group.key)).toMatchObject({
+        ledger: expect.arrayContaining([token]),
+        terminal: true,
+      })
+      expect((await f.device.groups.ports(group.key).control.load()).cursor?.position).toBe('02')
+      if (path === 'batched') {
+        const before = derives
+        if (retained === undefined) throw new Error('Missing retained scope')
+        await expect(retained.exportSecret(label)).rejects.toThrow('scope has ended')
+        await expect(retained.prepareCommit(new Uint8Array(), {})).rejects.toThrow(
+          'scope has ended',
+        )
+        expect(derives).toBe(before)
+      }
+    } finally {
+      release.resolve()
+      await Promise.allSettled([work, competitor])
+      await group.close()
+    }
+  },
+)
+
+test.each(
+  (['real-mls', 'double'] as const).flatMap((mode) =>
+    [false, true].flatMap((context) =>
+      [false, true].map((buffered) => ({ mode, context, buffered })),
+    ),
+  ),
+)(
+  'peer applies delivered entries through its selected owner ($mode, context=$context, buffered=$buffered)',
+  async ({ mode, context, buffered }) => {
+    const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
+      backgroundMaintenance: 'gated',
+      ownershipContext: context ? createAsyncLocalOwnershipContext() : undefined,
+    })
+    let peer: ReturnType<typeof createGroupPeerWithControlWalk>['peer'] | undefined
+    try {
+      const f = group.fixture()
+      const author = group.group.committer
+      const local = group.group.members[0]
+      if (local === undefined) throw new Error('Missing local')
+      const removed = group.group.members[1]
+      if (removed === undefined) throw new Error('Missing removal target')
+      const token = await Mls.signLedgerEntry(author.identity, {
+        type: 'note',
+        groupID: group.key.groupID,
+        subject: author.identity.id,
+        value: 'peer delivery',
+      })
+      const commit =
+        mode === 'double'
+          ? memoryModel(author.handle).buildCommit([token], { removes: [removed.identity.id] })
+          : (
+              await Mls.removeMember(author.handle, removed.handle.state.privatePath.leafIndex, [
+                token,
+              ])
+            ).commitMessage
+      const label = 'peer-delivered-entry-label'
+      const cryptoPort = cryptoCommands.createGroupCrypto({
+        access: group.access(),
+        entryLabel: label,
+      })
+      const { sealed } = await cryptoCommands
+        .createGroupCrypto({
+          access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
+          entryLabel: label,
+        })
+        .sealEntries(encodeLedgerEntries([token]))
+      const mls = await createRegistryGroupMLS({
+        registry: f.registry,
+        key: group.key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: local.slot,
+        target: { targetID: 'hub', topicID: 'peer-commits' },
+      })
+      const { FakeHub } = (await import(
+        new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
+      )) as { FakeHub: new () => LogHub }
+      const hub = new FakeHub()
+      const ports = f.device.groups.ports(group.key)
+      const port = buffered ? mls : { ...mls }
+      const created = createGroupPeerWithControlWalk({
+        hub,
+        crypto: cryptoPort,
+        mls: port,
+        localDID: f.identity.id,
+        completion: createHandlerCompletion({ persistence: f.device.groups, key: group.key }),
+        openedDeliveryContext,
+        protocols: {},
+        handlers: {},
+        control: ports.control,
+        anchorStore: ports.anchor,
+        appCursorStore: ports.cursor,
+        appOutbox: ports.outbox,
+        appPublication: createRegistryAppPublication(group.access()),
+        appOutboxLimit: 4,
+        validation: createControlValidationPort({
+          access: group.access(),
+          identity: f.identity,
+          options: f.environment.options,
+          restoreCandidate: async () => {
+            throw new Error('No own candidate')
+          },
+        }),
+        readEvidence: () => f.device.groups.readEvidence(group.key),
+        prepareBuild: async () => {
+          throw new Error('No own build')
+        },
+        adopt: async () => {
+          throw new Error('No own adoption')
+        },
+        deliverWelcome: async () => {},
+      })
+      peer = created.peer
+      await peer.replay()
+      const execute = vi.spyOn(registrySourceExecutor(f.registry).executor, 'execute')
+      const process = vi.spyOn(port, 'processCommit')
+      const rootOpen = vi.spyOn(cryptoPort, 'openEntries')
+      await hub.publish({
+        senderDID: author.identity.id,
+        topicID: (await import('@kumiai/rpc')).commitTopic(await mls.exportRecoverySecret()),
+        retain: 'log',
+        payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, sealed)),
+      })
+      await peer.replay()
+      expect(await f.device.groups.loadState(group.key)).toMatchObject({
+        ledger: expect.arrayContaining([token]),
+      })
+      expect((await ports.control.load()).cursor).toMatchObject({ position: expect.any(String) })
+      const roster = (await mls.rosterEntries()).map((member) => member.did)
+      expect(roster).toContain(local.identity.id)
+      expect(roster).not.toContain(removed.identity.id)
+      expect(
+        execute.mock.calls.filter(([request]) => request.command === 'control.processCommit'),
+      ).toHaveLength(buffered ? 0 : 1)
+      expect(process).toHaveBeenCalledTimes(buffered ? 0 : 1)
+      expect(
+        rootOpen,
+        'the peer cannot reopen executor roots from commit application',
+      ).not.toHaveBeenCalled()
+    } finally {
+      await peer?.dispose()
+      await peer?.drained()
       await group.close()
     }
   },

@@ -20,6 +20,7 @@ import {
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
+import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
 import { createRealGroup } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import {
   buildInviteCommit,
@@ -70,7 +71,7 @@ test('a restarted member preserves newly adopted ledger bodies when opening dura
     const ledger = [...local.handle.ledgerTokens, token]
     await expect(
       restarted.mls.processCommit(committed.commitMessage, {
-        resolveLedgerEntries: async () => [token],
+        sealedEntries: await sealDeliveredEntries(local.handle, [token]),
       }),
     ).resolves.toMatchObject({ applied: true })
     const saved = await restarted.stateStore.saved()

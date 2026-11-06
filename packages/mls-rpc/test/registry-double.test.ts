@@ -713,7 +713,7 @@ async function appGroup(
           (
             await memoryModel(receiver).processCommit(commit, {
               senderDID: committer.credential.id,
-              resolveLedgerEntries: async () => [],
+              sealedEntries: undefined,
             })
           ).applied,
         ).toBe(true)

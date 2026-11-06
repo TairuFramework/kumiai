@@ -24,6 +24,7 @@ import {
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { sealDeliveredEntries } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { createMemoryHostDatabase } from './fixtures/host-db.js'
 import {
@@ -345,8 +346,9 @@ testGroupMLSConformance({
                 : { id: 'removal', op: 'remove', target: 'member-add' }
         const token = `management:${JSON.stringify({ op: op === 'log' ? 'log' : 'revoke', proof: { chain: [], events: [event] }, effects: op === 'log' ? [] : [event] })}`
         const commit = responder.buildCommit([token])
+        const sealedEntries = await sealDeliveredEntries(responder.epoch(), [token])
         responder.adopt(commit)
-        return { commit, entries: [token], context: { resolveLedgerEntries: async () => [token] } }
+        return { commit, entries: [token], context: { sealedEntries } }
       },
       buildAdmission: async (authority) => ({
         commit: encodeMemoryCommit(await responder.readEpoch(), 'alice', [], {
@@ -418,7 +420,7 @@ testGroupMLSConformance({
     for (const member of members) {
       await member.mls.processCommit(seed, {
         senderDID: COMMITTER_DID,
-        resolveLedgerEntries: async () => ledgerTokens,
+        sealedEntries: await sealDeliveredEntries(member.mls.epoch(), ledgerTokens),
       })
     }
 

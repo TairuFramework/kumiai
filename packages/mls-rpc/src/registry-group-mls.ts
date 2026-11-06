@@ -46,6 +46,7 @@ import {
   bindControlCommands,
   type ControlAdapter,
   controlCommands,
+  copyControlInput,
 } from './registry/source-control-commands.js'
 import {
   admitOwnedSource,
@@ -334,10 +335,24 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     releaseBuild: (id) => openedCommands?.releaseBuild(id),
     async execute(command, input, configuration) {
       capability.entry.assertRoot()
-      const commands = controlCommands(await access())
+      const admittedInput = copyControlInput(command, input)
+      const selectedAccess = await access()
+      const commands = controlCommands(selectedAccess)
       if (commands === undefined) throw new TypeError('Missing registry control commands')
       openedCommands = commands
-      return commands.execute(command, input, configuration)
+      return commands.execute(
+        command,
+        admittedInput,
+        command === 'control.processCommit'
+          ? {
+              ...configuration,
+              now: configuration?.now ?? Date.now(),
+              entryLabel: registryControlEntryLabels.get(
+                registryControlBatch(selectedAccess) ?? selectedAccess,
+              ),
+            }
+          : configuration,
+      )
     },
   })
   const ordinaryControl: ControlStore = {

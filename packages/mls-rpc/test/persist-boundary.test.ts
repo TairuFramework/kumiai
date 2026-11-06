@@ -2,6 +2,7 @@ import { commitLedgerEntries, ledgerEntryDigest, restoreGroup, signLedgerEntry }
 import { expect, test, vi } from 'vitest'
 
 import { createGroupMLS } from '../src/mls.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import {
   buildRealCommit,
   buildRealExternalCommit,
@@ -51,7 +52,7 @@ test('processCommit keeps the handle at its old epoch on failed persist and retr
   const before = { epoch: member.handle.epoch, ledger: member.handle.ledgerTokens }
   const context = {
     senderDID: group.committer.identity.id,
-    resolveLedgerEntries: group.resolveLedgerEntries,
+    sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
   }
   await expect(port.processCommit(commit, context)).rejects.toThrow('disk failed')
   expect(member.handle.epoch).toBe(before.epoch)
@@ -102,7 +103,7 @@ test('processCommit reports an advance when a post-persist host callback throws'
   await expect(
     port.processCommit(commit, {
       senderDID: group.committer.identity.id,
-      resolveLedgerEntries: group.resolveLedgerEntries,
+      sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
     }),
   ).resolves.toMatchObject({ advanced: true })
   expect(persist).toHaveBeenCalledOnce()

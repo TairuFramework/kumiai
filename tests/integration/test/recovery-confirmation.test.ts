@@ -35,6 +35,7 @@ import {
 } from '@kumiai/rpc'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
+import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import {
   chat,
@@ -698,14 +699,7 @@ test('a ratchet of the old handle while pending invalidates adoption on revalida
   expect(
     (
       await s.bobMLS.processCommit(alternative.commitMessage, {
-        resolveLedgerEntries: async (ids) =>
-          ids.map((id) => {
-            const token = alternative.newGroup.ledgerTokens.find(
-              (token) => ledgerEntryDigest(token) === id,
-            )
-            if (token == null) throw new Error('No alternative entry')
-            return token
-          }),
+        sealedEntries: await sealDeliveredEntries(s.bobAccess, alternative.newGroup.ledgerTokens),
       })
     ).advanced,
   ).toBe(true)

@@ -459,7 +459,8 @@ test('classified poison prefix suppresses retry; later own occurrence installs a
     }
     expect(
       await f.receiverMLS.processCommit(commit, {
-        resolveLedgerEntries: async () => f.slot.bodies,
+        sealedEntries: decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload)
+          .sealedEntries,
       }),
     ).toMatchObject({ applied: true, advanced: true })
     expect(f.receiver.handle.state.keySchedule.epochAuthenticator).toEqual(
@@ -514,7 +515,8 @@ test('missing referenced proposal preserves the sender build for identical retry
     const commit = decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload).commit
     expect(
       await f.receiverMLS.processCommit(commit, {
-        resolveLedgerEntries: async () => f.slot.bodies,
+        sealedEntries: decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload)
+          .sealedEntries,
       }),
     ).toMatchObject({ applied: true, advanced: true })
     expect(f.receiver.handle.state.keySchedule.epochAuthenticator).toEqual(

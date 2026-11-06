@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
+import { sealDeliveredEntries } from './fixtures/commits.js'
 import { createMemoryGroupMLS, memoryEntryID } from './fixtures/memory-group-mls.js'
 
 describe('GroupMLS port', () => {
@@ -101,16 +102,10 @@ describe('GroupMLS port', () => {
     const token = 'signed-role-token'
     const commit = admin.buildCommit([token]) // the admin holds the body; this member never saw it
 
-    const asked: Array<Array<string>> = []
     const result = await mls.processCommit(commit, {
-      resolveLedgerEntries: async (ids) => {
-        asked.push(ids)
-        return [token]
-      },
+      sealedEntries: await sealDeliveredEntries(1, [token]),
     })
-
     expect(result).toMatchObject({ advanced: true })
-    expect(asked).toEqual([[memoryEntryID(token)]])
     expect(mls.ledgerIDs()).toEqual([memoryEntryID(token)])
   })
 
@@ -121,7 +116,9 @@ describe('GroupMLS port', () => {
 
     // A responder can fail to answer, never inject: the body is bound to the id by its digest.
     await expect(
-      mls.processCommit(commit, { resolveLedgerEntries: async () => ['a different token'] }),
+      mls.processCommit(commit, {
+        sealedEntries: await sealDeliveredEntries(1, ['a different token']),
+      }),
     ).rejects.toThrow(/missing ledger entries/)
     expect(mls.epoch()).toBe(1)
     expect(mls.ledgerIDs()).toEqual([])

@@ -12,6 +12,7 @@ import { expect, expectTypeOf, test, vi } from 'vitest'
 import { type SimpleHandleAccessParams, simpleHandleAccess } from '../src/access.js'
 import { createGroupMLS } from '../src/mls.js'
 import { controlAdoptionFixture } from './fixtures/control-adoption.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import {
   buildRealCommit,
   createRealGroup,
@@ -123,7 +124,7 @@ test.each(['mutate', 'replace'] as const)(
     }
     if (operation === 'mutate') {
       await mls.processCommit(commit, {
-        resolveLedgerEntries: group.resolveLedgerEntries,
+        sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
         adoption,
       })
     } else {
@@ -143,7 +144,7 @@ test('persist receives the write once and the factory sees the staged epoch', as
   const staged: Array<StagedAdoption> = []
   const write: AdoptionWrite = { mutationID: crypto.randomUUID(), changes: {} }
   const result = await host.mls.processCommit(commit, {
-    resolveLedgerEntries: host.group.resolveLedgerEntries,
+    sealedEntries: await sealDeliveredEntries(host.member.handle, [...host.group.bodies.values()]),
     adoption: (summary) => {
       staged.push(summary)
       return write
@@ -172,7 +173,7 @@ test('self-removal is applied and saved with removed true without advancing', as
   const staged: Array<StagedAdoption> = []
   const write: AdoptionWrite = { mutationID: crypto.randomUUID(), changes: {} }
   const result = await host.mls.processCommit(commit, {
-    resolveLedgerEntries: host.group.resolveLedgerEntries,
+    sealedEntries: await sealDeliveredEntries(host.member.handle, [...host.group.bodies.values()]),
     adoption: (summary) => {
       staged.push(summary)
       return write
@@ -207,7 +208,9 @@ test.each([false, true])(
     host.failSave()
     await expect(
       host.mls.processCommit(commit, {
-        resolveLedgerEntries: host.group.resolveLedgerEntries,
+        sealedEntries: await sealDeliveredEntries(host.member.handle, [
+          ...host.group.bodies.values(),
+        ]),
         adoption: () => ({ mutationID: crypto.randomUUID(), changes: {} }),
       }),
     ).rejects.toThrow('save failed')
@@ -227,7 +230,7 @@ test('refused commits never run the adoption factory or persist', async () => {
   const commit = await buildRealCommit(host.group)
   let calls = 0
   const context = {
-    resolveLedgerEntries: host.group.resolveLedgerEntries,
+    sealedEntries: await sealDeliveredEntries(host.member.handle, [...host.group.bodies.values()]),
     adoption: () => {
       calls++
       return { mutationID: crypto.randomUUID(), changes: {} }
@@ -354,7 +357,7 @@ test.each(['mutate', 'replace'] as const)(
     const commit = await buildRealCommit(group)
     const mutationID = crypto.randomUUID()
     const context = {
-      resolveLedgerEntries: group.resolveLedgerEntries,
+      sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
       adoption: () => ({
         mutationID,
         anchorLanded: anchorSlot.pending?.advance,

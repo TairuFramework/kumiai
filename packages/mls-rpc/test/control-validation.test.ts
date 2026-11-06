@@ -86,6 +86,7 @@ import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { createOwnerQueues } from '../src/owner-queue.js'
 import { encodeStoredValue } from '../src/persistence-codec.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import {
   buildRealCommit,
@@ -802,7 +803,7 @@ async function validateInOrder(
   const followWinner = vi.fn(async (frame: ControlLogFrame) => {
     if (competitor === undefined) throw new Error('missing competitor')
     const result = await mls.processCommit(competitor, {
-      resolveLedgerEntries: f.group.resolveLedgerEntries,
+      sealedEntries: await sealDeliveredEntries(f.member.handle, [...f.group.bodies.values()]),
       adoption: (staged) => ({
         mutationID: 'winner',
         changes: {
@@ -1328,7 +1329,9 @@ test('validator owns its resolver callbacks and buffers', async () => {
   })
   const [validated, applied] = await Promise.all([
     validation.validateFrame(ledger.frame, f.built),
-    live.processCommit(ledger.commit, { resolveLedgerEntries: f.group.resolveLedgerEntries }),
+    live.processCommit(ledger.commit, {
+      sealedEntries: await sealDeliveredEntries(f.member.handle, [...f.group.bodies.values()]),
+    }),
   ])
   expect(validated.kind).toBe('valid')
   expect(applied).toMatchObject({ applied: true, advanced: true })
@@ -2048,8 +2051,7 @@ test.each(['credential', 'holder'] as const)(
       })
       expect(
         await live.processCommit(commit, {
-          resolveLedgerEntries: async (ids) =>
-            invite.ledgerEntries.filter((token) => ids.includes(ledgerEntryDigest(token))),
+          sealedEntries: await sealDeliveredEntries(f.member.handle, invite.ledgerEntries),
         }),
       ).toMatchObject({
         validation: 'unavailable',

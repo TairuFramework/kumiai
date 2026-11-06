@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { createGroupCrypto } from '../src/crypto.js'
 import * as mlsRpc from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
+import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import {
   buildRealCommit,
   createRealGroup,
@@ -56,7 +57,7 @@ test('operation results carry the epoch used by the handle', async () => {
 
   const commit = await buildRealCommit(group)
   const result = await mls.processCommit(commit, {
-    resolveLedgerEntries: group.resolveLedgerEntries,
+    sealedEntries: await sealDeliveredEntries(access, [...group.bodies.values()]),
   })
   expect(result).toEqual({
     applied: true,

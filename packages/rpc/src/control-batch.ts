@@ -20,7 +20,6 @@ export type ReadyControlScope = {
   readCommitHeader: GroupMLS['readCommitHeader']
   rosterEntries: GroupMLS['rosterEntries']
   isLedgerComplete: GroupMLS['isLedgerComplete']
-  openEntries: GroupCrypto['openEntries']
   exportSecret: GroupCrypto['exportSecret']
   validation: ControlValidationPort
   prepareCommit: GroupMLS['processCommit']

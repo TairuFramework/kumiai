@@ -24,17 +24,13 @@ test.each(['commit', 'entries-outer', 'entries-inner', 'malformed'] as const)(
       exportSecret: async () => {
         throw new Error('No export on refused bytes')
       },
-      openEntries: async (bytes) => {
-        if (kind === 'entries-outer') throw new UnsupportedLedgerEntriesVersionError()
-        return bytes
-      },
       validation: { restoreValidation: async () => null },
       prepareOwn: async () => {
         throw new Error('No own commit')
       },
       prepareCommit: async (_commit, options) => {
-        await options?.resolveLedgerEntries?.(['missing-body'])
-        throw new Error('Unsupported entries must refuse')
+        expect(options.sealedEntries).toEqual(new Uint8Array([255]))
+        throw new UnsupportedLedgerEntriesVersionError()
       },
       consumeOwnOccurrence: async () => {
         throw new Error('No own commit')

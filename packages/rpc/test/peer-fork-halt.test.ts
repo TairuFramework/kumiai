@@ -376,7 +376,7 @@ test.each(['handshake', 'commit-frame', 'sealed-entries'] as const)(
       }
     })
     if (layer === 'sealed-entries') {
-      vi.spyOn(member.crypto, 'openEntries').mockRejectedValue(
+      vi.spyOn(member.mls, 'processCommit').mockRejectedValue(
         new UnsupportedLedgerEntriesVersionError(),
       )
       await publishCommit({
