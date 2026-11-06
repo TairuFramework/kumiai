@@ -14,6 +14,8 @@ import {
   ControlWriteNotCommittedError,
   type GroupKey,
   type PendingAppFrame,
+  type PublicControlSnapshot,
+  type RosterEntry,
   type SendAdmission,
 } from '@kumiai/rpc'
 
@@ -24,19 +26,19 @@ export type PersistContext = { holding?: HoldingToken }
 type PersistOpened = (stagedState: Uint8Array, record: PendingAppFrame) => Promise<void>
 
 export type ControlRead = { handle: GroupHandle; source: AdoptionExpected }
-export type ControlReadScope = ControlRead & {
+export type UnmanagedControlReadScope = ControlRead & {
   refresh(): Promise<ControlRead>
   loadControl(control?: ControlStore): Promise<ControlSnapshot>
   loadCheckpoints?(): Promise<Array<CheckpointRecord>>
 }
 
-export type ControlHandleAccess = Pick<
-  HandleAccess,
+export type UnmanagedControlHandleAccess = Pick<
+  UnmanagedHandleAccess,
   'epoch' | 'admission' | 'read' | 'readControl' | 'mutate' | 'replace'
 >
 
-export type HandleAccess = {
-  readControl<TValue>(fn: (scope: ControlReadScope) => Promise<TValue>): Promise<TValue>
+export type UnmanagedHandleAccess = {
+  readControl<TValue>(fn: (scope: UnmanagedControlReadScope) => Promise<TValue>): Promise<TValue>
   /** Published with admission after mutation/open and after replacement adoption resolves. */
   epoch(): number
   /** Lock-free snapshot. During adoption it describes the epoch being left. */
@@ -71,7 +73,7 @@ export function retainsKnownEffects(next: GroupHandle): (live: GroupHandle) => v
 
 /** Run the effect guard inside the existing replacement gate. */
 export async function guardedReplace(
-  access: ControlHandleAccess,
+  access: UnmanagedControlHandleAccess,
   next: GroupHandle,
   adoption?: AdoptionWriteFactory,
 ): Promise<void> {
@@ -82,7 +84,7 @@ export async function guardedReplace(
     ran = true
     return true
   })
-  if (!ran) throw new Error('HandleAccess.replace did not run its guard')
+  if (!ran) throw new Error('UnmanagedHandleAccess.replace did not run its guard')
 }
 
 export type SimpleHandleAccessParams = {
@@ -93,7 +95,7 @@ export type SimpleHandleAccessParams = {
   persist?: (handle: GroupHandle, write?: AdoptionWrite) => void | Promise<void>
 }
 
-export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAccess {
+export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedHandleAccess {
   const key = { ...params.key }
   let publishedAdmission = params.handle().sendAdmission()
   let tail: Promise<void> = Promise.resolve()
@@ -213,4 +215,19 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): HandleAcce
         return result
       }),
   }
+}
+
+export type GroupReadSnapshot = {
+  source: AdoptionExpected
+  epoch: number
+  roster: Array<RosterEntry>
+  ledger: Array<string>
+  ledgerComplete: boolean
+}
+
+export type HandleAccess = {
+  epoch(): number
+  admission(): SendAdmission
+  read(): Promise<GroupReadSnapshot>
+  readControl(): Promise<{ snapshot: GroupReadSnapshot; control: PublicControlSnapshot }>
 }

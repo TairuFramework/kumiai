@@ -6,8 +6,8 @@ import {
   createGroupCrypto,
   createGroupMLS,
   createLedgerEntrySlot,
-  type HandleAccess,
   simpleHandleAccess,
+  type UnmanagedHandleAccess,
 } from '@kumiai/mls-rpc'
 import type { AdoptionWrite } from '@kumiai/rpc'
 import { expect, test } from 'vitest'
@@ -45,7 +45,7 @@ test('the migration example co-commits adoption bookkeeping and rolls back with 
     simpleHandleAccess,
     createGroupCrypto,
     createGroupMLS,
-  }) as HandleAccess
+  }) as UnmanagedHandleAccess
   const anchor = {
     anchor: { epoch: 0, secret: new Uint8Array(32).fill(1) },
     pending: {

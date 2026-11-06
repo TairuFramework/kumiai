@@ -24,6 +24,7 @@ import * as recovery from '../src/recovery.js'
 import * as recoveryCodec from '../src/recovery-codec.js'
 import * as recoveryPublicState from '../src/recovery-public-state.js'
 import { forkCaptureTranscriptPermitted } from '../src/registry/recovery-coordinator.js'
+import { controlCommands } from '../src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createCapturedFormerMember } from './fixtures/captured-recovery.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
@@ -568,7 +569,8 @@ test.each(['request', 'verdict', 'absence', 'apply', 'decode', 'sign', 'join', '
     if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     const candidate = pending.serialize()
     const original = groupHandleAccess.get(s.port)
-    if (original === undefined) throw new Error('Missing source access')
+    if (original === undefined || !('replace' in original))
+      throw new Error('Missing unmanaged source access')
     let admission: SendAdmission = { epoch: 0, admissible: true }
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -675,7 +677,8 @@ test.each(['manual', 'fork'] as const)(
     if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     const candidate = pending.serialize()
     const original = groupHandleAccess.get(s.port)
-    if (original === undefined) throw new Error('Missing source access')
+    if (original === undefined || !('replace' in original))
+      throw new Error('Missing unmanaged source access')
     let admission: SendAdmission = { epoch: 0, admissible: true }
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -1447,14 +1450,14 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
   async (ledger) => {
     const s = await capturedFixture()
     const { createRegistryFixture, registryFixtureRestore } = await import('./fixtures/registry.js')
-    const { createGroupHandleRegistry } = await import('../src/registry/registry.js')
+    const { createFixtureRegistry } = await import('./fixtures/registry-restoration.js')
     const fixture = await createRegistryFixture({
       identity: s.member.identity,
       mode: 'real-mls',
       setup: 'empty',
       groupID: s.source.key.groupID,
     })
-    const owner = createGroupHandleRegistry({
+    const owner = createFixtureRegistry({
       persistence: fixture.device,
       providerID: fixture.device.providerID,
       packages: fixture.packages,
@@ -1624,24 +1627,19 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       const destination = await switched
       expect(destination.incarnation).toBe(s.source.key.incarnation + 1)
       const access = await owner.access(s.source.key.groupID)
-      expect(await access.read((handle) => handle.ledgerTokens)).toEqual([])
+      expect((await access.read()).ledger).toEqual([])
+      const commands = controlCommands(access)
+      if (commands === undefined) throw new Error('Missing managed control commands')
       if (ledger === 'empty' || ledger === 'partial' || ledger === 'stale') {
         const beforeBootstrap = await fixture.inspectRows()
         await expect(
-          access.mutate(async (handle) => {
-            await handle.bootstrapLedger(ledger === 'empty' ? tokens.slice(1) : selected)
-          }),
+          commands.execute('ledger.bootstrap', [ledger === 'empty' ? tokens.slice(1) : selected]),
         ).rejects.toThrow()
         expect(await fixture.inspectRows()).toEqual(beforeBootstrap)
-        await access.mutate(async (handle) => {
-          await handle.bootstrapLedger(tokens)
-        })
-      } else
-        await access.mutate(async (handle) => {
-          await handle.bootstrapLedger(selected)
-        })
-      expect(await access.read((handle) => handle.isLedgerComplete())).toBe(true)
-      expect(await access.read((handle) => handle.ledgerTokens)).toEqual(tokens)
+        await commands.execute('ledger.bootstrap', [tokens])
+      } else await commands.execute('ledger.bootstrap', [selected])
+      expect((await access.read()).ledgerComplete).toBe(true)
+      expect((await access.read()).ledger).toEqual(tokens)
       const saved = await fixture.device.groups.loadState(destination)
       if (saved === null || saved.deleted) throw new Error('Missing destination state')
       expect(saved.ledger).toEqual(tokens)

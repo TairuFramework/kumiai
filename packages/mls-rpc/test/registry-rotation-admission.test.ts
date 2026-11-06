@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import type { AppOutboxAcceptance, AppOutboxAcceptanceParams } from '../../rpc/lib/app-outbox.js'
 import type { LogDeliveryParams } from '../../rpc/lib/log-delivery.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
+import { createGroupCrypto } from '../src/crypto.js'
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { groupBatchFor } from '../src/group-batch-binding.js'
 import { createLedgerEntrySlot } from '../src/index.js'
@@ -113,7 +114,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const live = registryLiveSend.get(fixture.access())
       const capability = entryCapability(base.device.groups)
       if (live === undefined || capability === null) throw new Error('Missing sender capability')
-      const handle = await base.restoreCommittedSender()
+      const handle = await base.restoreHostSender()
       const eligibility = eligibilityOf(handle.state, handle.ownLeafLapsed())
       const original = await fixture.record()
       const next = { ...original, senderHWM: 500, version: original.version + 1 }
@@ -131,7 +132,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect.soft(fixture.admission()).toMatchObject({ reason: 'rotation-required' })
         expect.soft(rotations).toHaveBeenCalledTimes(1)
         await live.refreshed(next, eligibility)
-        await fixture.access().read(() => {})
+        await fixture.access().read()
         expect(rotations).toHaveBeenCalledTimes(1)
       } finally {
         gate.release()
@@ -144,7 +145,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const live = registryLiveSend.get(fixture.access())
       if (live === undefined) throw new Error('Missing sender')
       const original = await fixture.record()
-      const handle = await base.restoreCommittedSender()
+      const handle = await base.restoreHostSender()
       const eligibility = eligibilityOf(handle.state, handle.ownLeafLapsed())
       try {
         const control = await base.device.groups.ports(fixture.key).control.load()
@@ -181,7 +182,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const live = registryLiveSend.get(fixture.access())
         if (live === undefined) throw new Error('Missing sender')
         const original = await fixture.record()
-        const handle = await base.restoreCommittedSender()
+        const handle = await base.restoreHostSender()
         const eligibility = eligibilityOf(handle.state, handle.ownLeafLapsed())
         const control = await base.device.groups.ports(fixture.key).control.load()
         const next = { ...original, version: original.version + 1, terminal: true }
@@ -637,7 +638,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await entered.promise
           expect(rotations).not.toHaveBeenCalled()
           expect(mls.sendAdmission()).toMatchObject({ admissible: true })
-          if (ordering === 'own-read-first') waiting.push(fixture.access().read(() => {}))
+          if (ordering === 'own-read-first') waiting.push(fixture.access().read())
           if (ordering !== 'unchanged') {
             let written = false
             const writing = (async () => {
@@ -649,7 +650,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               written = true
             })()
             waiting.push(writing)
-            if (ordering === 'read-first') waiting.push(fixture.access().read(() => {}))
+            if (ordering === 'read-first') waiting.push(fixture.access().read())
             await new Promise<void>((resolve) => setImmediate(resolve))
             expect(written).toBe(false)
           }
@@ -748,7 +749,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               state: { ...saved, state: encodeClientState(state), version: saved.version + 1 },
             })
             let read: Promise<unknown> | undefined
-            if (change === 'bytes-read') read = fixture.access().read(() => {})
+            if (change === 'bytes-read') read = fixture.access().read()
             await writing
             await read
             await live.accounting()
@@ -821,7 +822,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const live = registryLiveSend.get(fixture.access())
         if (live === undefined) throw new Error('Missing sender')
         const original = await fixture.record()
-        const handle = await base.restoreCommittedSender()
+        const handle = await base.restoreHostSender()
         const eligibility = eligibilityOf(handle.state, handle.ownLeafLapsed())
         const hold = base.holdRestore(fixture.key.groupID)
         await base.device.groups
@@ -916,7 +917,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       await fixture.sealDurable()
       const base = fixture.fixture()
       const record = await fixture.record()
-      const next = await base.advance(await base.restoreCommittedSender())
+      const next = await base.advance(await base.restoreHostSender())
       const trust = recoveryTrustFor(
         next,
         fixture.key,
@@ -1143,7 +1144,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         changes.push(next.admissible ? 'admissible' : next.reason)
       })
       reportedHold(fixture).raise()
-      await fixture.access().readControl(async () => {})
+      await fixture.access().readControl()
       expect(changes).toEqual(['fork-halted'])
     })
     test('GroupMLS subscribes at construction and unsubscribes on registry disposal', async () => {
@@ -1421,9 +1422,11 @@ test.each(['real-mls', 'double'] as const)(
       .anchor.save({
         anchor: {
           epoch: fixture.access().epoch(),
-          secret: await fixture
-            .access()
-            .read((handle) => handle.exportSecret('kumiai/app-topic/v1', new Uint8Array(), 32)),
+          secret: (
+            await createGroupCrypto({ access: fixture.access() }).exportSecret(
+              'kumiai/app-topic/v1',
+            )
+          ).secret,
         },
       })
     const store = fixture.fixture().device.groups.ports(fixture.key).outbox

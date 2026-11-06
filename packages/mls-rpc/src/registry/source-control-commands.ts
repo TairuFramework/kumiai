@@ -20,6 +20,7 @@ import {
 } from '@kumiai/mls'
 import {
   type AdoptionExpected,
+  type AdoptionWrite,
   type BuiltCommit,
   type CommitContext,
   type ControlAdoptionPort,
@@ -32,6 +33,7 @@ import {
   ControlWriteNotCommittedError,
   controlSafetyHeld,
   digestAppliedCommit,
+  type EpochIdentity,
   encodeCommitFrame,
   encodeHandshakeFrame,
   type GroupMLS,
@@ -48,7 +50,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 
-import type { ControlHandleAccess } from '../access.js'
+import type { UnmanagedControlHandleAccess } from '../access.js'
 import { processOwnedCommit } from '../apply-commit.js'
 import { autoRotationRequest, buildKeyRotation, isAutoRotation } from '../auto-rotation.js'
 import { copyBytes } from '../bytes.js'
@@ -78,6 +80,7 @@ import type {
   SourceExecutor,
   SourceExecutorControl,
 } from './source-executor-types.js'
+import type { ManagedRecoveryCandidate } from './types.js'
 
 export type ManagedInviteParams = Pick<CreateInviteParams, 'recipientDID' | 'controllerLog'> &
   (
@@ -131,6 +134,10 @@ export type ControlCommands = CommitCommands & {
   >
   'control.restoreValidation': CommandFor<ControlValidationPort['restoreValidation']>
   'control.adopt': CommandFor<ControlAdoptionPort['adopt']>
+  'control.adoptRef': SourceCommand<
+    { candidate: ManagedRecoveryCandidate; expected: AdoptionExpected; write: AdoptionWrite },
+    'installed' | 'noop' | 'moved'
+  >
   'control.header': CommandFor<GroupMLS['readCommitHeader']>
   'control.validateRecoveryCommit': CommandFor<GroupMLS['validateRecoveryCommit']>
   'ledger.seal': CommandFor<GroupMLS['sealLedger']>
@@ -149,6 +156,7 @@ const controlCommandNames = new Set<string>([
   'control.revoke',
   'control.restoreValidation',
   'control.adopt',
+  'control.adoptRef',
   'control.header',
   'control.validateRecoveryCommit',
   'ledger.seal',
@@ -168,12 +176,13 @@ export function isControlEntryCommand(name: keyof ControlCommands): boolean {
     name === 'control.revoke' ||
     name === 'control.save' ||
     name === 'control.adopt' ||
+    name === 'control.adoptRef' ||
     name === 'ledger.bootstrap'
   )
 }
 export type SourceControlContext = {
   scope: SourceCryptoScope
-  access: ControlHandleAccess
+  access: UnmanagedControlHandleAccess
   control: ControlStore
   identity: OwnIdentity
   options: GroupOptions
@@ -214,19 +223,34 @@ type BuildConfiguration = {
 }
 const configurations = new WeakMap<object, BuildConfiguration>()
 export const sourceControlConfiguration = (request: object) => configurations.get(request)
+type ControlCandidate = {
+  binding: SourceBinding
+  expected: AdoptionExpected
+  identity: EpochIdentity
+  digest: string
+  journalDigest: string
+  payloadDigest?: string
+}
 type PreparedBuild = {
   binding: SourceBinding
   intent: Operation & { stage: 'intent' }
   built: Parameters<SaveControlBuild>[1]
   expected: AdoptionExpected
+  reference: ControlCandidate
 }
 type Registration = {
+  inspectAdoption(
+    binding: SourceBinding,
+    prepared: ControlCandidate,
+    input: ControlCommands['control.adoptRef']['input'],
+  ): Promise<'current' | 'noop' | 'moved'>
   read(reads: EntryReads, scope: SourceCryptoScope): Promise<SourceControlContext>
   batch: RegistryControlBatchEntry
   context(
     local: Parameters<Parameters<RegistryControlBatchEntry['run']>[0]['prepare']>[0],
   ): SourceControlContext
   adapter: ControlAdapter
+  candidates: Map<string, ControlCandidate>
   builds: Map<string, PreparedBuild>
   expiry: Map<string, ReturnType<typeof setTimeout>>
 }
@@ -257,6 +281,7 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
   capability: EntryCapability<TTx>
   binding: SourceBinding
   assertAvailable(): void
+  diagnoseFailure(error: unknown): Promise<void>
 }): ControlAdapter {
   const origin = copyStoredValue(params.binding)
   return {
@@ -273,23 +298,28 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
         configuration === undefined ? undefined : { ...configuration, enteredAt: Date.now() }
       params.assertAvailable()
       try {
-        assertCryptoBinding(params.executor, origin)
+        try {
+          assertCryptoBinding(params.executor, origin)
+        } catch (error) {
+          if (!(error instanceof SourceProjectionUnavailableError)) throw error
+          const fresh = await params.control.admit(origin.key, 'source')
+          if (!sameStoredValue(fresh, origin))
+            throw new DisplacedGroupHandleError('Control binding is superseded', { cause: error })
+        }
+        const request = { binding: origin, command, input: admittedInput }
+        if (admittedConfiguration !== undefined) configurations.set(request, admittedConfiguration)
+        return (await params.executor.execute(request)).value
       } catch (error) {
-        if (!(error instanceof SourceProjectionUnavailableError)) throw error
-        const fresh = await params.control.admit(origin.key, 'source')
-        if (!sameStoredValue(fresh, origin))
-          throw new DisplacedGroupHandleError('Control binding is superseded', { cause: error })
+        await params.diagnoseFailure(error)
+        throw error
       }
-      const request = { binding: origin, command, input: admittedInput }
-      if (admittedConfiguration !== undefined) configurations.set(request, admittedConfiguration)
-      return (await params.executor.execute(request)).value
     },
   }
 }
 export function registerSourceControl(
   coordinator: object,
   key: GroupKey,
-  bodies: Omit<Registration, 'builds' | 'expiry'>,
+  bodies: Omit<Registration, 'builds' | 'expiry' | 'candidates'>,
 ): void {
   let registered = registrations.get(coordinator)
   if (registered === undefined) {
@@ -299,6 +329,7 @@ export function registerSourceControl(
   invalidateSourceControl(coordinator, key)
   registered.set(JSON.stringify([key.groupID, key.incarnation]), {
     ...bodies,
+    candidates: new Map(),
     builds: new Map(),
     expiry: new Map(),
   })
@@ -323,6 +354,7 @@ export function invalidateSourceControl(coordinator: object, key: GroupKey): voi
     .get(coordinator)
     ?.get(JSON.stringify([key.groupID, key.incarnation]))
   if (registration === undefined) return
+  registration.candidates.clear()
   for (const id of registration.builds.keys()) discardBuild(registration, id)
 }
 export function reconcileSourceControl(
@@ -345,9 +377,12 @@ export function reconcileSourceControl(
 }
 export function releaseSourceControl(coordinator: object): void {
   const registered = registrations.get(coordinator)
-  if (registered !== undefined)
-    for (const registration of registered.values())
+  if (registered !== undefined) {
+    for (const registration of registered.values()) {
+      registration.candidates.clear()
       for (const id of registration.builds.keys()) discardBuild(registration, id)
+    }
+  }
   registrations.delete(coordinator)
 }
 function validationID(built: BuiltCommit): string {
@@ -487,6 +522,28 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   signal?: AbortSignal
 }): Promise<ControlCommands[TName]['output']> {
   const registration = registrationFor(params.coordinator, params.binding.key)
+  if (params.command === 'control.adoptRef') {
+    const input = params.input as ControlCommands['control.adoptRef']['input']
+    if (!input.write.mutationID) throw new TypeError('Adoption requires a mutation ID')
+    if (input.write.expected?.occurrence === undefined)
+      return 'moved' as ControlCommands[TName]['output']
+    const saved = registration.candidates.get(input.candidate.id)
+    if (saved === undefined) return 'moved' as ControlCommands[TName]['output']
+    if (!sameStoredValue(saved.binding, params.binding))
+      throw new DisplacedGroupHandleError('Control candidate binding is superseded')
+    if (
+      !sameStoredValue(saved.expected.key, input.expected.key) ||
+      !sameStoredValue(saved.expected.identity, input.expected.identity)
+    )
+      return 'moved' as ControlCommands[TName]['output']
+    const inspected = await registration.inspectAdoption(params.binding, saved, input)
+    if (inspected !== 'current') return inspected as ControlCommands[TName]['output']
+  }
+  const savedReference =
+    params.command === 'control.save'
+      ? registration.builds.get((params.input as ControlCommands['control.save']['input']).id)
+          ?.reference
+      : undefined
   const notifications: Array<() => void> = []
   const created = new Set<string>()
   let result: { value: ControlCommands[TName]['output'] }
@@ -511,8 +568,18 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
     for (const id of created) discardBuild(registration, id)
     throw error
   }
-  if (params.command === 'control.save')
-    discardBuild(registration, (params.input as ControlCommands['control.save']['input']).id)
+  if (params.command === 'control.save') {
+    const { id, frame } = params.input as ControlCommands['control.save']['input']
+    if (
+      (result.value as ControlCommands['control.save']['output']).kind === 'saved' &&
+      savedReference !== undefined
+    )
+      registration.candidates.set(
+        id,
+        copyStoredValue({ ...savedReference, payloadDigest: toB64U(sha256(frame.payload)) }),
+      )
+    discardBuild(registration, id)
+  }
   for (const notify of notifications) {
     try {
       notify()
@@ -615,7 +682,26 @@ async function runOwned<TName extends keyof ControlCommands>(
           ? undefined
           : context.scope.authority(configuration.runtime),
       saveBuilt: async (intent, built, expected) => {
-        prepared = { binding, intent, built, expected }
+        const journal = decodeControlJournal(built.journal)
+        if (expected.identity === null || journal.candidateAuthenticator === undefined)
+          throw new GroupStateConflictError('Control candidate identity required')
+        prepared = {
+          binding,
+          intent,
+          built,
+          expected,
+          reference: {
+            binding,
+            expected,
+            digest: built.digest,
+            journalDigest: toB64U(sha256(built.journal)),
+            identity: {
+              ...expected.key,
+              epoch: expected.identity.epoch + 1,
+              authenticator: copyBytes(journal.candidateAuthenticator),
+            },
+          },
+        }
         return 'saved'
       },
     })
@@ -706,6 +792,40 @@ async function runOwned<TName extends keyof ControlCommands>(
         ...(args as unknown as Parameters<ControlValidation['verifyOwn']>),
       )
     else result = await validation.validateFrame(...args)
+  } else if (command === 'control.adoptRef') {
+    const { candidate, expected, write } = input as ControlCommands['control.adoptRef']['input']
+    const saved = registration.candidates.get(candidate.id)
+    if (saved === undefined || !sameStoredValue(saved.binding, binding))
+      throw new DisplacedGroupHandleError('Unknown control candidate')
+    if (
+      !sameStoredValue(saved.expected.key, expected.key) ||
+      !sameStoredValue(saved.expected.identity, expected.identity)
+    )
+      return 'moved' as ControlCommands[TName]['output']
+    const { source: current, snapshot } = await access.readControl(async (scope) => ({
+      source: scope.source,
+      snapshot: await scope.loadControl(control),
+    }))
+    const slot = snapshot.commitOnce
+    if (
+      !sameStoredValue(current.identity, saved.expected.identity) ||
+      slot === null ||
+      slot.digest !== saved.digest ||
+      slot.payloadDigest !== saved.payloadDigest ||
+      toB64U(sha256(slot.journal)) !== saved.journalDigest
+    )
+      return 'moved' as ControlCommands[TName]['output']
+    result = await createControlAdoptionPort({
+      access,
+      control,
+      restoreCandidate: context.restoreCandidate,
+    }).adopt(
+      slot.journal,
+      { ...expected, occurrence: write.expected?.occurrence } as Parameters<
+        ControlAdoptionPort['adopt']
+      >[1],
+      write,
+    )
   } else if (command === 'control.adopt') {
     result = await createControlAdoptionPort({
       access,

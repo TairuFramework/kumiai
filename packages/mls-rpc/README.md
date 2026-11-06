@@ -18,7 +18,7 @@ depend on both.
 ## Exports
 
 - `simpleHandleAccess({ handle, adopt, stateVersion, key, persist? })` — serialised access to a live handle; the
-  `HandleAccess` type for a host that brings its own.
+  `UnmanagedHandleAccess` type for a host that brings its own.
 - `retainsKnownEffects(next)` — replacement guard refusing a handle that drops lifecycle effects the
   live handle knows. `guardedReplace(access, next)` replaces through it, and throws afterwards if
   `access` never invoked the guard (a broken adapter has then already adopted `next`).
@@ -126,7 +126,7 @@ The callback returns `AdoptionExpected`, including a nullable identity, without 
 Use `createRegistryGroupMLS` for captured recovery with retained trust and registry adoption.
 Plain construction preserves ordinary operations and the explicit legacy recovery path without `recoveryAdoption`.
 
-### A host's own `HandleAccess`
+### A host's own `UnmanagedHandleAccess`
 
 A host with its own handle store implements the port instead:
 - `readControl(fn)` owns the existing access gate and supplies a coherent handle and `AdoptionExpected` source.
@@ -426,18 +426,15 @@ one. The ones a host is most likely to trip on:
 
 ## Validated registry cold access
 
-`createGroupHandleRegistry({ persistence, providerID, packages, recovery, restore, restoreCandidate })`
+`createGroupHandleRegistry({ persistence, providerID, packages, recovery })`
 provides `start()` and `access(groupID)` over device persistence. The provider ID must match
 `persistence.providerID`, and the recovery identity must own the device. `start()` checks device
 restore work and lifetime restore flags; this core refuses pending restore work. Access restores
-and validates active state with the supplied recovery options, including exact policy/resolver
-callbacks and key retention of at least 1000 generations and forward ratchet steps. Hosts must
-apply those options in their `restore` callback. `restoreCandidate` decodes host-serialised control
-journal candidates; cold access never uses candidates as a substitute for stored state.
-Restore adapters throw `InvalidCandidateError` for undecodable or invalid candidates and preserve
-operational failures. This export reuses MLS's `GroupRestoreError`, so `restoreGroup` validation
-failures already have the correct type. Control-build rejects that error and unsupported
-client-state versions before framing or persistence. Other restoration errors propagate.
+and validates active state using the library restorer and supplied recovery options, including
+policy/resolver callbacks and key retention of at least 1000 generations and forward ratchet steps.
+Managed factories accept no restoration hooks. Private commands decode library candidate envelopes;
+cold access always validates the stored state. Standalone host adapters retain custom restoration
+and use `InvalidCandidateError` for undecodable candidates while preserving operational failures.
 
 `packages` must describe the same provider and owner as `persistence`. Each non-empty source ID names one source/store pair with matching kind.
 The factory validates identities, unique IDs and callable operations before registration. It copies descriptors while preserving callback and store identities.
@@ -447,11 +444,11 @@ Empty source/store arrays support genesis-only use. Welcome seeds require their 
 `createRegistryPeer` supplies a private, non-revoking automatic rotation at the application generation ceiling.
 The default `buildKeyRotation` serialises its candidate as a library envelope containing
 `state: Uint8Array`, `credential: MemberCredential` and `ledger: Array<string>`.
-Every candidate adapter must accept this additional format, alongside its existing host journal formats.
-This includes `restoreCandidate` on the registry, control builder, validation port and adoption port.
-`decodeAutoRotationCandidate(bytes)` validates and decodes the envelope without exposing the internal storage codec.
-Pass its `state` through `decodeClientState`, then restore with its `credential`, `ledger` and the registry recovery options.
-An undecodable envelope throws `InvalidCandidateError`. Ordinary host candidate formats remain the host's responsibility.
+Managed candidate envelopes and journals stay inside commands. Standalone control builders,
+validation ports and adoption ports accept host `restoreCandidate` adapters. Those adapters also
+accept the library envelope through `decodeAutoRotationCandidate(bytes)`, then `decodeClientState`
+and `restoreGroup` with its credential, ledger and recovery options. Invalid envelopes throw
+`InvalidCandidateError`.
 
 `recovery.options.keyRetention.retainKeysForEpochs` defaults to `4` and accepts integers from `1`
 through `32`. Other values throw `KeyRetentionRangeError`. Restored state must fit the configured
@@ -465,14 +462,16 @@ though their `groups` objects differ. Spreading or copying a wrapper does not in
 
 Registry-issued and accepted handles are permanently send-denied. Derivatives inherit denial.
 Control-build `restoreSource` permit clones and `restoreCandidate` results are denied for every host.
-Registry recovery and adoption `restoreCandidate` results are denied when registry-backed. Simple access otherwise preserves application sending.
-The host's `restore` adapter holds raw keys and creates the private send copy. Independently restoring raw keys remains a trusted-code exception.
-Explicit raw-key and live-sender seams on `@kumiai/mls-rpc/testing` are test-only.
+Managed recovery and adoption restore privately. Simple access otherwise preserves application sending.
+Independently restoring host-owned raw keys remains a trusted-code exception. Registry diagnostics
+return public identity and counters; they expose no sender handle, clone, state or credential.
 
 Cold access shares in-flight validation and caches validated records rather than mutable handles.
-Every `read` and `readControl` guarded-opens current stored state and restores an isolated handle;
-callback mutations are not persisted. Control refresh stays in the same Read entry and expires
-when its callback ends. Keys, runtime authenticators and membership sets are defensive copies.
+Managed `read()` returns a copied `GroupReadSnapshot`: source, epoch, roster, ledger and ledger completeness.
+`readControl()` returns that snapshot with `PublicControlSnapshot`, excluding journals, candidate
+bytes and recovery keys. Neither method accepts a callback. Private mutation uses named commands;
+`adopt(candidateRef, expected, write)` accepts an opaque registered candidate reference.
+Keys, runtime authenticators and membership sets are defensive copies.
 Runtime identity comes from current installed trust, while administrative initial identity stays
 historical. Safety holds, terminal/removed state, persisted strand and MLS lapse determine send admission.
 Missing or retired runtime returns null. The access exposes retirement-hook registration for

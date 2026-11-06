@@ -1,13 +1,15 @@
-import { normalizeDID } from '@kokuin/token'
+import { isVerifiedToken, normalizeDID, verifyToken } from '@kokuin/token'
 import type { ControllerBinding } from '@kumiai/mls'
 import {
   decodeClientState,
   decodeGroupAnchor,
   denyApplicationSend,
+  ownCommitDigest,
   publicMembershipFacts,
   restoreGroup,
   restrictCommitAuthoring,
   sealRosterAbsenceReply,
+  verifyRecoveryRequest,
 } from '@kumiai/mls'
 import {
   type AdoptionWriteFactory,
@@ -22,24 +24,23 @@ import {
   type SendAdmission,
 } from '@kumiai/rpc'
 
-import type { ControlHandleAccess, ControlReadScope } from './access.js'
-import { guardedReplace } from './access.js'
+import type { HandleAccess, UnmanagedControlHandleAccess } from './access.js'
 import { provenCheckpointFacts } from './checkpoint-store.js'
 import { registerRegistryControlEntryLabel, registryControlEntryLabels } from './crypto.js'
 import type { AccountedGroupObservation, EntryReads } from './entry-capability.js'
 import { manualRecoveryAttempt, readManualRecoveryControlInReads } from './manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import {
-  createGroupMLS,
+  bindMLSControlBatch,
   createOwnedRecoveryMLS,
   type GroupMLSParams,
+  groupHandleAccess,
   type RecoveryRouting,
   registryRosterSealers,
 } from './mls.js'
 import { DisplacedGroupHandleError, GroupUnavailableError } from './persistence-errors.js'
 import type { GroupKey, GroupTransaction } from './persistence-types.js'
 import {
-  type RecoveryCandidate,
   reconcileRecoveryCapture,
   reconcileRecoveryCaptureInScope,
   recoveryBindingMemory,
@@ -87,15 +88,17 @@ import { toRegistrySwitchWrite } from './registry/switch-write.js'
 import type {
   GroupHandleRegistry,
   ManagedRecoveryCandidate,
+  RegistryHandleAccess,
   RegistryRecoverySource,
 } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 import { validateRegistryHandle } from './registry/validation.js'
-import { createRegistryHandleAccess } from './registry-handle-access.js'
 import { clearGroupCondition } from './safety-conditions.js'
 
 export type RegistryGroupMLSParams = Omit<
   GroupMLSParams,
+  | 'recoverySecret'
+  | 'recoverySecretFromTrust'
   | 'access'
   | 'control'
   | 'readRecoverySource'
@@ -115,8 +118,8 @@ export type RegistryGroupMLSParams = Omit<
 }
 
 export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Promise<GroupMLS> {
-  if (params.recoverySecret !== undefined && typeof params.recoverySecretFromTrust !== 'function')
-    throw new TypeError('Custom recoverySecret requires recoverySecretFromTrust')
+  if ('recoverySecret' in params || 'recoverySecretFromTrust' in params)
+    throw new TypeError('Managed recovery uses the library trust derivation')
   const capability = registrySafety<GroupTransaction>(params.registry)
   if (capability === null) throw new TypeError('Registry GroupMLS requires a registered registry')
   const manualRecovery =
@@ -267,7 +270,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   recompute()
   initialised = true
   if (pendingObservation !== undefined) observe(pendingObservation)
-  let opening: Promise<ControlHandleAccess> | undefined
+  let opening: Promise<RegistryHandleAccess> | undefined
   const unsubscribeSafety = capability.onSafetyChanged(key, () => {
     recompute()
   })
@@ -293,7 +296,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         })
     }
   }
-  async function access(): Promise<ControlHandleAccess> {
+  async function access(): Promise<RegistryHandleAccess> {
     await assertSource()
     if (opening === undefined) {
       opening = (async () => {
@@ -306,7 +309,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
             cache({ epoch: admission.epoch, admissible: false, reason: 'stranded' })
           else recompute()
         })
-        return createRegistryHandleAccess({ access: value })
+        return value
       })().catch((error: unknown) => {
         opening = undefined
         cache({
@@ -319,7 +322,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     }
     return await opening
   }
-  function refreshAdmission(value: ControlHandleAccess): void {
+  function refreshAdmission(value: HandleAccess): void {
     try {
       value.admission()
       recompute()
@@ -329,45 +332,21 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       cache({ epoch: admission.epoch, admissible: false, reason: 'stranded' })
     }
   }
-  let lineageScope: ControlReadScope | undefined
-  const lazy: ControlHandleAccess = {
+  const lazy: HandleAccess = {
     epoch: () => admission.epoch,
     admission: recompute,
-    async read(fn) {
+    async read() {
       const value = await access()
       try {
-        return await value.read(fn)
+        return await value.read()
       } finally {
         refreshAdmission(value)
       }
     },
-    async readControl(fn) {
+    async readControl() {
       const value = await access()
       try {
-        return await value.readControl(async (scope) => {
-          lineageScope = scope
-          try {
-            return await fn(scope)
-          } finally {
-            lineageScope = undefined
-          }
-        })
-      } finally {
-        refreshAdmission(value)
-      }
-    },
-    async mutate(fn, adoption) {
-      const value = await access()
-      try {
-        return await value.mutate(fn, adoption)
-      } finally {
-        refreshAdmission(value)
-      }
-    },
-    async replace(next, adoption, prepare) {
-      const value = await access()
-      try {
-        await value.replace(next, adoption, prepare)
+        return await value.readControl()
       } finally {
         refreshAdmission(value)
       }
@@ -502,9 +481,11 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       sealRosterInReads(reads, request, head, params.recovery),
     ),
   )
-  const baseParams: GroupMLSParams = {
-    ...params,
-    access: lazy,
+  const baseParams: Omit<GroupMLSParams, 'access'> = {
+    identity: params.identity,
+    entrySlot: params.entrySlot,
+    entryLabel: params.entryLabel,
+    recoveryBinding: params.recoveryBinding,
     denySend: true,
     control,
     settleForkRecoveryCapture: (input) =>
@@ -518,31 +499,6 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       ),
     checkForkRecoveryCapture: (input) =>
       registryRecoveryCoordinator(registry).checkForkRecoveryCapture(input, params.recovery),
-    readInstalledRecoveryLineage: async ({ comparisonEpoch, throughEpoch }) => {
-      const scope = lineageScope
-      if (
-        scope?.loadCheckpoints === undefined ||
-        scope.source.identity?.epoch !== throughEpoch ||
-        scope.source.key.incarnation !== key.incarnation
-      )
-        return []
-      const records = await scope.loadCheckpoints()
-      const facts = provenCheckpointFacts(records, key.groupID)
-        .filter(
-          (fact) =>
-            fact.key.incarnation === key.incarnation &&
-            fact.epoch >= comparisonEpoch &&
-            fact.epoch <= throughEpoch,
-        )
-        .sort((a, b) => a.epoch - b.epoch)
-      return facts.flatMap((fact) =>
-        records.flatMap((row) =>
-          row.kind === 'publication' && row.factID === fact.id && row.frame !== null
-            ? [row.frame.slice()]
-            : [],
-        ),
-      )
-    },
     readRecoverySource: () =>
       capability.entry.read(key.groupID, async (reads) =>
         recoverySourceIdentity(await readSource(reads)),
@@ -576,7 +532,104 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     onSafetyHold: (latch) => capability.onSafetyHold(key, latch),
     onSafetyChanged: (sink) => capability.onSafetyChanged(key, sink),
   }
-  const groupMLS = createGroupMLS(baseParams)
+  const commands = controlCommands(lazy)
+  if (commands === undefined) throw new TypeError('Missing managed control commands')
+  const recover = <T extends keyof RecoveryCommands>(
+    command: T,
+    input: RecoveryCommands[T]['input'],
+  ) => registration.execute(command, input)
+  const groupMLS: GroupMLS = {
+    getRecoveryLedger: () =>
+      capability.entry.read(key.groupID, async (reads) => [
+        ...(await readSource(reads)).trust.ledger,
+      ]),
+    ownCommitDigest,
+    verifyRecoveryConfirmation: async (binding, signature, requesterDID) => {
+      try {
+        const token = await verifyToken<
+          Parameters<GroupMLS['verifyRecoveryConfirmation']>[0] & { type: string }
+        >(new TextDecoder().decode(signature))
+        if (!isVerifiedToken(token)) return false
+        const value = token.payload
+        return (
+          value.type === 'kumiai/recovery-confirmation/v1' &&
+          normalizeDID(value.iss) === normalizeDID(requesterDID) &&
+          value.groupID === key.groupID &&
+          value.groupID === binding.groupID &&
+          value.requestID === binding.requestID &&
+          value.position === binding.position &&
+          value.commitDigest === binding.commitDigest
+        )
+      } catch {
+        return false
+      }
+    },
+    verifyRecoveryRequest: async (request) => {
+      try {
+        const verified = await verifyRecoveryRequest(new TextDecoder().decode(request))
+        return verified.groupID === key.groupID
+          ? {
+              groupID: verified.groupID,
+              requestID: verified.requestID,
+              requesterDID: verified.requesterDID,
+            }
+          : null
+      } catch {
+        return null
+      }
+    },
+    sendAdmission: lazy.admission,
+    readEpoch: async () => (await lazy.read()).epoch,
+    readRecoverySource: baseParams.readRecoverySource,
+    rosterEntries: async () => (await lazy.read()).roster,
+    getLedger: async () => (await lazy.read()).ledger,
+    isLedgerComplete: async () => (await lazy.read()).ledgerComplete,
+    readCommitHeader: (...args) => commands.execute('control.header', args),
+    validateRecoveryCommit: (...args) => commands.execute('control.validateRecoveryCommit', args),
+    processCommit: (commit, context) =>
+      commands.execute(
+        'control.processCommit',
+        { commit, context },
+        {
+          now: Date.now(),
+          entrySlot: params.entrySlot,
+          entryLabel: registryControlEntryLabels.get(sourceExecutor.executor),
+        },
+      ),
+    sealLedger: (...args) => commands.execute('ledger.seal', args),
+    openSealedLedger: (...args) => commands.execute('ledger.open', args),
+    bootstrapLedger: (...args) => commands.execute('ledger.bootstrap', args),
+    applyRecovery: (...args) => recover('recovery.legacyBuild', args),
+    restoreRecovery: (...args) => recover('recovery.legacyRestore', args),
+    createRecoveryRequest: (...args) => recover('recovery.request', args),
+    signRecoveryConfirmation: (...args) => recover('recovery.sign', args),
+    exportRecoverySecret: (...args) => recover('recovery.export', args),
+    openRecoveryVerdict: (...args) => recover('recovery.openVerdict', args),
+    sealGroupInfo: (request, head?: LogPosition | null) =>
+      head === undefined
+        ? recover('recovery.sealLegacyInfo', [request])
+        : recover('recovery.sealInfo', [request, head]),
+    sealRecoveryVerdict: (...args) => recover('recovery.sealVerdict', args),
+    confirmationKey: (...args) => recover('recovery.confirmation', args),
+    prepareRecovery: (...args) => recover('recovery.prepare', args),
+    releaseRecoveryRequest: (reference) =>
+      releaseRecoveryRequest(sourceExecutor.executor, recoveryBinding ?? key, reference),
+    onSafetyHold: baseParams.onSafetyHold,
+    onSafetyChanged: baseParams.onSafetyChanged,
+    capturedRecovery: {
+      inspectCapture: (...args) => recover('recovery.inspect', args),
+      checkRosterAbsence: (...args) => recover('recovery.absence', args),
+      applyRecovery: (...args) => recover('recovery.build', args),
+      restoreRecovery: (...args) => recover('recovery.restore', args),
+      reconcileCapture: (...args) => recover('recovery.reconcile', args),
+      sealRosterAbsence: (...args) => recover('recovery.sealAbsence', args),
+      sealGroupInfo: (...args) => recover('recovery.sealInfo', args),
+      authoriseForkRecovery: (...args) =>
+        recover('recovery.authoriseFork', [key, ...args, params.recovery]),
+    },
+  }
+  groupHandleAccess.set(groupMLS, lazy)
+  bindMLSControlBatch(groupMLS, baseParams, lazy)
   const releaseBinding = recoveryBinding ?? key
   groupMLS.releaseRecoveryRequest = (reference) =>
     releaseRecoveryRequest(sourceExecutor.executor, releaseBinding, reference)
@@ -611,15 +664,15 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     return groupMLS
   }
   const origin = recoveryBinding
-  const hostSecret = params.recoverySecretFromTrust
   const adoption = baseParams.recoveryAdoption
   if (adoption === undefined) throw new TypeError('Missing recovery adoption dependencies')
   const registration = {
     candidateSlot:
       manualRecovery === undefined ? 'control' : `manual:${manualRecovery.authorisationID}`,
     binding: origin,
-    acceptLegacy: (candidate: RecoveryCandidate, write: AdoptionWriteFactory) =>
-      guardedReplace(lazy, candidate.group, write),
+    acceptLegacy: async () => {
+      throw new TypeError('Managed recovery requires a captured candidate')
+    },
     async acceptManaged(
       candidate: ManagedRecoveryCandidate,
       expected: RegistryRecoverySource,
@@ -689,7 +742,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         )
         return handle
       }
-      const ownedAccess: ControlHandleAccess = {
+      const ownedAccess: UnmanagedControlHandleAccess = {
         epoch: () => source.trust.installed.epoch,
         admission: () => ({ epoch: source.trust.installed.epoch, admissible: true }),
         read: async (fn) => {
@@ -738,10 +791,6 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
           access: ownedAccess,
           identity: environment.identity,
           control: ownedControl,
-          recoverySecretFromTrust:
-            hostSecret === undefined
-              ? undefined
-              : (trust) => scope.call(() => hostSecret(copyStoredValue(trust))),
           recoveryBinding: environment.recoveryBinding,
           readRecoverySource: async () => recoverySourceIdentity(source),
           recoveryAdoption: {

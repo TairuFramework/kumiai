@@ -1,8 +1,9 @@
+import type { GroupHandle } from '@kumiai/mls'
 import { type AdoptionExpected, PeerRemovedError } from '@kumiai/rpc'
 
+import type { GroupReadSnapshot } from '../access.js'
 import type { EntryReads, StateMetadata } from '../entry-capability.js'
 import { copyStoredValue } from '../memory-incarnation-stores.js'
-import type { OwnerAttempt } from '../owner-queue.js'
 import { isStoredOpenFailure } from '../persistence-codec.js'
 import {
   DisplacedGroupHandleError,
@@ -10,8 +11,11 @@ import {
   GroupUnavailableError,
 } from '../persistence-errors.js'
 import type { GroupKey, GroupLifetime } from '../persistence-types.js'
+import { loadValidatedGroup } from './cold.js'
+import { restoreRegistryState } from './restore.js'
 import { readRetainedTrust } from './safety.js'
-import type { SourceCommands } from './source-executor-types.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
+import type { RecoveryEnvironment } from './validation.js'
 
 export class SourceProjectionUnavailableError extends GroupUnavailableError {
   constructor() {
@@ -88,17 +92,59 @@ export async function readSourceAdmission(
   })
 }
 
-// The dispatcher owns purpose and output shape. No host callback or private state crosses it.
-export function runSourceCommand<TName extends keyof SourceCommands>(
-  request: {
-    command: TName
-    input: SourceCommands[TName]['input']
-  },
-  admission: SourceAdmission,
-  attempt: OwnerAttempt,
-): SourceCommands[TName]['output'] {
-  attempt.assertLive()
-  if (request.command !== 'source.inspect' || request.input !== undefined)
-    throw new TypeError('Unknown source command or invalid input')
-  return copyStoredValue(admission.source)
+type Inspection = (reads: EntryReads, scope: SourceCryptoScope) => Promise<GroupReadSnapshot>
+const inspections = new WeakMap<object, Map<string, Inspection>>()
+export function registerSourceInspection(
+  coordinator: object,
+  key: GroupKey,
+  inspect: Inspection,
+): void {
+  let groups = inspections.get(coordinator)
+  if (groups === undefined) {
+    groups = new Map()
+    inspections.set(coordinator, groups)
+  }
+  groups.set(JSON.stringify([key.groupID, key.incarnation]), inspect)
+}
+export async function readSourceSnapshot(
+  coordinator: object,
+  key: GroupKey,
+  reads: EntryReads,
+  scope: SourceCryptoScope,
+  environment: RecoveryEnvironment,
+): Promise<GroupReadSnapshot> {
+  const inspect = inspections.get(coordinator)?.get(JSON.stringify([key.groupID, key.incarnation]))
+  if (inspect !== undefined) return copyStoredValue(await inspect(reads, scope))
+  let restored: GroupHandle | undefined
+  const { value } = await loadValidatedGroup(
+    reads,
+    key.groupID,
+    null,
+    {
+      ownerDID: environment.identity.id,
+      recovery: environment,
+      async restore(record) {
+        restored = scope.protect(await scope.call(() => restoreRegistryState(record, environment)))
+        return restored
+      },
+    },
+    scope.assertLive,
+  )
+  scope.assertLive()
+  if (restored === undefined) throw new GroupStateConflictError('Missing admitted state projection')
+  const handle = restored
+  const source = { key, stateVersion: value.record.version, identity: value.trust.installed }
+  const roster = scope.call(() =>
+    handle.listMembers().map((member) => ({
+      did: member.id,
+      leafIndex: member.leafIndex,
+      longForm: member.longForm,
+      ...(member.admission === undefined ? {} : { admission: member.admission }),
+    })),
+  )
+  const ledger = await scope.call(() => handle.getLedger())
+  scope.assertLive()
+  const ledgerComplete = await scope.call(() => handle.isLedgerComplete())
+  scope.assertLive()
+  return copyStoredValue({ source, epoch: source.identity.epoch, roster, ledger, ledgerComplete })
 }

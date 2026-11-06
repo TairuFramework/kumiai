@@ -7,12 +7,12 @@ import {
   encodeClientState,
   type GroupHandle,
   ledgerEntryDigest,
+  readMessageAAD,
+  readMessageEpoch,
   restoreGroup,
   signLedgerEntry,
 } from '@kumiai/mls'
 import {
-  createControlAdoptionPort,
-  createControlValidationPort,
   createGroupMLS,
   deriveEntryKey,
   deriveRecoverySecret,
@@ -26,6 +26,7 @@ import {
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
+  type GroupCrypto,
   type GroupForkEvidence,
   type GroupPeer,
   type GroupSafetyEvent,
@@ -45,7 +46,9 @@ import {
 import { entryCapability } from '../../../../packages/mls-rpc/src/entry-capability.js'
 import { createHandlerCompletion } from '../../../../packages/mls-rpc/src/handler-completion.js'
 import {
+  createControlAdoptionPort,
   createControlBuildPort,
+  createControlValidationPort,
   createGroupCrypto,
   createLedgerEntrySlot,
   createRecoveryContinuationPort,
@@ -56,9 +59,11 @@ import {
 } from '../../../../packages/mls-rpc/src/index.js'
 import { sameStoredValue } from '../../../../packages/mls-rpc/src/memory-incarnation-stores.js'
 import { decodeStoredValue } from '../../../../packages/mls-rpc/src/persistence-codec.js'
+import { GroupUnavailableError } from '../../../../packages/mls-rpc/src/persistence-errors.js'
 import {
   bindControlCommands,
   controlCommands,
+  copyControlInput,
 } from '../../../../packages/mls-rpc/src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../../../../packages/mls-rpc/src/registry/trust.js'
 import {
@@ -175,12 +180,15 @@ export async function createCapturedRecoveryFixture(
           await hooks.beforePeer?.(current)
           created.push({ key: current, mls: options.mls })
           const ports = control(current.incarnation)
+          const notificationAccess = options.recoveryOnly
+            ? null
+            : await fixture.registry.access(current.groupID)
+          if (notificationAccess !== null) expect(notificationAccess.key).toEqual(current)
           const opened = async () => {
-            const access = await fixture.registry.access(current.groupID)
-            expect(access.key).toEqual(current)
-            return access
+            if (notificationAccess === null)
+              throw new GroupUnavailableError({ reason: 'state-unreadable' })
+            return notificationAccess
           }
-          const notificationAccess = options.recoveryOnly ? null : await opened()
           const capability = entryCapability(fixture.device.groups)
           if (capability === null) throw new Error('Missing registry capability')
           const access: RegistryHandleAccess = {
@@ -200,10 +208,8 @@ export async function createCapturedRecoveryFixture(
             },
             epoch: () => options.mls.sendAdmission().epoch,
             admission: () => options.mls.sendAdmission(),
-            read: async (fn) => (await opened()).read(fn),
-            readControl: async (fn) => (await opened()).readControl(fn),
-            mutate: async (fn, write) => (await opened()).mutate(fn, write),
-            replace: async (next, write, prepare) => (await opened()).replace(next, write, prepare),
+            read: async () => (await opened()).read(),
+            readControl: async () => (await opened()).readControl(),
             adopt: async (next, expected, write) => (await opened()).adopt(next, expected, write),
             assertPublicationEntry: () => capability.assertRoot(),
             preparePublication: async (entry, floor) =>
@@ -220,8 +226,13 @@ export async function createCapturedRecoveryFixture(
             },
             openBatch: async (frames) => (await opened()).openBatch(frames),
             pending: {
-              list: async () => (await opened()).pending.list(),
-              complete: async (id) => (await opened()).pending.complete(id),
+              list: () =>
+                capability.read(current.groupID, (reads) =>
+                  reads.pendingFrames(current.incarnation),
+                ),
+              complete: async (id) => {
+                await options.completion.complete([id])
+              },
             },
           }
           let releaseBuild: ((id: string) => void) | undefined
@@ -229,34 +240,13 @@ export async function createCapturedRecoveryFixture(
             releaseBuild: (id) => releaseBuild?.(id),
             async execute(command, input, configuration) {
               capability.assertRoot()
+              const admitted = copyControlInput(command, input)
               const commands = controlCommands(await opened())
               if (commands === undefined) throw new TypeError('Missing managed control access')
               releaseBuild = commands.releaseBuild
-              return commands.execute(command, input, configuration)
+              return commands.execute(command, admitted, configuration)
             },
           })
-          const restoreCandidate = async (bytes: Uint8Array) => {
-            let saved: {
-              state: Uint8Array
-              credential: GroupHandle['credential']
-              ledger: Array<string>
-            }
-            try {
-              saved = decodeStoredValue(bytes) as typeof saved
-              if (!(saved?.state instanceof Uint8Array))
-                throw new InvalidCandidateError('Invalid candidate state')
-            } catch (cause) {
-              throw new InvalidCandidateError('Invalid candidate envelope', { cause })
-            }
-            const state = decodeClientState(saved.state)
-            if (state === undefined) throw new InvalidCandidateError('Invalid candidate state')
-            return restoreGroup({
-              state,
-              credential: saved.credential,
-              ledgerEntries: saved.ledger,
-              options: fixture.environment.options,
-            })
-          }
           const build = createControlBuildPort({
             access,
             control: ports.control,
@@ -270,6 +260,9 @@ export async function createCapturedRecoveryFixture(
             now: Date.now,
             newID: () => crypto.randomUUID(),
           })
+          const cryptoPort = options.recoveryOnly
+            ? createRecoveryOnlyCrypto(options.mls, access.pending)
+            : createGroupCrypto({ access })
           const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
             openedDeliveryContext,
             ...options,
@@ -283,17 +276,15 @@ export async function createCapturedRecoveryFixture(
                 'chat/double': () => ({}),
               },
             },
-            crypto: createGroupCrypto({ access }),
+            crypto: cryptoPort,
             control: ports.control,
             prepareBuild: build.prepareBuild,
             validation: createControlValidationPort({
               access,
               identity: realMember.identity,
               options: fixture.environment.options,
-              restoreCandidate,
             }),
-            adopt: createControlAdoptionPort({ access, control: ports.control, restoreCandidate })
-              .adopt,
+            adopt: createControlAdoptionPort({ access, control: ports.control }).adopt,
             readEvidence: () => fixture.device.groups.readEvidence(current),
             anchorStore: ports.anchor,
             appCursorStore: ports.cursor,
@@ -872,4 +863,27 @@ export function observeStartup(hub: FakeHub) {
   }
   for (const counter of Object.values(counters)) counter.mockClear()
   return counters
+}
+
+export function createRecoveryOnlyCrypto(
+  mls: { sendAdmission(): { epoch: number } },
+  pending: NonNullable<GroupCrypto['pending']>,
+): GroupCrypto {
+  const unavailable = async (): Promise<never> => {
+    throw new GroupUnavailableError({ reason: 'state-unreadable' })
+  }
+  return {
+    epoch: () => mls.sendAdmission().epoch,
+    exportSecret: unavailable,
+    wrap: unavailable,
+    unwrap: unavailable,
+    sealEntries: unavailable,
+    openEntries: unavailable,
+    frameAAD: readMessageAAD,
+    frameEpoch: (bytes) => {
+      const epoch = readMessageEpoch(bytes)
+      return epoch == null ? null : Number(epoch)
+    },
+    pending,
+  }
 }

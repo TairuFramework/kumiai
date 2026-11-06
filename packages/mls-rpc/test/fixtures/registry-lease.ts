@@ -38,6 +38,7 @@ import type {
 } from '../../src/registry/types.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import * as testing from '../../src/testing.js'
+import { applyManagedCommit } from './managed-commit.js'
 import { switchRecovery } from './managed-recovery.js'
 import { loadLifecyclePipelineFixture } from './real-group.js'
 import {
@@ -145,6 +146,7 @@ export async function createRegistryLeaseFixture(
     },
     opens: (ciphertext: Uint8Array, receiver: 'local' | 'peer' = 'local') =>
       (receiver === 'local' ? localOpens : peerOpens).get(frameID('lease-opens', ciphertext)) ?? 0,
+    peerDID: () => group?.sender.identity.id,
     async peerAccess() {
       if (peer !== null) return peer
       if (group === null) throw new Error('Peer access requires a peer')
@@ -172,12 +174,13 @@ export async function createRegistryLeaseFixture(
     },
     async rotate() {
       const next = await fixture.acceptedOrdinary(access)
-      await access.replace(next.candidate, () => next.write)
+      await access.adopt(next.candidate, next.expected, next.write)
     },
     async advanceEpoch() {
       if (group === null) throw new Error('Epoch advance requires a peer')
       await group.advance(undefined, async (commit) => {
-        await peer?.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+        if (peer !== null && peerFixture !== null)
+          await applyManagedCommit(peerFixture, peer, commit)
       })
     },
     async jumpEpochs(count: number) {
@@ -266,13 +269,10 @@ export async function createRegistryLeaseFixture(
     },
     record,
     storedGeneration: async () =>
-      ownApplicationGeneration((await fixture.restoreCommittedSender(key.groupID)).state),
+      ownApplicationGeneration((await fixture.restoreHostSender(key.groupID)).state),
     rawRestoreEncrypt: async () =>
-      (
-        await (
-          await fixture.restoreCommittedSender(key.groupID)
-        ).encryptApplication(new Uint8Array([2]))
-      ).generation,
+      (await (await fixture.restoreHostSender(key.groupID)).encryptApplication(new Uint8Array([2])))
+        .generation,
     inspectRows: () => fixture.inspectRows(),
     failNextEncrypt: (when: 'throw-before' | 'throw-after') =>
       testing.armLiveEncryptFault(access, when),
@@ -311,7 +311,7 @@ export async function createRegistryLeaseFixture(
           return
         }
         const saved = await record()
-        const handle = await fixture.restoreCommittedSender(key.groupID)
+        const handle = await fixture.restoreHostSender(key.groupID)
         if (kind === 'proposal') handle.state.unappliedProposals = await result.proposal()
         else {
           if (group === null) throw new Error('Foreign receive requires a peer')
@@ -384,10 +384,9 @@ export async function createRegistryLeaseFixture(
           }
           const reservation = { ...reserved.reservation, envelope: reservationEnvelope(saved) }
           if (fault === 'overlap') {
-            const copy = result.lease()?.copy
-            if (copy === undefined) throw new Error('Missing copy')
-            reservation.start = ownApplicationGeneration(copy.state)
-            reservation.pre = { ...reservation.pre, state: encodeClientState(copy.state) }
+            const lease = result.lease()
+            if (lease === null) throw new Error('Missing lease')
+            reservation.start = lease.own
           }
           if (fault === 'pre-start') reservation.start++
           if (fault === 'persist-pre') saved.state = reservation.pre.state
@@ -409,7 +408,7 @@ export async function createRegistryLeaseFixture(
     },
     async forceStoredGeneration(generation: number) {
       const saved = await record()
-      const handle = await fixture.restoreCommittedSender(key.groupID)
+      const handle = await fixture.restoreHostSender(key.groupID)
       const ratchet = handle.state.secretTree.leafNodes[handle.state.privatePath.leafIndex * 2]
       if (ratchet === undefined) throw new Error('Missing application ratchet')
       ratchet.application.generation = generation
@@ -484,7 +483,7 @@ export async function createRegistryLeaseFixture(
     },
     async defer(kind: 'removed' | 'suspended' | 'proposal') {
       const saved = await record()
-      const handle = await fixture.restoreCommittedSender(key.groupID)
+      const handle = await fixture.restoreHostSender(key.groupID)
       if (kind === 'proposal') handle.state.unappliedProposals = await result.proposal()
       else if (kind === 'removed') handle.state.groupActiveState = { kind: 'removedFromGroup' }
       else {
@@ -511,7 +510,7 @@ export async function createRegistryLeaseFixture(
     async foreignEvict() {
       await result.advanceEpoch()
       const saved = await record()
-      const handle = await fixture.restoreCommittedSender(key.groupID)
+      const handle = await fixture.restoreHostSender(key.groupID)
       handle.state.historicalReceiverData.clear()
       await fixture.installRows({
         key,
@@ -631,7 +630,7 @@ export async function createRegistryLeaseFixture(
       await expect(result.sealEphemeral()).rejects.toThrow()
       await result.controlProgress()
       expect(await access.pending.list()).toEqual(pending)
-      const restored = await fixture.restoreCommittedSender(key.groupID)
+      const restored = await fixture.restoreHostSender(key.groupID)
       expect(
         await restored.decrypt(input.ciphertext, { expectedAAD: input.expectedAAD }),
       ).toMatchObject({ payload: new Uint8Array([7]) })
@@ -729,7 +728,7 @@ export async function createRegistryLeaseFixture(
       path: 'create' | 'restore' | 'Welcome' | 'external join' | 'derive' | 'recovery',
     ): Promise<{ retainKeysForGenerations: number; maximumForwardRatchetSteps: number }> {
       let handle = await fixture.makeHandle(0)
-      if (path === 'restore') handle = await fixture.restoreCommittedSender(key.groupID)
+      if (path === 'restore') handle = await fixture.restoreHostSender(key.groupID)
       if (path === 'Welcome' || path === 'external join') {
         const { history } = await createRegistryWelcomeHistory({
           mode: path === 'external join' ? 'real-mls' : mode,
@@ -756,7 +755,7 @@ export async function createRegistryLeaseFixture(
       if (path === 'derive') handle = await fixture.advance(handle)
       if (path === 'recovery') {
         await result.switchIncarnation()
-        handle = await fixture.restoreCommittedSender(key.groupID)
+        handle = await fixture.restoreHostSender(key.groupID)
       }
       const config = handle.context.clientConfig?.keyRetentionConfig
       if (config === undefined) throw new Error('Missing client configuration')
@@ -777,10 +776,10 @@ export async function createRegistryLeaseFixture(
       }
       const durable = await result.openDurable(input)
       expect(durable).toMatchObject([{ kind: 'opened' }])
-      const before = await fixture.restoreCommittedSender(key.groupID)
+      const before = await fixture.restoreHostSender(key.groupID)
       const sender = ownApplicationGeneration(before.state)
       await access.adopt(built.candidate, built.expected, built.write)
-      const after = await fixture.restoreCommittedSender(key.groupID)
+      const after = await fixture.restoreHostSender(key.groupID)
       const history = after.state.historicalReceiverData.get(before.epoch)
       expect(history).toBeDefined()
       expect(
@@ -803,7 +802,9 @@ export async function createRegistryLeaseFixture(
       await access.adopt(next.candidate, next.expected, next.write)
       await result.reopen()
       expect(
-        await access.read((current) => current.state.historicalReceiverData.has(before.epoch)),
+        (await fixture.restoreHostSender(key.groupID)).state.historicalReceiverData.has(
+          before.epoch,
+        ),
       ).toBe(false)
     },
   }

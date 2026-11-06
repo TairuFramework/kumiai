@@ -16,7 +16,7 @@ import {
   type RosterEntry,
 } from '@kumiai/rpc'
 
-import type { ControlHandleAccess, PersistContext } from './access.js'
+import type { PersistContext, UnmanagedControlHandleAccess } from './access.js'
 import { copyBytes } from './bytes.js'
 import { assertSealedEntryBlob, deriveEntryKey, openEntries } from './crypto.js'
 import { inboundCommitContext } from './inbound-commit.js'
@@ -200,7 +200,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
 
 /** Internal body. Managed callers supply entry-bound access under their existing attempt. */
 export async function processOwnedCommit(params: {
-  access: ControlHandleAccess
+  access: UnmanagedControlHandleAccess
   identity: { id: string }
   entrySlot: LedgerEntrySlot
   control?: ControlStore

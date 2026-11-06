@@ -237,9 +237,7 @@ test.each(
     try {
       const source = f.key
       await f.reply(captureEpoch, 'other', true)
-      const responder = await (await f.remote().registry.access(source.groupID)).read(
-        (handle) => handle,
-      )
+      const responder = await f.remote().restoreHostSender(source.groupID)
       const groups = f.local().device.groups
       const records = await f.service().readRecords()
       const original = records.find((row) => row.kind === 'notice' && row.id === f.noticeID)
@@ -369,9 +367,7 @@ test.each(['known', 'unknown'] as const)(
     try {
       const source = f.key
       await f.reply(comparison === 'known' ? 20 : 21)
-      const responder = await (await f.remote().registry.access(source.groupID)).read(
-        (handle) => handle,
-      )
+      const responder = await f.remote().restoreHostSender(source.groupID)
       const remoteService = createCheckpointService({
         registry: f.remote().registry,
         key: source,
@@ -606,9 +602,7 @@ test.each([false, true])(
         responder = (await commitKeyRotation(responder)).newGroup
         const previous = await remote.device.groups.loadState(remoteKey)
         if (previous === null || previous.deleted) throw new Error('Missing responder')
-        await (await remote.restoreCommittedSender(remoteKey.groupID)).carryReceiveProgress(
-          responder,
-        )
+        await (await remote.restoreHostSender(remoteKey.groupID)).carryReceiveProgress(responder)
         await remote.installRows({
           key: remoteKey,
           state: {
@@ -775,7 +769,7 @@ test.each(['valid', 'invalid-signature', 'shared-addition', 'remote-removal'] as
       async function install(fixture: typeof local, handle: GroupHandle) {
         const state = await fixture.device.groups.loadState(key)
         if (state === null || state.deleted) throw new Error('Missing source')
-        await (await fixture.restoreCommittedSender(key.groupID)).carryReceiveProgress(handle)
+        await (await fixture.restoreHostSender(key.groupID)).carryReceiveProgress(handle)
         await fixture.installRows({
           key,
           state: {

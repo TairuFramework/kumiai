@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest'
 
 import { assertStateTransition } from '../src/persistence-guards.js'
 import { registryOptions, validateRegistryHandle } from '../src/registry/validation.js'
+import { persistHostProgress } from './fixtures/host-progress.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
@@ -101,12 +102,10 @@ test('senderHWM reads the own node index', async () => {
     const key = await fixture.registry.seed(handle, {
       packageUse: await fixture.packageUse(),
     })
-    const access = await fixture.registry.access(key.groupID)
-    const sender = await fixture.restoreCommittedSender(key.groupID)
-    await access.mutate(async (_current, persist) => {
-      await sender.encrypt(new Uint8Array([1]))
-      await persist(sender)
-    })
+    const _access = await fixture.registry.access(key.groupID)
+    const sender = await fixture.restoreHostSender(key.groupID)
+    await sender.encrypt(new Uint8Array([1]))
+    await persistHostProgress(fixture, key, sender)
     expect(await fixture.device.groups.loadState(key)).toMatchObject({ senderHWM: 17 })
   } finally {
     await fixture.close()

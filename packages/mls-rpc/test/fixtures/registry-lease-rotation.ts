@@ -103,7 +103,7 @@ export async function startLeaseRotationPeer(params: {
       return mls
     },
     createPeer: async (key, options) => {
-      const access = api.createRegistryHandleAccess({ access: rawAccess })
+      const access = rawAccess
       const ports = fixture.device.groups.ports(key)
       const build = api.createControlBuildPort({
         access,

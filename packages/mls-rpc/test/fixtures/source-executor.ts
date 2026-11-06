@@ -6,6 +6,10 @@ import { createMemoryDevicePersistence } from '../../src/memory-device-persisten
 import { createMemoryTransaction } from '../../src/memory-transaction.js'
 import type { GroupKey, OwnershipContextPort } from '../../src/persistence-types.js'
 import {
+  readSourceAdmission,
+  registerSourceInspection,
+} from '../../src/registry/source-command-runtime.js'
+import {
   registerSourceCrypto,
   type SourceCryptoBodies,
   sourceCryptoAdapter,
@@ -90,6 +94,21 @@ export async function sourceExecutorFixture(
     lifecycle,
     environment,
   })
+  const coordinator = coordinatorBinding(persistence.groups)
+  if (coordinator === null) throw new Error('Missing coordinator')
+  function registerInspection(key: GroupKey) {
+    registerSourceInspection(coordinator as object, key, async (reads) => {
+      const { source } = await readSourceAdmission(reads, key)
+      return {
+        source,
+        epoch: source.identity?.epoch ?? 0,
+        roster: [],
+        ledger: [...seed.trust.ledger],
+        ledgerComplete: true,
+      }
+    })
+  }
+  registerInspection(seed.key)
   const transactions = vi.spyOn(db, 'transact')
   return {
     ...source,
@@ -148,6 +167,7 @@ export async function sourceExecutorFixture(
           ...seed.trust.spentEpochAuthenticators.map((bytes) => bytes.slice()),
         )
         await installSeed(persistence.groups, replacement, mutationID)
+        registerInspection(replacement.key)
         return
       }
       const request = await nextChange(persistence.groups, seed.key.groupID, mutationID)

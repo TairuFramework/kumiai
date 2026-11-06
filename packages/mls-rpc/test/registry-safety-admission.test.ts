@@ -8,7 +8,7 @@ import {
 import { describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
-import { openEntries, sealEntries } from '../src/crypto.js'
+import { createGroupCrypto, sealEntries } from '../src/crypto.js'
 import {
   bindEntryCapability,
   coordinatorBinding,
@@ -115,7 +115,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     const key = { groupID, incarnation: 1 }
     const create = () => createRegistryFixture({ mode, groupID, setup: 'seeded' })
 
-    test.each(['source', 'access', 'read', 'mutate', 'replace', 'adopt'] as const)(
+    test.each(['source', 'access', 'read', 'adopt'] as const)(
       '%s preserves trust diagnosis when hold persistence fails',
       async (operation) => {
         const fixture = await create()
@@ -177,12 +177,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               : operation === 'access'
                 ? owner.access(groupID)
                 : operation === 'read'
-                  ? access.read(callback)
-                  : operation === 'mutate'
-                    ? access.mutate(callback, adoption)
-                    : operation === 'replace'
-                      ? access.replace(accepted.candidate, adoption)
-                      : access.adopt(accepted.candidate, accepted.expected, accepted.write)
+                  ? access.read()
+                  : access.adopt(accepted.candidate, accepted.expected, accepted.write)
           const mutation = ['mutate', 'replace', 'adopt'].includes(operation)
           await expect(work).rejects.toBeInstanceOf(
             mutation ? GroupSafetyHeldError : RetainedTrustUnavailableError,
@@ -201,9 +197,9 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     for (const cache of ['cached', 'uncached'] as const) {
       for (const reason of ['fork-halted', 'recovery-unavailable'] as const) {
-        test.each(['mutate', 'replace', 'adopt'] as const)(
+        test.each(['adopt'] as const)(
           `%s stops before ${cache} restore when ${reason} arrives during state read`,
-          async (operation) => {
+          async (_operation) => {
             const fixture = await create()
             try {
               let armed = false
@@ -231,17 +227,10 @@ for (const mode of ['real-mls', 'double'] as const) {
               const restores = fixture.restoreCount(groupID)
               const rows = await fixture.inspectRows()
               armed = true
-              const work =
-                operation === 'mutate'
-                  ? access.mutate(callback, adoption)
-                  : operation === 'replace'
-                    ? access.replace(accepted.candidate, adoption, callback)
-                    : access.adopt(accepted.candidate, accepted.expected, accepted.write)
+              const work = access.adopt(accepted.candidate, accepted.expected, accepted.write)
               await expect(work).rejects.toBeInstanceOf(GroupSafetyHeldError)
               await expect(work).rejects.toMatchObject({ reason })
-              expect(fixture.restoreCount(groupID)).toBe(
-                restores + (operation === 'mutate' ? 0 : 1),
-              )
+              expect(fixture.restoreCount(groupID)).toBe(restores)
               expect(callback).not.toHaveBeenCalled()
               expect(adoption).not.toHaveBeenCalled()
               expect(await fixture.inspectRows()).toEqual(rows)
@@ -254,9 +243,9 @@ for (const mode of ['real-mls', 'double'] as const) {
     }
 
     for (const reason of ['fork-halted', 'recovery-unavailable'] as const) {
-      test.each(['mutate', 'replace', 'adopt'] as const)(
+      test.each(['adopt'] as const)(
         `queued %s refuses before callbacks (${reason})`,
-        async (operation) => {
+        async (_operation) => {
           const fixture = await create()
           try {
             const access = await fixture.registry.access(groupID)
@@ -270,15 +259,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             await started.promise
             const callback = vi.fn(async () => true)
             const adoption = vi.fn(() => accepted.write)
-            const work =
-              operation === 'mutate'
-                ? access.mutate(async () => {
-                    callback()
-                    return 1
-                  }, adoption)
-                : operation === 'replace'
-                  ? access.replace(accepted.candidate, adoption, callback)
-                  : access.adopt(accepted.candidate, accepted.expected, accepted.write)
+            const work = access.adopt(accepted.candidate, accepted.expected, accepted.write)
             const assertion = expect(work).rejects.toMatchObject({
               name: 'GroupSafetyHeldError',
               reason,
@@ -296,23 +277,19 @@ for (const mode of ['real-mls', 'double'] as const) {
           }
         },
       )
-      test.each(['mutate', 'replace', 'adopt'] as const)(
+      test.each(['adopt'] as const)(
         `prepared %s rechecks safety in work (${reason})`,
-        async (operation) => {
+        async (_operation) => {
           const fixture = await create()
           try {
             const access = await fixture.registry.access(groupID)
-            const accepted = operation === 'mutate' ? null : await fixture.acceptedOrdinary(access)
+            const accepted = await fixture.acceptedOrdinary(access)
             const before = await fixture.inspectRows()
             fixture.onPhase('work', () => {
               registrySafety(fixture.registry)?.latch(key, reason)
             })
             await expect(
-              accepted === null
-                ? access.mutate(async () => 1)
-                : operation === 'replace'
-                  ? access.replace(accepted.candidate, () => accepted.write)
-                  : access.adopt(accepted.candidate, accepted.expected, accepted.write),
+              access.adopt(accepted.candidate, accepted.expected, accepted.write),
             ).rejects.toMatchObject({ name: 'GroupSafetyHeldError', reason })
             expect(await fixture.inspectRows()).toEqual(before)
           } finally {
@@ -329,11 +306,15 @@ for (const mode of ['real-mls', 'double'] as const) {
           const before = await fixture.inspectRows()
           const callback = vi.fn(async () => 1)
           const adoption = vi.fn(() => accepted.write)
-          await expect(access.mutate(callback)).rejects.toMatchObject({
+          await expect(
+            access.adopt(accepted.candidate, accepted.expected, accepted.write),
+          ).rejects.toMatchObject({
             name: 'GroupSafetyHeldError',
             reason,
           })
-          await expect(access.replace(accepted.candidate, adoption)).rejects.toMatchObject({
+          await expect(
+            access.adopt(accepted.candidate, accepted.expected, accepted.write),
+          ).rejects.toMatchObject({
             name: 'GroupSafetyHeldError',
             reason,
           })
@@ -811,7 +792,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           const factory = vi.fn(() => accepted.write)
           armed = true
           const before = await fixture.inspectRows()
-          await expect(access.replace(accepted.candidate, factory)).rejects.toMatchObject({
+          await expect(
+            access.adopt(accepted.candidate, accepted.expected, accepted.write),
+          ).rejects.toMatchObject({
             name: 'GroupSafetyHeldError',
             reason,
           })
@@ -975,7 +958,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         }
       },
     )
-    test.each(['read', 'mutate', 'replace', 'adopt'] as const)(
+    test.each(['read', 'adopt'] as const)(
       'held access %s reload persists trust loss',
       async (operation) => {
         const fixture = await create()
@@ -986,19 +969,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           const callback = vi.fn(async () => 1)
           const work =
             operation === 'read'
-              ? access.read(callback)
-              : operation === 'mutate'
-                ? access.mutate(callback)
-                : operation === 'replace'
-                  ? access.replace(
-                      accepted.candidate,
-                      () => accepted.write,
-                      async () => {
-                        callback()
-                        return true
-                      },
-                    )
-                  : access.adopt(accepted.candidate, accepted.expected, accepted.write)
+              ? access.read()
+              : access.adopt(accepted.candidate, accepted.expected, accepted.write)
           await expect(work).rejects.toBeInstanceOf(
             operation === 'read' ? GroupUnavailableError : GroupSafetyHeldError,
           )
@@ -1025,9 +997,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (kind === 'authentication')
             sealed[sealed.length - 1] = (sealed[sealed.length - 1] ?? 0) ^ 1
           await expect(
-            access.mutate(async () => {
-              openEntries(keyBytes, kind === 'malformed' ? new Uint8Array([1]) : sealed)
-            }),
+            createGroupCrypto({ access }).openEntries(
+              kind === 'malformed' ? new Uint8Array([1]) : sealed,
+            ),
           ).rejects.toMatchObject({
             name:
               kind === 'version'
@@ -1043,9 +1015,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         }
       },
     )
-    test.each(['mutate', 'replace', 'adopt'] as const)(
+    test.each(['adopt'] as const)(
       'transient trust I/O at %s mutation escapes unchanged',
-      async (operation) => {
+      async (_operation) => {
         const fixture = await create()
         try {
           let armed = false
@@ -1063,11 +1035,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const before = await fixture.inspectRows()
           armed = true
           await expect(
-            operation === 'mutate'
-              ? access.mutate(async () => 1)
-              : operation === 'replace'
-                ? access.replace(accepted.candidate, () => accepted.write)
-                : access.adopt(accepted.candidate, accepted.expected, accepted.write),
+            access.adopt(accepted.candidate, accepted.expected, accepted.write),
           ).rejects.toBe(error)
           expect(registrySafety(fixture.registry)?.held(key)).toBeNull()
           expect(await fixture.inspectRows()).toEqual(before)

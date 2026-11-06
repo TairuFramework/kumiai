@@ -15,14 +15,14 @@ import {
 } from '@kumiai/rpc'
 
 import {
-  type ControlHandleAccess,
-  type HandleAccess,
   simpleHandleAccess,
+  type UnmanagedControlHandleAccess,
+  type UnmanagedHandleAccess,
 } from '../../src/access.js'
 import { createControlBuildPort, createPersistenceBuildSaver } from '../../src/control-build.js'
 import { decodeStoredValue, encodeStoredValue } from '../../src/persistence-codec.js'
+import type { RegistryHandleAccess } from '../../src/registry/types.js'
 import { registryOptions } from '../../src/registry/validation.js'
-import { createRegistryHandleAccess } from '../../src/registry-handle-access.js'
 import { createRealGroup } from './real-group.js'
 import { createRegistryFixture } from './registry.js'
 import { createSealedControlAccess } from './sealed-control-access.js'
@@ -42,7 +42,7 @@ export const rotationIntent: Operation & { stage: 'intent' } = {
   stage: 'intent',
 }
 
-export async function authoringAccessFixture(
+async function createAuthoringAccessFixture(
   kind: AccessKind,
   owner: 'member' | 'committer' = 'member',
   backgroundMaintenance: 'gated' = 'gated',
@@ -150,8 +150,8 @@ export async function authoringAccessFixture(
       },
     )
   }
-  let access: ControlHandleAccess
-  const construct = async (): Promise<ControlHandleAccess> => {
+  let access: UnmanagedControlHandleAccess | RegistryHandleAccess
+  const construct = async (): Promise<UnmanagedControlHandleAccess | RegistryHandleAccess> => {
     if (kind === 'transactional') return (await createTransactionalAccess(member, store)).access
     if (kind === 'simple')
       return simpleHandleAccess({
@@ -173,7 +173,7 @@ export async function authoringAccessFixture(
           live,
         )
       ).access
-    return createRegistryHandleAccess({ access: await f.registry.access(groupID) })
+    return await f.registry.access(groupID)
   }
   access = await construct()
   const control = () =>
@@ -216,7 +216,7 @@ export async function authoringAccessFixture(
     }
   }
   const port = (builder = build) =>
-    kind === 'registry'
+    !('replace' in access)
       ? createControlBuildPort({
           access,
           control: control(),
@@ -299,7 +299,31 @@ export async function authoringAccessFixture(
         if (kind === 'simple') live = handle
       }
     },
-    openAccess: () => access as HandleAccess,
+    openAccess: () => access as UnmanagedHandleAccess,
     close: () => f.close(),
   }
+}
+
+type AuthoringFixture = Awaited<ReturnType<typeof createAuthoringAccessFixture>>
+export function authoringAccessFixture(
+  kind: 'registry',
+  owner?: 'member' | 'committer',
+  backgroundMaintenance?: 'gated',
+): Promise<Omit<AuthoringFixture, 'access'> & { access: RegistryHandleAccess }>
+export function authoringAccessFixture(
+  kind: Exclude<AccessKind, 'registry'>,
+  owner?: 'member' | 'committer',
+  backgroundMaintenance?: 'gated',
+): Promise<Omit<AuthoringFixture, 'access'> & { access: UnmanagedControlHandleAccess }>
+export function authoringAccessFixture(
+  kind: AccessKind,
+  owner?: 'member' | 'committer',
+  backgroundMaintenance?: 'gated',
+): Promise<AuthoringFixture>
+export function authoringAccessFixture(
+  kind: AccessKind,
+  owner?: 'member' | 'committer',
+  backgroundMaintenance?: 'gated',
+): Promise<AuthoringFixture> {
+  return createAuthoringAccessFixture(kind, owner, backgroundMaintenance)
 }

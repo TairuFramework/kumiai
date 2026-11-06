@@ -39,6 +39,7 @@ import {
   restoreMemoryControlHandle,
   restoreMemoryControlSource,
 } from './fixtures/sealed-memory-mls.js'
+import { setStoredProposals } from './fixtures/state-progress.js'
 import {
   makeStorageSeed,
   nextChange,
@@ -209,7 +210,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
         throw new Error('Stale intent reached construction')
       })
       const port = api.createControlBuildPort({
-        access: api.createRegistryHandleAccess({ access: f.access() }),
+        access: f.access(),
         control,
         resolveBuild: async () => ({ kind: 'rotation' }),
         now: Date.now,
@@ -259,7 +260,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
         })
       })
       const port = api.createControlBuildPort({
-        access: api.createRegistryHandleAccess({ access: f.access() }),
+        access: f.access(),
         control,
         resolveBuild: async () => ({ kind: 'rotation' }),
         now: Date.now,
@@ -386,7 +387,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
             }
           }
           const rawAccess = await fixture.registry.access(key.groupID)
-          const access = api.createRegistryHandleAccess({ access: rawAccess })
+          const access = rawAccess
           const ports = fixture.device.groups.ports(key)
           const buildPort = api.createControlBuildPort({
             access,
@@ -621,9 +622,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
             await vi.advanceTimersByTimeAsync(15_000)
             expect(preparations.length).toBeLessThanOrEqual(7)
             expect(preparations.every((kind) => kind === 'rejected')).toBe(true)
-            await f.access().mutate(async (handle) => {
-              handle.state.unappliedProposals = {}
-            })
+            await setStoredProposals(f.fixture(), f.key, {})
             await vi.advanceTimersByTimeAsync(1000)
             await owner.peer()?.replay()
             expect(f.access().epoch()).toBe(1)

@@ -30,6 +30,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const access = await fixture.registry.access('group-A')
         const own = await fixture.acceptedOrdinary(access)
+        const opID = own.write.changes.putOutcomes?.[0]?.opID
+        if (opID == null) throw new Error('Missing own operation')
         const expected = own.write.expected
         if (expected?.occurrence === undefined) throw new Error('Missing own occurrence')
         if (coverage === 'incomplete') {
@@ -45,17 +47,17 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
           expected.occurrence.coverage = 'incomplete'
           own.write.changes.putOutcomes = [
-            { id: crypto.randomUUID(), opID: 'rotation', kind: 'unknown', at: 100 },
+            { id: crypto.randomUUID(), opID, kind: 'unknown', at: 100 },
           ]
         }
         const before = access.epoch()
-        await access.replace(own.candidate, () => own.write)
+        await access.adopt(own.candidate, own.expected, own.write)
         expect(access.epoch()).toBe(before + 1)
         const control = await fixture.device.groups.ports(access.key).control.load()
         expect(control.commitOnce).toBeNull()
         expect(control.operations).toEqual([])
         expect(control.outcomes).toMatchObject([
-          { kind: coverage === 'complete' ? 'landed' : 'unknown', opID: 'rotation' },
+          { kind: coverage === 'complete' ? 'landed' : 'unknown', opID },
         ])
       } finally {
         await fixture.close()

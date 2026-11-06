@@ -16,7 +16,7 @@ import {
   revokeWithProof,
   verifyLedgerEntry,
 } from '@kumiai/mls'
-import { createGroupMLS, createLedgerEntrySlot, type HandleAccess } from '@kumiai/mls-rpc'
+import { createGroupMLS, createLedgerEntrySlot, type UnmanagedHandleAccess } from '@kumiai/mls-rpc'
 import { createGroupPeer, type GroupMLS, type RecoveryEvent } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -136,7 +136,7 @@ async function setup(
 function recoveryPeer(params: {
   hub: WireHub
   identity: OwnIdentity
-  access: HandleAccess
+  access: UnmanagedHandleAccess
   mls: GroupMLS
   onRecovery?: (event: RecoveryEvent) => void
   deadlineMs?: number

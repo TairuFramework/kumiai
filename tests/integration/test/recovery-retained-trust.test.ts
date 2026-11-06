@@ -91,11 +91,9 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
     expect((await bob.fixture.device.groups.ports(destination).control.load()).applied).toEqual([])
     expect((await bob.control.load()).forkHalt).toBeNull()
     expect((await bob.control.load()).recoveryUnavailable).toBeNull()
-    const members = await (await bob.fixture.registry.access(bob.key.groupID)).read((group) =>
-      group.listMembers(),
-    )
-    expect(members.filter(({ id }) => id === bob.identity.id)).toHaveLength(1)
-    expect(members.some(({ id }) => id === newcomer.id)).toBe(true)
+    const members = (await (await bob.fixture.registry.access(bob.key.groupID)).read()).roster
+    expect(members.filter(({ did }) => did === bob.identity.id)).toHaveLength(1)
+    expect(members.some(({ did }) => did === newcomer.id)).toBe(true)
     expect(await bob.mls.getLedger()).toEqual(await s.alice.mls.getLedger())
     expect(await bob.mls.readEpoch()).toBe(await s.alice.mls.readEpoch())
   },

@@ -18,7 +18,11 @@ import {
 } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
-import { type ControlReadScope, type HandleAccess, simpleHandleAccess } from '../src/access.js'
+import {
+  simpleHandleAccess,
+  type UnmanagedControlReadScope,
+  type UnmanagedHandleAccess,
+} from '../src/access.js'
 import { createControlBuildPort } from '../src/control-build.js'
 import { decodeControlJournal } from '../src/control-journal.js'
 import { createGroupCrypto } from '../src/crypto.js'
@@ -95,7 +99,7 @@ test.each([
     kind === 'transactional'
       ? host.access
       : testHandleAccess({ handle: () => group.committer.handle, adopt: () => {} })
-  let scope!: ControlReadScope
+  let scope!: UnmanagedControlReadScope
   const callbackError = new Error('callback failed')
   const reading = access.readControl(async (owned) => {
     scope = owned
@@ -362,7 +366,7 @@ describe('adapter faults around a durable open', () => {
     const { host, seal } = await setup('tx-staging-fault')
     const sealed = await seal('hello')
     let busy = true
-    const staging: HandleAccess = {
+    const staging: UnmanagedHandleAccess = {
       ...host.access,
       open: (fn, persistOpened) =>
         host.access.open(
@@ -590,7 +594,7 @@ test.each(['simple', 'transactional'] as const)(
             handle: host.live,
             adopt: () => {},
           })
-    let scope!: ControlReadScope
+    let scope!: UnmanagedControlReadScope
     const pending = Promise.withResolvers<ControlSnapshot>()
     const started = Promise.withResolvers<void>()
     const supplied: ControlStore = {

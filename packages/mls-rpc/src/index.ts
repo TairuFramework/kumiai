@@ -47,15 +47,17 @@ export type {
 export { InvalidAppEntryError } from '@kumiai/rpc'
 
 export {
-  type ControlHandleAccess,
   type ControlRead,
-  type ControlReadScope,
+  type GroupReadSnapshot,
   guardedReplace,
   type HandleAccess,
   type PersistContext,
   retainsKnownEffects,
   type SimpleHandleAccessParams,
   simpleHandleAccess,
+  type UnmanagedControlHandleAccess,
+  type UnmanagedControlReadScope,
+  type UnmanagedHandleAccess,
 } from './access.js'
 export { createRegistryAppPublication } from './app-publication.js'
 export { type ApplyCommitParams, type ApplyCommitResult, applyCommit } from './apply-commit.js'
@@ -239,7 +241,6 @@ export type {
 } from './registry/types.js'
 export type { RecoveryEnvironment } from './registry/validation.js'
 export { createRegistryGroupMLS, type RegistryGroupMLSParams } from './registry-group-mls.js'
-export { createRegistryHandleAccess } from './registry-handle-access.js'
 export {
   createRegistryPeer,
   type RecoveryPendingReason,

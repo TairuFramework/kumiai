@@ -3,6 +3,7 @@ import { deriveRecoverySecret } from '@kumiai/mls-rpc'
 import { checkpointTopic } from '@kumiai/rpc'
 
 import { createCheckpointService } from '../../../../packages/mls-rpc/src/checkpoint.js'
+import { applyManagedCommit } from '../../../../packages/mls-rpc/test/fixtures/managed-commit.js'
 import { createRealGroup } from '../../../../packages/mls-rpc/test/fixtures/real-group.js'
 import { createRegistryFixture } from '../../../../packages/mls-rpc/test/fixtures/registry.js'
 import { DurableFakeHub } from '../../../../packages/rpc/test/fixtures/durable-fake-hub.js'
@@ -39,9 +40,7 @@ export async function createCheckpointSplitView() {
       { packageUse: await fixture.packageUse() },
     )
     const access = await fixture.registry.access(key.groupID)
-    await access.mutate(async (handle, persist) => {
-      await handle.processMessage(branch.commitMessage, { persist })
-    })
+    await applyManagedCommit(fixture, access, branch.commitMessage)
     const service = createCheckpointService({
       registry: fixture.registry,
       key,

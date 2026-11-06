@@ -33,6 +33,7 @@ import {
   gateRegistryMaintenance,
   registryLeaseSnapshot,
 } from '../src/testing.js'
+import { observeKDF } from './fixtures/crypto-primitives.js'
 import { orderedCoverage } from './fixtures/handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import {
@@ -41,6 +42,7 @@ import {
   registryFixtureSourceDiagnostics,
 } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
+import { MemoryControlHandle } from './fixtures/sealed-memory-mls.js'
 import { flushReady, freshWarmSourceFixture } from './fixtures/source-executor.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
 
@@ -147,6 +149,7 @@ describe('managed crypto commands', () => {
   test.each(['seal', 'receive'] as const)(
     'warm seal and receive exclude removal across nested crypto (%s)',
     async (operation) => {
+      const probe = observeKDF()
       const group = await fixture()
       const ciphertext = await group.sender.handle.encrypt(bytes)
       const remove = await removal(group, 0, false)
@@ -163,28 +166,13 @@ describe('managed crypto commands', () => {
       const entered = deferred<void>()
       const released = deferred<void>()
       let armed = true
-      const instrument = (handle: GroupHandle) => {
-        const suite = handle.context.cipherSuite
-        handle.context.cipherSuite = {
-          ...suite,
-          kdf: {
-            ...suite.kdf,
-            async expand(...args) {
-              if (armed) {
-                armed = false
-                entered.resolve()
-                await released.promise
-              }
-              return suite.kdf.expand(...args)
-            },
-          },
+      probe.observe(async () => {
+        if (armed) {
+          armed = false
+          entered.resolve()
+          await released.promise
         }
-      }
-      if (operation === 'seal') {
-        const lease = registryLeaseSnapshot(group.access())
-        if (lease === null) throw new Error('Missing sender')
-        instrument(lease.copy)
-      } else registryFixtureObserveRestoredControl(group.fixture(), instrument)
+      })
       const pause = { entered: entered.promise, release: () => released.resolve() }
       const work =
         operation === 'seal'
@@ -257,30 +245,23 @@ describe('managed crypto commands', () => {
   test.each([false, true])(
     'synchronous crypto callback refuses nested seal (context=%s)',
     async (context) => {
+      const probe = observeKDF()
       const group = await fixture('real-mls', context)
       const lease = registryLeaseSnapshot(group.access())
       if (lease === null) throw new Error('Missing sender lease')
-      const suite = lease.copy.context.cipherSuite
       let nested: Promise<unknown> | undefined
-      lease.copy.context.cipherSuite = {
-        ...suite,
-        kdf: {
-          ...suite.kdf,
-          expand(...args) {
-            if (nested === undefined) {
-              try {
-                nested = group
-                  .access()
-                  .seal(bytes, opts)
-                  .catch((error: unknown) => error)
-              } catch (error) {
-                nested = Promise.resolve(error)
-              }
-            }
-            return suite.kdf.expand(...args)
-          },
-        },
-      }
+      probe.observe(() => {
+        if (nested === undefined) {
+          try {
+            nested = group
+              .access()
+              .seal(bytes, opts)
+              .catch((error: unknown) => error)
+          } catch (error) {
+            nested = Promise.resolve(error)
+          }
+        }
+      })
       try {
         await group.access().seal(bytes, opts)
         expect(
@@ -300,28 +281,21 @@ describe('managed crypto commands', () => {
   test.each([false, true])(
     'warmed seal refuses device-root dependency (context=%s)',
     async (context) => {
+      const probe = observeKDF()
       const group = await fixture('real-mls', context)
       const lease = registryLeaseSnapshot(group.access())
       const device = deviceEntryCapability(group.fixture().device)
       if (lease === null || device === null) throw new Error('Missing owned fixture')
-      const suite = lease.copy.context.cipherSuite
       const roots: Array<Promise<unknown>> = []
-      lease.copy.context.cipherSuite = {
-        ...suite,
-        kdf: {
-          ...suite.kdf,
-          expand(...args) {
-            if (roots.length === 0)
-              roots.push(
-                group
-                  .fixture()
-                  .device.load()
-                  .catch((error: unknown) => error),
-              )
-            return suite.kdf.expand(...args)
-          },
-        },
-      }
+      probe.observe(() => {
+        if (roots.length === 0)
+          roots.push(
+            group
+              .fixture()
+              .device.load()
+              .catch((error: unknown) => error),
+          )
+      })
       const pause = pauseMethod('encryptApplication')
       const sealing = group.access().seal(bytes, opts)
       let combined: Promise<void> | undefined
@@ -464,11 +438,7 @@ describe('managed crypto commands', () => {
     try {
       const source = registrySourceExecutor(group.fixture().registry)
       const binding = await source.control.admit(group.key, 'source')
-      const clone = registryLeaseSnapshot(group.access())?.copy.clone()
-      expect(clone).toBeDefined()
-      await expect(clone?.encrypt(bytes)).rejects.toMatchObject({
-        name: 'ApplicationSendRefusedError',
-      })
+      expect(registryLeaseSnapshot(group.access())).not.toHaveProperty('copy')
       source.control.invalidate(group.key, new DisplacedGroupHandleError('Superseded'))
       const fresh = await source.control.admit(group.key, 'source')
       expect(
@@ -505,6 +475,7 @@ describe('managed crypto commands', () => {
   )(
     'fail-stop revokes suspended memory-command authority ($mode, context=$context, $operation)',
     async ({ mode, context, operation }) => {
+      const probe = observeKDF()
       const group = await fixture(mode, context)
       const f = group.fixture()
       const entry = entryCapability(f.device.groups)
@@ -571,41 +542,29 @@ describe('managed crypto commands', () => {
           : group.access().receive([{ ciphertext, expectedAAD: opts.aad }])
       }
       if (operation === 'seal') {
-        const lease = registryLeaseSnapshot(group.access())
-        if (lease === null) throw new Error('Missing lease')
-        const observe =
-          mode === 'real-mls'
-            ? lease.copy.context.cipherSuite.kdf.expand.bind(lease.copy.context.cipherSuite.kdf)
-            : undefined
-        if (observe !== undefined) {
-          const suite = lease.copy.context.cipherSuite
-          lease.copy.context.cipherSuite = {
-            ...suite,
-            kdf: {
-              ...suite.kdf,
-              async expand(...args) {
-                calls()
-                if (pause) {
-                  pause = false
-                  entered.resolve()
-                  await release.promise
-                }
-                return observe(...args)
-              },
-            },
-          }
-        } else {
-          const encrypt = lease.copy.encryptApplication.bind(lease.copy)
-          lease.copy.encryptApplication = async (...args) => {
+        if (mode === 'real-mls')
+          probe.observe(async () => {
             calls()
-            const result = await encrypt(...args)
             if (pause) {
               pause = false
               entered.resolve()
               await release.promise
             }
-            return result
-          }
+          })
+        else {
+          const encrypt = MemoryControlHandle.prototype.encryptApplication
+          vi.spyOn(MemoryControlHandle.prototype, 'encryptApplication').mockImplementation(
+            async function (this: MemoryControlHandle, ...args) {
+              calls()
+              const result = await Reflect.apply(encrypt, this, args)
+              if (pause) {
+                pause = false
+                entered.resolve()
+                await release.promise
+              }
+              return result
+            },
+          )
         }
       }
       await run(0)
@@ -619,10 +578,9 @@ describe('managed crypto commands', () => {
         await entered.promise
         const atPause = primitiveCalls
         const receiveSlot = registryReceiveSlots.get(group.access())
-        const handleAtPause = operation === 'seal' ? leaseBefore?.copy : receiveSlot?.receive
-        if (handleAtPause === null || handleAtPause === undefined)
-          throw new Error('Missing paused private handle')
-        const progressAtPause = encodeClientState(handleAtPause.state)
+        const handleAtPause = receiveSlot?.receive
+        const progressAtPause =
+          handleAtPause == null ? null : encodeClientState(handleAtPause.state)
         const consumedAtPause = structuredClone(receiveSlot?.consumed)
         queued = run(1).catch((error: unknown) => error)
         const conflict = new GroupStateConflictError('External owner marker conflict')
@@ -636,12 +594,12 @@ describe('managed crypto commands', () => {
         expect(primitiveCalls, 'resumed work must initiate no later primitive').toBe(atPause)
         expect(registryLeaseSnapshot(group.access())).toBeNull()
         expect(
-          encodeClientState(handleAtPause.state),
+          handleAtPause == null ? null : encodeClientState(handleAtPause.state),
           'revoked primitives install no late ratchet progress',
         ).toEqual(progressAtPause)
         expect(receiveSlot?.consumed).toEqual(consumedAtPause)
         if (operation === 'receive') expect(receiveSlot?.receive).toBeNull()
-        expect(leaseBefore?.copy.state).toBeDefined()
+        expect(leaseBefore?.copyID).toBeGreaterThan(0)
         expect(
           registryFixtureSourceDiagnostics(f).transactionCount() - beforeTransactions,
           'warm commands open no transaction',
@@ -861,9 +819,9 @@ describe('managed crypto commands', () => {
     const group = await fixture()
     try {
       await (await removal(group))()
-      await expect(
-        group.fixture().restoreCommittedSender(group.key.groupID),
-      ).rejects.toBeInstanceOf(PeerRemovedError)
+      await expect(group.fixture().registry.access(group.key.groupID)).rejects.toBeInstanceOf(
+        PeerRemovedError,
+      )
       const f = await group.fixture().reopen()
       try {
         await f.corruptState(group.key, 'unreadable')

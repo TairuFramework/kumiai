@@ -27,7 +27,6 @@ import type {
   GroupKey,
   MemoryTransaction,
 } from '../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { gateRegistryMaintenance } from '../src/testing.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
@@ -40,6 +39,7 @@ import {
   registryFixtureForceOwnerMarker,
 } from './fixtures/registry.js'
 import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { retireStoredSource } from './fixtures/retired-source.js'
 import {
   createStorageFixture as createStorage,
@@ -612,7 +612,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         aad: encodeAppAAD({ topicID: 'observed-app', intent: 'ephemeral' }),
         intent: 'ephemeral',
       })
-      await access.read(() => undefined)
+      await access.read()
       expect(access.stateVersion()).toBe(before + 1)
       const cap = entryCapability(fixture.device.groups)
       expect(cap).not.toBeNull()
@@ -995,7 +995,7 @@ for (const afterAwait of [false, true]) {
           if (action === 'access') return registry.access(key.groupID)
           if (action === 'start') return registry.start()
           if (action === 'registry')
-            return createGroupHandleRegistry({
+            return createFixtureRegistry({
               persistence: fixture.device,
               providerID: fixture.device.providerID,
               packages: fixture.packages,

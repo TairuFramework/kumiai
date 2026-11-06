@@ -681,7 +681,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         reason: 'policy' as const,
       }
       const sealed = await Mls.sealRecoveryVerdict({
-        group: await s.f.restoreCommittedSender(s.key.groupID),
+        group: await s.f.restoreHostSender(s.key.groupID),
         identity: s.f.identity,
         request: new TextDecoder().decode(held.request),
         verdict,

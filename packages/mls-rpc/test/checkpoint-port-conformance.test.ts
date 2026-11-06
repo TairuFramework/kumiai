@@ -26,12 +26,12 @@ import { describe, expect, test, vi } from 'vitest'
 import { createCheckpointPort, createCheckpointService } from '../src/checkpoint.js'
 import { prepareCheckpointInstallation } from '../src/checkpoint-capture.js'
 import { entryCapability } from '../src/entry-capability.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { independentCheckpointFrame } from './fixtures/sealed-memory-mls.js'
 import { createStorageFixture } from './fixtures/storage-persistence.js'
@@ -150,7 +150,17 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const verify = vi.mocked(ed25519.verify)
         verify.mockClear()
-        const updates = vi.spyOn(service, 'updateRecords')
+        let receiveVerifications = 0
+        const updateRecords = service.updateRecords.bind(service)
+        const updates = vi.spyOn(service, 'updateRecords').mockImplementation(async (changes) => {
+          const before = verify.mock.calls.length
+          try {
+            return await updateRecords(changes)
+          } finally {
+            if (changes.put?.some((row) => row.kind === 'cursor' && row.intake !== undefined))
+              receiveVerifications += verify.mock.calls.length - before
+          }
+        })
         worker = createCheckpointWorker({
           key,
           checkpoints: service,
@@ -171,8 +181,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           ),
         )
         expect(imported).toHaveLength(32)
-        expect(verify.mock.calls.length).toBeGreaterThan(0)
-        expect(verify.mock.calls.length).toBeLessThanOrEqual(64)
+        expect(receiveVerifications).toBeGreaterThan(0)
+        expect(receiveVerifications).toBeLessThanOrEqual(64)
         expect(imported.reduce((sum, bytes) => sum + bytes.length, 0)).toBeLessThanOrEqual(131072)
       } finally {
         await worker?.dispose()
@@ -195,12 +205,15 @@ for (const mode of ['real-mls', 'double'] as const) {
           },
           async generations() {
             const access = await fixture.registry.access(groupID)
-            return access.read((handle) => ({
+            const state = await fixture.device.groups.loadState(key)
+            if (state === null || state.deleted || state.state === null)
+              throw new Error('Missing host-owned state')
+            return {
               version: access.stateVersion(),
-              epoch: handle.epoch,
-              state: encodeClientState(handle.state),
+              epoch: BigInt(access.epoch()),
+              state: state.state,
               runtime: access.runtime.snapshot(),
-            }))
+            }
           },
           async unproven(kind) {
             const fact = await installed()
@@ -246,7 +259,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               })
               const candidateFact = await prepareCheckpointInstallation({
                 key,
-                handle: accepted.candidate,
+                handle: accepted.handle,
                 mutationID: accepted.write.mutationID,
                 stateVersion: accepted.expected.stateVersion + 1,
                 previousFact: fact.canonical,
@@ -401,7 +414,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const client = seed.state.state === null ? undefined : decodeClientState(seed.state.state)
         if (client === undefined) throw new Error('Missing client state')
         function registry() {
-          return createGroupHandleRegistry({
+          return createFixtureRegistry({
             persistence: fixture.ports.device,
             providerID: fixture.ports.device.providerID,
             packages: fixture.ports.packages,
@@ -507,7 +520,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           options: fixture.environment.options,
         })
         if (mode === 'real-mls')
-          await (await fixture.restoreCommittedSender(key.groupID)).carryReceiveProgress(handle)
+          await (await fixture.restoreHostSender(key.groupID)).carryReceiveProgress(handle)
         await fixture.installRows({
           key,
           state: {

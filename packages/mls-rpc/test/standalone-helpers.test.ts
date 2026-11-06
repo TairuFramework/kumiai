@@ -2,7 +2,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import type { Runtime } from '@sozai/runtime'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import type { HandleAccess } from '../src/access.js'
+import type { UnmanagedHandleAccess } from '../src/access.js'
 import {
   createGroupCrypto,
   deriveEntryKey,
@@ -78,7 +78,7 @@ test('factory seals after releasing access and wipes the derived key on a seal e
     },
   } as unknown as import('@kumiai/mls').GroupHandle
   const base = testHandleAccess({ handle: () => handle, adopt: () => {} })
-  const access: HandleAccess = {
+  const access: UnmanagedHandleAccess = {
     ...base,
     read: async (fn) => {
       inRead = true

@@ -6,6 +6,7 @@ import { entryCapability } from '../src/entry-capability.js'
 import * as MlsRPC from '../src/index.js'
 import * as Recovery from '../src/recovery.js'
 import * as RecoveryCodec from '../src/recovery-codec.js'
+import { controlCommands } from '../src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createRealGroup } from './fixtures/real-group.js'
@@ -40,7 +41,10 @@ for (const mode of ['real-mls', 'double'] as const) {
   describe(`retired recovery continuation -- ${mode}`, () => {
     async function setup(format: 'legacy' | 'captured' = 'captured', withBuild = false) {
       const fixture = await createRegistryFixture({ mode, setup: 'seeded', groupID })
-      if (withBuild) await fixture.acceptedOrdinary(await fixture.registry.access(groupID))
+      const build = withBuild
+        ? await fixture.acceptedOrdinary(await fixture.registry.access(groupID))
+        : undefined
+      const buildOpID = build?.write.changes.putOutcomes?.[0]?.opID
       await fixture.installRows({
         key: source,
         control: { putOutcomes: withBuild ? [owed] : [owed, closed], putWelcomes: [welcome] },
@@ -68,7 +72,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           },
         },
       })
-      return { fixture, recovery }
+      return { fixture, recovery, buildOpID }
     }
 
     test.each(['captured', 'legacy'] as const)(
@@ -146,7 +150,12 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(control.spentSource).toBeNull()
         expect(control.outcomes).toEqual([
           owed,
-          { id: expect.any(String), opID: 'rotation', at: expect.any(Number), kind: 'unknown' },
+          {
+            id: expect.any(String),
+            opID: initial.buildOpID,
+            at: expect.any(Number),
+            kind: 'unknown',
+          },
         ])
         expect(control.outcomes[1]?.id).not.toBe('rotation')
         expect(control.welcomes).toEqual([welcome])
@@ -162,7 +171,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const s = await setup()
       let fixture = s.fixture
       try {
-        const advanced = await fixture.advance(await fixture.restoreCommittedSender(groupID))
+        const advanced = await fixture.advance(await fixture.restoreHostSender(groupID))
         const state = await fixture.device.groups.loadState(destination)
         const trust = await fixture.device.groups.loadTrust(groupID)
         if (state === null || state.deleted) throw new Error('Missing destination')
@@ -454,16 +463,16 @@ test('captured switch resumes its empty destination ledger and preserves settled
     })
     if (continuation === null) throw new Error('Missing captured continuation')
     const access = await fixture.registry.access(groupID)
-    expect(await access.read((handle) => handle.isLedgerComplete())).toBe(false)
+    expect(await access.read().then((snapshot) => snapshot.ledgerComplete)).toBe(false)
     // Bootstrap verifies the authenticated head before any fold or commit judgement.
-    await access.mutate(async (handle, persist) => {
-      await handle.bootstrapLedger(responder.handle.ledgerTokens, { persist })
-    })
-    expect(await access.read((handle) => handle.isLedgerComplete())).toBe(true)
+    const commands = controlCommands(access)
+    if (commands === undefined) throw new Error('Missing managed control commands')
+    await commands.execute('ledger.bootstrap', [responder.handle.ledgerTokens])
+    expect(await access.read().then((snapshot) => snapshot.ledgerComplete)).toBe(true)
     const before = await fixture.device.groups.ports(destination).control.load()
     await continuationPort.finishRecoveryContinuation({
       continuation,
-      ledger: await access.read((handle) => handle.ledgerTokens),
+      ledger: await access.read().then((snapshot) => snapshot.ledger),
       mutationID: 'captured-finish',
     })
     const completed = await fixture.device.groups.ports(source).control.load()

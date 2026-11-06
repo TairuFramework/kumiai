@@ -22,7 +22,7 @@ for (const damage of ['null', 'unreadable', 'client-state', 'identity'] as const
     const f = await createRegistryFixture({ mode: 'real-mls', setup: 'seeded', groupID })
     try {
       const key = { groupID, incarnation: 1 }
-      const responder = await (await f.registry.access(groupID)).read((handle) => handle)
+      const responder = await f.restoreHostSender(groupID)
       const secret = await api.deriveRecoverySecret(responder)
       const target = { targetID: 'hub', topicID: commitTopic(secret) }
       if (damage !== 'null') await f.corruptState(key, damage)
@@ -163,19 +163,27 @@ test('registry constructor requires custom trust derivation before I/O and no un
       entrySlot: api.createLedgerEntrySlot(),
     }
     await expect(
-      api.createRegistryGroupMLS({ ...params, recoverySecret: async () => new Uint8Array(32) }),
+      Reflect.apply(api.createRegistryGroupMLS, undefined, [
+        { ...params, recoverySecret: async () => new Uint8Array(32) },
+      ]),
     ).rejects.toThrow(TypeError)
     expect(source).not.toHaveBeenCalled()
     expect(access).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
     expect(await f.inspectRows()).toEqual(before)
     const custom = new Uint8Array(32).fill(7)
-    const mls = await api.createRegistryGroupMLS({
-      ...params,
-      recoverySecret: async () => custom,
-      recoverySecretFromTrust: async () => custom,
-    })
-    expect(await mls.exportRecoverySecret()).toEqual(custom)
+    await expect(
+      Reflect.apply(api.createRegistryGroupMLS, undefined, [
+        {
+          ...params,
+          recoverySecret: async () => custom,
+          recoverySecretFromTrust: async () => custom,
+        },
+      ]),
+    ).rejects.toThrow(TypeError)
+    const mls = await api.createRegistryGroupMLS(params)
+    expect(await mls.exportRecoverySecret()).toHaveLength(32)
+    expect(await mls.exportRecoverySecret()).not.toEqual(custom)
   } finally {
     await f.close()
   }
@@ -340,7 +348,7 @@ test('captured sealing retains ownership through signing and retains the capture
     signing = mls.sealGroupInfo(held.request, null)
     await entered.promise
     let readCompleted = false
-    const reading = access.read(() => {
+    const reading = access.read().then(() => {
       readCompleted = true
     })
     try {

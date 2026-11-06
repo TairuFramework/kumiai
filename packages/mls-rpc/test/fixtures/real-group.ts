@@ -39,10 +39,10 @@ import {
 } from 'ts-mls'
 
 import {
-  type ControlHandleAccess,
-  type HandleAccess,
   type SimpleHandleAccessParams,
   simpleHandleAccess,
+  type UnmanagedControlHandleAccess,
+  type UnmanagedHandleAccess,
 } from '../../src/access.js'
 import {
   createGroupMLS,
@@ -53,12 +53,12 @@ import {
 import { sealDeliveredEntries } from './delivered-entries.js'
 import { createTransactionalStore, type TransactionalStore } from './transactional-access.js'
 
-const controls = new WeakMap<ControlHandleAccess, ControlStore>()
+const controls = new WeakMap<UnmanagedControlHandleAccess, ControlStore>()
 
 export function testGroupMLSDependencies(
-  access: ControlHandleAccess,
+  access: UnmanagedControlHandleAccess,
   control: ControlStore | undefined = controls.get(access),
-): GroupMLSDependencies & { access: ControlHandleAccess } {
+): GroupMLSDependencies & { access: UnmanagedControlHandleAccess } {
   if (control === undefined) throw new Error('Missing fixture control store')
   return {
     access,
@@ -158,7 +158,7 @@ export async function loadLifecyclePipelineFixture() {
 export async function createRealBoundRecovery(
   makeAccess: (
     member: RealMember,
-  ) => Promise<{ access: HandleAccess; control: ControlStore }> = async (member) => {
+  ) => Promise<{ access: UnmanagedHandleAccess; control: ControlStore }> = async (member) => {
     const access = persistedTestAccess({
       handle: () => member.handle,
       adopt: (next) => {
@@ -515,7 +515,7 @@ export async function sealRealRecoveryVerdict(
 export function persistedTestAccess(
   params: Pick<Parameters<typeof simpleHandleAccess>[0], 'handle' | 'adopt'>,
   store: TransactionalStore = createTransactionalStore(params.handle()),
-): HandleAccess {
+): UnmanagedHandleAccess {
   const access = simpleHandleAccess({
     key: { groupID: params.handle().groupID, incarnation: 1 },
     ...params,
@@ -538,7 +538,7 @@ export function testHandleAccess(
     key?: SimpleHandleAccessParams['key']
     stateVersion?: SimpleHandleAccessParams['stateVersion']
   },
-): HandleAccess {
+): UnmanagedHandleAccess {
   let version = 0
   let state = params.handle().state
   const access = simpleHandleAccess({

@@ -8,7 +8,7 @@ import type {
   SaveControlBuild,
 } from '@kumiai/rpc'
 
-import type { ControlHandleAccess } from '../access.js'
+import type { HandleAccess, UnmanagedControlHandleAccess } from '../access.js'
 import type { createControlValidationPort } from '../control-validation.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
 import type { SourceBinding } from './source-executor-types.js'
@@ -22,7 +22,7 @@ export type RegistryControlBatchEntry = {
     source: string
     signal?: AbortSignal
     prepare(scope: {
-      access: ControlHandleAccess
+      access: UnmanagedControlHandleAccess
       control: ControlStore
       anchor: AnchorStore
       saveBuilt: SaveControlBuild
@@ -37,48 +37,51 @@ export type RegistryControlBatchEntry = {
 }
 
 const bindings = new WeakMap<
-  RegistryHandleAccess | ControlHandleAccess,
+  RegistryHandleAccess | HandleAccess | UnmanagedControlHandleAccess,
   RegistryControlBatchEntry
 >()
-const restorers = new WeakMap<ControlHandleAccess, (bytes: Uint8Array) => Promise<GroupHandle>>()
+const restorers = new WeakMap<
+  UnmanagedControlHandleAccess,
+  (bytes: Uint8Array) => Promise<GroupHandle>
+>()
 const sources = new WeakMap<
-  ControlHandleAccess,
+  UnmanagedControlHandleAccess,
   NonNullable<Parameters<typeof createControlValidationPort>[0]['restoreSource']>
 >()
 
 export function bindControlSourceRestore(
-  access: ControlHandleAccess,
+  access: UnmanagedControlHandleAccess,
   restore: NonNullable<Parameters<typeof createControlValidationPort>[0]['restoreSource']>,
 ): void {
   sources.set(access, restore)
 }
 
-export function controlSourceRestore(access: ControlHandleAccess) {
+export function controlSourceRestore(access: UnmanagedControlHandleAccess) {
   return sources.get(access)
 }
 
 export function bindControlCandidateRestore(
-  access: ControlHandleAccess,
+  access: UnmanagedControlHandleAccess,
   restore: (bytes: Uint8Array) => Promise<GroupHandle>,
 ): void {
   restorers.set(access, restore)
 }
 
-export function controlCandidateRestore(access: ControlHandleAccess) {
+export function controlCandidateRestore(access: UnmanagedControlHandleAccess) {
   const restore = restorers.get(access)
   if (restore === undefined) throw new TypeError('Missing control candidate restore')
   return restore
 }
 
 export function bindRegistryControlBatch(
-  access: RegistryHandleAccess | ControlHandleAccess,
+  access: RegistryHandleAccess | HandleAccess | UnmanagedControlHandleAccess,
   entry: RegistryControlBatchEntry,
 ): void {
   bindings.set(access, entry)
 }
 
 export function registryControlBatch(
-  access: RegistryHandleAccess | ControlHandleAccess,
+  access: RegistryHandleAccess | HandleAccess | UnmanagedControlHandleAccess,
 ): RegistryControlBatchEntry | undefined {
   return bindings.get(access)
 }

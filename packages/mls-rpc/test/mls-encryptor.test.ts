@@ -171,7 +171,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const subscribe = access.runtime.onEpochChanged
       let notify: ((value: GroupRuntimeSnapshot | null) => void) | undefined
       vi.spyOn(access.runtime, 'onEpochChanged').mockImplementation((listener) => {
-        notify = listener
+        notify ??= listener
         return subscribe(listener)
       })
       const initial = access.runtime.snapshot()

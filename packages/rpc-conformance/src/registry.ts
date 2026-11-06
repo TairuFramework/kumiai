@@ -321,10 +321,10 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         access.runtime.onEpochChanged(() => {
           notifications++
         })
-        expect(await access.read((handle) => handle.credential.id)).toBe(fixture.identity.id)
-        await access.readControl(async (scope) => {
-          expect((await scope.refresh()).source).toEqual(scope.source)
-        })
+        expect((await access.read()).roster.map((member) => member.did)).toContain(
+          fixture.identity.id,
+        )
+        expect((await access.readControl()).snapshot.source).toEqual((await access.read()).source)
         expect(notifications).toBe(0)
         expect(await fixture.inspectRows()).toEqual(before)
       } finally {
@@ -500,9 +500,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
             await expect(
               owner.seed(history.newer, { replace, packageUse: history.packageUse }),
             ).rejects.toMatchObject({ reason: 'replace-required' })
-          expect(await access.read((handle) => Number(handle.epoch))).toBe(
-            Number(history.exact.epoch),
-          )
+          expect((await access.read()).epoch).toBe(Number(history.exact.epoch))
           expect(
             await owner.seed(history.newer, { replace: true, packageUse: history.packageUse }),
           ).toEqual({ groupID, incarnation: 2 })
@@ -519,7 +517,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           expect(await fixture.authenticator(history.restored)).toEqual(
             await fixture.authenticator(history.exact),
           )
-          await expect(access.read(() => {})).rejects.toMatchObject({
+          await expect(access.read()).rejects.toMatchObject({
             name: 'DisplacedGroupHandleError',
           })
           expect(access.runtime.snapshot()).toBeNull()
@@ -556,13 +554,11 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         )
         await entered.promise
         await expect(owner.delete(key)).rejects.toMatchObject({ name: 'RegistryRetiringError' })
-        await expect(access.read(() => {})).rejects.toMatchObject({ name: 'RegistryRetiringError' })
+        await expect(access.read()).rejects.toMatchObject({ name: 'RegistryRetiringError' })
         release.release()
         expect(await attempt).toMatchObject({ error: { name: 'RegistryRetireHookError' } })
         remove()
-        expect(await access.read((handle) => Number(handle.epoch))).toBe(
-          Number(history.exact.epoch),
-        )
+        expect((await access.read()).epoch).toBe(Number(history.exact.epoch))
         expect(
           (await fixture.device.groups.loadTrust(groupID))?.spentEpochAuthenticators,
         ).toHaveLength(1)
@@ -572,23 +568,17 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       }
     })
 
-    test('concurrent mutate serialises current source and co-writes trust once per operation', async () => {
+    test('named adoptions co-write source and trust', async () => {
       const fixture = await create()
       try {
         const access = await fixture.registry.access(groupID)
-        const epochs = await Promise.all(
-          [1, 2].map(() =>
-            access.mutate(async (handle, persist) => {
-              const next = await fixture.advance(handle)
-              await persist(next)
-              await persist(next)
-              return Number(next.epoch)
-            }),
-          ),
-        )
-        expect(epochs).toEqual([1, 2])
-        expect(access.stateVersion()).toBe(3)
-        expect((await fixture.device.groups.loadTrust(groupID))?.installed.epoch).toBe(2)
+        for (const epoch of [1, 2]) {
+          const accepted = await fixture.acceptedOrdinary(access)
+          expect(await access.adopt(accepted.candidate, accepted.expected, accepted.write)).toBe(
+            'installed',
+          )
+          expect((await access.read()).epoch).toBe(epoch)
+        }
         expect(
           (await fixture.device.groups.loadTrust(groupID))?.spentEpochAuthenticators,
         ).toHaveLength(3)
@@ -597,74 +587,15 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       }
     })
 
-    test('mutate persists final staged prepare progress and never publishes a throwing callback', async () => {
+    test('unregistered candidate references refuse without changing storage', async () => {
       const fixture = await create()
       try {
         const access = await fixture.registry.access(groupID)
-        let finalBytes: Uint8Array | undefined
-        const handle = await fixture.restoreCommittedSender(groupID)
-        await access.mutate(async (issued, persist) => {
-          await expect(fixture.advanceSender(issued)).rejects.toThrow()
-          await fixture.advanceSender(handle)
-          finalBytes = fixture.stateBytes(handle)
-          await persist(handle)
-          await expect(fixture.advanceSender(handle)).rejects.toThrow()
-          await persist(handle)
-        })
-        const committed = await fixture.device.groups.loadState(key)
-        expect(committed).toMatchObject({ senderHWM: 1 })
-        expect(committed !== null && !committed.deleted && committed.state).toEqual(finalBytes)
+        const accepted = await fixture.acceptedOrdinary(access)
         const before = await fixture.inspectRows()
-        const snapshot = access.runtime.snapshot()
-        await expect(
-          access.mutate(async (handle, persist) => {
-            await persist(await fixture.advance(handle))
-            throw new Error('Prepare refused')
-          }),
-        ).rejects.toThrow('Prepare refused')
-        expect(await fixture.inspectRows()).toEqual(before)
-        expect(access.runtime.snapshot()).toEqual(snapshot)
-      } finally {
-        await fixture.close()
-      }
-    })
-
-    test.each(['accepted', 'unresolved'] as const)(
-      'mutate without occurrence provenance cannot bypass an %s control build',
-      async (stage) => {
-        const fixture = await create()
-        try {
-          const access = await fixture.registry.access(groupID)
-          const accepted = await fixture.acceptedOrdinary(access, {
-            accepted: stage === 'accepted',
-          })
-          const control = await fixture.device.groups.ports(key).control.load()
-          expect(control.commitOnce).not.toBeNull()
-          if (stage === 'unresolved') expect(control.commitOnce?.acceptedAs).toBeUndefined()
-          else expect(control.commitOnce?.acceptedAs).toBeDefined()
-          const before = await fixture.inspectRows()
-          await expect(
-            access.mutate(async (_handle, persist) => {
-              await persist(accepted.candidate)
-            }),
-          ).rejects.toMatchObject({ name: 'ControlAdoptionMovedError' })
-          expect(await fixture.inspectRows()).toEqual(before)
-          expect(access.epoch()).toBe(0)
-        } finally {
-          await fixture.close()
-        }
-      },
-    )
-
-    test('ordinary replace refuses candidates without accepted provenance', async () => {
-      const fixture = await create()
-      try {
-        const access = await fixture.registry.access(groupID)
-        const candidate = await fixture.advance(await access.read((handle) => handle))
-        const before = await fixture.inspectRows()
-        await expect(access.replace(candidate)).rejects.toMatchObject({
-          name: 'RegistryRecoveryReplacementError',
-        })
+        expect(
+          await access.adopt({ id: crypto.randomUUID() }, accepted.expected, accepted.write),
+        ).toBe('moved')
         expect(await fixture.inspectRows()).toEqual(before)
       } finally {
         await fixture.close()
@@ -704,22 +635,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       }
     })
 
-    test('ordinary mutation cannot advance a live build source without an adoption write', async () => {
-      const fixture = await create()
-      try {
-        const access = await fixture.registry.access(groupID)
-        const own = await fixture.acceptedOrdinary(access)
-        const before = await fixture.inspectRows()
-        await expect(
-          access.mutate(async (_handle, persist) => persist(own.candidate)),
-        ).rejects.toThrow()
-        expect(await fixture.inspectRows()).toEqual(before)
-      } finally {
-        await fixture.close()
-      }
-    })
-
-    test.each(['adopt', 'replace'] as const)(
+    test.each(['adopt'] as const)(
       'ordinary %s refuses incomplete occurrence written as landed with a Welcome',
       async (method) => {
         const fixture = await create()
@@ -746,7 +662,9 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           if (method === 'adopt')
             expect(await access.adopt(own.candidate, own.expected, own.write)).toBe('moved')
           else
-            await expect(access.replace(own.candidate, () => own.write)).rejects.toMatchObject({
+            await expect(
+              access.adopt(own.candidate, own.expected, own.write),
+            ).rejects.toMatchObject({
               name: 'ControlAdoptionMovedError',
             })
           expect(await fixture.inspectRows()).toEqual(before)
@@ -756,7 +674,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       },
     )
 
-    test.each(['adopt', 'replace'] as const)(
+    test.each(['adopt'] as const)(
       'ordinary %s requires the accepted candidate and replay never reinstalls',
       async (method) => {
         const fixture = await create()
@@ -770,20 +688,20 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
             )
           else
             await expect(
-              access.replace(accepted.alternate, () => accepted.write),
+              access.adopt(accepted.alternate, accepted.expected, accepted.write),
             ).rejects.toMatchObject({ name: 'ControlAdoptionMovedError' })
           expect(await fixture.inspectRows()).toEqual(before)
           if (method === 'adopt')
             expect(await access.adopt(accepted.candidate, accepted.expected, accepted.write)).toBe(
               'installed',
             )
-          else await access.replace(accepted.candidate, () => accepted.write)
+          else await access.adopt(accepted.candidate, accepted.expected, accepted.write)
           const installed = await fixture.inspectRows()
           if (method === 'adopt')
             expect(await access.adopt(accepted.candidate, accepted.expected, accepted.write)).toBe(
               'noop',
             )
-          else await access.replace(accepted.candidate, () => accepted.write)
+          else await access.adopt(accepted.candidate, accepted.expected, accepted.write)
           expect(await fixture.inspectRows()).toEqual(installed)
           expect(access.epoch()).toBe(1)
         } finally {
@@ -844,11 +762,15 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           outcome.error.name === 'GroupUnavailableError'
         ) {
           expect(access.runtime.snapshot()).toBeNull()
-          await expect(access.read(() => {})).rejects.toMatchObject({
+          await expect(access.read()).rejects.toMatchObject({
             name: 'DisplacedGroupHandleError',
           })
         }
-        expect(await (await owner.access(groupID)).read((handle) => handle.groupID)).toBe(groupID)
+        expect(
+          await (await owner.access(groupID))
+            .read()
+            .then((snapshot) => snapshot.source.key.groupID),
+        ).toBe(groupID)
       } finally {
         await fixture.close()
       }
@@ -970,7 +892,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         ).toMatchObject([{ error: { name: 'GroupUnavailableError' } }])
         expect(await fixture.device.groups.loadState(key)).toMatchObject({ deleted: true })
         expect(access.runtime.snapshot()).toBeNull()
-        await expect(access.read(() => {})).rejects.toMatchObject({
+        await expect(access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
         await expect(owner.access(groupID)).rejects.toMatchObject({ name: 'GroupUnavailableError' })
@@ -1276,9 +1198,8 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             const owner = fixture.registry
             await owner.seed(history.exact, { packageUse: history.packageUse })
             const sourceAccess = await owner.access(groupID)
-            await sourceAccess.mutate(async (handle, persist) => {
-              await persist(await fixture.advance(handle))
-            })
+            const accepted = await fixture.acceptedOrdinary(sourceAccess)
+            await sourceAccess.adopt(accepted.candidate, accepted.expected, accepted.write)
             const advancedState = await fixture.device.groups.loadState(key)
             if (advancedState === null || advancedState.deleted)
               throw new Error('Missing source state')
@@ -1399,9 +1320,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
               await sourcePorts.cursor.load('old-app-topic'),
               'isolation source saves application cursor',
             ).toBe('old-app-position')
-            const advancedAuthenticator = await sourceAccess.read((handle) =>
-              fixture.authenticator(handle),
-            )
+            const advancedAuthenticator = (await sourceAccess.read()).source.identity?.authenticator
             // This case exercises independent source sender progress through the legacy codec.
             const recovery = await fixture.confirmedRecovery(key, {
               confirm: true,
@@ -1454,7 +1373,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                 throw new Error('Switch completed before pending proof')
               }),
             ])
-            await expect(sourceAccess.read(() => {})).rejects.toMatchObject({
+            await expect(sourceAccess.read()).rejects.toMatchObject({
               name: 'RegistryRetiringError',
             })
             expect(publicationDrained).toBe(true)
@@ -1472,7 +1391,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             if (outcome === 'rollback') {
               expect(await fixture.device.groups.loadState(destination)).toBeNull()
               const fresh = await owner.access(groupID)
-              expect(await fresh.read((handle) => fixture.authenticator(handle))).toEqual(
+              expect((await fresh.read()).source.identity?.authenticator).toEqual(
                 advancedAuthenticator,
               )
             }
@@ -1487,7 +1406,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
               ).toMatchObject({
                 version: 1,
                 senderHWM: 16,
-                state: fixture.stateBytes(await fixture.restoreCommittedSender(groupID)),
+                state: fixture.stateBytes(await fixture.restoreHostSender(groupID)),
               })
               const ports = fixture.device.groups.ports(destination)
               expect(
@@ -1525,7 +1444,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                 retired.outcomes,
                 'source retains owed outcomes and settles queued work',
               ).toEqual([
-                ...sentinels.putOutcomes,
+                ...sourceControl.outcomes,
                 {
                   id: 'old-operation',
                   opID: 'old-operation',
@@ -1534,10 +1453,10 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                 },
               ])
               expect(retired.welcomes, 'source retains Welcome obligations').toEqual(
-                sentinels.putWelcomes,
+                sourceControl.welcomes,
               )
-              expect(retired.applied).toEqual(sentinels.putApplied)
-              expect(retired.responses).toEqual(sentinels.putResponses)
+              expect(retired.applied).toEqual(sourceControl.applied)
+              expect(retired.responses).toEqual(sourceControl.responses)
               expect(retired.cursor).toEqual(sentinels.cursor)
               expect(retired.rejoin, 'source retains adopted recovery continuation').toEqual({
                 ...recovery.record,

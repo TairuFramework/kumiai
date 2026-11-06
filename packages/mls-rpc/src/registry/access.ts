@@ -1,5 +1,4 @@
 import {
-  assertRetainsKnownEffects,
   decodeClientState,
   denyApplicationSend,
   encodeClientState,
@@ -28,14 +27,14 @@ import {
   SavedControlCompatibilityError,
   type SendAdmission,
 } from '@kumiai/rpc'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { toB64U } from '@sozai/codec'
 
 import {
-  type ControlHandleAccess,
   type ControlRead,
-  type ControlReadScope,
-  type HandleAccess,
   type PersistContext,
   retainsKnownEffects,
+  type UnmanagedControlHandleAccess,
 } from '../access.js'
 import { currentCheckpointFact, prepareCheckpointInstallation } from '../checkpoint-capture.js'
 import { controlCompatible } from '../control-compat.js'
@@ -46,10 +45,8 @@ import { groupBatchFor } from '../group-batch-binding.js'
 import { consumesInboundCommit } from '../inbound-commit.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import type { OwnerQueues } from '../owner-queue.js'
-import { decodeStoredValue, encodeStoredValue } from '../persistence-codec.js'
 import {
   DisplacedGroupHandleError,
-  GroupStateUncertainError,
   GroupUnavailableError,
   RegistryRecoveryReplacementError,
 } from '../persistence-errors.js'
@@ -92,7 +89,11 @@ import {
 } from './reserve.js'
 import type { createRegistryRuntime } from './runtime.js'
 import { RetainedTrustUnavailableError, readRetainedTrust } from './safety.js'
-import { readRecoverySource } from './source.js'
+import {
+  readSourceAdmission,
+  registerSourceInspection,
+  SourceProjectionUnavailableError,
+} from './source-command-runtime.js'
 import {
   bindControlCommands,
   createControlCommandAdapter,
@@ -141,15 +142,6 @@ export type RegistryOwner = {
   expected: Map<number, ReadableGroupState>
   maintenance: ReturnType<typeof createLiveSend> | null
 }
-
-export const registryCapturedReplacements = new WeakMap<
-  RegistryHandleAccess,
-  (
-    captured: Relinquished,
-    adoption: Parameters<HandleAccess['replace']>[1],
-    prepare: Parameters<HandleAccess['replace']>[2],
-  ) => Promise<boolean>
->()
 
 export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   owner: RegistryOwner
@@ -259,66 +251,11 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       throw error
     }
   }
-  async function read<T>(fn: (handle: GroupHandle) => T | Promise<T>): Promise<T> {
-    params.assertAvailable()
-    try {
-      return await capability.read(owner.key.groupID, async (reads) => {
-        const { handle } = await isolated(reads)
-        return await fn(handle)
-      })
-    } catch (error) {
-      await params.diagnoseFailure(error)
-      throw error
-    } finally {
-      params.publish()
-    }
-  }
-  async function readControl<T>(fn: (scope: ControlReadScope) => Promise<T>): Promise<T> {
-    params.assertAvailable()
-    try {
-      return await capability.read(owner.key.groupID, async (reads) => {
-        let active = true
-        const refresh = async (): Promise<ControlRead> => {
-          if (!active) throw new Error('Control read scope has ended')
-          const value = await isolated(reads)
-          if (!active) throw new Error('Control read scope has ended')
-          return value
-        }
-        const loadControl = async (control?: ControlStore): Promise<ControlSnapshot> => {
-          if (!active) throw new Error('Control read scope has ended')
-          if (control !== undefined && !sameStoredValue(control.key, owner.key))
-            throw new DisplacedGroupHandleError('Control store belongs to another incarnation')
-          const value = await reads.control(owner.key.incarnation)
-          if (!active) throw new Error('Control read scope has ended')
-          return value
-        }
-        try {
-          return await fn({
-            ...(await refresh()),
-            refresh,
-            loadControl,
-            loadCheckpoints: () => {
-              if (!active) throw new Error('Control read scope has ended')
-              return reads.checkpoints()
-            },
-          })
-        } finally {
-          active = false
-        }
-      })
-    } catch (error) {
-      await params.diagnoseFailure(error)
-      throw error
-    } finally {
-      params.publish()
-    }
-  }
   function moved(cause?: unknown): Error {
     const error = new Error('Ordinary adoption source or candidate moved', { cause })
     error.name = 'ControlAdoptionMovedError'
     return error
   }
-  class Noop extends Error {}
   function journalFor(write: AdoptionWrite | undefined): ControlJournal {
     if (write?.expected?.journal === undefined || write.expected.occurrence === undefined)
       throw new RegistryRecoveryReplacementError(
@@ -435,15 +372,6 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       (typeof write.mutationID !== 'string' || write.mutationID.length === 0)
     )
       throw new TypeError('Adoption requires a mutation ID')
-  }
-  // Resolution precedes replay and spent checks. Uncertainty supplies no success/rollback inference.
-  async function proved(mutationID: string): Promise<boolean> {
-    try {
-      return (await params.resolve(mutationID)) === 'committed'
-    } catch (error) {
-      if (!(error instanceof GroupStateUncertainError)) throw error
-      return false
-    }
   }
   async function destinationFor(next: GroupHandle, write: AdoptionWrite): Promise<GroupHandle> {
     const journal = journalFor(write)
@@ -564,355 +492,6 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       )
     return destination
   }
-  async function ordinary(
-    captured: Relinquished,
-    supplied: { expected: AdoptionExpected; write: AdoptionWrite } | undefined,
-    prepare?: Parameters<HandleAccess['replace']>[2],
-    adoption?: Parameters<HandleAccess['replace']>[1],
-    restored?: GroupHandle,
-  ): Promise<'installed' | 'noop'> {
-    const next =
-      restored ??
-      (await restoreCaptured(
-        environment,
-        capturedRecord(captured, owner.key, owner.value.record.version + 1),
-      ))
-    params.assertAvailable()
-    assertMutationID(supplied?.write)
-    const committed = supplied === undefined ? false : await proved(supplied.write.mutationID)
-    try {
-      return await live.run(
-        { groupID: owner.key.groupID, mutationID: supplied?.write.mutationID ?? null },
-        async (reads) => {
-          if (supplied !== undefined && (committed || params.safetyHeld() !== null)) {
-            const { write } = supplied
-            const journal = journalFor(write)
-            if (!ordinaryProof(write, journal)) throw moved()
-            let replay = committed
-            if (!replay) {
-              const current = await readRecoverySource(reads, owner.key.groupID)
-              const proof = write.expected?.occurrence
-              const control = await reads.control(owner.key.incarnation)
-              const row = control.applied.find(
-                (row) => row.epoch === journal.source.identity?.epoch,
-              )
-              replay =
-                proof !== undefined &&
-                sameStoredValue(current.identity, {
-                  ...owner.key,
-                  epoch: Number(next.epoch),
-                  authenticator: next.state.keySchedule.epochAuthenticator,
-                }) &&
-                ((row?.payloadDigest === proof.payloadDigest &&
-                  row?.sequenceID === proof.position) ||
-                  (await reads.controlMutation(owner.key.incarnation)) === write.mutationID)
-            }
-            if (replay) {
-              await destinationFor(next, write)
-              throw new Noop()
-            }
-          }
-          assertSafety()
-          const { handle: current, source } = await isolated(reads, assertSafety)
-          assertSafety()
-          const value = owner.value
-          const lifetime = await reads.lifetime()
-          assertSafety()
-          const write = supplied?.write ?? adoption?.(staged(next))
-          assertMutationID(write)
-          journalFor(write)
-          if (write === undefined || write.expected === undefined)
-            throw new RegistryRecoveryReplacementError('Ordinary replacement requires provenance')
-          const expected = supplied?.expected ?? {
-            key: write.expected.key,
-            stateVersion: write.expected.stateVersion,
-            identity: write.expected.identity,
-          }
-          const destination = await ordinaryDestination(
-            reads,
-            source,
-            next,
-            expected,
-            write,
-            committed || lifetime?.mutationID === write.mutationID,
-            prepare === undefined ? undefined : () => prepare(current, source),
-          )
-          if (destination === null) throw new Noop()
-          if (current.anchor.controller != null)
-            assertRetainsKnownEffects(
-              current.anchor.controller,
-              current.registry,
-              destination.registry,
-            )
-          assertSafety()
-          // The decoded handle is isolated from the caller and only now may carry source progress.
-          await current.carryReceiveProgress(destination)
-          const {
-            record,
-            handle: installed,
-            reservation,
-            eligibility,
-          } = await recordFor(await relinquishSend(destination), value, destination)
-          const trust = recoveryTrustFor(installed, value.key, value.trust)
-          return {
-            expected: lifetime,
-            mutationID: write.mutationID,
-            value: {
-              source,
-              record,
-              trust,
-              write,
-              reservation,
-              eligibility,
-              checkpoint: await prepareCheckpointInstallation({
-                key: owner.key,
-                handle: installed,
-                mutationID: write.mutationID,
-                stateVersion: record.version,
-                previousFact: currentCheckpointFact(await reads.checkpoints())?.canonical ?? null,
-              }),
-            },
-          }
-        },
-        async (stores, prepared) => {
-          await assertWorkSafety(stores)
-          const target = stores.incarnation(owner.key.incarnation)
-          const record = await target.state.load()
-          const trust = await readRetainedTrust({ trust: stores.trust.load }, owner.key)
-          if (
-            record === null ||
-            record.version !== prepared.source.stateVersion ||
-            !sameStoredValue(trust?.installed, prepared.source.identity)
-          )
-            throw moved()
-          if (prepared.source.identity === null) throw moved()
-          controlBuildContexts.set(stores.tx, {
-            kind: 'adoption',
-            before: prepared.source.identity,
-            after: prepared.trust.installed,
-            ...(!prepared.record.deleted && prepared.record.terminal
-              ? { removed: true as const }
-              : {}),
-          })
-          try {
-            await writeState(
-              stores,
-              prepared.record,
-              prepared.trust,
-              prepared.write,
-              prepared.checkpoint,
-            )
-          } finally {
-            controlBuildContexts.delete(stores.tx)
-          }
-          return 'installed' as const
-        },
-      )
-    } catch (error) {
-      if (error instanceof Noop) return 'noop'
-      await params.diagnoseFailure(error)
-      if (error instanceof RetainedTrustUnavailableError)
-        // biome-ignore lint/style/useErrorCause: Mutation boundaries expose the diagnosed safety reason.
-        throw new GroupSafetyHeldError('recovery-unavailable')
-      throw error
-    } finally {
-      params.publish()
-    }
-  }
-  const mutate: HandleAccess['mutate'] = async (fn, adoption) => {
-    params.assertAvailable()
-    assertSafety()
-    const fallbackMutationID = crypto.randomUUID()
-    let mutationResult: { value: Awaited<ReturnType<typeof fn>> } | undefined
-    let noopResult: { value: Awaited<ReturnType<typeof fn>> } | undefined
-    try {
-      return await live.run(
-        {
-          groupID: owner.key.groupID,
-          mutationID: adoption === undefined ? fallbackMutationID : null,
-        },
-        async (reads) => {
-          assertSafety()
-          const { handle, source } = await isolated(reads, assertSafety)
-          assertSafety()
-          const value = owner.value
-          const lifetime = await reads.lifetime()
-          let record: ReadableGroupState | undefined
-          let trust: ValidatedGroupState['trust'] | undefined
-          let eligibility: Uint8Array | undefined
-          let reservation: Awaited<ReturnType<typeof recordFor>>['reservation'] = null
-          let write: AdoptionWrite | undefined
-          let checkpoint: CheckpointFactRecord | undefined
-          let mutationID: string = fallbackMutationID
-          let nooped = false
-          let active = true
-          const persist = async (input: GroupHandle, ctx?: PersistContext): Promise<void> => {
-            const captured = await relinquishSend(input, ctx)
-            const candidate = await restoreCaptured(
-              environment,
-              capturedRecord(captured, value.key, value.record.version + 1),
-            )
-            if (!active) throw new Error('Mutation prepare scope has ended')
-            assertSafety()
-            const proposed = adoption?.(staged(candidate))
-            const stagedWrite =
-              proposed === undefined
-                ? undefined
-                : (decodeStoredValue(encodeStoredValue(proposed)) as AdoptionWrite)
-            assertMutationID(stagedWrite)
-            let final = candidate
-            if (stagedWrite?.expected?.journal !== undefined) {
-              const destination = await ordinaryDestination(
-                reads,
-                source,
-                candidate,
-                {
-                  key: stagedWrite.expected.key,
-                  stateVersion: stagedWrite.expected.stateVersion,
-                  identity: stagedWrite.expected.identity,
-                },
-                stagedWrite,
-                // Attempt-bound lifetime reads prove the provider-accounted mutation without a root call.
-                lifetime?.mutationID === stagedWrite.mutationID,
-              )
-              if (destination === null) {
-                nooped = true
-                return
-              }
-              final = destination
-              const committedSource = await restoreValidated(value, environment)
-              await committedSource.carryReceiveProgress(final)
-            } else if (
-              candidate.state.groupActiveState.kind === 'removedFromGroup' ||
-              Number(candidate.epoch) !== value.record.epoch ||
-              !sameStoredValue(
-                candidate.state.keySchedule.epochAuthenticator,
-                value.record.epochAuthenticator,
-              )
-            ) {
-              const control = await reads.control(owner.key.incarnation)
-              if (
-                (control.commitOnce !== null ||
-                  candidate.state.groupActiveState.kind === 'removedFromGroup') &&
-                !consumesInboundCommit({
-                  context: ctx,
-                  source: handle,
-                  result: input,
-                  capturedState: captured.state,
-                  cursorBefore: control.cursor,
-                  record: value.record,
-                  write: stagedWrite,
-                })
-              )
-                throw moved()
-            }
-            const saved =
-              final === candidate
-                ? await recordFor(captured, value, candidate)
-                : await recordFor(await relinquishSend(final), value, final)
-            const stagedRecord = saved.record
-            const stagedTrust = recoveryTrustFor(saved.handle, value.key, value.trust)
-            if (!active) throw new Error('Mutation prepare scope has ended')
-            const stagedMutationID = stagedWrite?.mutationID ?? fallbackMutationID
-            const stagedCheckpoint =
-              stagedRecord.epoch === value.record.epoch &&
-              sameStoredValue(stagedRecord.epochAuthenticator, value.record.epochAuthenticator)
-                ? undefined
-                : await prepareCheckpointInstallation({
-                    key: owner.key,
-                    handle: saved.handle,
-                    mutationID: stagedMutationID,
-                    stateVersion: stagedRecord.version,
-                    previousFact:
-                      currentCheckpointFact(await reads.checkpoints())?.canonical ?? null,
-                  })
-            if (!active) throw new Error('Mutation prepare scope has ended')
-            record = stagedRecord
-            eligibility = saved.eligibility
-            reservation = saved.reservation
-            trust = stagedTrust
-            write = stagedWrite
-            mutationID = stagedMutationID
-            checkpoint = stagedCheckpoint
-          }
-          let result: Awaited<ReturnType<typeof fn>>
-          try {
-            assertSafety()
-            result = await fn(handle, persist)
-            assertSafety()
-            if (record === undefined && !nooped) await persist(handle)
-          } finally {
-            active = false
-          }
-          if (record === undefined && nooped) {
-            noopResult = { value: result }
-            throw new Noop()
-          }
-          if (record === undefined || trust === undefined || eligibility === undefined)
-            throw new Error('Mutation state was not staged')
-          mutationResult = { value: result }
-          return {
-            expected: lifetime,
-            mutationID,
-            value: { record, trust, write, source, checkpoint, reservation, eligibility },
-          }
-        },
-        async (stores, prepared) => {
-          await assertWorkSafety(stores)
-          if (prepared.write !== undefined && prepared.source.identity !== null)
-            controlBuildContexts.set(stores.tx, {
-              kind: 'adoption',
-              before: prepared.source.identity,
-              after: prepared.trust.installed,
-              ...(!prepared.record.deleted && prepared.record.terminal
-                ? { removed: true as const }
-                : {}),
-            })
-          try {
-            await writeState(
-              stores,
-              prepared.record,
-              prepared.trust,
-              prepared.write,
-              prepared.checkpoint,
-            )
-          } finally {
-            controlBuildContexts.delete(stores.tx)
-          }
-          if (mutationResult === undefined) throw new Error('Missing prepared mutation result')
-          return mutationResult.value
-        },
-      )
-    } catch (error) {
-      if (error instanceof Noop && noopResult !== undefined) return noopResult.value
-      await params.diagnoseFailure(error)
-      if (error instanceof RetainedTrustUnavailableError)
-        // biome-ignore lint/style/useErrorCause: Mutation boundaries expose the diagnosed safety reason.
-        throw new GroupSafetyHeldError('recovery-unavailable')
-      throw error
-    } finally {
-      params.publish()
-    }
-  }
-  const replace: HandleAccess['replace'] = async (next, adoption, prepare) => {
-    const captured = await relinquishSend(next)
-    params.assertAvailable()
-    assertSafety()
-    await ordinary(captured, undefined, prepare, adoption)
-    next.confirmAdopted()
-  }
-  async function adopt(
-    next: GroupHandle,
-    expected: AdoptionExpected,
-    write: AdoptionWrite,
-  ): Promise<'installed' | 'noop' | 'moved'> {
-    try {
-      return await ordinary(await relinquishSend(next), { expected, write })
-    } catch (error) {
-      if (error instanceof Error && error.name === 'ControlAdoptionMovedError') return 'moved'
-      throw error
-    }
-  }
   function assertReceiveAvailable(): void {
     params.assertAvailable()
     assertSafety()
@@ -978,7 +557,36 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
     capability,
     binding: owner.sourceBinding,
     assertAvailable: params.assertAvailable,
+    async diagnoseFailure(error) {
+      await params.diagnoseFailure(error)
+      if (error instanceof RetainedTrustUnavailableError) assertSafety()
+    },
   })
+  async function inspect<T extends 'source.inspect' | 'source.controlSnapshot'>(command: T) {
+    capability.assertRoot()
+    params.assertAvailable()
+    const submit = () =>
+      params.source.executor.execute({ binding: owner.sourceBinding, command, input: undefined })
+    try {
+      try {
+        return (await submit()).value
+      } catch (error) {
+        if (!(error instanceof SourceProjectionUnavailableError)) throw error
+        const renewed = await params.source.control.admit(owner.key, 'source')
+        if (!sameStoredValue(renewed, owner.sourceBinding))
+          throw new DisplacedGroupHandleError('Source binding is superseded', { cause: error })
+        return (await submit()).value
+      }
+    } catch (error) {
+      if (error instanceof GroupUnavailableError || error instanceof DisplacedGroupHandleError)
+        params.invalidate(error instanceof DisplacedGroupHandleError || error.reason === 'deleted')
+      await params.diagnoseFailure(error)
+      throw error
+    } finally {
+      params.publish()
+    }
+  }
+
   const access: RegistryHandleAccess = {
     createInvite: (input) => controlAdapter.execute('control.createInvite', input),
     assertPublicationEntry: publication.assertPublicationEntry,
@@ -1044,11 +652,10 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
     seal: live.seal,
     onRotationRequired: live.onRotationRequired,
     onAdmissionChanged: live.onAdmissionChanged,
-    read,
-    readControl,
-    mutate,
-    replace,
-    adopt,
+    read: async () => inspect('source.inspect'),
+    readControl: async () => inspect('source.controlSnapshot'),
+    adopt: (candidate, expected, write) =>
+      controlAdapter.execute('control.adoptRef', { candidate, expected, write }),
     onRetire(hook) {
       params.assertAvailable()
       const registered = () => hook()
@@ -1058,6 +665,22 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       }
     },
   }
+  registerSourceInspection(params.binding, owner.key, async (reads, scope) => {
+    const { handle: restored, source } = await isolated(reads, undefined, scope)
+    const handle = scope.protect(restored)
+    return {
+      source,
+      epoch: Number(handle.epoch),
+      roster: handle.listMembers().map((member) => ({
+        did: member.id,
+        leafIndex: member.leafIndex,
+        longForm: member.longForm,
+        ...(member.admission === undefined ? {} : { admission: member.admission }),
+      })),
+      ledger: await scope.call(() => handle.getLedger()),
+      ledgerComplete: await scope.call(() => handle.isLedgerComplete()),
+    }
+  })
   commands.bind(access.seal)
   commands.bind(access.runtime)
   bindRegistryStreamingOpen(access, {
@@ -1217,7 +840,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     })
                   assertActive()
                 }
-                const local: ControlHandleAccess = {
+                const local: UnmanagedControlHandleAccess = {
                   epoch: () => {
                     assertActive()
                     return Number(handle.epoch)
@@ -1516,6 +1139,40 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   registerSourceControl(params.binding, owner.key, {
     adapter: controlAdapter,
     batch: controlBatch,
+    inspectAdoption(binding, prepared, input) {
+      return capability.read(owner.key.groupID, async (reads) => {
+        assertSourceBinding(binding)
+        const { source } = await readSourceAdmission(reads, owner.key)
+        assertSourceBinding(binding)
+        const proof = input.write.expected?.occurrence
+        if (
+          proof === undefined ||
+          !sameStoredValue(proof.source.key, prepared.expected.key) ||
+          !sameStoredValue(proof.source.identity, prepared.expected.identity) ||
+          proof.payloadDigest !== prepared.payloadDigest
+        )
+          return 'moved'
+        const control = await reads.control(owner.key.incarnation)
+        if (sameStoredValue(source.identity, prepared.identity))
+          return control.applied.some(
+            (row) =>
+              row.epoch === prepared.expected.identity?.epoch &&
+              row.digest === prepared.digest &&
+              row.payloadDigest === proof.payloadDigest &&
+              row.sequenceID === proof.position,
+          )
+            ? 'noop'
+            : 'moved'
+        const slot = control.commitOnce
+        return sameStoredValue(source.identity, prepared.expected.identity) &&
+          slot !== null &&
+          slot.digest === prepared.digest &&
+          slot.payloadDigest === prepared.payloadDigest &&
+          toB64U(sha256(slot.journal)) === prepared.journalDigest
+          ? 'current'
+          : 'moved'
+      })
+    },
     context(local) {
       return {
         ...local,
@@ -1561,7 +1218,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         scope.assertLive()
         return copyStoredValue(snapshot)
       }
-      const local: ControlHandleAccess = {
+      const local: UnmanagedControlHandleAccess = {
         epoch: () => {
           scope.assertLive()
           return Number(handle.epoch)
@@ -1632,20 +1289,6 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   registryLiveSend.set(access, live)
   registryReceiveSlots.set(access, params.live)
   leaseReaders.set(access, live.snapshot)
-  registryCapturedReplacements.set(access, async (captured, adoption, prepare) => {
-    const next = await restoreCaptured(
-      environment,
-      capturedRecord(captured, owner.key, owner.value.record.version + 1),
-    )
-    if (prepare !== undefined) {
-      const current = await readControl(async ({ handle, source }) => ({ handle, source }))
-      if (!(await prepare(current.handle, current.source))) return false
-    }
-    const write = adoption?.(staged(next))
-    if (write?.expected === undefined)
-      throw new RegistryRecoveryReplacementError('Ordinary replacement requires provenance')
-    await ordinary(captured, { expected: write.expected, write }, undefined, undefined, next)
-    return true
-  })
+
   return access
 }

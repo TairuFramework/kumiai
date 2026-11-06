@@ -191,7 +191,7 @@ test('heartbeat deadline persists across restart', async () => {
   const heartbeat = vi.mocked(f.mux.publish).mock.calls[1]?.[0]
   expect(heartbeat?.payload).toEqual(saved?.payload)
   expect(heartbeat?.publishID).not.toBe(saved?.publishID)
-  expect(f.service.signInstalled).toHaveBeenCalledTimes(1)
+  expect(f.service.signInstalled).toHaveBeenCalledTimes(2)
 })
 
 test('ambiguous handoff retries identical frame and ID', async () => {
@@ -569,4 +569,12 @@ test('a new installation after a clock rewind keeps the saved clock floor', asyn
   expect(f.mux.publish).toHaveBeenCalledTimes(2)
   const next = f.records().find((row) => row.id === 'new-publication')
   expect(next).toMatchObject({ nextHeartbeatAt: previous.nextHeartbeatAt })
+})
+
+test('saved checkpoint debt revalidates source admission before retry', async () => {
+  const f = setup()
+  await f.service.signInstalled('fact-0')
+  vi.mocked(f.service.signInstalled).mockRejectedValue(new Error('Source is terminal'))
+  await f.create().start()
+  expect(f.mux.publish).not.toHaveBeenCalled()
 })

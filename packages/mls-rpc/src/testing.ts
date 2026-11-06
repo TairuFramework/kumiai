@@ -7,7 +7,7 @@ import {
   registryLiveSend,
   registryMaintenanceGates,
 } from './registry/live-send.js'
-import { registryHandoffReaders, registrySenderRestorers } from './registry/registry.js'
+import { registryHandoffReaders } from './registry/registry.js'
 import type { GroupHandleRegistry, RegistryHandleAccess } from './registry/types.js'
 
 export { createMemoryDevicePersistence } from './memory-device-persistence.js'
@@ -18,14 +18,6 @@ export { createIncarnationStores } from './memory-incarnation-stores.js'
 export { createMemoryPackageStores } from './memory-package-stores.js'
 export { createMemoryTransaction } from './memory-transaction.js'
 export { createOwnerQueues } from './owner-queue.js'
-
-/** Test-only raw-key restoration exception. Never use this sender alongside registry leases. */
-export function restoreCommittedSender(registry: GroupHandleRegistry, groupID: string) {
-  const restore = registrySenderRestorers.get(registry)
-  if (restore === undefined) throw new TypeError('Unknown registry')
-  return restore(groupID)
-}
-
 export { ApplicationLeaseUnavailableError } from './registry/live-send.js'
 
 export function registryLeaseSnapshot(access: RegistryHandleAccess) {

@@ -43,7 +43,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import { CodecError } from 'ts-mls'
 
-import type { ControlHandleAccess } from './access.js'
+import type { HandleAccess, UnmanagedControlHandleAccess } from './access.js'
 import { copyBytes } from './bytes.js'
 import { decodeControlJournal } from './control-journal.js'
 import { deriveEntryKey, openEntries } from './crypto.js'
@@ -164,12 +164,12 @@ export async function validateRecoveryCommit(
 }
 
 export function createControlValidationPort(params: {
-  access?: ControlHandleAccess
+  access?: UnmanagedControlHandleAccess | HandleAccess
   identity: OwnIdentity
   options: GroupOptions
   entryLabel?: string
   /** Accept host journals and the library envelope decoded by decodeAutoRotationCandidate. */
-  restoreCandidate: (candidate: Uint8Array) => Promise<GroupHandle>
+  restoreCandidate?: (candidate: Uint8Array) => Promise<GroupHandle>
   restoreSource?: typeof restoreGroup
   assertNotTerminal?: () => void
 }): ControlValidationPort {
@@ -182,6 +182,11 @@ export function createControlValidationPort(params: {
           entryLabel: params.entryLabel,
         }),
     }
+  if (params.access !== undefined && !('replace' in params.access))
+    throw new TypeError('Managed validation requires registered command access')
+  const restoreCandidate = params.restoreCandidate
+  if (restoreCandidate === undefined)
+    throw new TypeError('Unmanaged validation requires candidate restoration')
   const assertNotTerminal = params.assertNotTerminal ?? (() => {})
   return {
     async restoreValidation(built) {
@@ -281,7 +286,7 @@ export function createControlValidationPort(params: {
           if (!(await source.verifyCommitSignature(commit))) return false
           assertNotTerminal()
           const candidate = denyApplicationSend(
-            restrictCommitAuthoring(await params.restoreCandidate(copyBytes(journal.candidate))),
+            restrictCommitAuthoring(await restoreCandidate(copyBytes(journal.candidate))),
           )
           const history = candidate.state.historicalReceiverData.get(BigInt(identity.epoch))
           return (

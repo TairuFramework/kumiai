@@ -311,7 +311,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const poison = await s.seal('2', fromUTF('{}'))
         const wrong = await s.seal('3')
         wrong.expectedAAD = encodeAppAAD({ topicID: 'wrong', intent: 'log' })
-        const advanced = await s.f.advance(await s.access.read((handle) => handle))
+        const advanced = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
         const future = await s.seal('20')
         future.ciphertext = await advanced.encrypt(encodeEventFrame('posted'), {
           aad: future.expectedAAD,
@@ -388,7 +388,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         for (let i = 0; i < 5; i++) await s.advance()
         const future = await s.seal(3)
         // A sender ahead of the receiver supplies a real future-epoch frame.
-        const advanced = await s.f.advance(await s.access.read((handle) => handle))
+        const advanced = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
         future.ciphertext = await advanced.encrypt(encodeEventFrame('posted'), {
           aad: future.expectedAAD,
         })

@@ -34,7 +34,7 @@ import type { ForkNoticeFixture } from '@kumiai/rpc-conformance'
 import { ed25519 } from '@noble/curves/ed25519.js'
 
 import { createCheckpointService } from '../../src/checkpoint.js'
-import { encodeControlJournal } from '../../src/control-journal.js'
+import { decodeControlJournal } from '../../src/control-journal.js'
 import { controlBuildContexts } from '../../src/control-write-context.js'
 import {
   bindEntryCapability,
@@ -53,7 +53,6 @@ import {
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
 import {
   decodeStoredValue,
-  encodeStoredValue,
   physicalRecordKey,
   recordAAD,
   sealRecord,
@@ -81,10 +80,10 @@ import {
   type RegistryRecoveryCoordinator,
   registryRecoveryCoordinator,
 } from '../../src/registry/recovery-coordinator.js'
-import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import { serveRetiredObligations } from '../../src/registry/retired.js'
 import { registryRetirement } from '../../src/registry/retirement.js'
 import { readRecoverySource } from '../../src/registry/source.js'
+import { controlCommands } from '../../src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../../src/registry/trust.js'
 import type {
   GroupHandleRegistry,
@@ -94,7 +93,7 @@ import type {
 import { type RecoveryEnvironment, registryOptions } from '../../src/registry/validation.js'
 import { deferred } from '../../src/runtime.js'
 import { createGroupSafety, type GroupSafety } from '../../src/safety.js'
-import { gateRegistryMaintenance, restoreCommittedSender } from '../../src/testing.js'
+import { gateRegistryMaintenance } from '../../src/testing.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
 import { createDevicePackages, provisionDevicePackage } from './device-packages.js'
 import { manageRecoveryCandidate, switchRecovery } from './managed-recovery.js'
@@ -106,6 +105,7 @@ import {
   createRegistryRecovery,
   type LegacyRecoveryFixture,
 } from './registry-recovery.js'
+import { createFixtureRegistry } from './registry-restoration.js'
 import { createRegistryWelcomeHistory, registryHandle } from './registry-welcome.js'
 import { memoryModel, restoreMemoryControlHandle } from './sealed-memory-mls.js'
 import { createStorageFixture, type RegistryStorageFixture } from './storage-persistence.js'
@@ -181,7 +181,7 @@ export type RegistryFixtureBase = {
   holdRestore(groupID: string): { started: Promise<void>; release(): void }
   holdProof(mutationID: string): { started: Promise<void>; release(): void }
   restores(): number
-  restoreCommittedSender(groupID?: string): Promise<GroupHandle>
+  restoreHostSender(groupID?: string): Promise<GroupHandle>
   restoreCount(groupID: string): number
   coldLoadCount(groupID: string): number
   overrideRestore(
@@ -611,7 +611,7 @@ async function assemble(
     get registry() {
       if (closed) throw new Error('Closed registry fixture')
       if (owner !== undefined) return owner
-      owner = createGroupHandleRegistry({
+      owner = createFixtureRegistry({
         persistence: fixture.device,
         batch: params.batch,
         providerID: fixture.device.providerID,
@@ -903,8 +903,20 @@ async function assemble(
     holdRestore: (groupID) => hold(restoreHolds, groupID),
     holdProof: storage.holdProof,
     restores: () => [...counts.values()].reduce((sum, count) => sum + count, 0),
-    restoreCommittedSender: (groupID = params.groupID) =>
-      restoreCommittedSender(fixture.registry, groupID),
+    restoreHostSender: (groupID = params.groupID) =>
+      (async () => {
+        const lifetime = await fixture.device.groups.load(groupID)
+        const record =
+          lifetime?.activeIncarnation == null
+            ? null
+            : await fixture.device.groups.loadState({
+                groupID,
+                incarnation: lifetime.activeIncarnation,
+              })
+        if (record === null || record.deleted || record.state === null)
+          throw new Error('Missing host state')
+        return restore({ ...record, state: record.state })
+      })(),
     restoreCount: (groupID) => counts.get(groupID) ?? 0,
     coldLoadCount: (groupID) => coldCounts.get(groupID) ?? 0,
     overrideRestore: (fn) => {
@@ -1095,13 +1107,6 @@ async function corrupt(
   )
 }
 
-function hostBytes(handle: GroupHandle) {
-  return encodeStoredValue({
-    state: encodeClientState(handle.state),
-    credential: handle.credential,
-    ledger: handle.ledgerTokens,
-  })
-}
 export async function restoreHost(
   fixture: RegistryFixtureBase,
   bytes: Uint8Array,
@@ -1143,42 +1148,37 @@ async function acceptedOrdinary(
   access: RegistryHandleAccess,
   options = { accepted: true },
 ) {
-  const { handle, source } = await access.readControl(async ({ handle, source }) => ({
-    handle,
-    source,
-  }))
-  const candidate = await fixture.advance(handle)
-  const alternate = await fixture.advance(await access.read((current) => current))
-  const stored = await fixture.device.groups.loadState(access.key)
-  if (stored === null || stored.deleted || stored.state === null) throw new Error('Missing source')
-  const journal = encodeControlJournal({
-    version: 1,
-    source,
-    checkpoint: null,
-    sourceState: stored.state,
-    sourceCredential: handle.credential,
-    sourceLedger: handle.ledgerTokens,
-    candidate: hostBytes(candidate),
-  })
-  const slot: ControlSlot = {
-    opID: 'rotation',
-    kind: 'rotation',
+  const commands = controlCommands(access)
+  if (commands === undefined) throw new Error('Missing managed commands')
+  const op = {
+    id: crypto.randomUUID(),
+    kind: 'rotation' as const,
     revokes: false,
-    enqueuedAt: 0,
-    deadline: 30000,
-    incarnation: 1,
-    epoch: Number(handle.epoch),
-    authenticatorBefore: handle.state.keySchedule.epochAuthenticator.slice(),
-    head: null,
-    expectedHead: null,
-    publishID: 'publish',
-    payload: new Uint8Array([1, 2, 3]),
-    payloadDigest: 'accepted-payload',
-    digest: 'rotation-digest',
-    bodies: [],
-    welcome: null,
-    journal,
+    body: new Uint8Array(),
+    seq: 1,
+    enqueuedAt: Date.now(),
+    deadline: Date.now() + 30_000,
+    stage: 'intent' as const,
   }
+  const control = fixture.device.groups.ports(access.key).control
+  await control.apply({ putOperations: [op] }, crypto.randomUUID())
+  const built = await commands.execute('control.build', { op, input: { kind: 'rotation' } })
+  const framed = {
+    payload: built.entries.sealed,
+    publishID: crypto.randomUUID(),
+    expectedHead: null,
+  }
+  const result = await commands.execute('control.save', { id: built.id, frame: framed })
+  if (result.kind !== 'saved') throw new Error('Missing saved candidate')
+  const saved = (await control.load()).commitOnce
+  if (saved === null) throw new Error('Missing saved journal')
+  const journal = saved.journal
+  const candidateHandle = await restoreHost(fixture, decodeControlJournal(journal).candidate)
+  const candidate = { id: built.id }
+  const alternate = { id: crypto.randomUUID() }
+
+  const slot: ControlSlot = { ...saved }
+
   await fixture.installRows({
     key: access.key,
     control: {
@@ -1186,7 +1186,7 @@ async function acceptedOrdinary(
     },
   })
   const proof = {
-    source: await access.readControl(async ({ source }) => source),
+    source: (await access.read()).source,
     coverage: 'complete' as const,
     position: asLogPosition('00001'),
     payloadDigest: slot.payloadDigest,
@@ -1196,7 +1196,7 @@ async function acceptedOrdinary(
       key: access.key,
       control: { commitOnce: { ...slot, acceptedAs: proof.position } },
     })
-  const expected = await access.readControl(async ({ source }) => source)
+  const expected = (await access.read()).source
   const write: AdoptionWrite = {
     mutationID: crypto.randomUUID(),
     expected: { ...expected, occurrence: proof, journal },
@@ -1222,10 +1222,10 @@ async function acceptedOrdinary(
           removed: false,
         },
       ],
-      cursor: { position: proof.position, epoch: Number(candidate.epoch) },
+      cursor: { position: proof.position, epoch: Number(candidateHandle.epoch) },
     },
   }
-  return { candidate, alternate, write, expected }
+  return { candidate, alternate, write, expected, handle: candidateHandle }
 }
 
 export async function createForkNoticeFixture(params: {
@@ -1279,7 +1279,7 @@ export async function createForkNoticeFixture(params: {
     if (before === null || before.deleted) throw new Error('Missing fork installation')
     const handle = await wrap(local)
     if (params.mode === 'real-mls')
-      await (await fixture.restoreCommittedSender(key.groupID)).carryReceiveProgress(handle)
+      await (await fixture.restoreHostSender(key.groupID)).carryReceiveProgress(handle)
     await fixture.installRows({
       key,
       state: {
@@ -1644,7 +1644,7 @@ export async function createNotMemberFixture(
     const previous = await fixture.device.groups.loadState(key)
     if (previous === null || previous.deleted) throw new Error('Missing diagnostic installation')
     if (fixture !== local || params.mode !== 'double')
-      await (await fixture.restoreCommittedSender(key.groupID)).carryReceiveProgress(handle)
+      await (await fixture.restoreHostSender(key.groupID)).carryReceiveProgress(handle)
     await fixture.installRows({
       key,
       state: {

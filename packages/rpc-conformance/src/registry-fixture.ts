@@ -1,3 +1,16 @@
+type PublicOutcome<T> = T extends { kind: 'unknown' } ? Omit<T, 'lostCommit'> : T
+type PublicRejoin<T> = T extends { source: infer TSource }
+  ? Omit<T, 'candidate' | 'requestKey' | 'source'> & { source: Omit<TSource, 'trust'> }
+  : never
+export type ConformancePublicControlSnapshot = Omit<
+  ConformanceControlSnapshot,
+  'commitOnce' | 'outcomes' | 'rejoin'
+> & {
+  commitOnce: Omit<NonNullable<ConformanceControlSnapshot['commitOnce']>, 'journal'> | null
+  outcomes: Array<PublicOutcome<ConformanceControlSnapshot['outcomes'][number]>>
+  rejoin: PublicRejoin<NonNullable<ConformanceControlSnapshot['rejoin']>> | null
+}
+
 import type { ConformanceAnchorSlot } from './anchor-store.js'
 import type {
   ConformanceAdoptionExpected,
@@ -12,7 +25,7 @@ import type {
   ConformanceStoredRejoinRecord,
   ConformanceWelcomeObligation,
 } from './control-store.js'
-import type { ConformanceSendAdmission } from './group-mls.js'
+import type { ConformanceRosterEntry, ConformanceSendAdmission } from './group-mls.js'
 import type {
   ConformanceManualRecoveryRecord,
   ConformanceManualRecoveryStore,
@@ -103,36 +116,28 @@ export type ConformancePersistContext<THandle> = THandle extends {
     : never
   : never
 
-export type ConformanceRegistryAccess<THandle> = {
+export type ConformanceGroupReadSnapshot = {
+  source: ConformanceAdoptionExpected
+  epoch: number
+  roster: Array<ConformanceRosterEntry>
+  ledger: Array<string>
+  ledgerComplete: boolean
+}
+export type ConformanceRegistryAccess<_THandle> = {
   key: ConformanceGroupKey
   runtime: ConformanceRegistryRuntime
   epoch(): number
   stateVersion(): number
   admission(): ConformanceSendAdmission
-  read<TValue>(fn: (handle: THandle) => TValue | Promise<TValue>): Promise<TValue>
-  readControl<TValue>(
-    fn: (
-      scope: ConformanceRegistryControlRead<THandle> & {
-        refresh(): Promise<ConformanceRegistryControlRead<THandle>>
-      },
-    ) => Promise<TValue>,
-  ): Promise<TValue>
+  read(): Promise<ConformanceGroupReadSnapshot>
+  readControl(): Promise<{
+    snapshot: ConformanceGroupReadSnapshot
+    control: ConformancePublicControlSnapshot
+  }>
   openBatch(frames: Array<ConformanceOpenAppInput>): Promise<Array<ConformanceOpenAppResult>>
   pending: ConformancePendingAppFrames
-  mutate<TValue>(
-    fn: (
-      handle: THandle,
-      persist: (handle: THandle, ctx?: ConformancePersistContext<THandle>) => Promise<void>,
-    ) => Promise<TValue>,
-    adoption?: ConformanceRegistryAdoptionFactory,
-  ): Promise<TValue>
-  replace(
-    next: THandle,
-    adoption?: ConformanceRegistryAdoptionFactory,
-    prepare?: (current: THandle, source: ConformanceAdoptionExpected) => Promise<boolean>,
-  ): Promise<void>
   adopt(
-    next: THandle,
+    next: ConformanceManagedRecoveryCandidate,
     expected: ConformanceAdoptionExpected,
     write: ConformanceAdoptionWrite<string>,
   ): Promise<'installed' | 'noop' | 'moved'>
@@ -231,8 +236,8 @@ export type ConformanceRegistryFixtureBase<
     access: ConformanceRegistryAccess<THandle>,
     options?: { accepted: boolean },
   ): Promise<{
-    candidate: THandle
-    alternate: THandle
+    candidate: ConformanceManagedRecoveryCandidate
+    alternate: ConformanceManagedRecoveryCandidate
     expected: ConformanceAdoptionExpected
     write: ConformanceAdoptionWrite<string>
   }>
@@ -252,7 +257,7 @@ export type ConformanceRegistryFixtureBase<
   holdRestore(groupID: string): { started: Promise<void>; release(): void }
   holdProof(mutationID: string): { started: Promise<void>; release(): void }
   restores(): number
-  restoreCommittedSender(groupID?: string): Promise<THandle>
+  restoreHostSender(groupID?: string): Promise<THandle>
   restoreCount(groupID: string): number
   coldLoadCount(groupID: string): number
   overrideRestore(

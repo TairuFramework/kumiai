@@ -1,14 +1,18 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { encodeClientState, ownApplicationGeneration } from '@kumiai/mls'
 import { APP_TOPIC_LABEL, encodeAppAAD, type ProtocolSurface } from '@kumiai/rpc'
 import { createAppOutboxAcceptance, createLogDelivery } from '@kumiai/rpc/testing'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
+import { createGroupCrypto } from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { ReentrantOwnershipError } from '../src/persistence-errors.js'
 import type { MemoryTransaction, TransactionalGroupEffects } from '../src/persistence-types.js'
 import { registryLiveSend } from '../src/registry/live-send.js'
 import { registryRetirement } from '../src/registry/retirement.js'
+import { controlCommands } from '../src/registry/source-control-commands.js'
+import { recoveryTrustFor } from '../src/registry/trust.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
@@ -18,6 +22,7 @@ import {
   registryFixtureRestore,
 } from './fixtures/registry.js'
 import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
+import { advanceStoredVersion } from './fixtures/state-progress.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
 
 for (const mode of ['real-mls', 'double'] as const) {
@@ -39,9 +44,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           await ports.anchor.save({
             anchor: {
               epoch: 0,
-              secret: await access.read((handle) =>
-                handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-              ),
+              secret: (await createGroupCrypto({ access: access }).exportSecret(APP_TOPIC_LABEL))
+                .secret,
             },
           })
           const entry = {
@@ -114,9 +118,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         await ports.anchor.save({
           anchor: {
             epoch: 0,
-            secret: await access.read((handle) =>
-              handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-            ),
+            secret: (await createGroupCrypto({ access: access }).exportSecret(APP_TOPIC_LABEL))
+              .secret,
           },
         })
         const entry = {
@@ -336,7 +339,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             let before: Awaited<ReturnType<typeof f.fixture.inspectRows>> | undefined
             if (order === 'adoption-first') {
               const next = await f.fixture.acceptedOrdinary(f.access)
-              await f.access.replace(next.candidate, () => next.write)
+              await f.access.adopt(next.candidate, next.expected, next.write)
               before = await f.fixture.inspectRows()
             } else {
               const life = certificationLife
@@ -429,7 +432,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             }
             if (order === 'adoption-first') {
               const next = await f.fixture.acceptedOrdinary(f.access)
-              await f.access.replace(next.candidate, () => next.write)
+              await f.access.adopt(next.candidate, next.expected, next.write)
               const rows = await f.fixture.inspectRows()
               expect(await f.ports.outbox.recordSettlement(0, obligation, expected)).toEqual({
                 recorded: false,
@@ -616,7 +619,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               topicID: kind === 'topic' ? 'wrong-topic' : attempt.topicID,
               outcome: 'published' as const,
             }
-            if (kind === 'version') await f.access.mutate(async () => {})
+            if (kind === 'version') await advanceStoredVersion(f.fixture, f.access.key)
             if (kind === 'attempt')
               await f.ports.outbox.put({
                 ...frame.entry,
@@ -712,6 +715,12 @@ for (const mode of ['real-mls', 'double'] as const) {
             recovery === null || switchParams === null
               ? null
               : await manageRecoveryCandidate(f.fixture.registry, recovery.candidate, switchParams)
+          const moved =
+            kind === 'epoch' || kind === 'anchor'
+              ? await f.fixture.advance(await f.fixture.restoreHostSender(f.key.groupID))
+              : null
+          const originalState = await f.fixture.device.groups.loadState(f.key)
+          const originalTrust = await f.fixture.device.groups.loadTrust(f.key.groupID)
           const entered = Promise.withResolvers<void>()
           const release = Promise.withResolvers<void>()
           const run = f.capability.run.bind(f.capability)
@@ -728,23 +737,49 @@ for (const mode of ['real-mls', 'double'] as const) {
             const pending = f.publication.prepare(f.entry, null)
             const result = pending.catch((error: unknown) => error)
             await entered.promise
-            if (kind === 'version') await f.access.mutate(async () => {})
+            if (kind === 'version') await advanceStoredVersion(f.fixture, f.access.key)
             else if (kind === 'epoch') {
-              const next = await f.fixture.acceptedOrdinary(f.access)
-              await f.access.replace(next.candidate, () => next.write)
+              if (moved === null || originalState === null || originalState.deleted)
+                throw new Error('Missing host epoch')
+              await f.fixture.installRows({
+                key: f.key,
+                state: {
+                  ...originalState,
+                  version: originalState.version + 1,
+                  epoch: Number(moved.epoch),
+                  epochAuthenticator: new Uint8Array(moved.state.keySchedule.epochAuthenticator),
+                  state: encodeClientState(moved.state),
+                  credential: moved.credential,
+                  ledger: moved.ledgerTokens,
+                  senderHWM: ownApplicationGeneration(moved.state),
+                },
+                trust: recoveryTrustFor(moved, f.key, originalTrust),
+              })
             } else if (kind === 'incarnation') {
               if (candidate === null || switchParams === null)
                 throw new Error('Missing managed switch')
               await f.fixture.registry.switchIncarnation(candidate, switchParams)
             } else {
-              const next = await f.fixture.acceptedOrdinary(f.access)
-              await f.access.replace(next.candidate, () => next.write)
+              if (moved === null || originalState === null || originalState.deleted)
+                throw new Error('Missing host epoch')
+              await f.fixture.installRows({
+                key: f.key,
+                state: {
+                  ...originalState,
+                  version: originalState.version + 1,
+                  epoch: Number(moved.epoch),
+                  epochAuthenticator: new Uint8Array(moved.state.keySchedule.epochAuthenticator),
+                  state: encodeClientState(moved.state),
+                  credential: moved.credential,
+                  ledger: moved.ledgerTokens,
+                  senderHWM: ownApplicationGeneration(moved.state),
+                },
+                trust: recoveryTrustFor(moved, f.key, originalTrust),
+              })
               await f.ports.anchor.save({
                 anchor: {
-                  epoch: f.access.epoch(),
-                  secret: await f.access.read((handle) =>
-                    handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-                  ),
+                  epoch: Number(moved.epoch),
+                  secret: await moved.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
                 },
               })
             }
@@ -825,9 +860,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             }),
           ).toEqual({ recorded: true })
           await f.live.accounting()
-          const copy = f.live.snapshot()?.copy
-          if (copy === undefined) throw new Error('Missing private sender')
-          const seal = vi.spyOn(copy, 'encryptApplication')
+          const seal = vi.spyOn(f.live, 'prepareSeal')
           let puts = 0
           const run = f.capability.run.bind(f.capability)
           f.capability.run = (request, prepare, work) =>
@@ -1110,9 +1143,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           try {
             delivery.trigger()
             await vi.waitFor(() => expect(delivery.beginWalk()).toBe(1))
+            const ledger = (await f.access.read()).ledger
+            const commands = controlCommands(f.access)
+            if (commands === undefined) throw new Error('Missing managed commands')
             const pendingFault = f.fixture.armNextWorkFault('pending')
             finish = () => pendingFault.finish('rollback')
-            pending = f.access.mutate(async () => {}).catch((error: unknown) => error)
+            pending = commands
+              .execute('ledger.bootstrap', [ledger])
+              .catch((error: unknown) => error)
             await pendingFault.rejected
             expect(await f.publication.snapshot('chat')).toBeNull()
             const before = await f.fixture.inspectRows()
@@ -1168,7 +1206,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               await registryFixtureRestore(f.fixture)({ ...record, state: record.state }),
             )
             const next = await f.fixture.acceptedOrdinary(f.access)
-            await f.access.replace(next.candidate, () => next.write)
+            await f.access.adopt(next.candidate, next.expected, next.write)
             const authenticator = split.state.keySchedule.epochAuthenticator.slice()
             const installed = await f.publication.snapshot('chat')
             if (installed === null) throw new Error('Missing installed snapshot')
@@ -1275,7 +1313,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             await registryFixtureRestore(f.fixture)({ ...record, state: record.state }),
           )
           const next = await f.fixture.acceptedOrdinary(f.access)
-          await f.access.replace(next.candidate, () => next.write)
+          await f.access.adopt(next.candidate, next.expected, next.write)
           const prepared = await f.publication.prepare(f.entry, null)
           const authenticator = split.state.keySchedule.epochAuthenticator.slice()
           expect(Number(split.epoch)).toBe(prepared.snapshot.identity.epoch)

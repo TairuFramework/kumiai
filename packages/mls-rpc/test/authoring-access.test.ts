@@ -39,7 +39,7 @@ import {
   restoreMemoryControlSource,
 } from './fixtures/sealed-memory-mls.js'
 
-for (const kind of accessKinds) {
+for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
   for (const owed of [false, true]) {
     test.each([
       'mutate',

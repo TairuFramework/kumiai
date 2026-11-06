@@ -14,7 +14,6 @@ import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlAdoptionPort } from '../src/control-adoption.js'
 import * as api from '../src/index.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
-import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { restoreHost } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
@@ -261,7 +260,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     const fixture = f.group.fixture()
     const registryAccess = f.group.access()
     const crypto = f.group.receiver()
-    const access = createRegistryHandleAccess({ access: registryAccess })
+    const access = registryAccess
     const control = fixture.device.groups.ports(f.group.key).control
     const { write, expected } = await fixture.acceptedOrdinary(registryAccess)
     const epoch = registryAccess.epoch()

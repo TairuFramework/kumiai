@@ -20,7 +20,6 @@ import {
   RegistryRetiringError,
 } from '../src/persistence-errors.js'
 import type { AppOutboxEntry } from '../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import {
   ackRetiredOutcome,
   retireIncarnation,
@@ -39,6 +38,7 @@ import {
   registryFixtureForceOwnerMarker,
   registryFixtureRestore,
 } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { requireValue } from './fixtures/require-value.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
 import {
@@ -79,7 +79,7 @@ function entry(seq = 1): AppOutboxEntry {
   }
 }
 function registry(fixture: RegistryFixtureBase) {
-  return createGroupHandleRegistry({
+  return createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -393,7 +393,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect(await fixture.inspectRows()).toEqual(before)
           const fresh = await owner.access(groupID)
           expect(fresh).not.toBe(access)
-          expect(await fresh.read((handle) => handle.groupID)).toBe(groupID)
+          expect(await fresh.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
           if (kind === 'outcome')
             await ackRetiredOutcome({ persistence: fixture.device.groups, key, id: outcome.id })
           else
@@ -519,7 +519,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             await expect(owner.delete(key)).rejects.toBeInstanceOf(GroupControlUnsettledError)
             const fresh = await owner.access(groupID)
             expect(fresh).not.toBe(access)
-            expect(await fresh.read((handle) => handle.groupID)).toBe(groupID)
+            expect(await fresh.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
           } else await owner.delete(key)
           expect(hooks).toBe(changes === 3 ? 3 : 2)
         } finally {
@@ -700,7 +700,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(after['device-cleanup']).toEqual(before['device-cleanup'])
         expect(after['host-side']).toEqual(before['host-side'])
         await expect(owner.delete(key)).rejects.toBeInstanceOf(DisplacedGroupHandleError)
-        await expect(access.read(() => {})).rejects.toBeInstanceOf(DisplacedGroupHandleError)
+        await expect(access.read()).rejects.toBeInstanceOf(DisplacedGroupHandleError)
         await expect(owner.access(groupID)).rejects.toMatchObject({ reason: 'deleted' })
         expect(await fixture.inspectRows()).toEqual(after)
       } finally {

@@ -77,10 +77,8 @@ import type {
   RawStoredRecord,
   TransactionalGroupEffects,
 } from '../../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import { registryOptions } from '../../src/registry/validation.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
-import { createRegistryHandleAccess } from '../../src/registry-handle-access.js'
 import { deferred } from '../../src/runtime.js'
 import {
   createIncarnationStores,
@@ -94,6 +92,7 @@ import { createDeterministicAtRestCodec } from './at-rest.js'
 import { createDevicePackages } from './device-packages.js'
 import { openedDeliveryContext } from './ownership-context.js'
 import { createTestCompletion, testGroupMLSDependencies } from './real-group.js'
+import { createFixtureRegistry } from './registry-restoration.js'
 import { requireValue } from './require-value.js'
 import { createSealedControlAccess } from './sealed-control-access.js'
 import {
@@ -1236,7 +1235,7 @@ export async function createControlCrashHarness(
       })
     }
     const registry = registryBound
-      ? createGroupHandleRegistry({
+      ? createFixtureRegistry({
           persistence: fixture.ports.device,
           providerID: fixture.ports.device.providerID,
           packages: fixture.ports.packages,
@@ -1258,11 +1257,11 @@ export async function createControlCrashHarness(
     if (registry !== undefined) closers.push(() => registry.dispose())
     if (registry !== undefined) gateRegistryMaintenance(registry)
     const registryAccess = await registry?.access(key.groupID)
-    const access =
-      registryAccess === undefined
-        ? host.access
-        : createRegistryHandleAccess({ access: registryAccess })
-    const adoption = createControlAdoptionPort({ access, control, restoreCandidate })
+    const access = registryAccess === undefined ? host.access : registryAccess
+    const adoption =
+      'replace' in access
+        ? createControlAdoptionPort({ access, control, restoreCandidate })
+        : createControlAdoptionPort({ access, control })
     const adoptControl: typeof adoption.adopt = async (bytes, expected, write) => {
       const result = await adoption.adopt(bytes, expected, write)
       if (result === 'installed') observations.ownAdoptions++
@@ -1323,7 +1322,7 @@ export async function createControlCrashHarness(
           newID: () => crypto.randomUUID(),
         })
       : createControlBuildPort({
-          access,
+          access: host.access,
           control,
           build: buildHost,
           rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
@@ -1480,7 +1479,7 @@ export async function createControlCrashHarness(
       let slot: ControlSlot | undefined
       let expected: AdoptionExpected | undefined
       const preparation = createControlBuildPort({
-        access,
+        access: host.access,
         control,
         build: buildHost,
         rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
@@ -1559,6 +1558,19 @@ export async function createControlCrashHarness(
     }
     return {
       groups,
+      async restoreHostSender() {
+        const record = await groups.loadState(key)
+        if (record === null || record.deleted || record.state === null)
+          throw new Error('Missing host-owned state')
+        const state = decodeClientState(record.state)
+        if (state === undefined) throw new Error('Invalid host-owned state')
+        return restoreHandle({
+          state,
+          credential: record.credential,
+          ledgerEntries: record.ledger,
+          options,
+        })
+      },
       setControlGap: (value: boolean) => {
         controlGap = value
       },

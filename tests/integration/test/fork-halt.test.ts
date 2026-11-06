@@ -463,9 +463,7 @@ test.each(['handshake', 'commit-frame'] as const)(
 test('a live registry host report holds the peer synchronously without waiting for control refresh', async () => {
   const f = await createCapturedRecoveryFixture()
   fixtures.push(f)
-  const before = await (await f.bob.fixture.registry.access(f.bob.key.groupID)).read(
-    (handle) => handle,
-  )
+  const before = await f.bob.fixture.restoreHostSender(f.bob.key.groupID)
   const other = (await commitKeyRotation(await bareTestHandle(before))).newGroup
   await f.bob.peer.commit(operationRequest('rotation', {}))
   const safety = f.bob.fixture.safety()

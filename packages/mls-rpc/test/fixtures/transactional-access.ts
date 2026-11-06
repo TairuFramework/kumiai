@@ -21,7 +21,7 @@ import {
   type PendingAppFrame,
 } from '@kumiai/rpc'
 
-import type { ControlRead, HandleAccess, PersistContext } from '../../src/access.js'
+import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
 import { retainsKnownEffects } from '../../src/access.js'
 import type { SaveControlBuild } from '../../src/control-build.js'
 import { controlCompatible } from '../../src/control-compat.js'
@@ -389,7 +389,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
 }
 
 export type TransactionalAccess = {
-  access: HandleAccess
+  access: UnmanagedHandleAccess
   pending: {
     persistOpened(stagedState: Uint8Array, record: PendingAppFrame): Promise<void>
     list(): Promise<Array<PendingAppFrame>>
@@ -399,7 +399,7 @@ export type TransactionalAccess = {
 }
 
 /**
- * A transactional {@link HandleAccess}: every mutation and open works on a handle restored from
+ * A transactional {@link UnmanagedHandleAccess}: every mutation and open works on a handle restored from
  * the stored row and is published only after its conditional write commits. An open holds the
  * handle lock only to read the row and to publish, never across the write.
  */
@@ -474,7 +474,7 @@ export async function createTransactionalAccess(
       },
     }
   }
-  const access: HandleAccess = {
+  const access: UnmanagedHandleAccess = {
     readControl: (fn) =>
       locked(async () => {
         let active = true

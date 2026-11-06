@@ -9,7 +9,6 @@ import {
   entryCapability,
 } from '../src/entry-capability.js'
 import {
-  createGroupHandleRegistry,
   GroupUnavailableError,
   type LegacyRegistryRecoverySource,
   type RegistryRecoverySource,
@@ -26,10 +25,11 @@ import {
   type RegistryFixtureBase,
   registryFixtureRestore,
 } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
 
 function registry(fixture: RegistryFixtureBase) {
-  return createGroupHandleRegistry({
+  return createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -502,8 +502,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         const access = await s.f.registry.access(s.key.groupID)
         gateRegistryMaintenance(s.f.registry).release()
         await drainRegistryMaintenance(access)
-        const clone = registryLeaseSnapshot(access)?.copy.clone()
-        expect(clone).toBeDefined()
+        expect(registryLeaseSnapshot(access)).not.toHaveProperty('copy')
         const mls = await createRegistryGroupMLS({
           registry: s.f.registry,
           key: s.key,
@@ -538,11 +537,8 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
                   packageUse: welcome.packageUse,
                 })
               })()
-        await expect(access.read(() => {})).rejects.toMatchObject({
+        await expect(access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
-        })
-        await expect(clone?.encrypt(new Uint8Array([1]))).rejects.toMatchObject({
-          name: 'ApplicationSendRefusedError',
         })
         expect(() => pending.serialize()).toThrow()
         await expect(pending.confirmationKey('stale', 'stale')).rejects.toMatchObject({

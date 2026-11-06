@@ -3,7 +3,7 @@ import type { GroupHandle } from '@kumiai/mls'
 import { asLogPosition } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
-import { guardedReplace, type HandleAccess } from '../src/access.js'
+import { guardedReplace, type UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import { authenticateRecoveryReply } from '../src/recovery.js'
@@ -425,9 +425,9 @@ test('guardedReplace refuses an access implementation that skips the guard', asy
       member.handle = next
     },
   })
-  const skipping: HandleAccess = { ...inner, replace: (next) => inner.replace(next) }
+  const skipping: UnmanagedHandleAccess = { ...inner, replace: (next) => inner.replace(next) }
   await buildRealCommit(group)
   await expect(guardedReplace(skipping, group.committer.handle)).rejects.toThrow(
-    'HandleAccess.replace did not run its guard',
+    'UnmanagedHandleAccess.replace did not run its guard',
   )
 })

@@ -531,7 +531,7 @@ function exportedSecret(
   )
 }
 
-class MemoryControlHandle extends GroupHandle {
+export class MemoryControlHandle extends GroupHandle {
   #mls: MemoryMLS
   #view: ClientState
 

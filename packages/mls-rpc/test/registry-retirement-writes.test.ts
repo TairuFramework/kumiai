@@ -11,7 +11,6 @@ import type {
   MemoryTransaction,
   PersistenceEvent,
 } from '../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { retireIncarnation } from '../src/registry/retired.js'
 import { preparedTransition } from './fixtures/closing.js'
 import {
@@ -21,6 +20,7 @@ import {
   registryFixtureRestore,
   registryFixtureRetirement,
 } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { requireValue } from './fixtures/require-value.js'
 import {
   makeStorageSeed,
@@ -394,7 +394,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           outbox: [certified],
           settlements: [{ seq: 2, value: obligation }],
         })
-        const registry = createGroupHandleRegistry({
+        const registry = createFixtureRegistry({
           persistence: fixture.device,
           providerID: fixture.device.providerID,
           packages: fixture.packages,
@@ -428,7 +428,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         attempt.settle('committed')
         expect(await outbox.list()).toEqual([])
         expect(await outbox.events()).toEqual(events)
-        await expect(access.read(() => {})).rejects.toMatchObject({
+        await expect(access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
       } finally {
@@ -444,10 +444,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           throw new Error('Missing source')
         const { record } = await fixture.confirmedRecovery(source)
         const access = await fixture.registry.access(groupID)
-        const captured = await access.readControl(async ({ handle, source }) => ({
-          handle,
-          source,
-        }))
+        const captured = {
+          handle: await fixture.restoreHostSender(groupID),
+          source: (await access.read()).source,
+        }
         const candidate = await fixture.advance(captured.handle)
         const changes: ControlChanges = {
           commitOnce: {

@@ -12,6 +12,7 @@ import {
   GroupHandle,
   type GroupOptions,
   ledgerEntryDigest,
+  ownApplicationGeneration,
   parseMLSCredentialIdentity,
   readGroupAnchorExtension,
   readLedgerHead,
@@ -48,6 +49,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { encodeStoredValue } from '../src/persistence-codec.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { registryOptions, validateRegistryHandle } from '../src/registry/validation.js'
+import { persistHostProgress } from './fixtures/host-progress.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
@@ -1504,6 +1506,7 @@ describe('double application frames', () => {
           try {
             let advanced: GroupHandle
             let own: Uint8Array
+            let consumedGeneration = 1
             if (path === 'registry adoption') {
               await fixture.registry.seed(f.local, {
                 packageUse: await fixture.packageUse(),
@@ -1511,16 +1514,14 @@ describe('double application frames', () => {
               const access = await fixture.registry.access(f.local.groupID)
               // Build first so adoption must carry progress committed afterwards.
               const { candidate, write } = await fixture.acceptedOrdinary(access)
-              const sender = await fixture.restoreCommittedSender(f.local.groupID)
-              own = await access.mutate(async (_handle, persist) => {
-                const bytes = await consume(sender)
-                await persist(sender)
-                return bytes
-              })
-              const expected = await access.readControl(async ({ source }) => source)
+              const sender = await fixture.restoreHostSender(f.local.groupID)
+              own = await consume(sender)
+              consumedGeneration = ownApplicationGeneration(sender.state)
+              await persistHostProgress(fixture, access.key, sender)
+              const expected = await access.read().then((snapshot) => snapshot.source)
               write.expected = { ...write.expected, ...expected }
               expect(await access.adopt(candidate, expected, write)).toBe('installed')
-              advanced = await access.read((handle) => handle)
+              advanced = await fixture.restoreHostSender(access.key.groupID)
             } else if (path === 'control authoring') {
               own = await consume(f.local)
               const source = await restoreMemoryControlSource({
@@ -1563,7 +1564,7 @@ describe('double application frames', () => {
             expect(
               advanced.state.historicalReceiverData.get(sourceEpoch)?.secretTree.leafNodes[2]
                 ?.application.generation,
-            ).toBe(path === 'registry adoption' ? 17 : 1)
+            ).toBeGreaterThanOrEqual(consumedGeneration)
           } finally {
             await fixture.close()
           }

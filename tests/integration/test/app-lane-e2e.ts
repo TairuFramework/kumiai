@@ -32,10 +32,10 @@ import {
   deriveRecoverySecret,
   type GroupMLSDependencies,
   type GroupMLSParams,
-  type HandleAccess,
   InvalidCandidateError,
   type LedgerEntrySlot,
   simpleHandleAccess,
+  type UnmanagedHandleAccess,
 } from '@kumiai/mls-rpc'
 import type {
   AdoptionWrite,
@@ -299,7 +299,7 @@ export type Member = {
   crypto: ReturnType<typeof createGroupCrypto>
   peer: GroupPeer<Protocols>
   handle: () => GroupHandle
-  mutate: HandleAccess['mutate']
+  mutate: UnmanagedHandleAccess['mutate']
   adopt: (handle: GroupHandle) => Promise<void>
   anchorStore: ReturnType<typeof createMemoryAnchorStore>
   appOutbox: AppOutbox
@@ -733,22 +733,25 @@ export function newIdentity(): OwnIdentity {
   return randomIdentity()
 }
 
-const operationStores = new WeakMap<HandleAccess, StateStore>()
-const operationPersistence = new WeakMap<HandleAccess, ReturnType<typeof createMemberPersistence>>()
+const operationStores = new WeakMap<UnmanagedHandleAccess, StateStore>()
+const operationPersistence = new WeakMap<
+  UnmanagedHandleAccess,
+  ReturnType<typeof createMemberPersistence>
+>()
 
-function persistenceForAccess(access: HandleAccess) {
+function persistenceForAccess(access: UnmanagedHandleAccess) {
   const persistence = operationPersistence.get(access)
   if (persistence === undefined) throw new Error('Missing durable member persistence')
   return persistence
 }
 
-export function createDurableGroupCrypto(access: HandleAccess) {
+export function createDurableGroupCrypto(access: UnmanagedHandleAccess) {
   return createGroupCrypto({ access, pending: persistenceForAccess(access).pending })
 }
 
 export function groupMLSDependencies(
-  access: HandleAccess,
-): GroupMLSDependencies & { access: HandleAccess } {
+  access: UnmanagedHandleAccess,
+): GroupMLSDependencies & { access: UnmanagedHandleAccess } {
   const store = operationStores.get(access)
   if (store === undefined) throw new Error('Missing durable control store')
   return { ...testGroupMLSDependencies(access, store.control), access }
@@ -756,7 +759,7 @@ export function groupMLSDependencies(
 
 export async function createDurableHandleAccess(
   params: Pick<Parameters<typeof simpleHandleAccess>[0], 'handle' | 'adopt'>,
-): Promise<HandleAccess> {
+): Promise<UnmanagedHandleAccess> {
   const persistence = createMemberPersistence(
     createMemoryStateStore({ groupID: params.handle().groupID, incarnation: 1 }),
     params.handle(),
@@ -774,7 +777,7 @@ export async function createDurableHandleAccess(
   return access
 }
 
-export function createOperationHost(access: HandleAccess, identity: OwnIdentity) {
+export function createOperationHost(access: UnmanagedHandleAccess, identity: OwnIdentity) {
   const welcomes: Array<WelcomeObligation> = []
   const store = operationStores.get(access)
   if (store === undefined) throw new Error('Operation host requires durable handle access')
@@ -824,7 +827,7 @@ function decodeStoredState(blob: Uint8Array): { state: Uint8Array; ledger: Array
 }
 
 function candidateRestorer(
-  access: HandleAccess,
+  access: UnmanagedHandleAccess,
   options: Parameters<typeof restoreGroup>[0]['options'] = {},
 ) {
   return async (candidate: Uint8Array) => {
@@ -1107,7 +1110,7 @@ export async function runRealCommitOnceScenario(
   }
 }
 
-export function createHostApplicationPorts(access: HandleAccess): {
+export function createHostApplicationPorts(access: UnmanagedHandleAccess): {
   appOutbox: AppOutbox
   appPublication: AppPublicationPort
 } {

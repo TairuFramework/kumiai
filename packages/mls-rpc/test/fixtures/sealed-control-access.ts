@@ -8,7 +8,7 @@ import {
 } from '@kumiai/mls'
 import type { AdoptionWrite, ControlStore } from '@kumiai/rpc'
 
-import type { ControlRead, HandleAccess, PersistContext } from '../../src/access.js'
+import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
 import type { GroupKey, GroupPersistence, MemoryTransaction } from '../../src/persistence-types.js'
@@ -124,7 +124,7 @@ export async function createSealedControlAccess(
       }
     })
   }
-  const access: HandleAccess = {
+  const access: UnmanagedHandleAccess = {
     epoch: () => Number(live.epoch),
     admission: () => live.sendAdmission(),
     read: (fn) => serial(async () => fn(live)),

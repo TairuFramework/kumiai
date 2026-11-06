@@ -2,11 +2,11 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import type { DevicePackageAdapters, PackageUse } from '../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import type { GroupHandleRegistry } from '../src/registry/types.js'
 import { gateRegistryMaintenance } from '../src/testing.js'
 import { createDevicePackages, provisionDevicePackage } from './fixtures/device-packages.js'
 import { createRegistryFixture, registryFixtureRestore } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { requireValue } from './fixtures/require-value.js'
 
 async function setup() {
@@ -69,7 +69,7 @@ async function setup() {
   }
   const owners: Array<GroupHandleRegistry> = []
   function construct(input: unknown = packages) {
-    const owner = createGroupHandleRegistry({ ...params, packages: input as DevicePackageAdapters })
+    const owner = createFixtureRegistry({ ...params, packages: input as DevicePackageAdapters })
     owners.push(owner)
     gateRegistryMaintenance(owner)
     return owner
@@ -102,7 +102,7 @@ describe('device package validation', () => {
     const s = await setup()
     try {
       const { packages: _packages, ...missing } = s.params
-      expect(() => createGroupHandleRegistry(missing as typeof s.params)).toThrow(TypeError)
+      expect(() => createFixtureRegistry(missing as typeof s.params)).toThrow(TypeError)
       s.untouched()
       expect(() => s.construct()).not.toThrow()
       s.untouched()

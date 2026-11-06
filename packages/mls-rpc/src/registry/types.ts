@@ -15,7 +15,7 @@ import type {
   SendAdmission,
 } from '@kumiai/rpc'
 
-import type { ControlReadScope, HandleAccess } from '../access.js'
+import type { HandleAccess } from '../access.js'
 import type {
   DevicePackageAdapters,
   DevicePersistence,
@@ -89,14 +89,12 @@ export type RegistryHandleAccess = {
   epoch(): number
   stateVersion(): number
   admission(): SendAdmission
-  read<T>(fn: (handle: GroupHandle) => T | Promise<T>): Promise<T>
-  readControl<T>(fn: (scope: ControlReadScope) => Promise<T>): Promise<T>
+  read: HandleAccess['read']
+  readControl: HandleAccess['readControl']
   openBatch(frames: Array<OpenAppInput>): Promise<Array<OpenAppResult>>
   pending: PendingAppFrames
-  mutate: HandleAccess['mutate']
-  replace: HandleAccess['replace']
   adopt(
-    next: GroupHandle,
+    next: ManagedRecoveryCandidate,
     expected: AdoptionExpected,
     write: AdoptionWrite,
   ): Promise<'installed' | 'noop' | 'moved'>
@@ -172,9 +170,6 @@ export type GroupHandleRegistryParams<TTx extends GroupTransaction> = {
   /** Required when either dispatcher is configured; shared by every peer and drain. */
   openedDeliveryContext?: OpenedDeliveryContext
   recovery: RecoveryEnvironment
-  restore(record: ReadableGroupState): Promise<GroupHandle>
-  /** Accept host journals and the library envelope decoded by decodeAutoRotationCandidate. */
-  restoreCandidate(candidate: Uint8Array): Promise<GroupHandle>
 } & RegistryOpenedHandlerOptions<TTx>
 
 export type RegistryRecoverySource = RecoverySource<GroupRecoveryTrust>

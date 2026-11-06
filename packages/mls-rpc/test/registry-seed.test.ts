@@ -9,7 +9,6 @@ import {
 } from '../src/entry-capability.js'
 import { GroupStateUncertainError, SeedAdmissionRefusedError } from '../src/persistence-errors.js'
 import type { GroupLifetime, MemoryTransaction, PackageUse } from '../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { seedAdmission } from '../src/registry/seed.js'
 import { deferred } from '../src/runtime.js'
 import { preparedTransition } from './fixtures/closing.js'
@@ -19,11 +18,12 @@ import {
   registryFixtureRemoveMetadata,
   registryFixtureRestore,
 } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 
 const groupID = 'registry-seed'
 const key = { groupID, incarnation: 1 }
 function registry(fixture: RegistryFixtureBase) {
-  return createGroupHandleRegistry({
+  return createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -223,7 +223,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await expect(
             owner.seed(history.newer, { replace, packageUse: history.packageUse }),
           ).rejects.toMatchObject(refused('replace-required'))
-          expect(await access.read((handle) => Number(handle.epoch))).toBe(
+          expect(await access.read().then((snapshot) => snapshot.epoch)).toBe(
             Number(history.exact.epoch),
           )
         }
@@ -262,11 +262,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const seeding = owner.seed(history.newer, { replace: true, packageUse: history.packageUse })
         await hook.promise
-        await expect(access.read(() => {})).rejects.toMatchObject({ name: 'RegistryRetiringError' })
+        await expect(access.read()).rejects.toMatchObject({ name: 'RegistryRetiringError' })
         release.resolve()
         expect(await seeding).toEqual({ groupID, incarnation: 2 })
         expect(await fixture.device.groups.loadState(key)).toMatchObject({ deleted: true })
-        await expect(access.read(() => {})).rejects.toMatchObject({
+        await expect(access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
         await entry(fixture).read(groupID, async (reads) => {
@@ -501,7 +501,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const mutationID = await fault.mutationID
           await fault.rejected
           expect(returned).toBe(false)
-          await expect(source.read(() => {})).rejects.toMatchObject({
+          await expect(source.read()).rejects.toMatchObject({
             name: 'RegistryRetiringError',
           })
           const resolving = fixture.device.groups.resolve(groupID, mutationID)
@@ -512,9 +512,9 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(await fixture.inspectRows()).toEqual(before)
             const fresh = await owner.access(groupID)
             expect(fresh).not.toBe(source)
-            expect(await fresh.read((handle) => handle.groupID)).toBe(groupID)
+            expect(await fresh.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
           } else {
-            await expect(source.read(() => {})).rejects.toMatchObject({
+            await expect(source.read()).rejects.toMatchObject({
               name: 'DisplacedGroupHandleError',
             })
             expect(

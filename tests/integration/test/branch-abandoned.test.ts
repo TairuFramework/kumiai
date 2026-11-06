@@ -22,14 +22,17 @@ import {
   type RegistryPeer,
 } from '../../../packages/mls-rpc/src/index.js'
 import { decodeStoredValue } from '../../../packages/mls-rpc/src/persistence-codec.js'
+import { GroupUnavailableError } from '../../../packages/mls-rpc/src/persistence-errors.js'
 import {
   bindControlCommands,
   controlCommands,
+  copyControlInput,
 } from '../../../packages/mls-rpc/src/registry/source-control-commands.js'
 import { createForkRecoveryRealFixture } from '../../../packages/mls-rpc/test/fixtures/captured-recovery.js'
 import type { RegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { createGroupPeerWithControlWalk } from '../../../packages/rpc/src/peer.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
+import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 
 for (const transactional of [false, true]) {
@@ -155,12 +158,15 @@ async function startPeerOwner(
       }),
     async createPeer(key, options) {
       const ports = fixture.device.groups.ports(key)
+      const notificationAccess = options.recoveryOnly
+        ? null
+        : await fixture.registry.access(key.groupID)
+      if (notificationAccess !== null) expect(notificationAccess.key).toEqual(key)
       const opened = async () => {
-        const access = await fixture.registry.access(key.groupID)
-        expect(access.key).toEqual(key)
-        return access
+        if (notificationAccess === null)
+          throw new GroupUnavailableError({ reason: 'state-unreadable' })
+        return notificationAccess
       }
-      const notificationAccess = options.recoveryOnly ? null : await opened()
       const capability = entryCapability(fixture.device.groups)
       if (capability === null) throw new Error('Missing registry capability')
       const access: RegistryHandleAccess = {
@@ -180,10 +186,8 @@ async function startPeerOwner(
         },
         epoch: () => options.mls.sendAdmission().epoch,
         admission: () => options.mls.sendAdmission(),
-        read: async (fn) => (await opened()).read(fn),
-        readControl: async (fn) => (await opened()).readControl(fn),
-        mutate: async (fn, write) => (await opened()).mutate(fn, write),
-        replace: async (next, write, prepare) => (await opened()).replace(next, write, prepare),
+        read: async () => (await opened()).read(),
+        readControl: async () => (await opened()).readControl(),
         adopt: async (next, expected, write) => (await opened()).adopt(next, expected, write),
         assertPublicationEntry: () => capability.assertRoot(),
         preparePublication: async (entry, floor) =>
@@ -200,8 +204,10 @@ async function startPeerOwner(
         },
         openBatch: async (frames) => (await opened()).openBatch(frames),
         pending: {
-          list: async () => (await opened()).pending.list(),
-          complete: async (id) => (await opened()).pending.complete(id),
+          list: () => capability.read(key.groupID, (reads) => reads.pendingFrames(key.incarnation)),
+          complete: async (id) => {
+            await options.completion.complete([id])
+          },
         },
       }
       let releaseBuild: ((id: string) => void) | undefined
@@ -209,10 +215,11 @@ async function startPeerOwner(
         releaseBuild: (id) => releaseBuild?.(id),
         async execute(command, input, configuration) {
           capability.assertRoot()
+          const admitted = copyControlInput(command, input)
           const commands = controlCommands(await opened())
           if (commands === undefined) throw new TypeError('Missing managed control access')
           releaseBuild = commands.releaseBuild
-          return commands.execute(command, input, configuration)
+          return commands.execute(command, admitted, configuration)
         },
       })
       const restoreCandidate = async (bytes: Uint8Array) => {
@@ -244,7 +251,9 @@ async function startPeerOwner(
         localDID: fixture.identity.id,
         protocols: {},
         handlers: {},
-        crypto: createGroupCrypto({ access }),
+        crypto: options.recoveryOnly
+          ? createRecoveryOnlyCrypto(options.mls, access.pending)
+          : createGroupCrypto({ access }),
         control: ports.control,
         prepareBuild: async () => {
           throw new Error('No operations are queued')

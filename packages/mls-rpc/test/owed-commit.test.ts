@@ -7,7 +7,7 @@ import { decodeControlJournal } from '../src/control-journal.js'
 import { accessKinds, authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
 
-for (const kind of accessKinds) {
+for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
   test.each([
     'own proposal',
     'foreign proposal',
@@ -19,15 +19,7 @@ for (const kind of accessKinds) {
   ] as const)(`${kind}: %s after built-save`, async (move) => {
     const f = await authoringAccessFixture(kind, 'member', 'gated')
     try {
-      const send = async (bytes: Uint8Array) => {
-        if (kind !== 'registry') return f.access.mutate((handle) => handle.encrypt(bytes))
-        const sender = await f.fixture.restoreCommittedSender(f.key.groupID)
-        return f.access.mutate(async (_handle, persist) => {
-          const ciphertext = await sender.encrypt(bytes)
-          await persist(sender)
-          return ciphertext
-        })
-      }
+      const send = async (bytes: Uint8Array) => f.access.mutate((handle) => handle.encrypt(bytes))
       if (move === 'own sends after capture') {
         await f.control().apply({ putOperations: [rotationIntent] }, 'intent')
         const port = f.port()
@@ -140,9 +132,7 @@ for (const kind of accessKinds) {
           expect(readMessageEpoch(message)).toBe(BigInt(slot.epoch + 1))
           expect((await f.remote.handle.decrypt(message)).payload).toEqual(new Uint8Array([13]))
           await f.access.read((handle) => {
-            expect(handle.state.secretTree.leafNodes[leaf]?.application.generation).toBe(
-              kind === 'registry' ? 17 : 1,
-            )
+            expect(handle.state.secretTree.leafNodes[leaf]?.application.generation).toBe(1)
             expect(handle.state.historicalReceiverData.get(BigInt(slot.epoch))).toEqual(
               priorHistory,
             )
@@ -198,7 +188,7 @@ test('registry ordinary destination refuses an incompatible saved candidate befo
     await f.owe()
     const slot = (await f.control().load()).commitOnce
     if (slot === null) throw new Error('Missing slot')
-    const source = await f.access.readControl(async ({ source }) => source)
+    const source = (await f.access.read()).source
     const proof = {
       source,
       coverage: 'complete' as const,
@@ -206,12 +196,7 @@ test('registry ordinary destination refuses an incompatible saved candidate befo
       payloadDigest: slot.payloadDigest,
     }
     await f.control().apply({ commitOnce: { ...slot, acceptedAs: proof.position } }, 'accepted')
-    const expected = await f.access.readControl(async ({ source }) => ({
-      ...source,
-      occurrence: proof,
-      journal: slot.journal,
-    }))
-    const candidate = await f.restoreCandidate(decodeControlJournal(slot.journal).candidate)
+    const expected = { ...(await f.access.read()).source, occurrence: proof, journal: slot.journal }
     const prior = await f.stored()
     const bare = await f.restoreStored(prior.state)
     await bare.proposeSelfRemoval()
@@ -222,33 +207,37 @@ test('registry ordinary destination refuses an incompatible saved candidate befo
     })
     const before = await f.stored()
     await expect(
-      f.access.replace(candidate, () => ({
-        mutationID: 'moved-adoption',
+      createControlAdoptionPort({ access: f.access, control: f.control() }).adopt(
+        slot.journal,
         expected,
-        changes: {
-          commitOnce: null,
-          putOutcomes: [
-            {
-              id: 'incompatible-final',
-              opID: slot.opID,
-              at: 1,
-              kind: 'landed',
-              position: proof.position,
-            },
-          ],
-          putApplied: [
-            {
-              epoch: slot.epoch,
-              digest: slot.digest,
-              payloadDigest: slot.payloadDigest,
-              sequenceID: proof.position,
-              opID: slot.opID,
-              removed: false,
-            },
-          ],
-          cursor: { position: proof.position, epoch: slot.epoch + 1 },
+        {
+          mutationID: 'moved-adoption',
+          expected,
+          changes: {
+            commitOnce: null,
+            putOutcomes: [
+              {
+                id: 'incompatible-final',
+                opID: slot.opID,
+                at: 1,
+                kind: 'landed',
+                position: proof.position,
+              },
+            ],
+            putApplied: [
+              {
+                epoch: slot.epoch,
+                digest: slot.digest,
+                payloadDigest: slot.payloadDigest,
+                sequenceID: proof.position,
+                opID: slot.opID,
+                removed: false,
+              },
+            ],
+            cursor: { position: proof.position, epoch: slot.epoch + 1 },
+          },
         },
-      })),
+      ),
     ).rejects.toMatchObject({ name: 'SavedControlCompatibilityError' })
     expect(work).toBe(0)
     expect(await f.stored()).toEqual(before)

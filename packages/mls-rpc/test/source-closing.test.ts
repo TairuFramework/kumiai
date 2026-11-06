@@ -1,3 +1,4 @@
+import { PeerRemovedError } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
@@ -78,7 +79,7 @@ for (const context of [false, true]) {
       const opens = f.opens.filter((namespace) => namespace === 'state').length
       await expect(
         f.executor.execute({ binding, command: 'source.inspect', input: undefined }),
-      ).rejects.toBeInstanceOf(DisplacedGroupHandleError)
+      ).rejects.toBeInstanceOf(PeerRemovedError)
       expect(
         f.opens.filter((namespace) => namespace === 'state').length,
         'refused source starts no private primitive',
@@ -134,9 +135,7 @@ for (const context of [false, true]) {
         )
         expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ deleted: true })
         const fresh = await f.control.admit(destination.key, 'source')
-        await expect(
-          f.executor.execute({ binding: fresh, command: 'source.inspect', input: undefined }),
-        ).resolves.toHaveProperty('binding', fresh)
+        expect(() => f.control.assertCurrent(fresh)).not.toThrow()
         expect(() => f.control.assertCurrent(old)).toThrow(DisplacedGroupHandleError)
       },
     )
@@ -334,9 +333,7 @@ for (const context of [false, true]) {
         expect(() => f.control.assertCurrent(old), 'old generation never reopens').toThrow(
           DisplacedGroupHandleError,
         )
-        await expect(
-          f.executor.execute({ binding: fresh, command: 'source.inspect', input: undefined }),
-        ).resolves.toHaveProperty('binding', fresh)
+        expect(() => f.control.assertCurrent(fresh)).not.toThrow()
         if (changed) await f.save('progress')
         const transactions = f.transactions.mock.calls.length
         const retry = f.entry.run(

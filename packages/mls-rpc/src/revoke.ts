@@ -69,6 +69,8 @@ export async function buildRevokeProofOperation(
     return commands.execute('control.revoke', { op: params.op, input: body.input })
   }
   if (!('group' in params)) throw new TypeError('Standalone proof builds require a group')
+  if (!('replace' in access))
+    throw new TypeError('Standalone proof builds require unmanaged access')
   const incarnation = await access.readControl(async ({ source }) => source.key.incarnation)
   assertNotTerminal(access)
   return buildRevokeProofOnHandle({

@@ -9,7 +9,6 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import { loadValidatedGroup } from '../src/registry/cold.js'
-import { registryLeaseSnapshot } from '../src/testing.js'
 import { accessKinds, authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import {
   createCapturedRealRecovery,
@@ -50,39 +49,6 @@ for (const mode of ['real-mls', 'double'] as const) {
           ApplicationSendRefusedError,
         )
         expect(() => bindSendCeiling(input, () => 16)).toThrow(TypeError)
-      } finally {
-        await fixture.close()
-      }
-    })
-    test('every handle handed to host code is denied through read, mutate, readControl, refresh and replacement prepare', async () => {
-      const fixture = await createRegistryFixture({
-        mode,
-        setup: 'seeded',
-        groupID: 'issued-denial',
-      })
-      try {
-        const access = await fixture.registry.access('issued-denial')
-        const handles = [
-          await access.read((handle) => handle),
-          await access.mutate(async (handle) => handle),
-          ...(await access.readControl(async ({ handle, refresh }) => [
-            handle,
-            (await refresh()).handle,
-          ])),
-        ]
-        const { candidate, write } = await fixture.acceptedOrdinary(access)
-        const prepared = vi.fn(async (current: GroupHandle) => {
-          handles.push(current)
-          return true
-        })
-        await access.replace(candidate, () => write, prepared)
-        expect(prepared).toHaveBeenCalledOnce()
-        for (const handle of handles) {
-          await expect(handle.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
-            ApplicationSendRefusedError,
-          )
-          expect(() => bindSendCeiling(handle, () => 16)).toThrow(TypeError)
-        }
       } finally {
         await fixture.close()
       }
@@ -304,66 +270,3 @@ for (const registryBacked of [false, true]) {
     }
   })
 }
-
-test('a prepare refusal leaves speculative control notifications queued', async () => {
-  const {
-    commitLedgerEntries,
-    restoreGroup,
-    signLedgerEntry,
-    verifyLedgerEntry,
-    ledgerEntryDigest,
-  } = await import('@kumiai/mls')
-  const { createRegistryHandleAccess } = await import('../src/registry-handle-access.js')
-  const emitted: Array<string> = []
-  const fixture = await createRegistryFixture({
-    mode: 'real-mls',
-    setup: 'seeded',
-    groupID: 'refused-notifications',
-  })
-  try {
-    const registryAccess = await fixture.registry.access('refused-notifications')
-    await vi.waitFor(() => expect(registryLeaseSnapshot(registryAccess)).not.toBeNull())
-    const raw = await registryAccess.read((handle) =>
-      restoreGroup({
-        state: structuredClone(handle.state),
-        credential: handle.credential,
-        ledgerEntries: handle.ledgerTokens,
-        options: fixture.environment.options,
-      }),
-    )
-    const token = await signLedgerEntry(fixture.identity, {
-      type: 'app.notification',
-      groupID: 'refused-notifications',
-      subject: fixture.identity.id,
-      value: 'queued',
-    })
-    emitted.length = 0
-    const candidate = (await commitLedgerEntries(raw, [token])).newGroup
-    const headDigest = ledgerEntryDigest(token)
-    const beaconToken = await signLedgerEntry(fixture.identity, {
-      type: 'kumiai.device',
-      groupID: 'refused-notifications',
-      subject: fixture.identity.id,
-      value: { op: 'beacon', logLength: 1, headDigest },
-    })
-    const beacon = await verifyLedgerEntry(beaconToken)
-    if (beacon === null) throw new Error('Invalid beacon')
-    candidate.events.on('controllerBeaconChanged', (value) => {
-      emitted.push(value.headDigest)
-    })
-    candidate.emitControlEvents([beacon])
-    expect(emitted).toEqual([])
-    const before = await fixture.inspectRows()
-    await createRegistryHandleAccess({ access: registryAccess }).replace(
-      candidate,
-      undefined,
-      async () => false,
-    )
-    expect(emitted).toEqual([])
-    expect(await fixture.inspectRows()).toEqual(before)
-    candidate.confirmAdopted()
-    expect(emitted).toEqual([headDigest])
-  } finally {
-    await fixture.close()
-  }
-})

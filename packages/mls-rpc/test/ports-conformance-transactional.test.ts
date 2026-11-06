@@ -19,7 +19,7 @@ import {
 } from '@kumiai/rpc-conformance'
 import { nodeTypes } from 'ts-mls'
 
-import type { HandleAccess } from '../src/access.js'
+import type { UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
@@ -64,12 +64,12 @@ const _capturedCoversPort = (
   port: ConformanceCapturedRecoveryPort<LogPosition>,
 ): CapturedRecoveryPort => port
 
-function hinted(access: HandleAccess, offset: () => number): HandleAccess {
+function hinted(access: UnmanagedHandleAccess, offset: () => number): UnmanagedHandleAccess {
   return { ...access, epoch: () => access.epoch() + offset() }
 }
 
 testGroupCryptoConformance({
-  label: 'createGroupCrypto over a transactional HandleAccess',
+  label: 'createGroupCrypto over a transactional UnmanagedHandleAccess',
   createGroup: async (size, id) => {
     const group = await createRealGroup(size, `tx-crypto-conformance-${id}`)
     let hintOffset = 0
@@ -105,7 +105,7 @@ testGroupCryptoConformance({
 })
 
 testPendingGroupCryptoConformance({
-  label: 'createGroupCrypto over a transactional HandleAccess',
+  label: 'createGroupCrypto over a transactional UnmanagedHandleAccess',
   isStorageError: isAppFrameStorageError,
   createFixture: async (id) => {
     const group = await createRealGroup(1, `tx-pending-${id}`)
@@ -205,7 +205,7 @@ testGroupMLSConformance({
       {},
       binding,
     ),
-  label: 'createGroupMLS over a transactional HandleAccess',
+  label: 'createGroupMLS over a transactional UnmanagedHandleAccess',
   createGroup: async (size, id) => {
     const group = await createRealGroup(size, `tx-mls-conformance-${id}`)
     let hintOffset = 0

@@ -156,7 +156,7 @@ for (const mode of ['double', 'real-mls'] as const) {
       expect(before.cursor?.incomplete).not.toBe(true)
       expect(requireValue(before.commitOnce).journal.length).toBeGreaterThan(0)
       expect(requireValue(before.commitOnce).welcome).not.toBeNull()
-      const source = await requireValue(h.registryAccess).read((value) => value)
+      const source = await h.restoreHostSender()
       let commit: Uint8Array
       let blob: Uint8Array
       if (mode === 'double') {
@@ -261,7 +261,7 @@ for (const mode of ['double', 'real-mls'] as const) {
         const before = await h.control.load()
         const row = await h.groups.loadState(h.key)
         if (row === null || row.deleted || row.state === null) throw new Error('Missing source')
-        const handle = await requireValue(h.registryAccess).read((value) => value)
+        const handle = await h.restoreHostSender()
         const key = await deriveEntryKey(handle)
         const saved = decodeCommitFrame(decodeHandshakeFrame(built.slot.payload).payload)
         let commit: Uint8Array

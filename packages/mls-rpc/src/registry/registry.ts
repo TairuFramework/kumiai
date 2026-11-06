@@ -1,5 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
-import { decodeClientState, type GroupHandle, restrictCommitAuthoring } from '@kumiai/mls'
+import { decodeClientState, restrictCommitAuthoring } from '@kumiai/mls'
 import type { ControlSnapshot, ForkHalt, SafetyHold } from '@kumiai/rpc'
 import {
   assertOpenedDeliveryEntry,
@@ -47,7 +47,7 @@ import type {
 } from '../persistence-types.js'
 import { groupCondition, groupConditionWriter } from '../safety-conditions.js'
 import { assertNotTerminal } from '../terminal-admission.js'
-import { createRegistryAccess, type RegistryOwner, registryCapturedReplacements } from './access.js'
+import { createRegistryAccess, type RegistryOwner } from './access.js'
 import { scheduleRegistryAccounting } from './accounting.js'
 import { bindRegistryStreamingOpen, registryStreamingOpen } from './app-open-binding.js'
 import { admissionFor, type ColdEnvironment, loadValidatedGroup } from './cold.js'
@@ -67,6 +67,7 @@ import {
   configureRegistryRecoveryCommands,
 } from './recovery-coordinator.js'
 import { eligibilityOf, type Reservation } from './reserve.js'
+import { restoreRegistryCandidate, restoreRegistryState } from './restore.js'
 import { deleteIncarnations } from './retired.js'
 import {
   assertRetirementDrained,
@@ -86,7 +87,6 @@ import {
 } from './safety.js'
 import { createRegistrySeed } from './seed.js'
 import { readRecoverySource } from './source.js'
-import { readSourceAdmission } from './source-command-runtime.js'
 import { copyControlCommands } from './source-control-commands.js'
 import { registerSourceLoader, sourceCryptoScope } from './source-crypto-commands.js'
 import {
@@ -118,10 +118,6 @@ function decodedState(bytes: Uint8Array) {
 class StaleRegistryGeneration extends Error {}
 class DeleteDrainChanged extends Error {}
 
-export const registrySenderRestorers = new WeakMap<
-  GroupHandleRegistry,
-  (groupID: string) => Promise<GroupHandle>
->()
 export const registryHandoffReaders = new WeakMap<
   GroupHandleRegistry,
   (groupID: string) => boolean
@@ -155,7 +151,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   const environment: ColdEnvironment = {
     ownerDID: persistence.ownerDID,
     recovery: { ...params.recovery, options: registryOptions(params.recovery.options) },
-    restore: params.restore,
+    restore: (record) => restoreRegistryState(record, environment.recovery),
     withPrivateRestore: privateRestoreBoundary(),
   }
   const slots = new Map<string, GroupSlot>()
@@ -821,7 +817,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         capability,
         binding: registryBinding,
         environment: { ...environment, withPrivateRestore: privateRestoreBoundary(owner) },
-        restoreCandidate: params.restoreCandidate,
+        restoreCandidate: (bytes) => restoreRegistryCandidate(bytes, environment.recovery),
         resolve: (mutationID) => persistence.groups.resolve(groupID, mutationID),
         load: (reads, assertMutationSafety) =>
           load(reads, groupID, slot, slot.generation, owner, assertMutationSafety),
@@ -883,8 +879,6 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         pending: access.pending,
         read: access.read,
         readControl: access.readControl,
-        mutate: access.mutate,
-        replace: access.replace,
         adopt: access.adopt,
         onRetire: access.onRetire,
       }
@@ -898,9 +892,6 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       registryLiveSend.set(owner.access, live)
       registryReceiveSlots.set(owner.access, slot.live)
       leaseReaders.set(owner.access, live.snapshot)
-      const replaceCaptured = registryCapturedReplacements.get(access)
-      if (replaceCaptured === undefined) throw new Error('Missing captured replacement boundary')
-      registryCapturedReplacements.set(owner.access, replaceCaptured)
       slot.owner = owner
     } else {
       slot.owner.value = value
@@ -1326,19 +1317,6 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   })
   bindRegistryRecoveryCoordinator({ registry, entry: capability, persistence: persistence.groups })
   bindRegistryRetirement(registry, retirement)
-  registrySenderRestorers.set(registry, (groupID) =>
-    capability.read(groupID, async (reads) => {
-      assertOpen()
-      const lifetime = await reads.lifetime()
-      if (lifetime?.activeIncarnation != null)
-        await readSourceAdmission(reads, { groupID, incarnation: lifetime.activeIncarnation })
-      const record =
-        lifetime?.activeIncarnation == null ? null : await reads.state(lifetime.activeIncarnation)
-      if (record === null || record.deleted || record.state === null)
-        throw new GroupUnavailableError({ reason: 'state-unreadable' })
-      return restrictCommitAuthoring(await environment.restore({ ...record, state: record.state }))
-    }),
-  )
   bindRegistryOpenedContext(registry, params.openedDeliveryContext)
   registryHandoffReaders.set(registry, (groupID) => slots.get(groupID)?.pendingHandoff != null)
   const onFailure = () => {

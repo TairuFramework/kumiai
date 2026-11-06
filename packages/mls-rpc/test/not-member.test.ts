@@ -1,4 +1,5 @@
 import type { AuthenticatedRosterAbsence, GroupConditionEvent } from '@kumiai/rpc'
+import { asLogPosition } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
@@ -353,7 +354,7 @@ test('stale responder below requester join epoch cannot prove absence with a val
     async function install(fixture: typeof local, key: typeof sourceKey, handle: typeof own) {
       const previous = await fixture.device.groups.loadState(key)
       if (previous === null || previous.deleted) throw new Error('Missing installed state')
-      await (await fixture.restoreCommittedSender(key.groupID)).carryReceiveProgress(handle)
+      await (await fixture.restoreHostSender(key.groupID)).carryReceiveProgress(handle)
       await fixture.installRows({
         key,
         state: {
@@ -640,6 +641,15 @@ test.each(['seed', 'own-commit', 'confirmed-recovery'] as const)(
   async (installation) => {
     const f = await createNotMemberFixture()
     try {
+      const access = await f.local().registry.access(f.key.groupID)
+      // A committed occurrence can land after a diagnosis; new authoring is held.
+      if (installation === 'own-commit')
+        await f.local().installRows({
+          key: f.key,
+          control: { cursor: { position: asLogPosition('00000'), epoch: access.epoch() } },
+        })
+      const accepted =
+        installation === 'own-commit' ? await f.local().acceptedOrdinary(access) : undefined
       await f.diagnose(await f.proof())
       let destination = f.key
       if (installation === 'confirmed-recovery') {
@@ -664,13 +674,11 @@ test.each(['seed', 'own-commit', 'confirmed-recovery'] as const)(
           },
         })
       } else {
-        const access = await f.local().registry.access(f.key.groupID)
         if (installation === 'own-commit') {
-          await access.mutate(async (handle, persist) => {
-            await persist(await f.local().advance(handle))
-          })
+          if (accepted === undefined) throw new Error('Missing accepted occurrence')
+          await access.adopt(accepted.candidate, accepted.expected, accepted.write)
         } else {
-          const next = await access.read((handle) => f.local().advance(handle))
+          const next = await f.local().advance(await f.local().restoreHostSender(f.key.groupID))
           destination = await f.local().registry.seed(next, {
             replace: true,
             packageUse: await f.local().packageUse(),

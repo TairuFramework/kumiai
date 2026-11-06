@@ -86,9 +86,7 @@ test.each(['present', 'absent'] as const)(
   async (leaf) => {
     const s = await setup()
     const initialEpoch = await s.bob.mls.readEpoch()
-    const origin = await (await s.alice.fixture.registry.access(s.alice.key.groupID)).read(
-      (handle) => handle,
-    )
+    const origin = await s.alice.fixture.restoreHostSender(s.alice.key.groupID)
     let saved: CapturedRejoinRecord | undefined
     const apply = s.bob.control.apply.bind(s.bob.control)
     vi.spyOn(s.bob.control, 'apply').mockImplementation(async (changes, id) => {
@@ -207,10 +205,8 @@ test.each(['present', 'absent'] as const)(
     await again.peer.replay()
     expect((await again.control.load()).recoveryEpochFloor).toBe(floor)
     expect(await again.mls.readEpoch()).toBe(await s.alice.mls.readEpoch())
-    const members = await (await again.fixture.registry.access(again.key.groupID)).read((handle) =>
-      handle.listMembers(),
-    )
-    expect(members.filter(({ id }) => id === s.bob.identity.id)).toHaveLength(1)
+    const members = (await (await again.fixture.registry.access(again.key.groupID)).read()).roster
+    expect(members.filter(({ did }) => did === s.bob.identity.id)).toHaveLength(1)
     expect((await again.control.load()).forkHalt).toBeNull()
     expect((await again.control.load()).controlHold).toBeNull()
   },

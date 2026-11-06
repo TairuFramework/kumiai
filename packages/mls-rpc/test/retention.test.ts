@@ -131,17 +131,21 @@ for (const mode of ['real-mls', 'double'] as const) {
         const f2 = await seal(await sender(), '00002')
         await advance()
         expect(access.epoch()).toBe(epoch + 2)
-        expect(
-          await access.read((handle) => [...handle.state.historicalReceiverData.keys()]),
-        ).toEqual([BigInt(epoch), BigInt(epoch + 1)])
+        expect([
+          ...(
+            await group.fixture().restoreHostSender(group.key.groupID)
+          ).state.historicalReceiverData.keys(),
+        ]).toEqual([BigInt(epoch), BigInt(epoch + 1)])
         expect(await access.openBatch([f1, f2])).toMatchObject([
           { kind: 'opened' },
           { kind: 'opened' },
         ])
         await advance()
-        expect(
-          await access.read((handle) => [...handle.state.historicalReceiverData.keys()]),
-        ).toEqual([BigInt(epoch + 1), BigInt(epoch + 2)])
+        expect([
+          ...(
+            await group.fixture().restoreHostSender(group.key.groupID)
+          ).state.historicalReceiverData.keys(),
+        ]).toEqual([BigInt(epoch + 1), BigInt(epoch + 2)])
         expect(await access.openBatch([f0])).toMatchObject([
           { kind: 'refused', reason: 'past-epoch', keyConsumed: false },
         ])

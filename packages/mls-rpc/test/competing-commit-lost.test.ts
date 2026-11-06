@@ -33,7 +33,7 @@ import {
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
-import type { ControlHandleAccess, PersistContext } from '../src/access.js'
+import type { UnmanagedControlHandleAccess } from '../src/access.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { autoRotationRequest } from '../src/auto-rotation.js'
 import { createControlAdoptionPort } from '../src/control-adoption.js'
@@ -42,11 +42,11 @@ import { decodeControlJournal } from '../src/control-journal.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto, deriveEntryKey, sealEntries } from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
-import { consumesInboundCommit, inboundCommitContext } from '../src/inbound-commit.js'
+import { inboundCommitContext } from '../src/inbound-commit.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { decodeStoredValue, encodeStoredValue } from '../src/persistence-codec.js'
+import type { RegistryHandleAccess } from '../src/registry/types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createRealGroup, createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture, registerFixtureRequest } from './fixtures/registry.js'
@@ -141,7 +141,7 @@ async function setup(
     })
   }
   const rawAccess = await fixture.registry.access(key.groupID)
-  const managedAccess = createRegistryHandleAccess({ access: rawAccess })
+  const managedAccess = rawAccess
   const access = withoutBuild
     ? (
         await createSealedControlAccess(
@@ -181,7 +181,12 @@ async function setup(
         newID: () => crypto.randomUUID(),
       })
     : createControlBuildPort({
-        access,
+        access:
+          'replace' in access
+            ? access
+            : (() => {
+                throw new TypeError('Unmanaged fixture access required')
+              })(),
         control: ports.control,
         rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
         restoreCandidate,
@@ -308,7 +313,7 @@ async function setup(
   const start = async () => {
     const current = fixture.device.groups.ports(key)
     const registryAccess = await fixture.registry.access(key.groupID)
-    const controlAccess = createRegistryHandleAccess({ access: registryAccess })
+    const controlAccess = registryAccess
     const mls = await makeMLS()
     const binding = controlBatch(mls)
     expect(binding).toBeDefined()
@@ -389,14 +394,23 @@ async function setup(
     internalEmitted,
     local,
     remote,
-    makeInbound: (access: ControlHandleAccess) =>
-      createGroupMLS({
-        access,
-        identity: local.identity,
-        entrySlot: createLedgerEntrySlot(),
-        control: ports.control,
-        readRecoverySource: async () => (await fixture.device.groups.readEvidence(key)).source,
-      }),
+    makeInbound: async (access: UnmanagedControlHandleAccess | RegistryHandleAccess) =>
+      'replace' in access
+        ? createGroupMLS({
+            access,
+            identity: local.identity,
+            entrySlot: createLedgerEntrySlot(),
+            control: ports.control,
+            readRecoverySource: async () => (await fixture.device.groups.readEvidence(key)).source,
+          })
+        : await createRegistryGroupMLS({
+            registry: fixture.registry,
+            key,
+            identity: local.identity,
+            recovery: fixture.environment,
+            entrySlot: createLedgerEntrySlot(),
+            target,
+          }),
     async accept(_proven: boolean) {
       const current = (await ports.control.load()).commitOnce
       if (current === null) throw new Error('Missing live build')
@@ -661,7 +675,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           .device.groups.ports(h.key)
           .control.apply({ putRejoin: record }, crypto.randomUUID())
         const removal = await h.appendRemoval()
-        const result = await h.makeInbound(h.access).processCommit(removal.commit, {
+        const result = await (await h.makeInbound(h.access)).processCommit(removal.commit, {
           senderDID: h.remote.identity.id,
           adoption: (staged) => ({
             mutationID: crypto.randomUUID(),
@@ -860,54 +874,6 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('an access callback cannot alter the authenticated result state before persistence', async () => {
-      const h = await setup(mode)
-      try {
-        const before = await h.fixture().inspectRows()
-        let altered = false
-        const mls = h.makeInbound({
-          ...h.access,
-          mutate: (fn, adoption) =>
-            h.access.mutate(
-              (source, persist) =>
-                fn(source, async (result, context) => {
-                  result.state.keySchedule.exporterSecret[0] =
-                    (result.state.keySchedule.exporterSecret[0] ?? 0) ^ 1
-                  altered = true
-                  await persist(result, context)
-                }),
-              adoption,
-            ),
-        })
-        await expect(
-          mls.processCommit(h.inbound.commit, {
-            senderDID: h.remote.identity.id,
-            adoption: (staged) => ({
-              mutationID: crypto.randomUUID(),
-              changes: {
-                commitOnce: null,
-                putApplied: [
-                  {
-                    epoch: h.sourceEpoch,
-                    digest: digestAppliedCommit(h.inbound.commit),
-                    payloadDigest: digestAppliedCommit(h.inbound.payload),
-                    sequenceID: asLogPosition('000000000001'),
-                    opID: null,
-                    removed: false,
-                  },
-                ],
-                cursor: { epoch: staged.epochAfter, position: asLogPosition('000000000001') },
-              },
-            }),
-          }),
-        ).rejects.toMatchObject({ name: 'ControlAdoptionMovedError' })
-        expect(altered).toBe(true)
-        expect(await h.fixture().inspectRows()).toEqual(before)
-      } finally {
-        await h.close()
-      }
-    })
-
     test('a saved own commit does not authenticate after self-removal', async () => {
       const group = await createRealGroup(1, `removed-verifier-${crypto.randomUUID()}`)
       const member = group.members[0]
@@ -984,69 +950,6 @@ for (const mode of ['real-mls', 'double'] as const) {
       },
     )
 
-    test('a consumed genuine inbound proof cannot authorize persistence and rows stay unchanged', async () => {
-      const h = await setup(mode)
-      try {
-        const before = await h.fixture().inspectRows()
-        let consumed = false
-        const cursorBefore = (await h.control()).cursor
-        const mls = h.makeInbound({
-          ...h.access,
-          mutate: (fn, adoption) =>
-            h.access.mutate(
-              (source, persist) =>
-                fn(source, async (result, context) => {
-                  if (adoption === undefined) throw new Error('Missing write')
-                  const write = adoption({
-                    incarnation: h.key.incarnation,
-                    epochAfter: Number(result.epoch),
-                    epochAuthenticator: result.state.keySchedule.epochAuthenticator,
-                    removed: false,
-                  })
-                  consumed = consumesInboundCommit({
-                    context,
-                    source,
-                    result,
-                    capturedState: encodeClientState(result.state),
-                    record: { ...h.source, state: encodeClientState(source.state) },
-                    write,
-                    cursorBefore,
-                  })
-                  expect(consumed).toBe(true)
-                  await persist(result, context)
-                }),
-              adoption,
-            ),
-        })
-        await expect(
-          mls.processCommit(h.inbound.commit, {
-            senderDID: h.remote.identity.id,
-            adoption: (staged) => ({
-              mutationID: crypto.randomUUID(),
-              changes: {
-                commitOnce: null,
-                putApplied: [
-                  {
-                    epoch: h.sourceEpoch,
-                    digest: digestAppliedCommit(h.inbound.commit),
-                    payloadDigest: digestAppliedCommit(h.inbound.payload),
-                    sequenceID: asLogPosition('000000000001'),
-                    opID: null,
-                    removed: false,
-                  },
-                ],
-                cursor: { epoch: staged.epochAfter, position: asLogPosition('000000000001') },
-              },
-            }),
-          }),
-        ).rejects.toMatchObject({ name: 'ControlAdoptionMovedError' })
-        expect(consumed).toBe(true)
-        expect(await h.fixture().inspectRows()).toEqual(before)
-      } finally {
-        await h.close()
-      }
-    })
-
     test.each([
       { commitOnce: undefined },
       { putApplied: [] },
@@ -1066,45 +969,5 @@ for (const mode of ['real-mls', 'double'] as const) {
         }
       },
     )
-
-    test('caller constructed provenance and slot cleanup cannot authorize an arbitrary candidate', async () => {
-      const h = await setup(mode)
-      try {
-        const candidate = await h
-          .fixture()
-          .advance(await h.fixture().restoreCommittedSender(h.key.groupID))
-        const before = await h.fixture().inspectRows()
-        const supplied = {
-          inbound: { source: h.source, result: candidate, commit: h.inbound.commit },
-        }
-        await expect(
-          h.access.mutate(
-            async (_handle, persist) => {
-              await persist(candidate, supplied as PersistContext)
-            },
-            () => ({
-              mutationID: crypto.randomUUID(),
-              changes: {
-                commitOnce: null,
-                cursor: { epoch: h.sourceEpoch + 1, position: null },
-                putApplied: [
-                  {
-                    epoch: h.sourceEpoch,
-                    digest: digestAppliedCommit(h.inbound.commit),
-                    payloadDigest: h.slot.payloadDigest,
-                    sequenceID: asLogPosition('000000000001'),
-                    opID: null,
-                    removed: false,
-                  },
-                ],
-              },
-            }),
-          ),
-        ).rejects.toMatchObject({ name: 'ControlAdoptionMovedError' })
-        expect(await h.fixture().inspectRows()).toEqual(before)
-      } finally {
-        await h.close()
-      }
-    })
   })
 }

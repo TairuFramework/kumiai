@@ -1001,8 +1001,8 @@ test.each(['re-encoded no-entry', 'valid swapped named-entry'] as const)(
   async (copy) => {
     const s = await createCapturedRecoveryFixture()
     cleanup.push(() => s.close())
-    const access = await s.alice.fixture.registry.access(s.alice.key.groupID)
-    const source = await access.read((handle) => handle)
+    const _access = await s.alice.fixture.registry.access(s.alice.key.groupID)
+    const source = await s.alice.fixture.restoreHostSender(s.alice.key.groupID)
     const token = await signLedgerEntry(s.alice.identity, {
       type: 'note',
       groupID: source.groupID,

@@ -29,6 +29,7 @@ import {
 } from './fixtures/real-group.js'
 import { createRegistryFixture, registryFixtureRestore } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
+import type { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
 
@@ -208,7 +209,7 @@ test.each(['load', 'validated', 'captured', 'boundary'] as const)(
         const access = await f.registry.access(key.groupID)
         const before = access.runtime.snapshot()
         f.overrideRestore(refused.restore)
-        await expect(access.read(() => {})).rejects.toBe(removed)
+        await expect(access.read()).rejects.toBe(removed)
         expect(access.runtime.snapshot()).toEqual(before)
         expect(() => access.admission()).not.toThrow()
       } else {
@@ -328,9 +329,9 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
   test.each(['device', 'group', 'metadata'] as const)(
     'direct managed switch refuses %s admission before private preparation',
     async (scope) => {
-      const { createGroupHandleRegistry } = await import('../src/registry/registry.js')
+      const { createFixtureRegistry } = await import('./fixtures/registry-restoration.js')
       const s = await sourceReplayFixture(mode)
-      let owner: ReturnType<typeof createGroupHandleRegistry> | undefined
+      let owner: ReturnType<typeof createFixtureRegistry> | undefined
       const capture = vi.spyOn(Mls, 'relinquishSend')
       const restore = vi.spyOn(Mls, 'restoreGroup')
       try {
@@ -364,7 +365,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
           )
         } else await s.f.mutateMetadata(s.key, () => null)
         await s.f.registry.dispose()
-        owner = createGroupHandleRegistry({
+        owner = createFixtureRegistry({
           persistence: s.f.device,
           providerID: s.f.device.providerID,
           packages: s.f.packages,

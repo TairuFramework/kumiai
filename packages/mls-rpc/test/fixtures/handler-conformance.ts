@@ -4,11 +4,11 @@ import type { GroupCrypto, GroupKey } from '@kumiai/rpc'
 
 import { createGroupCrypto } from '../../src/crypto.js'
 import { GroupUnavailableError } from '../../src/persistence-errors.js'
-import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import type { GroupHandleRegistry } from '../../src/registry/types.js'
 import { registryOptions } from '../../src/registry/validation.js'
 import { gateRegistryMaintenance } from '../../src/testing.js'
 import { openedDeliveryContext } from './ownership-context.js'
+import { createFixtureRegistry } from './registry-restoration.js'
 import { restoreMemoryControlHandle } from './sealed-memory-mls.js'
 import { createStorageFixture } from './storage-persistence.js'
 
@@ -21,7 +21,7 @@ export async function createHandlerConformanceFixture(
   async function attach() {
     const ports = fixture.ports
     const options = registryOptions({})
-    registry = createGroupHandleRegistry({
+    registry = createFixtureRegistry({
       persistence: ports.device,
       providerID: ports.device.providerID,
       packages: ports.packages,

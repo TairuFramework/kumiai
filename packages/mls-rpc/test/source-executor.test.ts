@@ -24,7 +24,7 @@ describe('owned source commands', () => {
   test('admission precedes private restore under exact binding', async () => {
     const f = await sourceExecutorFixture()
     const live = await inspect(f)
-    expect(live.value).toEqual({
+    expect(live.value.source).toEqual({
       key: f.seed.key,
       stateVersion: 1,
       identity: f.seed.trust.installed,
@@ -68,7 +68,7 @@ describe('owned source commands', () => {
     }
     const first = await pending
     pause.restore()
-    expect(first.value.stateVersion).toBe(1)
+    expect(first.value.source.stateVersion).toBe(1)
     const before = f.transactions.mock.calls.length
     await f.executor.execute({
       binding: first.binding,
@@ -134,9 +134,9 @@ describe('owned source commands', () => {
     ).rejects.toBeInstanceOf(DisplacedGroupHandleError)
     f.control.assertCurrent(fresh.binding)
     // Host-owned returned data cannot mutate the private admission projection.
-    fresh.value.identity?.authenticator.fill(0)
+    fresh.value.source.identity?.authenticator.fill(0)
     fresh.binding.key.incarnation = 99
-    expect((await inspect(f)).value.identity?.authenticator).toEqual(
+    expect((await inspect(f)).value.source.identity?.authenticator).toEqual(
       f.seed.trust.installed.authenticator,
     )
     await f.save('replacement')
@@ -151,7 +151,7 @@ describe('owned source commands', () => {
           command: 'source.inspect',
           input: undefined,
         })
-      ).value.key.incarnation,
+      ).value.source.key.incarnation,
     ).toBe(2)
     expect(() => f.control.assertCurrent(old.binding)).toThrow(DisplacedGroupHandleError)
   })
@@ -176,7 +176,7 @@ describe('owned source commands', () => {
     ).rejects.toBeInstanceOf(DisplacedGroupHandleError)
     await expect(
       replacement.executor.execute({ binding, command: 'source.inspect', input: undefined }),
-    ).resolves.toMatchObject({ value: { stateVersion: 1 } })
+    ).resolves.toMatchObject({ value: { source: { stateVersion: 1 } } })
   })
 
   test('registry disposal releases executor observation and refuses saved bindings', async () => {
@@ -193,16 +193,11 @@ describe('owned source commands', () => {
         afterRelease,
       ),
     )
-    const unexpected = async (): Promise<never> => {
-      throw new Error('Inspect must not restore private state')
-    }
     const registry = createGroupHandleRegistry({
       persistence: f.persistence,
       providerID: f.persistence.providerID,
       packages: createDevicePackages(f.persistence),
       recovery: f.environment,
-      restore: unexpected,
-      restoreCandidate: unexpected,
     })
     const managed = registrySourceExecutor(registry)
     const binding = await managed.control.admit(f.seed.key, 'source')
@@ -219,17 +214,12 @@ describe('owned source commands', () => {
 
   test('reopened registries never revive invalidated bindings or copied results', async () => {
     const f = await sourceExecutorFixture()
-    const unexpected = async (): Promise<never> => {
-      throw new Error('Inspect must not restore private state')
-    }
     const openRegistry = (persistence: typeof f.persistence) => {
       return createGroupHandleRegistry({
         persistence,
         providerID: persistence.providerID,
         packages: createDevicePackages(persistence),
         recovery: f.environment,
-        restore: unexpected,
-        restoreCandidate: unexpected,
       })
     }
     const registry = openRegistry(f.persistence)
@@ -250,7 +240,7 @@ describe('owned source commands', () => {
       const admitted = await fresh.control.admit(f.seed.key, 'source')
       await expect(
         fresh.executor.execute({ binding: admitted, command: 'source.inspect', input: undefined }),
-      ).resolves.toMatchObject({ value: { key: f.seed.key, stateVersion: 1 } })
+      ).resolves.toMatchObject({ value: { source: { key: f.seed.key, stateVersion: 1 } } })
       for (const stale of [binding, result.binding]) {
         await expect(
           fresh.executor.execute({ binding: stale, command: 'source.inspect', input: undefined }),
@@ -264,14 +254,20 @@ describe('owned source commands', () => {
     }
   })
 
-  test('settled metadata invalidates the projection before another memory command', async () => {
+  test('settled metadata is refreshed before another owned projection', async () => {
     const f = await sourceExecutorFixture()
     const old = await inspect(f)
     await f.save('progress')
-    await expect(
-      f.executor.execute({ binding: old.binding, command: 'source.inspect', input: undefined }),
-    ).rejects.toBeInstanceOf(GroupUnavailableError)
-    expect((await inspect(f)).value.stateVersion).toBe(2)
+    expect(
+      (
+        await f.executor.execute({
+          binding: old.binding,
+          command: 'source.inspect',
+          input: undefined,
+        })
+      ).value.source.stateVersion,
+    ).toBe(2)
+    expect((await inspect(f)).value.source.stateVersion).toBe(2)
     await f.save('terminal')
     await expect(inspect(f)).rejects.toBeInstanceOf(PeerRemovedError)
   })

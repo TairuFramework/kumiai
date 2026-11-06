@@ -231,7 +231,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       await fixture.jumpEpochs(2)
       // Remove retained keys through a committed base rather than the live handle.
       const base = fixture.fixture()
-      const handle = await base.restoreCommittedSender(fixture.key.groupID)
+      const handle = await base.restoreHostSender(fixture.key.groupID)
       handle.state.historicalReceiverData.clear()
       const { encodeClientState } = await import('@kumiai/mls')
       const record = await fixture.record()
@@ -293,7 +293,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             transition === 'switch'
               ? {
                   ciphertext: await (
-                    await fixture.fixture().restoreCommittedSender(fixture.key.groupID)
+                    await fixture.fixture().restoreHostSender(fixture.key.groupID)
                   ).encrypt(new Uint8Array([7]), { aad: fixture.aad('ephemeral') }),
                   expectedAAD: fixture.aad('ephemeral'),
                 }
@@ -641,7 +641,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       expect(await fixture.openEphemeral([old])).toMatchObject([
         { kind: 'refused', reason: 'consumed' },
       ])
-      const handle = await fixture.fixture().restoreCommittedSender(fixture.key.groupID)
+      const handle = await fixture.fixture().restoreHostSender(fixture.key.groupID)
       handle.state.historicalReceiverData.clear()
       const { encodeClientState } = await import('@kumiai/mls')
       const record = await fixture.record()
@@ -689,7 +689,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       await fixture.advanceEpoch()
       await fixture.openEphemeral([await frame(fixture)])
       expect(slot(fixture).consumed.closed.size).toBe(1)
-      const handle = await fixture.fixture().restoreCommittedSender(fixture.key.groupID)
+      const handle = await fixture.fixture().restoreHostSender(fixture.key.groupID)
       handle.state.historicalReceiverData.clear()
       const { encodeClientState } = await import('@kumiai/mls')
       const record = await fixture.record()
@@ -717,7 +717,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('peer removal commits a changed roster', async () => {
       const fixture = await setup(mode)
       const peer = await fixture.peerAccess()
-      const peerDID = (await peer.read((handle) => handle.credential)).id
+      const peerDID = fixture.peerDID()
+      if (peerDID === undefined) throw new Error('Missing peer identity')
       const before = fixture.access().runtime.snapshot()
       await fixture.removePeer()
       const after = fixture.access().runtime.snapshot()

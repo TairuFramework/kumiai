@@ -24,7 +24,6 @@ import { createHandlerCompletion } from '../src/handler-completion.js'
 import { drainStoredOpened, registryOpenedDeliveryContext } from '../src/opened-delivery.js'
 import { GroupStateConflictError } from '../src/persistence-errors.js'
 import type { GroupKey, MemoryTransaction, PendingAppFrame } from '../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { retireToSuccessor } from '../src/successor.js'
 import { preparedTransition } from './fixtures/closing.js'
@@ -32,6 +31,7 @@ import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRegistryFixture, registryFixtureForceOwnerMarker } from './fixtures/registry.js'
 import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 
 const protocols = {
   chat: {
@@ -121,18 +121,18 @@ test.each(['real-mls', 'double'] as const)(
         throw new Error('Unexpected candidate restore')
       },
     }
-    expect(() => createGroupHandleRegistry({ ...params, deliverOpened: async () => {} })).toThrow(
+    expect(() => createFixtureRegistry({ ...params, deliverOpened: async () => {} })).toThrow(
       TypeError,
     )
     expect(() =>
-      createGroupHandleRegistry({
+      createFixtureRegistry({
         ...params,
         openedHandler: () => {
           throw new Error('Unexpected resolution')
         },
       }),
     ).toThrow(TypeError)
-    const registry = createGroupHandleRegistry(params)
+    const registry = createFixtureRegistry(params)
     await expect(
       Promise.resolve().then(() => registry.drainOpened({ groupID, incarnation: 1 })),
     ).resolves.toBeUndefined()

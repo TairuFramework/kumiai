@@ -31,7 +31,6 @@ import { createLedgerEntrySlot } from '../src/mls.js'
 import { ReentrantOwnershipError } from '../src/persistence-errors.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { deferred } from '../src/runtime.js'
 import { authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import {
@@ -459,7 +458,7 @@ test.each(
 test('framing removal refuses save under the original source binding', async () => {
   const { group, f, remove } = await terminalFixture(false)
   try {
-    const access = createRegistryHandleAccess({ access: group.access() })
+    const access = group.access()
     const intent = { ...rotationIntent, deadline: Date.now() + 30_000 }
     const control = f.device.groups.ports(group.key).control
     await control.apply({ putOperations: [intent] }, 'enqueue')
@@ -511,6 +510,7 @@ test('managed builders refuse raw group callbacks', async () => {
   const f = await authoringAccessFixture('registry')
   try {
     expect(() =>
+      // @ts-expect-error Managed builders reject arbitrary raw callbacks.
       createControlBuildPort({
         access: f.access,
         control: f.control(),
@@ -541,7 +541,7 @@ test.each(['real-mls', 'double'] as const)(
     })
     try {
       const raw = await f.registry.access(groupID)
-      const access = createRegistryHandleAccess({ access: raw })
+      const access = raw
       const recipient = randomIdentity()
       const { invite } = await raw.createInvite({
         recipientDID: recipient.id,
@@ -583,7 +583,7 @@ test.each(['real-mls', 'double'] as const)(
     })
     try {
       const raw = await f.registry.access(groupID)
-      const access = createRegistryHandleAccess({ access: raw })
+      const access = raw
       const { expected, write } = await f.acceptedOrdinary(raw)
       const journal = write.expected?.journal
       const occurrence = write.expected?.occurrence
@@ -608,7 +608,7 @@ test.each(['real-mls', 'double'] as const)(
       expect(await f.device.groups.loadState(raw.key)).toMatchObject({ epoch: 1 })
       expect((await f.device.groups.ports(raw.key).control.load()).commitOnce).toBeNull()
       const after = await f.inspectRows()
-      const current = await access.readControl(async ({ source }) => source)
+      const current = await access.read().then((snapshot) => snapshot.source)
       expect(await port.adopt(journal, { ...current, occurrence }, write)).toBe('noop')
       expect(await f.inspectRows()).toEqual(after)
     } finally {

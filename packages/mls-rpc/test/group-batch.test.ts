@@ -7,9 +7,9 @@ import { createGroupBatchScheduler } from '../src/group-batch.js'
 import { bindGroupBatchOptions, groupBatchFor } from '../src/group-batch-binding.js'
 import { createMemoryDevicePersistence } from '../src/memory-device-persistence.js'
 import { createMemoryTransaction } from '../src/memory-transaction.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { deferred } from '../src/runtime.js'
 import { createDevicePackages } from './fixtures/device-packages.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 
 const idle = async () => {
   for (let turn = 0; turn < 12; turn++) await Promise.resolve()
@@ -645,9 +645,9 @@ describe('group batch arbitration', () => {
       restoreCandidate: unexpected,
       batch: { maxBatchFrames: 3, maxBatchWorkMs: 0.5, maxBatchDelayMs: 0 },
     }
-    expect(() => createGroupHandleRegistry({ ...params, batch: { maxBatchFrames: 0 } })).toThrow()
+    expect(() => createFixtureRegistry({ ...params, batch: { maxBatchFrames: 0 } })).toThrow()
     expect(read).not.toHaveBeenCalled()
-    const registry = createGroupHandleRegistry(params)
+    const registry = createFixtureRegistry(params)
     const scheduler = groupBatchFor(binding, 'group')
     await scheduler.schedule({
       source: 'completion',
@@ -672,11 +672,11 @@ describe('group batch arbitration', () => {
       },
     })
     await registry.dispose()
-    expect(() => createGroupHandleRegistry({ ...params, batch: { maxBatchFrames: 4 } })).toThrow()
+    expect(() => createFixtureRegistry({ ...params, batch: { maxBatchFrames: 4 } })).toThrow()
     release.resolve()
     await active
     await expect(cold).resolves.toBe('owed')
-    const replacement = createGroupHandleRegistry(params)
+    const replacement = createFixtureRegistry(params)
     expect(groupBatchFor(binding, 'group')).toBe(scheduler)
     await replacement.dispose()
   })

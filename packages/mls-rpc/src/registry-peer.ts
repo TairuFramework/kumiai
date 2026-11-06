@@ -758,7 +758,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (!sameStoredValue(access.key, record.source)) return false
       runtime = {
         stateVersion: access.stateVersion(),
-        ledgerComplete: await access.read((group) => group.isLedgerComplete()),
+        ledgerComplete: (await access.read()).ledgerComplete,
       }
     } catch {
       return false // Unreadable state can only rejoin.

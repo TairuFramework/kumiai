@@ -973,7 +973,7 @@ describe('registry peer recovery coordination', () => {
       if (trust === null) throw new Error('Missing trust')
       const state = await s.f.device.groups.loadState(source)
       if (state === null || state.deleted) throw new Error('Missing state')
-      const advanced = await s.f.advance(await access.read((handle) => handle))
+      const advanced = await s.f.advance(await s.f.restoreHostSender(groupID))
       await s.f.installRows({
         key: source,
         state: {
@@ -1152,7 +1152,7 @@ describe('registry peer recovery coordination', () => {
       owner = undefined
       const state = await s.f.device.groups.loadState(destination)
       if (state === null || state.deleted) throw new Error('Missing destination')
-      const advanced = await s.f.advance(await s.f.restoreCommittedSender(groupID))
+      const advanced = await s.f.advance(await s.f.restoreHostSender(groupID))
       const trust = await s.f.device.groups.loadTrust(groupID)
       await s.f.installRows({
         key: destination,
@@ -1359,7 +1359,7 @@ describe('registry peer recovery coordination', () => {
       const stored = await s.f.device.groups.loadState(source)
       if (stored === null || stored.deleted) throw new Error('Missing source')
       const trust = await s.f.device.groups.loadTrust(groupID)
-      const handle = await access.read((value) => value)
+      const handle = await s.f.restoreHostSender(groupID)
       const moved = await s.f.advance(handle)
       await s.f.installRows({
         key: source,

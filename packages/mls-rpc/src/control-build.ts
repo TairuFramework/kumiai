@@ -31,7 +31,7 @@ import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 import { ciphersuites } from 'ts-mls'
 
-import type { ControlHandleAccess } from './access.js'
+import type { HandleAccess, UnmanagedControlHandleAccess } from './access.js'
 import {
   autoRotationRequest,
   buildKeyRotation,
@@ -228,7 +228,7 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
 }
 
 export type StandaloneControlBuildParams = {
-  access: ControlHandleAccess
+  access: UnmanagedControlHandleAccess
   control: ControlStore
   /** Accept host journals and the library envelope decoded by decodeAutoRotationCandidate. */
   restoreCandidate: (candidate: Uint8Array) => Promise<GroupHandle>
@@ -530,7 +530,7 @@ export function createStandaloneControlBuildPort(
 }
 
 export type ManagedControlBuildParams = {
-  access: ControlHandleAccess
+  access: HandleAccess | UnmanagedControlHandleAccess
   control: ControlStore
   resolveBuild(operation: Operation): Promise<ManagedBuildInput>
   now: () => number

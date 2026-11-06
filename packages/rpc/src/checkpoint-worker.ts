@@ -141,16 +141,15 @@ export function createCheckpointWorker(params: Params): {
         }
       }
       if (debt === undefined || (debt.retryAt ?? 0) > now) break
-      if (debt.frame === null || debt.publishID === null) {
-        await checkpoints.signInstalled(debt.factID)
-        if (!live()) return
-        records = await checkpoints.readRecords()
-        if (!live()) return
-        const debtID = debt.id
-        debt = records.find(
-          (row): row is Publication => row.kind === 'publication' && row.id === debtID,
-        )
-      }
+      // Saved frames retain bytes, not authority to start another publication.
+      const signed = await checkpoints.signInstalled(debt.factID)
+      if (!live() || signed === null) return
+      records = await checkpoints.readRecords()
+      if (!live()) return
+      const debtID = debt.id
+      debt = records.find(
+        (row): row is Publication => row.kind === 'publication' && row.id === debtID,
+      )
       if (debt?.frame == null || debt.publishID === null) break
       // Reserve before handoff. An ambiguous network result still consumes the same budget.
       schedule.tokens--

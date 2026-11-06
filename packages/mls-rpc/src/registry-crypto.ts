@@ -1,4 +1,4 @@
-import { readMessageAAD } from '@kumiai/mls'
+import { readMessageAAD, readMessageEpoch } from '@kumiai/mls'
 import {
   AppFrameStorageError,
   appFrameIdempotencyKey,
@@ -14,7 +14,6 @@ import { createRuntime } from '@sozai/runtime'
 import {
   assertCryptoSafety,
   assertDurableCryptoSafety,
-  createGroupCryptoBase,
   ENTRY_SEAL_LABEL,
   type RegistryGroupCryptoParams,
   registerRegistryControlEntryLabel,
@@ -38,12 +37,12 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
   const control = registryControlBatch(access)
   if (control !== undefined)
     registerRegistryControlEntryLabel(control.entryLabelKey, params.entryLabel)
-  const base = createGroupCryptoBase(params)
   const managed = managedEntryCrypto(
     access.runtime,
     params.entryLabel ?? ENTRY_SEAL_LABEL,
     params.runtime ?? createRuntime(),
   )
+  if (managed === undefined) throw new TypeError('Registry crypto requires managed commands')
   async function unwrapBatch(frames: Array<OpenAppInput>): Promise<Array<OpenAppResult>> {
     assertDurableCryptoSafety(access)
     if (frames.length > MAX_OPEN_BATCH_FRAMES) throw new RangeError('App batch exceeds 64 frames')
@@ -73,31 +72,32 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
   }
 
   const result: GroupCrypto & { pending: PendingAppFrames; unwrapBatch: typeof unwrapBatch } = {
-    ...base,
-    ...(managed === undefined
-      ? {}
-      : ({
-          exportSecret: (label, length) => {
-            managed.assertAvailable()
-            try {
-              assertCryptoSafety(access)
-            } catch (error) {
-              if (error instanceof GroupSafetyHeldError) return Promise.reject(error)
-              throw error
-            }
-            return managed.exportSecret(label, length)
-          },
-          sealEntries: async (bytes) => {
-            managed.assertAvailable()
-            assertCryptoSafety(access)
-            return await managed.sealEntries(bytes)
-          },
-          openEntries: async (bytes) => {
-            managed.assertAvailable()
-            assertCryptoSafety(access)
-            return await managed.openEntries(bytes)
-          },
-        } satisfies Pick<GroupCrypto, 'exportSecret' | 'sealEntries' | 'openEntries'>)),
+    epoch: access.epoch,
+    frameEpoch: (bytes) => {
+      const epoch = readMessageEpoch(bytes)
+      return epoch === null || epoch === undefined ? null : Number(epoch)
+    },
+    frameAAD: readMessageAAD,
+    exportSecret: (label, length) => {
+      managed.assertAvailable()
+      try {
+        assertCryptoSafety(access)
+      } catch (error) {
+        if (error instanceof GroupSafetyHeldError) return Promise.reject(error)
+        throw error
+      }
+      return managed.exportSecret(label, length)
+    },
+    sealEntries: async (bytes) => {
+      managed.assertAvailable()
+      assertCryptoSafety(access)
+      return await managed.sealEntries(bytes)
+    },
+    openEntries: async (bytes) => {
+      managed.assertAvailable()
+      assertCryptoSafety(access)
+      return await managed.openEntries(bytes)
+    },
     /**
      * Cold, deferred and exhausted ephemeral sends throw ApplicationLeaseUnavailableError at once.
      * Log intent waits once, bounded, for maintenance. Inadmissible admission throws

@@ -12,7 +12,6 @@ import {
   RegistryRetireHookError,
   RegistryRetiringError,
 } from '../src/persistence-errors.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RetirementAttempt } from '../src/registry/types.js'
 import { deferred } from '../src/runtime.js'
@@ -26,10 +25,11 @@ import {
   registryFixtureRetirement as registryRetirement,
 } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { writeInstallationCheckpoint } from './fixtures/storage-seed.js'
 
 function registry(fixture: RegistryFixtureBase) {
-  const owner = createGroupHandleRegistry({
+  const owner = createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -129,10 +129,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         await entered.promise
         expect(access.runtime.snapshot()).toEqual(snapshot)
         await expect(owner.access(groupID)).rejects.toBeInstanceOf(RegistryRetiringError)
-        await expect(access.read(() => {})).rejects.toBeInstanceOf(RegistryRetiringError)
-        await expect(access.readControl(async () => {})).rejects.toBeInstanceOf(
-          RegistryRetiringError,
-        )
+        await expect(access.read()).rejects.toBeInstanceOf(RegistryRetiringError)
+        await expect(access.readControl()).rejects.toBeInstanceOf(RegistryRetiringError)
         for (const operation of [access.epoch, access.stateVersion, access.admission])
           expect(operation).toThrow(RegistryRetiringError)
         expect(() => access.onRetire(async () => {})).toThrow(RegistryRetiringError)
@@ -213,7 +211,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await draining
         attempt.settle('rolled-back')
         expect(await owner.access(groupID)).toBe(access)
-        expect(await access.read((handle) => handle.groupID)).toBe(groupID)
+        expect(await access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
       } finally {
         release.resolve()
         await fixture.close()
@@ -226,7 +224,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         try {
           const owner = registry(fixture)
           const access = await owner.access(groupID)
-          const original = await access.read((handle) => handle)
+          const original = await fixture.restoreHostSender(groupID)
           const calls: Array<string> = []
           access.onRetire(async () => {
             calls.push('hook')
@@ -237,7 +235,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           fixture.overrideRestore(async () => {
             throw new Error('Host restoration failed')
           })
-          await expect(access.read(() => {})).rejects.toMatchObject({ reason: 'invalid' })
+          await expect(access.read()).rejects.toMatchObject({ reason: 'invalid' })
           expect(() => access.epoch()).toThrow('Registry owner is no longer current')
           fixture.overrideRestore(async () => original)
           if (reload) expect(await owner.access(groupID)).not.toBe(access)
@@ -282,7 +280,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(error.cause.errors).toEqual([first, second])
         expect(calls).toEqual([1, 2, 3])
         expect(await owner.access(groupID)).toBe(access)
-        expect(await access.read((handle) => handle.groupID)).toBe(groupID)
+        expect(await access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
       } finally {
         await fixture.close()
       }
@@ -325,7 +323,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const access = await owner.access(groupID)
         const entered = deferred<void>()
         const calls: Array<string> = []
-        const first = access.read(async () => {
+        const first = capability(fixture).read(groupID, async () => {
           entered.resolve()
           await release.promise
           calls.push('first')
@@ -339,7 +337,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             calls.push('write')
           },
         )
-        const second = access.read(() => {
+        const second = access.read().then(() => {
           calls.push('second')
         })
         access.onRetire(async () => {
@@ -347,7 +345,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const attempt = registryRetirement(owner).beginRetirement(key)
         const draining = attempt.drain()
-        await expect(access.read(() => {})).rejects.toBeInstanceOf(RegistryRetiringError)
+        await expect(access.read()).rejects.toBeInstanceOf(RegistryRetiringError)
         release.resolve()
         await Promise.all([first, write, second, draining])
         expect(calls).toEqual(['first', 'write', 'second', 'hook'])
@@ -370,7 +368,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(winner.generation).toBeGreaterThan(obsolete.generation)
         expect(() => retirement.beginRetirement(key)).toThrow(RegistryRetiringError)
         obsolete.settle('rolled-back')
-        await expect(access.read(() => {})).rejects.toBeInstanceOf(RegistryRetiringError)
+        await expect(access.read()).rejects.toBeInstanceOf(RegistryRetiringError)
         winner.settle('rolled-back')
         expect(access.epoch()).toBe(0)
       } finally {
@@ -402,7 +400,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const access = await owner.access(groupID)
         registryRetirement(owner).beginRetirement(key).settle('rolled-back')
         const held = fixture.holdRestore(groupID)
-        const reading = access.read((handle) => handle.groupID)
+        const reading = access.read().then((snapshot) => snapshot.source.key.groupID)
         const completed = expect(reading).resolves.toBe(groupID)
         await held.started
         const attempt = registryRetirement(owner).beginRetirement(key)
@@ -421,13 +419,13 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const owner = registry(fixture)
         const access = await owner.access(groupID)
-        const original = await access.read((handle) => handle)
+        const original = await fixture.restoreHostSender(groupID)
         const snapshot = access.runtime.snapshot()
         const held = fixture.holdRestore(groupID)
         fixture.overrideRestore(async () => {
           throw new Error('Host restoration failed')
         })
-        const reading = expect(access.read(() => {})).rejects.toMatchObject({ reason: 'invalid' })
+        const reading = expect(access.read()).rejects.toMatchObject({ reason: 'invalid' })
         await held.started
         const attempt = registryRetirement(owner).beginRetirement(key)
         const draining = attempt.drain()
@@ -494,7 +492,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const draining = attempt.drain()
         expect(() => registryRetirement(owner).beginRetirement(key)).toThrow(RegistryRetiringError)
         expect(capability(fixture).activity(groupID).pending).toBe(1)
-        await expect(access.read(() => {})).rejects.toBeInstanceOf(RegistryRetiringError)
+        await expect(access.read()).rejects.toBeInstanceOf(RegistryRetiringError)
         await expect(fixture.device.groups.load(`${groupID}-other`)).resolves.toBeNull()
         expect(hooks).toBe(0)
         await fault.finish('rollback')
@@ -540,7 +538,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         proof.release()
         await Promise.all([writing, draining])
         expect(access.runtime.snapshot()).toEqual(snapshot)
-        await expect(access.read(() => {})).rejects.toBeInstanceOf(GroupStateConflictError)
+        await expect(access.read()).rejects.toBeInstanceOf(GroupStateConflictError)
         expect(() => registryRetirement(owner).beginRetirement(key)).toThrow(
           GroupStateConflictError,
         )
@@ -585,7 +583,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await attempt.drain()
         attempt.settle('committed')
         expect(access.runtime.snapshot()).toBeNull()
-        await expect(access.read(() => {})).rejects.toMatchObject({
+        await expect(access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
         expect(access.epoch).toThrow('no longer current')

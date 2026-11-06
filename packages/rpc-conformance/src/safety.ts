@@ -332,7 +332,8 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
         const api = fixture.safety()
         const access = await fixture.registry.access(key.groupID)
         const original = await evidence(key)
-        const next = await access.read((handle) => fixture.advance(handle))
+        const next = await fixture.advance(await fixture.restoreHostSender(key.groupID))
+        const accepted = kind === 'key' ? null : await fixture.acceptedOrdinary(access)
         const started = signal()
         const released = signal()
         fixture.onPhase('work', async () => {
@@ -345,7 +346,9 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
                 replace: true,
                 packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
               })
-            : access.mutate(async (_handle, persist) => persist(next))
+            : accepted === null
+              ? Promise.reject(new Error('Missing prepared candidate'))
+              : access.adopt(accepted.candidate, accepted.expected, accepted.write)
         await started.promise
         const reported: ConformanceGroupForkEvidence =
           kind === 'digest-divergence'
@@ -532,15 +535,13 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
           if (damage === 'corrupt') await fixture.corruptTrust(key.groupID)
           if (damage === 'empty-spent') await fixture.corruptTrust(key.groupID, 'empty-spent')
           const revision = (await fixture.device.groups.load(key.groupID))?.revision
-          let invoked = false
+          const invoked = false
           const work =
             path === 'source'
               ? fixture.registry.recoverySource(key.groupID)
               : access === null
                 ? fixture.registry.access(key.groupID)
-                : access.read(() => {
-                    invoked = true
-                  })
+                : access.read()
           const error =
             damage === 'empty-spent'
               ? { name: 'SpentSetCorruptError' }
@@ -597,7 +598,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
                 ? api.reportFork(key, reported)
                 : access === null
                   ? fixture.registry.access(key.groupID)
-                  : access.read(() => {})
+                  : access.read()
         await expect(work).rejects.toBe(error)
         fixture.failTrustReads(null)
         expect(await fixture.inspectRows()).toEqual(before)

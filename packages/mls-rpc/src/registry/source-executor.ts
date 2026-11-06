@@ -1,4 +1,4 @@
-import { PeerRemovedError } from '@kumiai/rpc'
+import { PeerRemovedError, publicControlSnapshot } from '@kumiai/rpc'
 
 import { observeSourceClosure } from '../closing-preparation.js'
 import {
@@ -18,15 +18,15 @@ import {
 import type { DevicePersistence, GroupKey, GroupTransaction } from '../persistence-types.js'
 import { anySignal } from '../runtime.js'
 import { readRecoverySource } from './source.js'
+import { signInstalledCheckpoint } from './source-checkpoint-commands.js'
 import {
   assertSourceAdmission,
   readSourceAdmission,
-  runSourceCommand,
+  readSourceSnapshot,
   type SourceAdmission,
   SourceProjectionUnavailableError,
 } from './source-command-runtime.js'
 import {
-  type ControlCommands,
   copyControlInput,
   invalidateSourceControl,
   isControlCommand,
@@ -84,6 +84,12 @@ export function assertCryptoBinding(executor: SourceExecutor, binding: SourceBin
   const assert = cryptoAssertions.get(executor)
   if (assert === undefined) throw new GroupStateConflictError('Missing source admission')
   assert(binding)
+}
+const capturedBindings = new WeakMap<SourceExecutor, (key: GroupKey) => SourceBinding>()
+export function captureSourceBinding(executor: SourceExecutor, key: GroupKey): SourceBinding {
+  const capture = capturedBindings.get(executor)
+  if (capture === undefined) throw new GroupStateConflictError('Missing source executor')
+  return capture(key)
 }
 const currentBindings = new WeakMap<SourceExecutor, (key: GroupKey) => SourceBinding>()
 export function admitOwnedSource(
@@ -284,6 +290,8 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       const command = request.command
       if (
         command !== 'source.inspect' &&
+        command !== 'source.controlSnapshot' &&
+        command !== 'checkpoint.signInstalled' &&
         !isControlCommand(command) &&
         !isSourceCryptoCommand(command) &&
         !isRecoveryCommand(command)
@@ -312,6 +320,41 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       ])
       try {
         if (signals.signal.aborted) throw signals.signal.reason
+        if (command === 'checkpoint.signInstalled') {
+          const value = await groupBatchFor(coordinator, binding.key.groupID).schedule({
+            source: command,
+            kind: 'accounting',
+            signal: signals.signal,
+            run: () =>
+              signInstalledCheckpoint({
+                entry,
+                key: binding.key,
+                identity: params.environment.identity,
+                input: input as [string],
+                assertCurrent() {
+                  lifecycle.assertCurrent()
+                  if (signals.signal.aborted) throw signals.signal.reason
+                  const cell = cells.get(binding.key.groupID)
+                  if (cell?.generation !== binding.generation)
+                    throw (
+                      cell?.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
+                    )
+                },
+                async admit(reads) {
+                  const projection = await readSourceAdmission(reads, binding.key)
+                  const cell = cells.get(binding.key.groupID)
+                  if (cell?.generation !== binding.generation)
+                    throw (
+                      cell?.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
+                    )
+                  cell.key = copyStoredValue(binding.key)
+                  cell.projection = projection
+                  assertBinding(binding, true)
+                },
+              }),
+          })
+          return { binding: copyStoredValue(binding), value }
+        }
         if (isRecoveryEntryCommand(command)) {
           const value = await runRecoveryEntry(
             executor,
@@ -324,11 +367,16 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
           return { binding: copyStoredValue(binding), value }
         }
         if (isControlCommand(command) && isControlEntryCommand(command)) {
+          try {
+            assertBinding(binding, true)
+          } catch (error) {
+            if (!(error instanceof SourceProjectionUnavailableError)) throw error
+          }
           const value = await runSourceControlEntry({
             coordinator,
             binding,
             command,
-            input: input as ControlCommands[typeof command]['input'],
+            input: input as never,
             configuration: controlConfiguration,
             signal: signals.signal,
           })
@@ -358,6 +406,45 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                   binding: copyStoredValue(binding),
                   value: copyStoredValue(projection.source),
                 }
+              })
+            }
+            if (command === 'source.inspect' || command === 'source.controlSnapshot') {
+              return await entry.read(binding.key.groupID, async (reads) => {
+                try {
+                  assertBinding(binding, true)
+                } catch (error) {
+                  if (!(error instanceof SourceProjectionUnavailableError)) throw error
+                }
+                const cell = cells.get(binding.key.groupID)
+                if (cell?.generation !== binding.generation)
+                  throw (
+                    cell?.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
+                  )
+                cell.projection = await readSourceAdmission(reads, binding.key)
+                assertBinding(binding, true)
+                const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {
+                  if (signals.signal.aborted) throw signals.signal.reason
+                  assertBinding(binding, true)
+                })
+                const snapshot = await readSourceSnapshot(
+                  coordinator,
+                  binding.key,
+                  reads,
+                  scope,
+                  params.environment,
+                )
+                scope.assertLive()
+                const value =
+                  command === 'source.inspect'
+                    ? snapshot
+                    : {
+                        snapshot,
+                        control: publicControlSnapshot(
+                          await reads.control(binding.key.incarnation),
+                        ),
+                      }
+                assertBinding(binding, true)
+                return { binding: copyStoredValue(binding), value }
               })
             }
             if (isRecoveryCommand(command)) {
@@ -405,7 +492,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                   coordinator,
                   binding,
                   command,
-                  input: input as ControlCommands[typeof command]['input'],
+                  input: input as never,
                   reads,
                   source: cell.projection.source,
                   configuration: controlConfiguration,
@@ -442,19 +529,16 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                 const projection =
                   cell.projection ?? (command !== 'source.inspect' ? cell.accounted : null)
                 if (projection === null) throw new SourceProjectionUnavailableError()
-                const value =
-                  command === 'source.inspect'
-                    ? runSourceCommand({ command, input: undefined }, projection, attempt)
-                    : await runSourceCryptoCommand<keyof CryptoCommands>({
-                        coordinator,
-                        binding,
-                        command,
-                        input: input as CryptoCommands[keyof CryptoCommands]['input'],
-                        configuration,
-                        scope: sourceCryptoScope(attempt, () => {
-                          assertBinding(binding, true)
-                        }),
-                      })
+                const value = await runSourceCryptoCommand<keyof CryptoCommands>({
+                  coordinator,
+                  binding,
+                  command,
+                  input: input as CryptoCommands[keyof CryptoCommands]['input'],
+                  configuration,
+                  scope: sourceCryptoScope(attempt, () => {
+                    assertBinding(binding, true)
+                  }),
+                })
                 attempt.assertLive()
                 assertBinding(binding, command !== 'source.inspect')
                 retainSourceResult(value, binding)
@@ -484,6 +568,11 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
   })
   cryptoAssertions.set(executor, (binding) => {
     assertBinding(binding, true)
+  })
+  capturedBindings.set(executor, (key) => {
+    const cell = cellFor(key.groupID)
+    if (cell.key === null && cell.reason === null) cell.key = copyStoredValue(key)
+    return { key: copyStoredValue(key), generation: cell.generation }
   })
   currentBindings.set(executor, (key) => {
     const cell = cellFor(key.groupID)

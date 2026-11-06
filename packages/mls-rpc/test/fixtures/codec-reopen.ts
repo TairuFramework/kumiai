@@ -26,7 +26,6 @@ import {
   decodeCapturedRecoveryCandidate,
   encodeCapturedRecoveryCandidate,
 } from '../../src/recovery-codec.js'
-import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import { readRecoverySource } from '../../src/registry/source.js'
 import { recoveryTrustFor } from '../../src/registry/trust.js'
 import { registryOptions } from '../../src/registry/validation.js'
@@ -39,6 +38,7 @@ import {
   testHandleAccess,
 } from './real-group.js'
 import { registerUnmanagedFixtureRequest } from './recovery-request.js'
+import { createFixtureRegistry } from './registry-restoration.js'
 import { createStorageFixture } from './storage-persistence.js'
 import { writeInstallationCheckpoint } from './storage-seed.js'
 
@@ -274,7 +274,7 @@ export async function createCodecReopenFixture(
         }
       : legacyRecord()
   const options = registryOptions({})
-  const registration = createGroupHandleRegistry({
+  const registration = createFixtureRegistry({
     persistence: fixture.ports.device,
     providerID: fixture.ports.device.providerID,
     packages: fixture.ports.packages,

@@ -16,9 +16,10 @@ import type {
   MemoryTransaction,
   OwnershipContextPort,
 } from '../../src/persistence-types.js'
-import { createGroupHandleRegistry } from '../../src/registry/registry.js'
+import { applyManagedCommit } from './managed-commit.js'
 import { createRealGroup, testHandleAccess } from './real-group.js'
 import { createRegistryFixture, registryFixtureObserveStagedDecrypts } from './registry.js'
+import { createFixtureRegistry } from './registry-restoration.js'
 import { registryHandle } from './registry-welcome.js'
 import { memoryModel, restoreMemoryControlHandle } from './sealed-memory-mls.js'
 import { createStorageFixture } from './storage-persistence.js'
@@ -149,7 +150,7 @@ export async function createRegistryCryptoGroup(
     prepareCommit: (removed?: number) => rotate(removed),
     async advance(removed?: number, applied?: (commit: Uint8Array) => Promise<void>) {
       const commit = outstanding ?? (await rotate(removed))
-      await access.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+      await applyManagedCommit(fixture, access, commit)
       outstanding = undefined
       await applied?.(commit)
     },
@@ -208,10 +209,14 @@ export async function createRegistryPendingCryptoFixture(
   if (sender === undefined) throw new Error('Missing pending crypto sender')
   let fail = false
   let revision = (await group.fixture().device.groups.load(group.key.groupID))?.revision ?? 0
-  let liveState = encodeClientState((await group.access().read((handle) => handle)).state)
+  let liveState = encodeClientState(
+    (await group.fixture().restoreHostSender(group.key.groupID)).state,
+  )
   const update = async () => {
     revision = (await group.fixture().device.groups.load(group.key.groupID))?.revision ?? revision
-    liveState = encodeClientState((await group.access().read((handle) => handle)).state)
+    liveState = encodeClientState(
+      (await group.fixture().restoreHostSender(group.key.groupID)).state,
+    )
   }
   const receiver = () => {
     const crypto = group.receiver()
@@ -261,7 +266,7 @@ export async function createRegistryPendingCryptoFixture(
         setup: 'empty',
         rows: structuredClone(await fixture.inspectRows()),
       })
-      const registry = createGroupHandleRegistry({
+      const registry = createFixtureRegistry({
         persistence: storage.ports.device,
         providerID: storage.ports.device.providerID,
         packages: storage.ports.packages,

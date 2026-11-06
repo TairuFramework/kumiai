@@ -36,7 +36,6 @@ import {
   encodeCapturedRecoveryCandidate,
 } from '../src/recovery-codec.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import * as retirementPreparation from '../src/registry/retired.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
@@ -54,6 +53,7 @@ import {
   retainCapturedDestination,
 } from './fixtures/registry.js'
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { requireValue } from './fixtures/require-value.js'
 
@@ -223,7 +223,7 @@ async function setup(
     responder: { identity: responder, group: remote },
   })
   retainCapturedDestination(fixture, recovery)
-  const owner = createGroupHandleRegistry({
+  const owner = createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -1115,7 +1115,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect((await s.fixture.device.groups.ports(key).control.load()).rejoin?.stage).toBe(
             'confirmed',
           )
-          await expect(access.read((handle) => handle.groupID)).resolves.toBe(groupID)
+          await expect(access.read().then((snapshot) => snapshot.source.key.groupID)).resolves.toBe(
+            groupID,
+          )
         } finally {
           await s.fixture.close()
         }
@@ -1137,7 +1139,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             (error: unknown) => ({ error }),
           )
           await fault.rejected
-          await expect(access.read(() => {})).rejects.toMatchObject({
+          await expect(access.read()).rejects.toMatchObject({
             name: 'RegistryRetiringError',
           })
           await fault.finish(outcome)
@@ -1152,7 +1154,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               access.seal(new Uint8Array([1]), { aad: new Uint8Array(), intent: 'ephemeral' }),
             ).rejects.toMatchObject({ name: 'DisplacedGroupHandleError' })
             const fresh = await s.owner.access(groupID)
-            await expect(fresh.read((handle) => handle.groupID)).resolves.toBe(groupID)
+            await expect(
+              fresh.read().then((snapshot) => snapshot.source.key.groupID),
+            ).resolves.toBe(groupID)
             await vi.waitFor(() => expect(registryLeaseSnapshot(fresh)).not.toBeNull())
             const original = s.recovery.source
             s.recovery.source = await s.owner.recoverySource(groupID)

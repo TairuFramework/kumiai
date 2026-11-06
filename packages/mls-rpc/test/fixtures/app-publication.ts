@@ -10,6 +10,7 @@ import { vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../../src/app-publication.js'
 import { finaliseAppSettlements } from '../../src/app-settlement.js'
+import { createGroupCrypto } from '../../src/crypto.js'
 import { coordinatorBinding, entryCapability } from '../../src/entry-capability.js'
 import { groupBatchFor } from '../../src/group-batch-binding.js'
 import { encodeStoredValue } from '../../src/persistence-codec.js'
@@ -19,6 +20,7 @@ import { registryLiveSend } from '../../src/registry/live-send.js'
 import { switchRecovery } from './managed-recovery.js'
 import { createRegistryFixture, type RegistryFixture } from './registry.js'
 import { retireStoredSource } from './retired-source.js'
+import { advanceStoredVersion } from './state-progress.js'
 
 export async function createAppPublicationFixture(
   mode: 'real-mls' | 'double',
@@ -48,9 +50,8 @@ export async function createAppPublicationFixture(
   await fixture.device.groups.ports(key).anchor.save({
     anchor: {
       epoch: 0,
-      secret: await initialAccess.read((handle) =>
-        handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-      ),
+      secret: (await createGroupCrypto({ access: initialAccess }).exportSecret(APP_TOPIC_LABEL))
+        .secret,
     },
   })
   async function adapt(source: RegistryFixture): Promise<AppPublicationFixture> {
@@ -187,7 +188,7 @@ export async function createAppPublicationFixture(
       async change(kind) {
         if (kind === 'epoch') {
           const next = await fixture.acceptedOrdinary(access)
-          await access.replace(next.candidate, () => next.write)
+          await access.adopt(next.candidate, next.expected, next.write)
         } else if (kind === 'incarnation') {
           const recovery = await fixture.confirmedRecovery(key, { confirm: true })
           await switchRecovery(fixture.registry, recovery.candidate, {
@@ -215,16 +216,15 @@ export async function createAppPublicationFixture(
           })
         } else if (kind === 'anchor') {
           const next = await fixture.acceptedOrdinary(access)
-          await access.replace(next.candidate, () => next.write)
+          await access.adopt(next.candidate, next.expected, next.write)
           await fixture.device.groups.ports(key).anchor.save({
             anchor: {
               epoch: access.epoch(),
-              secret: await access.read((handle) =>
-                handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-              ),
+              secret: (await createGroupCrypto({ access: access }).exportSecret(APP_TOPIC_LABEL))
+                .secret,
             },
           })
-        } else if (kind === 'version') await access.mutate(async () => {})
+        } else if (kind === 'version') await advanceStoredVersion(fixture, key)
         else {
           const entry = (await outbox.list())[0]
           if (entry?.lastAttempt == null) throw new Error('Missing attempt')

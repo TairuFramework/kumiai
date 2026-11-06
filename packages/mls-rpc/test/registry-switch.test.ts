@@ -17,6 +17,7 @@ import {
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
+import { createGroupCrypto } from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import {
   decodeCapturedRecoveryCandidate,
@@ -25,15 +26,10 @@ import {
 } from '../src/recovery-codec.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
 import { deferred } from '../src/runtime.js'
-import {
-  drainRegistryMaintenance,
-  gateRegistryMaintenance,
-  restoreCommittedSender,
-} from '../src/testing.js'
+import { drainRegistryMaintenance, gateRegistryMaintenance } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
@@ -46,6 +42,7 @@ import {
 } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { nextChange } from './fixtures/storage-seed.js'
 
@@ -55,7 +52,7 @@ const destination = { groupID, incarnation: 2 }
 const utf8 = (value: string) => new TextEncoder().encode(value)
 
 function registry(fixture: RegistryFixtureBase) {
-  const owner = createGroupHandleRegistry({
+  const owner = createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -114,7 +111,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       else await call.toMatchObject({ name })
       expect(await s.fixture.inspectRows()).toEqual(before)
       s.access = await s.owner.access(groupID)
-      expect(await s.access.read((handle) => handle.groupID)).toBe(groupID)
+      expect(await s.access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
     }
 
     test.each(['legacy', 'captured'] as const)(
@@ -424,9 +421,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       try {
         const groups = s.fixture.device.groups
-        const oldSecret = await s.access.read((handle) =>
-          handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-        )
+        const oldSecret = (
+          await createGroupCrypto({ access: s.access }).exportSecret(APP_TOPIC_LABEL)
+        ).secret
         await s.fixture.installRows({
           key,
           anchor: { anchor: { epoch: 0, secret: oldSecret } },
@@ -448,7 +445,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(await groups.loadState(destination)).toMatchObject({
           version: 1,
           deleted: false,
-          state: encodeClientState((await restoreCommittedSender(s.owner, groupID)).state),
+          state: encodeClientState((await s.fixture.restoreHostSender(groupID)).state),
           senderHWM: 16,
           ledger: s.recovery.candidate.ledgerTokens,
         })
@@ -493,7 +490,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           { kind: 'failed', reason: 'incarnation-abandoned', nextIncarnation: 2 },
         ])
         expect(s.access.runtime.snapshot()).toBeNull()
-        await expect(s.access.read(() => {})).rejects.toMatchObject({
+        await expect(s.access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
         expect((await s.owner.access(groupID)).key).toEqual(destination)
@@ -940,7 +937,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             write: { ...s.params.write, mutationID: 'competitor' },
           }),
         ).rejects.toMatchObject({ name: 'RegistryRetiringError' })
-        await expect(s.access.read(() => {})).rejects.toMatchObject({
+        await expect(s.access.read()).rejects.toMatchObject({
           name: 'RegistryRetiringError',
         })
         released.resolve()
@@ -970,7 +967,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await fault.rejected
           expect(s.access.runtime.snapshot()?.incarnation).toBe(1)
           expect(changes).toEqual([])
-          await expect(s.access.read(() => {})).rejects.toMatchObject({
+          await expect(s.access.read()).rejects.toMatchObject({
             name: 'RegistryRetiringError',
           })
           const replay =
@@ -992,7 +989,9 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(await s.fixture.inspectRows()).toEqual(before)
             expect(changes).toEqual([])
             s.access = await s.owner.access(groupID)
-            expect(await s.access.read((handle) => handle.groupID)).toBe(groupID)
+            expect(await s.access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(
+              groupID,
+            )
             expect(s.hooks()).toBe(1)
             expect(await run(s)).toEqual(destination)
             expect(s.hooks()).toBe(2)

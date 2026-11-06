@@ -20,7 +20,6 @@ import { createGroupCrypto, deriveEntryKey, sealEntries } from '../src/crypto.js
 import { createLedgerEntrySlot } from '../src/mls.js'
 import { decodeStoredValue } from '../src/persistence-codec.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createRealGroup, createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
@@ -64,7 +63,7 @@ async function fixture() {
     packageUse: await f.packageUse(),
   })
   const ports = f.device.groups.ports(key)
-  const access = createRegistryHandleAccess({ access: await f.registry.access(key.groupID) })
+  const access = await f.registry.access(key.groupID)
   const restoreCandidate = async (bytes: Uint8Array) => {
     const candidate = decodeCandidate(bytes)
     return restoreGroup({

@@ -19,7 +19,6 @@ import {
   coordinatorBinding,
   entryCapability,
 } from '../src/entry-capability.js'
-import { createGroupHandleRegistry } from '../src/index.js'
 import type { GroupKey, GroupStores, MemoryTransaction } from '../src/persistence-types.js'
 import { registryConsumers } from '../src/registry/consumers.js'
 import * as registryRuntime from '../src/registry/runtime.js'
@@ -39,11 +38,12 @@ import {
   registryFixtureRestore,
 } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { nextChange, writeInstallationCheckpoint } from './fixtures/storage-seed.js'
 
 function registry(fixture: RegistryFixtureBase) {
-  const owner = createGroupHandleRegistry({
+  const owner = createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -757,7 +757,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           },
         )
         expect(access.runtime.snapshot()).toBeNull()
-        await expect(access.read(() => {})).rejects.toMatchObject({
+        await expect(access.read()).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
         expect(values).toEqual([null])

@@ -28,7 +28,6 @@ import {
 } from '../src/registry/control-batch.js'
 import { controlCommands } from '../src/registry/source-control-commands.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
 import { deferred } from '../src/runtime.js'
 import { rotationIntent } from './fixtures/authoring-access.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
@@ -64,7 +63,7 @@ async function fixture(
     ...(context ? { ownershipContext: createAsyncLocalOwnershipContext() } : {}),
   })
   const f = group.fixture()
-  const access = createRegistryHandleAccess({ access: group.access() })
+  const access = group.access()
   const control = f.device.groups.ports(group.key).control
   createGroupCrypto({ access: group.access(), entryLabel })
   const privateBatch = registryControlBatch(access)
@@ -444,7 +443,7 @@ test.each(modes)(
         closeControlBuild(await control.load(), { kind: 'abandon' }, 1, 'abandoned-build'),
         crypto.randomUUID(),
       )
-      await group.access().readControl(async () => {})
+      await group.access().readControl()
       const before = f.restores()
       const outcome = await validations[0]?.readCommitHeader(new Uint8Array([1])).then(
         () => 'revived',
@@ -572,7 +571,7 @@ test.each(modes)(
   async ({ mode, context }) => {
     const { group, f, control, builder, access } = await fixture(mode, context)
     try {
-      const identity = await access.readControl(async (scope) => scope.source.identity)
+      const identity = (await access.read()).source.identity
       if (identity === null) throw new Error('Missing source identity')
       const op = { ...rotationIntent, ...autoRotationRequest(identity) }
       await control.apply({ putOperations: [op] }, crypto.randomUUID())

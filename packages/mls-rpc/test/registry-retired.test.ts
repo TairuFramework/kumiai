@@ -2,7 +2,6 @@ import type { ControlChanges, WelcomeObligation } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
-import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import {
   ackRetiredOutcome,
   listRetiredOutcomes,
@@ -16,6 +15,7 @@ import {
   registryFixtureMutateControl,
   registryFixtureRestore,
 } from './fixtures/registry.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { requireValue } from './fixtures/require-value.js'
 import {
   makeStorageSeed,
@@ -308,7 +308,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('old access cannot supply a restarted owner', async () => {
       const fixture = await create()
       try {
-        const owner = createGroupHandleRegistry({
+        const owner = createFixtureRegistry({
           persistence: fixture.device,
           providerID: fixture.device.providerID,
           packages: fixture.packages,
@@ -323,7 +323,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await retire(fixture, mode)
         let constructed = false
         await expect(
-          access.read(() => {
+          access.read().then(() => {
             constructed = true
           }),
         ).rejects.toMatchObject({ name: 'DisplacedGroupHandleError' })

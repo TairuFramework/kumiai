@@ -1468,18 +1468,7 @@ test('authenticated refusal preserves manual source and halt', async () => {
     const position = asLogPosition('refused-position')
     const built = capturedRecord(pending, reply.request, reply.requestKey, reply.requestID)
     await pending.confirmationKey(position, built.digest)
-    const responder = await (await fixture.remote().registry.access(key.groupID)).read(
-      async (group) => {
-        const state = decodeClientState(encodeClientState(group.state))
-        if (state === undefined) throw new Error('Missing responder state')
-        return restoreGroup({
-          state,
-          credential: group.credential,
-          ledgerEntries: group.ledgerTokens,
-          options: fixture.remote().environment.options,
-        })
-      },
-    )
+    const responder = await fixture.remote().restoreHostSender(key.groupID)
     await responder.processMessage(pending.commit)
     const verdict = await sealRecoveryVerdict({
       group: responder,

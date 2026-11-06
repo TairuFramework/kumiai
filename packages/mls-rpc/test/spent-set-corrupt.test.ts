@@ -384,7 +384,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         (damage) =>
           run(async (f) => {
             const access = await f.registry.access(groupID)
-            await access.read(() => {})
+            await access.read()
             expect(access.runtime.snapshot()).not.toBeNull()
             await f.corruptTrust(groupID, damage)
             const capability = entryCapability(f.device.groups)

@@ -72,7 +72,7 @@ import {
 } from '@kumiai/rpc'
 import { ciphersuites, decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 
-import { type ControlHandleAccess, guardedReplace } from './access.js'
+import { guardedReplace, type HandleAccess, type UnmanagedControlHandleAccess } from './access.js'
 import { processOwnedCommit } from './apply-commit.js'
 import { copyBytes } from './bytes.js'
 import { createControlAdoptionPort } from './control-adoption.js'
@@ -118,13 +118,16 @@ import { assertNotTerminal } from './terminal-admission.js'
 
 // Bound only by the registry adapter, never by host-supplied dependency data.
 export const registryRosterSealers = new WeakMap<
-  ControlHandleAccess,
+  UnmanagedControlHandleAccess | HandleAccess,
   NonNullable<CapturedRecoveryPort['sealRosterAbsence']>
 >()
 
-export const groupHandleAccess = new WeakMap<GroupMLS, ControlHandleAccess>()
+export const groupHandleAccess = new WeakMap<
+  GroupMLS,
+  UnmanagedControlHandleAccess | HandleAccess
+>()
 
-const recoveryAcceptances = new WeakMap<ControlHandleAccess, Map<string, Promise<void>>>()
+const recoveryAcceptances = new WeakMap<UnmanagedControlHandleAccess, Map<string, Promise<void>>>()
 
 type ControlPrepareState = {
   sourceScope: SourceCryptoScope
@@ -358,7 +361,7 @@ export type GroupMLSDependencies = {
 }
 
 export type GroupMLSParams = GroupMLSDependencies & {
-  access: ControlHandleAccess
+  access: UnmanagedControlHandleAccess
   denySend?: boolean
   /** This member's signing identity: recovery requests and attestations are signed with it. */
   identity: OwnIdentity
@@ -1199,6 +1202,20 @@ function createGroupMLSBase(
     port.bootstrapLedger = (...args) => commands.execute('ledger.bootstrap', args)
   }
   groupHandleAccess.set(port, access)
+  bindMLSControlBatch(port, params, access)
+  return port
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return left.length === right.length && left.every((byte, index) => byte === right[index])
+}
+
+export function bindMLSControlBatch(
+  port: GroupMLS,
+  params: Omit<GroupMLSParams, 'access'>,
+  access: HandleAccess | UnmanagedControlHandleAccess,
+): void {
+  const { identity } = params
   const batch = registryControlBatch(access)
   if (batch !== undefined)
     bindControlBatch(port, {
@@ -1276,9 +1293,4 @@ function createGroupMLSBase(
         })
       },
     })
-  return port
-}
-
-function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
-  return left.length === right.length && left.every((byte, index) => byte === right[index])
 }

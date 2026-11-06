@@ -94,7 +94,7 @@ export const registryMaintenanceGates = new WeakMap<
 export const leaseReaders = new WeakMap<
   RegistryHandleAccess,
   () => {
-    copy: GroupHandle
+    copyID: number
     identity: EpochIdentity
     limit: number
     own: number
@@ -103,6 +103,16 @@ export const leaseReaders = new WeakMap<
     expectedVersions: Array<number>
   } | null
 >()
+const diagnosticIDs = new WeakMap<GroupHandle, number>()
+let diagnosticID = 0
+function diagnosticCopyID(copy: GroupHandle): number {
+  let id = diagnosticIDs.get(copy)
+  if (id === undefined) {
+    id = ++diagnosticID
+    diagnosticIDs.set(copy, id)
+  }
+  return id
+}
 export const liveHandles = new WeakSet<GroupHandle>()
 export const registryLiveSend = new WeakMap<
   RegistryHandleAccess,
@@ -1137,8 +1147,11 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
       return send === null
         ? null
         : {
-            copy: send.copy,
-            identity: { ...send.identity, authenticator: send.identity.authenticator.slice() },
+            copyID: diagnosticCopyID(send.copy),
+            identity: {
+              ...send.identity,
+              authenticator: new Uint8Array(send.identity.authenticator),
+            },
             limit: send.limit,
             own: ownApplicationGeneration(send.copy.state),
             storedGeneration: committedGeneration(),

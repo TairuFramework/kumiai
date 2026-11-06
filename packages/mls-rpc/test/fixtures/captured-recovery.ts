@@ -391,7 +391,7 @@ export async function createRosterAbsenceRealFixture(
     async function install(handle: typeof current) {
       const previous = await fixture.device.groups.loadState(key)
       if (previous === null || previous.deleted) throw new Error('Missing installed source')
-      await (await fixture.restoreCommittedSender(groupID)).carryReceiveProgress(handle)
+      await (await fixture.restoreHostSender(groupID)).carryReceiveProgress(handle)
       const trust = recoveryTrustFor(
         handle,
         key,
@@ -647,7 +647,7 @@ export async function createForkRecoveryRealFixture(
     if (previous === null || previous.deleted) throw new Error('Missing branch installation')
     const next = await installed(fixture, handle)
     if (modeFor(fixture.identity) !== 'double')
-      await (await fixture.restoreCommittedSender(groupID)).carryReceiveProgress(next)
+      await (await fixture.restoreHostSender(groupID)).carryReceiveProgress(next)
     await fixture.installRows({
       key,
       state: {

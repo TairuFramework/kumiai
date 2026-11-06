@@ -22,7 +22,7 @@ import {
   createGroupMLS,
   createLedgerEntrySlot,
   guardedReplace,
-  type HandleAccess,
+  type UnmanagedHandleAccess,
 } from '@kumiai/mls-rpc'
 import {
   commitTopic,
@@ -75,8 +75,8 @@ type Setup = {
   cached: ControllerBinding
   mls: GroupMLS
   responder: GroupMLS
-  access: HandleAccess
-  aliceAccess: HandleAccess
+  access: UnmanagedHandleAccess
+  aliceAccess: UnmanagedHandleAccess
   aliceGroup: () => GroupHandle
   bobGroup: () => GroupHandle
   installAlice: (next: GroupHandle) => void
@@ -183,7 +183,7 @@ async function installFloor(s: Setup, time: number): Promise<GroupHandle> {
 function recoveryPeer(params: {
   hub: WireHub
   identity: OwnIdentity
-  access: HandleAccess
+  access: UnmanagedHandleAccess
   mls: GroupMLS
   onRecovery?: (event: RecoveryEvent) => void
   timeoutMs?: number

@@ -163,8 +163,8 @@ test('batching preserves controller knowledge and control progress', async () =>
     const access = await s.fixture.registry.access(s.key.groupID)
     const binding = registryStreamingOpen(access)
     if (binding === undefined) throw new Error('Missing binding')
-    const known = await access.read((handle) => structuredClone(handle.registry))
-    const floor = await access.read((handle) => ownApplicationGeneration(handle.state))
+    const known = structuredClone((await s.fixture.restoreHostSender(s.key.groupID)).registry)
+    const floor = ownApplicationGeneration((await s.fixture.restoreHostSender(s.key.groupID)).state)
     for (let i = 0; i < floor; i++) await sender.encrypt(encodeEventFrame('posted'))
     const inputs: Array<OpenAppInput> = []
     for (const position of ['10', '2']) {
@@ -194,12 +194,12 @@ test('batching preserves controller knowledge and control progress', async () =>
         })
       ).consumed,
     ).toBe(2)
-    expect(await access.read((handle) => handle.registry)).toEqual(known)
+    expect((await s.fixture.restoreHostSender(s.key.groupID)).registry).toEqual(known)
     expect(s.lease(known)).toBe(200)
     const next = await s.fixture.acceptedOrdinary(access)
     expect(await access.adopt(next.candidate, next.expected, next.write)).toBe('installed')
     expect(await access.pending.list()).toHaveLength(2)
-    expect(await access.read((handle) => handle.registry)).toEqual(known)
+    expect((await s.fixture.restoreHostSender(s.key.groupID)).registry).toEqual(known)
   } finally {
     await s.fixture.close()
   }

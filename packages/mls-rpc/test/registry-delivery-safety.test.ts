@@ -166,7 +166,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (gate === 'authenticated-hold')
           requireValue(registrySafety(registry)).latch(h.key, 'fork-halted')
         else {
-          const source = await requireValue(h.registryAccess).read((value) => value)
+          const source = await h.restoreHostSender()
           const recovery = await createRegistryRecovery({
             format: 'captured',
             mode,
@@ -257,7 +257,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (fault === 'tamper')
             sealed[sealed.length - 1] = requireValue(sealed[sealed.length - 1]) ^ 1
           if (fault === 'sealed-inner') {
-            const handle = await requireValue(h.registryAccess).read((value) => value)
+            const handle = await h.restoreHostSender()
             const key = await deriveEntryKey(handle)
             try {
               sealed = sealEntries(key, new Uint8Array([255, 0, 0]))
@@ -280,7 +280,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           payload[2] = 255
         }
         if (fault === 'unrecognised') {
-          const source = await requireValue(h.registryAccess).read((value) => value)
+          const source = await h.restoreHostSender()
           const state = decodeClientState(encodeClientState(source.state))
           if (state === undefined) throw new Error('Missing source')
           const commit =
@@ -446,7 +446,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const notifications = vi.fn()
           const unsubscribe = capability.onSafetyHold(key, notifications)
           const access = await f.registry.access(groupID)
-          const handle = await access.read((value) => value)
+          const handle = await f.restoreHostSender(groupID)
           const ports = f.device.groups.ports(key)
           const control = ports.control
           const crypto = createGroupCrypto({ access: await f.registry.access(key.groupID) })

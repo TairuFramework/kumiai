@@ -33,6 +33,7 @@ import {
 } from './fixtures/registry.js'
 import { createRegistryLeaseFixture } from './fixtures/registry-lease.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
+import { setStoredProposals } from './fixtures/state-progress.js'
 
 async function promptly<T>(pending: T | PromiseLike<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -180,10 +181,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       run(async (s) => {
         const input = await s.seal()
         const openBatch = vi.spyOn(s.access, 'openBatch')
-        const mutate = vi.spyOn(s.access, 'mutate')
+        expect(s.access).not.toHaveProperty('mutate')
         expect(await unwrap(s, input)).toMatchObject({ senderDID: s.senderDID })
         expect(openBatch).toHaveBeenCalledExactlyOnceWith([batchInput(s, input)])
-        expect(mutate).not.toHaveBeenCalled()
       }))
 
     test('non-retained past epoch maps to FrameEpochError', () =>
@@ -202,7 +202,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('future epoch maps to an ahead FrameEpochError', () =>
       run(async (s) => {
         const input = await s.seal()
-        const future = await s.f.advance(await s.access.read((handle) => handle))
+        const future = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
         input.ciphertext = await future.encrypt(encodeEventFrame('posted'), {
           aad: input.expectedAAD,
         })
@@ -386,7 +386,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('legacy durable codec RangeError keeps the key retryable', () =>
       run(async (s) => {
         const input = await s.seal()
-        let handle = await s.access.read((group) => group)
+        let handle = await s.f.restoreHostSender(s.key.groupID)
         const access = simpleHandleAccess({
           key: s.key,
           stateVersion: () => s.access.stateVersion(),
@@ -429,7 +429,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       (boundary) =>
         run(async (s) => {
           const input = await s.seal()
-          let handle = await s.access.read((group) => group)
+          let handle = await s.f.restoreHostSender(s.key.groupID)
           const access = {
             ...simpleHandleAccess({
               key: s.key,
@@ -549,7 +549,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const input = await s.seal()
         await s.halt()
         const read = vi.spyOn(s.access, 'read')
-        const mutate = vi.spyOn(s.access, 'mutate')
+        expect(s.access).not.toHaveProperty('mutate')
         const openBatch = vi.spyOn(s.access, 'openBatch')
         await expect(unwrap(s, input)).rejects.toMatchObject({
           name: 'GroupSafetyHeldError',
@@ -560,7 +560,6 @@ for (const mode of ['real-mls', 'double'] as const) {
           reason: 'fork-halted',
         })
         expect(read).not.toHaveBeenCalled()
-        expect(mutate).not.toHaveBeenCalled()
         expect(openBatch).not.toHaveBeenCalled()
       }))
 
@@ -585,7 +584,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const transactions = vi.spyOn(capability, 'run')
         const seal = vi.spyOn(s.access, 'seal')
         const receive = vi.spyOn(s.access, 'receive')
-        const mutate = vi.spyOn(s.access, 'mutate')
+        expect(s.access).not.toHaveProperty('mutate')
         const openBatch = vi.spyOn(s.access, 'openBatch')
         const payload = new Uint8Array([3, 4, 5])
         const aad = encodeAppAAD({ topicID: 'reply', intent: 'ephemeral' })
@@ -600,7 +599,6 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         expect(seal).toHaveBeenCalledExactlyOnceWith(payload, { aad, intent: 'ephemeral' })
         expect(receive).toHaveBeenCalledExactlyOnceWith([{ ciphertext, expectedAAD: aad }])
-        expect(mutate).not.toHaveBeenCalled()
         expect(openBatch).not.toHaveBeenCalled()
         expect(transactions).not.toHaveBeenCalled()
         expect(await s.crypto.pending.list()).toEqual([])
@@ -714,9 +712,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (reason === 'cold') await fixture.dropOwner()
           if (reason === 'deferred') {
             const proposal = await fixture.proposal()
-            await fixture.access().mutate(async (handle) => {
-              handle.state.unappliedProposals = proposal
-            })
+            await setStoredProposals(fixture.fixture(), fixture.key, proposal)
           }
           if (reason === 'terminal') await fixture.setUnavailable()
           const crypto = createGroupCrypto({ access: fixture.access() })
@@ -771,7 +767,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('frame-less unwrap checks AAD before a future epoch', () =>
       run(async (s) => {
-        const future = await s.f.advance(await s.access.read((handle) => handle))
+        const future = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
         const aad = encodeAppAAD({ topicID: 'reply', intent: 'ephemeral' })
         const ciphertext = await future.encrypt(new Uint8Array([7]), { aad })
         await expect(

@@ -6,7 +6,7 @@ import {
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
-import type { HandleAccess } from '../src/access.js'
+import type { UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { deferred } from '../src/runtime.js'
 import { createRealGroup, testHandleAccess } from './fixtures/real-group.js'
@@ -45,7 +45,7 @@ async function fixture() {
     },
   })
   let admission: SendAdmission = { epoch: Number(member.handle.epoch), admissible: true }
-  const access: HandleAccess = { ...base, admission: () => admission }
+  const access: UnmanagedHandleAccess = { ...base, admission: () => admission }
   const encrypt = vi.spyOn(member.handle, 'encrypt')
   const decrypt = vi.spyOn(member.handle, 'decrypt')
   const staged = vi.spyOn(member.handle, 'decryptStaged')

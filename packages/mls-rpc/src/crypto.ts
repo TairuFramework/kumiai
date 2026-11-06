@@ -18,7 +18,7 @@ import {
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
-import type { HandleAccess } from './access.js'
+import type { UnmanagedHandleAccess } from './access.js'
 import type {
   OpenAppInput,
   OpenAppResult,
@@ -124,7 +124,7 @@ export function openEntries(key: Uint8Array, sealed: Uint8Array): Uint8Array {
 }
 
 export type GroupCryptoParams = {
-  access: HandleAccess
+  access: UnmanagedHandleAccess
   /**
    * Override the ledger-entry seal's exporter label. Members must agree on it, or they can't
    * apply each other's commits.
@@ -279,7 +279,7 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
   }
 }
 
-export function assertCryptoSafety(access: Pick<HandleAccess, 'admission'>): void {
+export function assertCryptoSafety(access: Pick<UnmanagedHandleAccess, 'admission'>): void {
   const admission = access.admission()
   if (
     !admission.admissible &&
@@ -288,7 +288,7 @@ export function assertCryptoSafety(access: Pick<HandleAccess, 'admission'>): voi
     throw new GroupSafetyHeldError(admission.reason)
 }
 
-export function assertDurableCryptoSafety(access: Pick<HandleAccess, 'admission'>): void {
+export function assertDurableCryptoSafety(access: Pick<UnmanagedHandleAccess, 'admission'>): void {
   // Admission can fail on a reversible retirement fence before any receive key is spent.
   try {
     assertNotTerminal(access)
@@ -306,7 +306,7 @@ export function assertDurableCryptoSafety(access: Pick<HandleAccess, 'admission'
 
 export function createGroupCryptoBase(
   params: Omit<GroupCryptoParams, 'access' | 'pending'> & {
-    access: Pick<HandleAccess, 'epoch' | 'admission' | 'read' | 'mutate'>
+    access: Pick<UnmanagedHandleAccess, 'epoch' | 'admission' | 'read' | 'mutate'>
   },
 ): GroupCrypto {
   const { access, entryLabel = ENTRY_SEAL_LABEL, runtime = createRuntime() } = params

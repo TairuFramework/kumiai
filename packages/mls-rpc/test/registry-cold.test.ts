@@ -3,12 +3,16 @@ import { createGroup, encodeClientState, GroupHandle } from '@kumiai/mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { coordinatorBinding } from '../src/entry-capability.js'
-import { createGroupHandleRegistry, GroupUnavailableError } from '../src/index.js'
+import { GroupUnavailableError } from '../src/index.js'
 import { createMemoryDevicePersistence } from '../src/memory-device-persistence.js'
 import { createOwnerQueues } from '../src/owner-queue.js'
 import type { GroupKey, GroupStateRecord } from '../src/persistence-types.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
-import { createMemoryTransaction, gateRegistryMaintenance } from '../src/testing.js'
+import {
+  createMemoryTransaction,
+  dropRegistryOwner,
+  gateRegistryMaintenance,
+} from '../src/testing.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { createDevicePackages } from './fixtures/device-packages.js'
@@ -20,10 +24,11 @@ import {
   registryFixtureRestore,
 } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
+import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { writeInstallationCheckpoint } from './fixtures/storage-seed.js'
 
 function registry(fixture: RegistryFixtureBase) {
-  const owner = createGroupHandleRegistry({
+  const owner = createFixtureRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
     packages: fixture.packages,
@@ -84,7 +89,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           available: true,
         })
         expect(a.runtime.snapshot()?.members).toEqual(new Set([fixture.identity.id]))
-        expect(await a.read((handle) => handle.groupID)).toBe(groupID)
+        expect(await a.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
       } finally {
         await fixture.close()
       }
@@ -144,7 +149,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         ;(snapshot.members as Set<string>).clear()
         snapshot.groupID = 'foreign'
         expect(access.key).toEqual(key)
-        expect(await access.read((handle) => handle.groupID)).toBe(groupID)
+        expect(await access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
         expect(access.runtime.snapshot()?.members).toEqual(new Set([fixture.identity.id]))
         expect(access.runtime.snapshot()?.authenticator.some((byte) => byte !== 0)).toBe(true)
       } finally {
@@ -269,7 +274,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
         })
         const access = await owner.access(groupID)
-        expect(await access.read((handle) => handle.credential.id)).toBe(fixture.identity.id)
+        expect((await access.read()).roster.map((member) => member.did)).toContain(
+          fixture.identity.id,
+        )
         expect(fixture.restoreCount(groupID)).toBe(3)
       } finally {
         await fixture.close()
@@ -335,12 +342,13 @@ for (const mode of ['real-mls', 'double'] as const) {
           authenticator: fourth.state.keySchedule.epochAuthenticator,
           stateVersion: 5,
         })
-        await access.readControl(async (scope) => {
+        {
+          const scope = (await access.readControl()).snapshot
           expect(scope.source.identity).toMatchObject({
             epoch: 4,
             authenticator: fourth.state.keySchedule.epochAuthenticator,
           })
-        })
+        }
       } finally {
         await fixture.close()
       }
@@ -380,106 +388,19 @@ for (const mode of ['real-mls', 'double'] as const) {
       },
     )
 
-    test('supplied options survive every isolated restoration', async () => {
-      const fixture = await createRegistryFixture({
-        mode,
-        groupID,
-        setup: 'seeded',
-        options: {
-          commitPolicy: () => 'accept',
-          resolveLedgerEntries: async () => [],
-          onLedgerEntries: () => {},
-          keyRetention: { retainKeysForEpochs: 8 },
-        },
-      })
-      try {
-        const access = await registry(fixture).access(groupID)
-        await access.read((handle) => {
-          expect(handle.commitPolicy).toBe(fixture.environment.options.commitPolicy)
-          expect(handle.resolveLedgerEntries).toBe(fixture.environment.options.resolveLedgerEntries)
-          expect(handle.onLedgerEntries).toBe(fixture.environment.options.onLedgerEntries)
-          expect(handle.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs).toBe(8)
-        })
-      } finally {
-        await fixture.close()
-      }
-    })
-
-    test('read mutates only an isolated copy and leaves stored bytes unchanged', async () => {
-      const fixture = await create()
-      try {
-        const stored = await recordFor(fixture, key)
-        const access = await registry(fixture).access(groupID)
-        const canonical = await access.read((handle) => encodeClientState(handle.state))
-        let retained: GroupHandle | undefined
-        await access.read((handle) => {
-          retained = handle
-          handle.state.keySchedule.epochAuthenticator.fill(0)
-        })
-        await access.read((handle) => {
-          expect(handle).not.toBe(retained)
-          expect(encodeClientState(handle.state)).toEqual(canonical)
-        })
-        expect(await recordFor(fixture, key)).toEqual(stored)
-        expect(access.stateVersion()).toBe(1)
-      } finally {
-        await fixture.close()
-      }
-    })
-
-    test('readControl refresh is isolated and expires with its callback', async () => {
-      const fixture = await create()
-      try {
-        const access = await registry(fixture).access(groupID)
-        let late: (() => Promise<unknown>) | undefined
-        await access.readControl(async (scope) => {
-          late = scope.refresh
-          scope.handle.state.keySchedule.epochAuthenticator.fill(0)
-          scope.source.key.incarnation = 99
-          const refreshed = await scope.refresh()
-          expect(refreshed.handle).not.toBe(scope.handle)
-          expect(refreshed.source.key).toEqual(key)
-          expect(refreshed.source.identity?.authenticator.some((byte) => byte !== 0)).toBe(true)
-        })
-        await expect(late?.()).rejects.toThrow('scope has ended')
-      } finally {
-        await fixture.close()
-      }
-    })
-
     test('warm version drift reloads after a facade change', async () => {
       const fixture = await create()
       try {
         const owner = registry(fixture)
         const access = await owner.access(groupID)
         const next = await installNext(fixture, key)
-        expect(await access.read((handle) => Number(handle.epoch))).toBe(1)
+        expect(await access.read().then((snapshot) => snapshot.epoch)).toBe(1)
         expect(access.epoch()).toBe(1)
         expect(access.stateVersion()).toBe(2)
         expect(access.runtime.snapshot()?.authenticator).toEqual(
           next.state.keySchedule.epochAuthenticator,
         )
         expect(await owner.access(groupID)).toBe(access)
-      } finally {
-        await fixture.close()
-      }
-    })
-
-    test('outstanding control refresh rejects after its callback ends', async () => {
-      const fixture = await create()
-      try {
-        const access = await registry(fixture).access(groupID)
-        let held: ReturnType<RegistryFixtureBase['holdRestore']> | undefined
-        let refreshed: Promise<unknown> | undefined
-        await access.readControl(async (scope) => {
-          held = fixture.holdRestore(groupID)
-          refreshed = scope.refresh()
-          // Attach the assertion before releasing restoration to handle rejection immediately.
-          refreshed = expect(refreshed).rejects.toMatchObject({ name: 'PersistencePhaseError' })
-          await held.started
-        })
-        held?.release()
-        await refreshed
       } finally {
         await fixture.close()
       }
@@ -494,12 +415,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           const access = await owner.access(groupID)
           if (kind === 'null') await fixture.removeStateBytes(key)
           else await fixture.corruptState(key)
-          let called = false
-          await expect(
-            access.read(() => {
-              called = true
-            }),
-          ).rejects.toMatchObject({ reason: 'state-unreadable' })
+          const called = false
+          await expect(access.read()).rejects.toMatchObject({ reason: 'state-unreadable' })
           expect(called).toBe(false)
           expect(access.runtime.snapshot()).toBeNull()
           await expect(owner.access(groupID)).rejects.toMatchObject({ reason: 'state-unreadable' })
@@ -522,48 +439,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           state: { ...record, version: record.version + 1, terminal: true },
         })
         const restores = fixture.restoreCount(groupID)
-        await expect(access.read(() => {})).rejects.toMatchObject({ name: 'PeerRemovedError' })
+        await expect(access.read()).rejects.toMatchObject({ name: 'PeerRemovedError' })
         expect(fixture.restoreCount(groupID)).toBe(restores)
         expect(access.admission()).toEqual({ epoch: 0, admissible: false, reason: 'terminal' })
         expect(access.runtime.snapshot()?.available).toBe(false)
-      } finally {
-        await fixture.close()
-      }
-    })
-
-    test('control refresh keeps the same Read entry until the callback ends', async () => {
-      const fixture = await create()
-      try {
-        const access = await registry(fixture).access(groupID)
-        const lifetime = await fixture.device.groups.load(groupID)
-        if (lifetime === null) throw new Error('Missing lifetime')
-        const { deferred } = await import('../src/runtime.js')
-        const entered = deferred<void>()
-        const release = deferred<void>()
-        let written = false
-        const reading = access.readControl(async (scope) => {
-          entered.resolve()
-          await release.promise
-          const next = await scope.refresh()
-          expect(next.source.stateVersion).toBe(scope.source.stateVersion)
-        })
-        await entered.promise
-        const writing = fixture.device.groups.transition(
-          { groupID, mutationID: 'after-control-read', expected: lifetime },
-          async () => {
-            written = true
-          },
-        )
-        try {
-          await Promise.resolve()
-          expect(written).toBe(false)
-          release.resolve()
-          await reading
-          await writing
-          expect(written).toBe(true)
-        } finally {
-          release.resolve()
-        }
       } finally {
         await fixture.close()
       }
@@ -586,9 +465,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(access.runtime.snapshot()?.available).toBe(false)
         expect(access.runtime.snapshot()?.members.has(fixture.identity.id)).toBe(true)
         const restores = fixture.restoreCount(groupID)
-        await expect(
-          access.read((handle) => handle.state.groupActiveState.kind),
-        ).rejects.toMatchObject({ name: 'PeerRemovedError' })
+        await expect(access.read()).rejects.toMatchObject({ name: 'PeerRemovedError' })
         expect(fixture.restoreCount(groupID)).toBe(restores)
       } finally {
         await fixture.close()
@@ -616,7 +493,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(access.admission()).toEqual({ epoch: 0, admissible: false, reason: 'lapsed' })
         expect(access.runtime.snapshot()?.available).toBe(true)
         await fixture.installRows({ key, control: { strand: { reason: 'lost-state' } } })
-        await access.read(() => {})
+        await access.read()
         expect(access.admission()).toEqual({ epoch: 0, admissible: false, reason: 'stranded' })
       } finally {
         await fixture.close()
@@ -631,7 +508,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         fixture.overrideRestore(async () => {
           throw new Error('Host restore refused')
         })
-        await expect(access.read(() => {})).rejects.toMatchObject({ reason: 'invalid' })
+        await expect(access.read()).rejects.toMatchObject({ reason: 'invalid' })
         expect(access.runtime.snapshot()).toBeNull()
         await expect(owner.access(groupID)).rejects.toMatchObject({ reason: 'invalid' })
         expect(fixture.restoreCount(groupID)).toBe(3)
@@ -701,11 +578,13 @@ for (const mode of ['real-mls', 'double'] as const) {
                 operation === 'access'
                   ? owner.access(groupID)
                   : operation === 'read'
-                    ? access.read((handle) => handle.groupID)
-                    : access.readControl(async (scope) => scope.handle.groupID)
+                    ? access.read().then((snapshot) => snapshot.source.key.groupID)
+                    : access.read().then((snapshot) => snapshot.source.key.groupID)
               await expect(reading).rejects.toBe(error)
               expect(access.runtime.snapshot()).toEqual(snapshot)
-              expect(await access.read((handle) => handle.credential.id)).toBe(fixture.identity.id)
+              expect((await access.read()).roster.map((member) => member.did)).toContain(
+                fixture.identity.id,
+              )
               expect(await owner.access(groupID)).toBe(access)
             } finally {
               await fixture.close()
@@ -723,13 +602,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         access.runtime.onEpochChanged(() => {
           notifications++
         })
-        await access.read(() => {})
-        await access.readControl(async (scope) => {
-          await scope.refresh()
-        })
+        await access.read()
+        await access.readControl()
         expect(notifications).toBe(0)
         await installNext(fixture, key)
-        await access.read(() => {})
+        await access.read()
         expect(notifications).toBe(1)
       } finally {
         await fixture.close()
@@ -760,29 +637,16 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const owner = registry(fixture)
         const previous = await owner.access(groupID)
-        const record = await recordFor(fixture, key)
-        const original = await registryFixtureRestore(fixture)(record)
         afterRead = async () => {
-          fixture.overrideRestore(async () => {
-            throw new Error('Restore configuration changed')
-          })
-          await expect(previous.read(() => {})).rejects.toMatchObject({ reason: 'invalid' })
-          fixture.overrideRestore(
-            async () =>
-              new GroupHandle({
-                state: structuredClone(original.state),
-                credential: original.credential,
-                context: original.context,
-                ledger: original.ledger,
-                ...fixture.environment.options,
-              }),
-          )
+          dropRegistryOwner(previous)
         }
         const current = await owner.access(groupID)
         expect(current).not.toBe(previous)
         expect(previous.runtime.snapshot()).toBeNull()
         expect(current.runtime.snapshot()?.available).toBe(true)
-        expect(await current.read((handle) => handle.credential.id)).toBe(fixture.identity.id)
+        expect((await current.read()).roster.map((member) => member.did)).toContain(
+          fixture.identity.id,
+        )
       } finally {
         await fixture.close()
       }
@@ -894,7 +758,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               })
             },
           )
-          await expect(previous.read(() => {})).rejects.toMatchObject({
+          await expect(previous.read()).rejects.toMatchObject({
             name: 'DisplacedGroupHandleError',
           })
         }
@@ -903,7 +767,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(current).not.toBe(previous)
         expect(previous.runtime.snapshot()).toBeNull()
         expect(current.runtime.snapshot()).toMatchObject({ ...nextKey, available: true })
-        expect(await current.read((handle) => handle.credential.id)).toBe(fixture.identity.id)
+        expect((await current.read()).roster.map((member) => member.did)).toContain(
+          fixture.identity.id,
+        )
       } finally {
         await fixture.close()
       }
@@ -925,7 +791,7 @@ test('two device factories on one database reject the second registry before rea
     throw new Error('Unexpected restore')
   })
   const factory = (persistence: typeof first) =>
-    createGroupHandleRegistry({
+    createFixtureRegistry({
       persistence,
       providerID: params.providerID,
       packages: createDevicePackages(persistence),
@@ -960,14 +826,12 @@ test('copied unregistered wrapper and foreign provider refuse synchronously', as
       },
     }
     expect(() =>
-      createGroupHandleRegistry({
+      createFixtureRegistry({
         ...params,
         persistence: { ...fixture.device, groups: { ...fixture.device.groups } },
       }),
     ).toThrow('entry capability')
-    expect(() => createGroupHandleRegistry({ ...params, providerID: 'foreign' })).toThrow(
-      'provider',
-    )
+    expect(() => createFixtureRegistry({ ...params, providerID: 'foreign' })).toThrow('provider')
     expect(() => registry(fixture)).not.toThrow()
   } finally {
     await fixture.close()

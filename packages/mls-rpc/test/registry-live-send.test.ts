@@ -4,7 +4,7 @@ import {
   createGroup,
   decodeClientState,
   encodeClientState,
-  type GroupHandle,
+  GroupHandle,
   ownApplicationGeneration,
 } from '@kumiai/mls'
 import { encodeAppAAD, GroupSafetyHeldError } from '@kumiai/rpc'
@@ -20,7 +20,6 @@ import { deferred } from '../src/runtime.js'
 import {
   gateRegistryMaintenance,
   hasRegistryPendingHandoff,
-  isLiveHandle,
   registryLeaseSnapshot,
 } from '../src/testing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
@@ -28,6 +27,8 @@ import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.j
 import { createRegistryFixture } from './fixtures/registry.js'
 import { createRegistryLeaseFixture } from './fixtures/registry-lease.js'
 import { requireValue } from './fixtures/require-value.js'
+import { MemoryControlHandle } from './fixtures/sealed-memory-mls.js'
+import { advanceStoredVersion, setStoredProposals } from './fixtures/state-progress.js'
 
 type Fixture = Awaited<ReturnType<typeof createRegistryLeaseFixture>>
 const fixtures: Array<Fixture> = []
@@ -71,7 +72,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const capability = requireValue(entryCapability(persistence))
       const live = requireValue(registryLiveSend.get(fixture.access()))
       await live.accounting()
-      const copy = fixture.lease()?.copy
+      const copy = fixture.lease()?.copyID
       const version = live.classifiedVersion
       const scheduler = groupBatchFor(
         requireValue(coordinatorBinding(persistence)),
@@ -97,7 +98,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await live.accounting()
         expect(reads).toHaveBeenCalledTimes(1)
         expect(live.classifiedVersion).toBe(version + 2)
-        expect(fixture.lease()?.copy).toBe(copy)
+        expect(fixture.lease()?.copyID).toBe(copy)
       } finally {
         release.resolve()
         await held
@@ -120,7 +121,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       let disposed = false
       let disposing: Promise<void> | undefined
       try {
-        await fixture.access().mutate(async () => {})
+        await advanceStoredVersion(fixture.fixture(), fixture.key)
         await entered.promise
         const version = live.classifiedVersion
         disposing = fixture
@@ -350,7 +351,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const key = await base.registry.seed(await base.makeHandle(0), { packageUse: null })
         const access = await base.registry.access(id)
-        const copy = registryLeaseSnapshot(access)?.copy
+        const copy = registryLeaseSnapshot(access)?.copyID
         await base.device.groups.ports(key).control.apply({}, crypto.randomUUID())
         await expect(
           promptly(
@@ -360,8 +361,8 @@ for (const mode of ['real-mls', 'double'] as const) {
             }),
           ),
         ).resolves.toMatchObject({ generation: 0 })
-        expect(registryLeaseSnapshot(access)?.copy).toBe(copy)
-        await access.mutate(async () => 'committed')
+        expect(registryLeaseSnapshot(access)?.copyID).toBe(copy)
+        await advanceStoredVersion(base, key)
         await expect(
           promptly(registryLiveSend.get(access)?.accounting() ?? Promise.resolve()),
         ).resolves.toBeUndefined()
@@ -437,7 +438,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await blocked.promise
           return read(...args)
         })
-        const copy = fixture.lease()?.copy
+        const copy = fixture.lease()?.copyID
         const before = fixture.transactions()
         await fixture
           .fixture()
@@ -446,13 +447,13 @@ for (const mode of ['real-mls', 'double'] as const) {
         await started.promise
         try {
           if (kind === 'reservation') await fixture.reserveNow()
-          else await fixture.access().mutate(async () => 'host-result')
+          else await advanceStoredVersion(fixture.fixture(), fixture.key)
         } finally {
           blocked.resolve()
         }
         await registryLiveSend.get(fixture.access())?.accounting()
         await fixture.drainMaintenance()
-        expect(fixture.lease()?.copy).toBe(copy)
+        expect(fixture.lease()?.copyID).toBe(copy)
         expect(fixture.lease()?.limit).toBe(kind === 'reservation' ? 32 : 16)
         expect(await fixture.storedGeneration()).toBe(kind === 'reservation' ? 32 : 16)
         expect(fixture.transactions() - before).toBe(1)
@@ -481,9 +482,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('deferred seals do not run a transaction on each attempt', async () => {
       const fixture = await setup(mode)
       const proposal = await fixture.proposal()
-      await fixture.access().mutate(async (handle) => {
-        handle.state.unappliedProposals = proposal
-      })
+      await setStoredProposals(fixture.fixture(), fixture.key, proposal)
       await fixture.drainMaintenance()
       const before = fixture.transactions()
       for (let index = 0; index < 3; index++) {
@@ -494,10 +493,11 @@ for (const mode of ['real-mls', 'double'] as const) {
     })
     test('non-bound send policy refusals propagate unchanged', async () => {
       const fixture = await setup(mode)
-      const copy = fixture.lease()?.copy
-      if (copy === undefined) throw new Error('Missing copy')
       const error = new ApplicationSendRefusedError()
-      vi.spyOn(copy, 'encryptApplication').mockRejectedValueOnce(error)
+      vi.spyOn(
+        mode === 'real-mls' ? GroupHandle.prototype : MemoryControlHandle.prototype,
+        'encryptApplication',
+      ).mockRejectedValueOnce(error)
       await expect(fixture.sealEphemeral()).rejects.toBe(error)
     })
     test('safety holds refuse before waiting for pending accounting', async () => {
@@ -579,7 +579,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       for (let index = 0; index < 13; index++) await fixture.sealEphemeral()
       const before = fixture.restores()
       await fixture.drainMaintenance()
-      expect(fixture.lease()?.copy).toBe(lease?.copy)
+      expect(fixture.lease()?.copyID).toBe(lease?.copyID)
       expect(fixture.lease()?.limit).toBe(32)
       expect(fixture.restores() - before).toBe(1)
       await invariant(fixture)
@@ -588,10 +588,10 @@ for (const mode of ['real-mls', 'double'] as const) {
       'accounted %s version keeps the copy',
       async (kind) => {
         const fixture = await setup(mode)
-        const copy = fixture.lease()?.copy
+        const copy = fixture.lease()?.copyID
         await fixture.writeElsewhere(kind)
         await registryLiveSend.get(fixture.access())?.accounting()
-        expect(fixture.lease()?.copy).toBe(copy)
+        expect(fixture.lease()?.copyID).toBe(copy)
         expect(fixture.lease()?.knownVersion).toBe((await fixture.record()).version)
         expect((await fixture.sealEphemeral()).generation).toBe(0)
       },
@@ -637,7 +637,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const key = await base.registry.seed(input, { packageUse: null })
       const access = await base.registry.access(id)
       expect(registryLeaseSnapshot(access)).not.toBeNull()
-      const restored = await base.restoreCommittedSender()
+      const restored = await base.restoreHostSender()
       expect(restored.ownLeafLapsed()).toBe(false)
       const registry = restored.registry
       registry.controllers = new Map(registry.controllers).set(binding.id, {
@@ -678,9 +678,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('own proposal changes eligibility and defers new seals', async () => {
       const fixture = await setup(mode)
       const proposal = await fixture.proposal()
-      await fixture.access().mutate(async (handle) => {
-        handle.state.unappliedProposals = proposal
-      })
+      await setStoredProposals(fixture.fixture(), fixture.key, proposal)
+      await registryLiveSend.get(fixture.access())?.accounting()
       expect(fixture.lease()).toBeNull()
       await expect(fixture.sealEphemeral()).rejects.toMatchObject({ reason: 'deferred' })
     })
@@ -745,32 +744,22 @@ for (const mode of ['real-mls', 'double'] as const) {
       await expect(sealing).rejects.toMatchObject({ name: 'DisplacedGroupHandleError' })
       await closing
     })
-    test('host callbacks never receive the live copy', async () => {
-      const fixture = await setup(mode)
-      expect(isLiveHandle(fixture.lease()?.copy)).toBe(true)
-      await fixture.access().read((handle) => {
-        expect(isLiveHandle(handle)).toBe(false)
-      })
-      await fixture.access().mutate(async (handle) => {
-        expect(isLiveHandle(handle)).toBe(false)
-      })
-    })
     test('own durable receive and pending completion retain the sender', async () => {
       const fixture = await setup(mode, 'welcome')
-      const copy = fixture.lease()?.copy
+      const copy = fixture.lease()?.copyID
       expect((await fixture.openDurable())[0]?.kind).toBe('opened')
-      expect(fixture.lease()?.copy).toBe(copy)
+      expect(fixture.lease()?.copyID).toBe(copy)
       const [pending] = await fixture.access().pending.list()
       if (pending === undefined) throw new Error('Missing pending frame')
       await fixture.access().pending.complete(pending.frame.id)
-      expect(fixture.lease()?.copy).toBe(copy)
+      expect(fixture.lease()?.copyID).toBe(copy)
       expect((await fixture.sealEphemeral()).generation).toBe(0)
     })
     test('renewal accepts its retained envelope after settlement cleanup', async () => {
       const fixture = await setup(mode)
-      const copy = fixture.lease()?.copy
+      const copy = fixture.lease()?.copyID
       await fixture.reserveNow()
-      expect(fixture.lease()?.copy).toBe(copy)
+      expect(fixture.lease()?.copyID).toBe(copy)
       expect(fixture.lease()?.limit).toBe(32)
       await invariant(fixture)
     })
@@ -782,7 +771,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const before = fixture.lease()
         await fixture.reserveNow(fault)
         if (fault === 'pre-start') {
-          expect(fixture.lease()?.copy).toBe(before?.copy)
+          expect(fixture.lease()?.copyID).toBe(before?.copyID)
           expect(fixture.lease()?.limit).toBe(before?.limit)
         } else expect(fixture.lease()).toBeNull()
       },
@@ -837,16 +826,14 @@ for (const mode of ['real-mls', 'double'] as const) {
             await registryLiveSend.get(fixture.access())?.accounting()
           } else {
             const proposal = await fixture.proposal()
-            await fixture.access().mutate(async (handle) => {
-              handle.state.unappliedProposals = proposal
-            })
+            await setStoredProposals(fixture.fixture(), fixture.key, proposal)
           }
           return value
         })
-        const copy = fixture.lease()?.copy
+        const copy = fixture.lease()?.copyID
         await fixture.reserveNow()
         if (kind === 'receive') {
-          expect(fixture.lease()?.copy).toBe(copy)
+          expect(fixture.lease()?.copyID).toBe(copy)
           expect(fixture.lease()?.limit).toBe(32)
         } else {
           expect(fixture.lease()).toBeNull()
@@ -909,34 +896,6 @@ for (const mode of ['real-mls', 'double'] as const) {
         await expect(fixture.sealEphemeral()).rejects.toBeInstanceOf(GroupSafetyHeldError)
       },
     )
-    test('a blocked old copy retains its own ceiling after replacement', async () => {
-      const fixture = await setup(mode)
-      for (let index = 0; index < 15; index++) await fixture.sealEphemeral()
-      // Prevent the scheduled renewal from extending the old copy.
-      const blockMaintenance = fixture.blockMaintenance()
-      await blockMaintenance.started
-      const old = fixture.lease()?.copy
-      const blocked = fixture.blockNextEncrypt()
-      const waiting = fixture.sealEphemeral()
-      await blocked.started
-      if (old === undefined) throw new Error('Missing old copy')
-      // Consume its last generation while the wrapper holds the earlier call.
-      expect((await old.encryptApplication(new Uint8Array([3]))).generation).toBe(15)
-      let replaced = false
-      const replacing = fixture.forceStoredGeneration(48).then(() => {
-        replaced = true
-      })
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      expect(replaced).toBe(false)
-      const refused = expect(waiting).rejects.toMatchObject({ reason: 'exhausted' })
-      blocked.release()
-      await refused
-      await replacing
-      await registryLiveSend.get(fixture.access())?.accounting()
-      await fixture.reserveNow()
-      expect(fixture.lease()?.copy).not.toBe(old)
-      blockMaintenance.release()
-    })
     test('seals before and after restart open exactly once at the peer', async () => {
       const fixture = await setup(mode, 'welcome')
       const frames = []
@@ -980,7 +939,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       await fixture.forceStoredGeneration(48)
       await registryLiveSend.get(fixture.access())?.accounting()
       const live = registryLiveSend.get(fixture.access())
-      const source = await fixture.fixture().restoreCommittedSender()
+      const source = await fixture.fixture().restoreHostSender()
       let count = 0
       const reached = deferred<void>()
       const released = deferred<void>()
@@ -1419,7 +1378,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     })
     test('outbox bookkeeping keeps the live copy without an eligibility restore', async () => {
       const fixture = await setup(mode)
-      const copy = fixture.lease()?.copy
+      const copy = fixture.lease()?.copyID
       const before = fixture.restores()
       await fixture
         .fixture()
@@ -1433,20 +1392,20 @@ for (const mode of ['real-mls', 'double'] as const) {
           status: 'accepted',
         })
       await registryLiveSend.get(fixture.access())?.accounting()
-      expect(fixture.lease()?.copy).toBe(copy)
+      expect(fixture.lease()?.copyID).toBe(copy)
       expect(fixture.restores()).toBe(before)
       expect(fixture.lease()?.knownVersion).toBe((await fixture.record()).version)
     })
     test('changed control metadata retains the copy after one eligibility restore', async () => {
       const fixture = await setup(mode)
       const before = fixture.restores()
-      const copy = fixture.lease()?.copy
+      const copy = fixture.lease()?.copyID
       await fixture
         .fixture()
         .device.groups.ports(fixture.key)
         .control.apply({ cursor: { position: null, epoch: 0 } }, crypto.randomUUID())
       await registryLiveSend.get(fixture.access())?.accounting()
-      expect(fixture.lease()?.copy).toBe(copy)
+      expect(fixture.lease()?.copyID).toBe(copy)
       expect(fixture.lease()?.knownVersion).toBe((await fixture.record()).version)
       expect(fixture.restores() - before).toBe(1)
       expect((await fixture.sealEphemeral()).generation).toBe(0)

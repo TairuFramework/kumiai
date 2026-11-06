@@ -1,12 +1,9 @@
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import {
   checkpointKeyHash,
-  checkpointSignatureInput,
   decodeEpochCheckpoint,
   decodeEpochRosterFact,
-  encodeEpochCheckpoint,
   encodeEpochRosterFact,
-  nobleCryptoProvider,
   verifyCheckpointPair,
 } from '@kumiai/mls'
 import type {
@@ -28,6 +25,7 @@ import type { EntryCapability } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import { GroupStateConflictError } from './persistence-errors.js'
 import type { GroupKey, GroupTransaction } from './persistence-types.js'
+import { captureSourceBinding, registrySourceExecutor } from './registry/source-executor.js'
 import type { GroupHandleRegistry } from './registry/types.js'
 
 type Binding = {
@@ -113,10 +111,9 @@ export function createCheckpointPort(params: {
   )
     throw new GroupStateConflictError('Checkpoint owner mismatch')
   const { entry } = binding
-  const identity = binding.identity
+  const source = registrySourceExecutor(params.registry)
+  const origin = captureSourceBinding(source.executor, params.key)
   const key = { ...params.key }
-  const sameKey = (other: GroupKey) =>
-    other.groupID === key.groupID && other.incarnation === key.incarnation
   async function run<T>(fn: () => Promise<T>): Promise<T> {
     binding.assertOpen()
     return binding.track(fn())
@@ -135,75 +132,13 @@ export function createCheckpointPort(params: {
   return {
     signInstalled(factID) {
       return run(async () => {
-        const mutationID = crypto.randomUUID()
-        return entry.run(
-          { groupID: key.groupID, mutationID },
-          async (reads) => {
-            binding.assertOpen()
-            const lifetime = await reads.lifetime()
-            if (lifetime?.activeIncarnation !== key.incarnation)
-              throw new GroupStateConflictError('Checkpoint worker is retired')
-            const records = await reads.checkpoints()
-            const record = provenCheckpointFacts(records, key.groupID).find(
-              (row) => row.id === factID && sameKey(row.key),
-            )
-            const debt = records.find(
-              (row) => row.kind === 'publication' && row.factID === factID && sameKey(row.key),
-            )
-            if (record === undefined || debt?.kind !== 'publication')
-              return { expected: lifetime, value: null }
-            const fact = decodeEpochRosterFact(record.canonical)
-            const member = fact.members.find(
-              (member) =>
-                normalizeDID(member.signerDID) === normalizeDID(identity.id) &&
-                member.keyHash === checkpointKeyHash(identity.publicKey),
-            )
-            if (member === undefined) return { expected: lifetime, value: null }
-            const body = {
-              v: 1 as const,
-              type: 'kumiai/checkpoint/v1' as const,
-              groupID: key.groupID,
-              genesisHash: fact.genesisHash,
-              ciphersuite: fact.ciphersuite,
-              epoch: fact.epoch,
-              authHash: fact.authHash,
-              parentAuthHash: fact.parentAuthHash,
-              keyHash: member.keyHash,
-              leafIndex: member.leafIndex,
-            }
-            if (debt.frame !== null) {
-              const saved = decodeEpochCheckpoint(debt.frame).body
-              const verified = await verifyCheckpointPair({
-                first: debt.frame,
-                second: debt.frame,
-                localRosterFact: record.canonical,
-              })
-              if (
-                verified.kind !== 'agreement' ||
-                verified.keyHash !== member.keyHash ||
-                saved.leafIndex !== member.leafIndex ||
-                saved.parentAuthHash !== fact.parentAuthHash
-              )
-                throw new GroupStateConflictError('Saved checkpoint does not match installation')
-              return { expected: lifetime, value: { debt, frame: debt.frame } }
-            }
-            const suite = await nobleCryptoProvider.getCiphersuiteImpl(fact.ciphersuite)
-            const frame = encodeEpochCheckpoint(
-              body,
-              await suite.signature.sign(identity.privateKey, checkpointSignatureInput(body)),
-            )
-            return { expected: lifetime, value: { debt, frame } }
-          },
-          async (stores, prepared) => {
-            if (prepared === null) return null
-            await stores.checkpoints.put({
-              ...prepared.debt,
-              frame: prepared.frame,
-              publishID: prepared.debt.publishID ?? crypto.randomUUID(),
-            })
-            return prepared.frame.slice()
-          },
-        )
+        return (
+          await source.executor.execute({
+            binding: origin,
+            command: 'checkpoint.signInstalled',
+            input: [factID],
+          })
+        ).value
       })
     },
     compare(requestedKey, input) {
@@ -222,12 +157,15 @@ export function createCheckpointPort(params: {
         )
         return facts.flatMap((fact) => {
           const debt = records.find((row) => row.kind === 'publication' && row.factID === fact.id)
-          return debt?.kind === 'publication' && debt.frame !== null ? [debt.frame.slice()] : []
+          return debt?.kind === 'publication' && debt.frame !== null ? [copyBytes(debt.frame)] : []
         })
       })
     },
     checkpointFact: (requestedKey, epoch) =>
-      read((records) => factAt(records, requestedKey, epoch)?.canonical.slice() ?? null),
+      read((records) => {
+        const fact = factAt(records, requestedKey, epoch)
+        return fact === undefined ? null : copyBytes(fact.canonical)
+      }),
     checkpointCoverage: (groupID) =>
       read((records) =>
         copyStoredValue(readCheckpointCoverage(groupID, groupID === key.groupID ? records : [])),
@@ -425,15 +363,15 @@ export function createCheckpointService(params: CheckpointServiceParams): Checkp
                 id: statement.frameID,
                 key: { ...intake.key },
                 noticeID: notice.id,
-                first: intake.frame.slice(),
+                first: copyBytes(intake.frame),
                 second:
                   records.flatMap((row) =>
                     row.kind === 'publication' && row.factID === fact.id && row.frame !== null
-                      ? [row.frame.slice()]
+                      ? [copyBytes(row.frame)]
                       : [],
-                  )[0] ?? intake.frame.slice(),
-                localRosterFact: fact.canonical.slice(),
-                eligibilityRosterFact: prior?.canonical.slice() ?? null,
+                  )[0] ?? copyBytes(intake.frame),
+                localRosterFact: copyBytes(fact.canonical),
+                eligibilityRosterFact: prior === undefined ? null : copyBytes(prior.canonical),
               })
             }
           }
