@@ -15,6 +15,7 @@ import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRecoverySwitchFactory } from '../src/registry/switch-write.js'
 import { recoveryTrustInputs } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
+import * as AtRest from './fixtures/at-rest.js'
 import { capturedRecord, createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
 import { registryFixtureSourceDiagnostics } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
@@ -120,6 +121,78 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       })
     } finally {
       await f.close()
+    }
+  })
+
+  test('fork authorisation preserves persisted request provider failures', async () => {
+    const createCodec = AtRest.createDeterministicAtRestCodec
+    let openFailure: Error | undefined
+    let requestOpens = 0
+    const codecFactory = vi
+      .spyOn(AtRest, 'createDeterministicAtRestCodec')
+      .mockImplementation((params) => {
+        const codec = createCodec(params)
+        return {
+          ...codec,
+          async open(bytes, aad) {
+            if (JSON.parse(new TextDecoder().decode(aad))[3] === 'recovery-request') {
+              requestOpens++
+              if (openFailure !== undefined) throw openFailure
+            }
+            return await codec.open(bytes, aad)
+          },
+        }
+      })
+    const authenticate = vi.spyOn(Mls, 'authenticateRecoveryReply')
+    try {
+      const fork = await createForkRecoveryRealFixture(true, {
+        mode: mode.mode,
+        ownership: mode.context,
+        backgroundMaintenance: 'gated',
+      })
+      try {
+        const authorise = captured(fork.requester()).authoriseForkRecovery
+        if (authorise === undefined) throw new Error('Missing fork authorisation')
+        const reply = await fork.reply()
+        const authority = await authorise(reply, fork.noticeID)
+        expect(authority, 'valid fork evidence authorises recovery').not.toBeNull()
+        if (authority === null) throw new Error('Missing fork authority')
+        expect(await fork.build(authority, reply)).not.toBeNull()
+        expect((await fork.local().inspectRows())['recovery-request']?.size).toBeGreaterThan(0)
+        expect(
+          await authorise(reply, fork.noticeID),
+          'a persisted reference still authorises the same attempt',
+        ).toEqual(authority)
+        expect(
+          await authorise({ ...reply, requestKey: new Uint8Array(32) }, fork.noticeID),
+          'an invalid reference retains the established refusal',
+        ).toBeNull()
+
+        for (const error of [
+          new Error('Injected recovery-request open failure'),
+          new RecoveryCandidateError('Injected recovery-request open failure'),
+        ]) {
+          openFailure = error
+          requestOpens = 0
+          authenticate.mockClear()
+          await expect(
+            authorise(reply, fork.noticeID),
+            'persisted request provider failures retain their original identity',
+          ).rejects.toBe(error)
+          expect(requestOpens, 'the persisted request reaches its at-rest provider').toBe(1)
+          expect(
+            authenticate,
+            'failed storage opens start no authentication',
+          ).not.toHaveBeenCalled()
+          openFailure = undefined
+        }
+      } finally {
+        openFailure = undefined
+        await fork.close()
+      }
+    } finally {
+      authenticate.mockRestore()
+      codecFactory.mockRestore()
     }
   })
 

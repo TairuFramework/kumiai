@@ -44,7 +44,7 @@ import {
   manualRecoveryAttempt,
 } from '../manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
-import { encodeStoredValue } from '../persistence-codec.js'
+import { encodeStoredValue, isStoredOpenFailure } from '../persistence-codec.js'
 import {
   GroupStateConflictError,
   GroupStateUncertainError,
@@ -341,7 +341,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
                 bound.executor,
               )
             } catch (error) {
-              if (error instanceof RecoveryCandidateError)
+              if (error instanceof RecoveryCandidateError && !isStoredOpenFailure(error))
                 throw new ForkRecoveryRefused('Recovery request refused', { cause: error })
               throw error
             }
