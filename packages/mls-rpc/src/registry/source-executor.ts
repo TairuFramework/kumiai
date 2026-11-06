@@ -320,234 +320,240 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       ])
       try {
         if (signals.signal.aborted) throw signals.signal.reason
-        if (command === 'checkpoint.signInstalled') {
-          const value = await groupBatchFor(coordinator, binding.key.groupID).schedule({
+        const result = await (async () => {
+          if (command === 'checkpoint.signInstalled') {
+            const value = await groupBatchFor(coordinator, binding.key.groupID).schedule({
+              source: command,
+              kind: 'accounting',
+              signal: signals.signal,
+              run: () =>
+                signInstalledCheckpoint({
+                  entry,
+                  key: binding.key,
+                  identity: params.environment.identity,
+                  input: input as [string],
+                  assertCurrent() {
+                    lifecycle.assertCurrent()
+                    if (signals.signal.aborted) throw signals.signal.reason
+                    const cell = cells.get(binding.key.groupID)
+                    if (cell?.generation !== binding.generation)
+                      throw (
+                        cell?.reason ??
+                        new DisplacedGroupHandleError('Source binding is superseded')
+                      )
+                  },
+                  async admit(reads) {
+                    const projection = await readSourceAdmission(reads, binding.key)
+                    const cell = cells.get(binding.key.groupID)
+                    if (cell?.generation !== binding.generation)
+                      throw (
+                        cell?.reason ??
+                        new DisplacedGroupHandleError('Source binding is superseded')
+                      )
+                    cell.key = copyStoredValue(binding.key)
+                    cell.projection = projection
+                    assertBinding(binding, true)
+                  },
+                }),
+            })
+            return { binding: copyStoredValue(binding), value }
+          }
+          if (isRecoveryEntryCommand(command)) {
+            const value = await runRecoveryEntry(
+              executor,
+              binding,
+              command,
+              input as never,
+              signals.signal,
+            )
+            if (signals.signal.aborted) throw signals.signal.reason
+            return { binding: copyStoredValue(binding), value }
+          }
+          if (isControlCommand(command) && isControlEntryCommand(command)) {
+            try {
+              assertBinding(binding, true)
+            } catch (error) {
+              if (!(error instanceof SourceProjectionUnavailableError)) throw error
+            }
+            const value = await runSourceControlEntry({
+              coordinator,
+              binding,
+              command,
+              input: input as never,
+              configuration: controlConfiguration,
+              signal: signals.signal,
+            })
+            return { binding: copyStoredValue(binding), value }
+          }
+          return await groupBatchFor(coordinator, binding.key.groupID).schedule({
             source: command,
-            kind: 'accounting',
+            kind:
+              command === 'app.open' || command === 'app.receive'
+                ? 'open'
+                : command === 'app.publication'
+                  ? 'enqueue'
+                  : 'accounting',
             signal: signals.signal,
-            run: () =>
-              signInstalledCheckpoint({
-                entry,
-                key: binding.key,
-                identity: params.environment.identity,
-                input: input as [string],
-                assertCurrent() {
-                  lifecycle.assertCurrent()
-                  if (signals.signal.aborted) throw signals.signal.reason
-                  const cell = cells.get(binding.key.groupID)
-                  if (cell?.generation !== binding.generation)
-                    throw (
-                      cell?.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
-                    )
-                },
-                async admit(reads) {
+            run: async (budget) => {
+              if (command === 'source.load') {
+                return await entry.read(binding.key.groupID, async (reads) => {
                   const projection = await readSourceAdmission(reads, binding.key)
                   const cell = cells.get(binding.key.groupID)
+                  if (cell === undefined || cell.generation !== binding.generation)
+                    throw new DisplacedGroupHandleError('Source binding is superseded')
+                  cell.projection = projection
+                  assertBinding(binding)
+                  await loadSourceCrypto(coordinator, binding.key, reads)
+                  assertBinding(binding, command !== 'source.inspect')
+                  return {
+                    binding: copyStoredValue(binding),
+                    value: copyStoredValue(projection.source),
+                  }
+                })
+              }
+              if (command === 'source.inspect' || command === 'source.controlSnapshot') {
+                return await entry.read(binding.key.groupID, async (reads) => {
+                  try {
+                    assertBinding(binding, true)
+                  } catch (error) {
+                    if (!(error instanceof SourceProjectionUnavailableError)) throw error
+                  }
+                  const cell = cells.get(binding.key.groupID)
                   if (cell?.generation !== binding.generation)
                     throw (
                       cell?.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
                     )
-                  cell.key = copyStoredValue(binding.key)
-                  cell.projection = projection
+                  cell.projection = await readSourceAdmission(reads, binding.key)
                   assertBinding(binding, true)
-                },
-              }),
-          })
-          return { binding: copyStoredValue(binding), value }
-        }
-        if (isRecoveryEntryCommand(command)) {
-          const value = await runRecoveryEntry(
-            executor,
-            binding,
-            command,
-            input as never,
-            signals.signal,
-          )
-          if (signals.signal.aborted) throw signals.signal.reason
-          return { binding: copyStoredValue(binding), value }
-        }
-        if (isControlCommand(command) && isControlEntryCommand(command)) {
-          try {
-            assertBinding(binding, true)
-          } catch (error) {
-            if (!(error instanceof SourceProjectionUnavailableError)) throw error
-          }
-          const value = await runSourceControlEntry({
-            coordinator,
-            binding,
-            command,
-            input: input as never,
-            configuration: controlConfiguration,
-            signal: signals.signal,
-          })
-          return { binding: copyStoredValue(binding), value }
-        }
-        return await groupBatchFor(coordinator, binding.key.groupID).schedule({
-          source: command,
-          kind:
-            command === 'app.open' || command === 'app.receive'
-              ? 'open'
-              : command === 'app.publication'
-                ? 'enqueue'
-                : 'accounting',
-          signal: signals.signal,
-          run: async (budget) => {
-            if (command === 'source.load') {
-              return await entry.read(binding.key.groupID, async (reads) => {
-                const projection = await readSourceAdmission(reads, binding.key)
-                const cell = cells.get(binding.key.groupID)
-                if (cell === undefined || cell.generation !== binding.generation)
-                  throw new DisplacedGroupHandleError('Source binding is superseded')
-                cell.projection = projection
-                assertBinding(binding)
-                await loadSourceCrypto(coordinator, binding.key, reads)
-                assertBinding(binding, command !== 'source.inspect')
-                return {
-                  binding: copyStoredValue(binding),
-                  value: copyStoredValue(projection.source),
-                }
-              })
-            }
-            if (command === 'source.inspect' || command === 'source.controlSnapshot') {
-              return await entry.read(binding.key.groupID, async (reads) => {
-                try {
-                  assertBinding(binding, true)
-                } catch (error) {
-                  if (!(error instanceof SourceProjectionUnavailableError)) throw error
-                }
-                const cell = cells.get(binding.key.groupID)
-                if (cell?.generation !== binding.generation)
-                  throw (
-                    cell?.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
-                  )
-                cell.projection = await readSourceAdmission(reads, binding.key)
-                assertBinding(binding, true)
-                const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {
-                  if (signals.signal.aborted) throw signals.signal.reason
-                  assertBinding(binding, true)
-                })
-                const snapshot = await readSourceSnapshot(
-                  coordinator,
-                  binding.key,
-                  reads,
-                  scope,
-                  params.environment,
-                )
-                scope.assertLive()
-                const value =
-                  command === 'source.inspect'
-                    ? snapshot
-                    : {
-                        snapshot,
-                        control: publicControlSnapshot(
-                          await reads.control(binding.key.incarnation),
-                        ),
-                      }
-                assertBinding(binding, true)
-                return { binding: copyStoredValue(binding), value }
-              })
-            }
-            if (isRecoveryCommand(command)) {
-              return await entry.read(binding.key.groupID, async (reads) => {
-                const cell = cells.get(binding.key.groupID)
-                try {
-                  assertBinding(binding, true)
-                } catch (error) {
-                  if (!(error instanceof SourceProjectionUnavailableError)) throw error
-                }
-                if (cell === undefined)
-                  throw new DisplacedGroupHandleError('Source binding is superseded')
-                cell.projection = await readSourceAdmission(reads, binding.key)
-                assertBinding(binding, true)
-                const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {
-                  if (signals.signal.aborted) throw signals.signal.reason
-                  assertBinding(binding, true)
-                })
-                const source = await readRecoverySource(reads, binding.key.groupID)
-                const value = await runRecoveryCommand({
-                  executor,
-                  binding,
-                  command,
-                  input: input as never,
-                  reads,
-                  source,
-                  scope,
-                  environment: params.environment,
-                  configuration: recoveryConfiguration,
-                  renewal: recoveryBinding,
-                  expectedSource: recoveryExpectation,
-                })
-                scope.assertLive()
-                return { binding: copyStoredValue(binding), value }
-              })
-            }
-            if (isControlCommand(command)) {
-              return await entry.read(binding.key.groupID, async (reads) => {
-                const cell = cells.get(binding.key.groupID)
-                if (cell === undefined || cell.generation !== binding.generation)
-                  throw new DisplacedGroupHandleError('Source binding is superseded')
-                cell.projection = await readSourceAdmission(reads, binding.key)
-                assertBinding(binding, true)
-                const value = await runSourceControlRead({
-                  coordinator,
-                  binding,
-                  command,
-                  input: input as never,
-                  reads,
-                  source: cell.projection.source,
-                  configuration: controlConfiguration,
-                  scope: sourceCryptoScope(entryReadsAttempt(reads), () => {
+                  const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {
                     if (signals.signal.aborted) throw signals.signal.reason
                     assertBinding(binding, true)
-                  }),
+                  })
+                  const snapshot = await readSourceSnapshot(
+                    coordinator,
+                    binding.key,
+                    reads,
+                    scope,
+                    params.environment,
+                  )
+                  scope.assertLive()
+                  const value =
+                    command === 'source.inspect'
+                      ? snapshot
+                      : {
+                          snapshot,
+                          control: publicControlSnapshot(
+                            await reads.control(binding.key.incarnation),
+                          ),
+                        }
+                  assertBinding(binding, true)
+                  return { binding: copyStoredValue(binding), value }
                 })
-                assertBinding(binding, true)
-                return { binding: copyStoredValue(binding), value }
-              })
-            }
-            if (isSourceEntryCommand(command)) {
-              const cell = cells.get(binding.key.groupID)
-              if (cell === undefined || cell.generation !== binding.generation)
-                throw new DisplacedGroupHandleError('Source binding is superseded')
-              const value = await runSourceCryptoEntry<SourceEntryCommand>({
-                coordinator,
-                binding,
-                command,
-                input: input as CryptoCommands[SourceEntryCommand]['input'],
-                expected,
-                budget,
-              })
-              if (cell.generation !== binding.generation)
-                throw new DisplacedGroupHandleError('Source binding is superseded')
-              retainSourceResult(value, binding)
-              return { binding: copyStoredValue(binding), value }
-            }
-            return await entry.command(
-              binding.key.groupID,
-              async (attempt) => {
-                const cell = assertBinding(binding, command !== 'source.inspect')
-                const projection =
-                  cell.projection ?? (command !== 'source.inspect' ? cell.accounted : null)
-                if (projection === null) throw new SourceProjectionUnavailableError()
-                const value = await runSourceCryptoCommand<keyof CryptoCommands>({
+              }
+              if (isRecoveryCommand(command)) {
+                return await entry.read(binding.key.groupID, async (reads) => {
+                  const cell = cells.get(binding.key.groupID)
+                  try {
+                    assertBinding(binding, true)
+                  } catch (error) {
+                    if (!(error instanceof SourceProjectionUnavailableError)) throw error
+                  }
+                  if (cell === undefined)
+                    throw new DisplacedGroupHandleError('Source binding is superseded')
+                  cell.projection = await readSourceAdmission(reads, binding.key)
+                  assertBinding(binding, true)
+                  const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {
+                    if (signals.signal.aborted) throw signals.signal.reason
+                    assertBinding(binding, true)
+                  })
+                  const source = await readRecoverySource(reads, binding.key.groupID)
+                  const value = await runRecoveryCommand({
+                    executor,
+                    binding,
+                    command,
+                    input: input as never,
+                    reads,
+                    source,
+                    scope,
+                    environment: params.environment,
+                    configuration: recoveryConfiguration,
+                    renewal: recoveryBinding,
+                    expectedSource: recoveryExpectation,
+                  })
+                  scope.assertLive()
+                  return { binding: copyStoredValue(binding), value }
+                })
+              }
+              if (isControlCommand(command)) {
+                return await entry.read(binding.key.groupID, async (reads) => {
+                  const cell = cells.get(binding.key.groupID)
+                  if (cell === undefined || cell.generation !== binding.generation)
+                    throw new DisplacedGroupHandleError('Source binding is superseded')
+                  cell.projection = await readSourceAdmission(reads, binding.key)
+                  assertBinding(binding, true)
+                  const value = await runSourceControlRead({
+                    coordinator,
+                    binding,
+                    command,
+                    input: input as never,
+                    reads,
+                    source: cell.projection.source,
+                    configuration: controlConfiguration,
+                    scope: sourceCryptoScope(entryReadsAttempt(reads), () => {
+                      if (signals.signal.aborted) throw signals.signal.reason
+                      assertBinding(binding, true)
+                    }),
+                  })
+                  assertBinding(binding, true)
+                  return { binding: copyStoredValue(binding), value }
+                })
+              }
+              if (isSourceEntryCommand(command)) {
+                const cell = cells.get(binding.key.groupID)
+                if (cell === undefined || cell.generation !== binding.generation)
+                  throw new DisplacedGroupHandleError('Source binding is superseded')
+                const value = await runSourceCryptoEntry<SourceEntryCommand>({
                   coordinator,
                   binding,
                   command,
-                  input: input as CryptoCommands[keyof CryptoCommands]['input'],
-                  configuration,
-                  scope: sourceCryptoScope(attempt, () => {
-                    assertBinding(binding, true)
-                  }),
+                  input: input as CryptoCommands[SourceEntryCommand]['input'],
+                  expected,
+                  budget,
                 })
-                attempt.assertLive()
-                assertBinding(binding, command !== 'source.inspect')
+                if (cell.generation !== binding.generation)
+                  throw new DisplacedGroupHandleError('Source binding is superseded')
                 retainSourceResult(value, binding)
                 return { binding: copyStoredValue(binding), value }
-              },
-              { signal: signals.signal },
-            )
-          },
-        })
+              }
+              return await entry.command(
+                binding.key.groupID,
+                async (attempt) => {
+                  const cell = assertBinding(binding, command !== 'source.inspect')
+                  const projection =
+                    cell.projection ?? (command !== 'source.inspect' ? cell.accounted : null)
+                  if (projection === null) throw new SourceProjectionUnavailableError()
+                  const value = await runSourceCryptoCommand<keyof CryptoCommands>({
+                    coordinator,
+                    binding,
+                    command,
+                    input: input as CryptoCommands[keyof CryptoCommands]['input'],
+                    configuration,
+                    scope: sourceCryptoScope(attempt, () => {
+                      assertBinding(binding, true)
+                    }),
+                  })
+                  attempt.assertLive()
+                  assertBinding(binding, command !== 'source.inspect')
+                  retainSourceResult(value, binding)
+                  return { binding: copyStoredValue(binding), value }
+                },
+                { signal: signals.signal },
+              )
+            },
+          })
+        })()
+        if (signals.signal.aborted) throw signals.signal.reason
+        return result
       } catch (error) {
         if (signals.signal.aborted) throw signals.signal.reason
         throw error

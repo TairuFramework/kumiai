@@ -1,3 +1,4 @@
+import * as mls from '@kumiai/mls'
 import { GroupHandle, nobleCryptoProvider } from '@kumiai/mls'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
@@ -9,14 +10,48 @@ import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { groupBatchFor } from '../src/group-batch-binding.js'
 import * as api from '../src/index.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
+import * as restoration from '../src/registry/restore.js'
 import { captureSourceBinding, registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { RegistryHandleAccess } from '../src/registry/types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import * as testing from '../src/testing.js'
 import { applyManagedCommit } from './fixtures/managed-commit.js'
+import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { flushReady } from './fixtures/source-executor.js'
+
+function assertContained(value: unknown, path = 'result', seen = new Set<object>()): void {
+  if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return
+  expect(value, path).not.toBeInstanceOf(GroupHandle)
+  if (seen.has(value)) return
+  seen.add(value)
+  if (value instanceof Uint8Array) return
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') continue
+    expect(
+      [
+        'state',
+        'context',
+        'credential',
+        'credentials',
+        'cipherSuite',
+        'suite',
+        'suites',
+        'privateKey',
+        'signingKey',
+        'signingKeys',
+        'keySchedule',
+        'clone',
+        'handle',
+      ].includes(key),
+      `${path}.${key} contains private authority`,
+    ).toBe(false)
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (descriptor?.get !== undefined || typeof value !== 'function')
+      assertContained(Reflect.get(value, key), `${path}.${key}`, seen)
+  }
+}
 
 async function setup() {
   const groupID = crypto.randomUUID()
@@ -152,6 +187,7 @@ test('managed read has no handle result or callback capture surface', async () =
     ledgerComplete: true,
     source: { key: f.key },
   })
+  assertContained(result)
   expect(result).not.toBeInstanceOf(GroupHandle)
   result.roster.length = 0
   result.source.identity.authenticator.fill(0)
@@ -160,6 +196,7 @@ test('managed read has no handle result or callback capture surface', async () =
   expect(capture).not.toHaveBeenCalled()
   expect(control).toHaveProperty('snapshot')
   expect(control).not.toHaveProperty('handle')
+  assertContained(control)
 })
 
 test('managed clone and private-byte exports cannot escape', async () => {
@@ -169,6 +206,11 @@ test('managed clone and private-byte exports cannot escape', async () => {
   await testing.drainRegistryMaintenance(access)
   const diagnostic = testing.registryLeaseSnapshot(access)
   expect(diagnostic).not.toBeNull()
+  assertContained(diagnostic)
+  assertContained(await access.read())
+  assertContained(await access.readControl())
+  assertContained(access.runtime.snapshot())
+  assertContained(access.admission())
   expect(diagnostic).not.toHaveProperty('copy')
   expect(diagnostic).not.toHaveProperty('state')
   expect(diagnostic).toHaveProperty('copyID')
@@ -187,6 +229,7 @@ test('raw managed replacement facade is absent', async () => {
   const publicControl = (await access.readControl()).control
   expect(publicControl.commitOnce).not.toBeNull()
   expect(publicControl.commitOnce).not.toHaveProperty('journal')
+  assertContained(await access.readControl())
   expect(await access.adopt(accepted.candidate, accepted.expected, accepted.write)).toBe(
     'installed',
   )
@@ -210,6 +253,37 @@ test('raw managed replacement facade is absent', async () => {
   const afterMove = f.fixture.restores()
   expect(await access.adopt(accepted.candidate, accepted.expected, accepted.write)).toBe('moved')
   expect(f.fixture.restores(), 'stale references refuse before restoring a source').toBe(afterMove)
+})
+
+test('registered recovery candidate refuses ordinary adoption before restore or capture', async () => {
+  const f = await setup()
+  const access = await f.fixture.registry.access(f.key.groupID)
+  const accepted = await f.fixture.acceptedOrdinary(access)
+  const recovery = await f.fixture.confirmedRecovery(f.key, { confirm: true })
+  const candidate = await manageRecoveryCandidate(f.fixture.registry, recovery.candidate, {
+    source: recovery.source,
+    rejoinID: recovery.record.id,
+    proof: recovery.proof,
+    write: {
+      mutationID:
+        'format' in recovery.record
+          ? (recovery.record.switchMutationID ?? crypto.randomUUID())
+          : crypto.randomUUID(),
+      source: { rejoinID: recovery.record.id },
+      destination: {
+        control: {
+          cursor: { position: recovery.proof.position, epoch: Number(recovery.candidate.epoch) },
+        },
+      },
+    },
+  })
+  const capture = vi.spyOn(mls, 'relinquishSend')
+  const before = f.fixture.restores()
+  capture.mockClear()
+  expect(await access.adopt(candidate, accepted.expected, accepted.write)).toBe('moved')
+  expect(f.fixture.restores()).toBe(before)
+  expect(capture).not.toHaveBeenCalled()
+  capture.mockRestore()
 })
 
 test('returned epoch exporter bytes remain host owned', async () => {
@@ -247,58 +321,95 @@ test('trust-only constructors restore nothing', async () => {
   expect(f.fixture.restores()).toBe(before)
 })
 
-test('cancelled checkpoint preparation starts no signing continuation', async () => {
+test.each(['suite', 'sign'] as const)(
+  'cancelled checkpoint preparation discards late %s results',
+  async (pauseAt) => {
+    const f = await setup()
+    const source = registrySourceExecutor(f.fixture.registry)
+    const binding = captureSourceBinding(source.executor, f.key)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const original = nobleCryptoProvider.getCiphersuiteImpl.bind(nobleCryptoProvider)
+    let signs = 0
+    const provider = vi
+      .spyOn(nobleCryptoProvider, 'getCiphersuiteImpl')
+      .mockImplementation(async (id) => {
+        const suite = await original(id)
+        if (pauseAt === 'suite') {
+          entered.resolve()
+          await release.promise
+        }
+        return {
+          ...suite,
+          signature: {
+            ...suite.signature,
+            async sign(...args) {
+              signs++
+              const signature = await suite.signature.sign(...args)
+              if (pauseAt === 'sign') {
+                entered.resolve()
+                await release.promise
+              }
+              return signature
+            },
+          },
+        }
+      })
+    const cancellation = new AbortController()
+    const error = new Error('Checkpoint cancelled')
+    const signing = source.executor
+      .execute({
+        binding,
+        command: 'checkpoint.signInstalled',
+        input: [f.fact.id],
+        signal: cancellation.signal,
+      })
+      .catch((error: unknown) => error)
+    let inspected = false
+    try {
+      await entered.promise
+      const queued = f.service.readRecords().then(() => {
+        inspected = true
+      })
+      cancellation.abort(error)
+      await flushReady()
+      expect(inspected).toBe(false)
+      expect(signs).toBe(pauseAt === 'sign' ? 1 : 0)
+      release.resolve()
+      expect(await signing).toBe(error)
+      await queued
+      expect(signs).toBe(pauseAt === 'sign' ? 1 : 0)
+      const debt = (await f.service.readRecords()).find((row) => row.kind === 'publication')
+      expect(debt).toMatchObject({ frame: null, publishID: null })
+    } finally {
+      release.resolve()
+      provider.mockRestore()
+    }
+  },
+)
+
+test('executor discards a checkpoint result cancelled during committed observation', async () => {
   const f = await setup()
+  const entry = entryCapability(f.fixture.device.groups)
+  if (entry === null) throw new Error('Missing coordinator')
   const source = registrySourceExecutor(f.fixture.registry)
   const binding = captureSourceBinding(source.executor, f.key)
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const original = nobleCryptoProvider.getCiphersuiteImpl.bind(nobleCryptoProvider)
-  let signs = 0
-  const provider = vi
-    .spyOn(nobleCryptoProvider, 'getCiphersuiteImpl')
-    .mockImplementation(async (id) => {
-      const suite = await original(id)
-      entered.resolve()
-      await release.promise
-      return {
-        ...suite,
-        signature: {
-          ...suite.signature,
-          sign(...args) {
-            signs++
-            return suite.signature.sign(...args)
-          },
-        },
-      }
-    })
   const cancellation = new AbortController()
-  const error = new Error('Checkpoint cancelled')
-  const signing = source.executor
-    .execute({
-      binding,
-      command: 'checkpoint.signInstalled',
-      input: [f.fact.id],
-      signal: cancellation.signal,
-    })
-    .catch((error: unknown) => error)
-  let inspected = false
+  const error = new Error('Cancelled at settlement')
+  const unsubscribe = entry.observe(f.key.groupID, () => cancellation.abort(error))
   try {
-    await entered.promise
-    const queued = f.service.readRecords().then(() => {
-      inspected = true
-    })
-    cancellation.abort(error)
-    await flushReady()
-    expect(inspected).toBe(false)
-    expect(signs).toBe(0)
-    release.resolve()
-    expect(await signing).toBe(error)
-    await queued
-    expect(signs).toBe(0)
+    await expect(
+      source.executor.execute({
+        binding,
+        command: 'checkpoint.signInstalled',
+        input: [f.fact.id],
+        signal: cancellation.signal,
+      }),
+    ).rejects.toBe(error)
+    const debt = (await f.service.readRecords()).find((row) => row.kind === 'publication')
+    expect(debt?.kind === 'publication' && debt.frame).toBeInstanceOf(Uint8Array)
   } finally {
-    release.resolve()
-    provider.mockRestore()
+    unsubscribe()
   }
 })
 
@@ -385,5 +496,73 @@ test('managed production factory restores library candidate envelopes without ho
     expect((await access.read()).epoch).toBe(1)
   } finally {
     await registry.dispose()
+  }
+})
+
+test('supplied options survive every native isolated restoration', async () => {
+  const commitPolicy = vi.fn(() => 'accept' as const)
+  const resolveLedgerEntries = vi.fn(async () => [])
+  const onLedgerEntries = vi.fn()
+  const options = {
+    commitPolicy,
+    resolveLedgerEntries,
+    onLedgerEntries,
+    keyRetention: {
+      retainKeysForEpochs: 8,
+      retainKeysForGenerations: 1200,
+      maximumForwardRatchetSteps: 1400,
+    },
+  }
+  const groupID = crypto.randomUUID()
+  const fixture = await createRegistryFixture({
+    mode: 'real-mls',
+    setup: 'seeded',
+    groupID,
+    backgroundMaintenance: 'gated',
+    options,
+  })
+  onTestFinished(() => fixture.close())
+  await fixture.registry.dispose()
+  vi.restoreAllMocks()
+  let states = 0
+  let candidates = 0
+  const observe = (handle: GroupHandle) => {
+    expect(handle.commitPolicy).toBe(commitPolicy)
+    expect(handle.resolveLedgerEntries).toBe(resolveLedgerEntries)
+    expect(handle.onLedgerEntries).toBe(onLedgerEntries)
+    expect(handle.context.clientConfig?.keyRetentionConfig).toMatchObject(options.keyRetention)
+    return handle
+  }
+  const restoreState = restoration.restoreRegistryState
+  const restoreCandidate = restoration.restoreRegistryCandidate
+  vi.spyOn(restoration, 'restoreRegistryState').mockImplementation(async (...args) => {
+    states++
+    return observe(await restoreState(...args))
+  })
+  vi.spyOn(restoration, 'restoreRegistryCandidate').mockImplementation(async (...args) => {
+    candidates++
+    return observe(await restoreCandidate(...args))
+  })
+  const registry = api.createGroupHandleRegistry({
+    persistence: fixture.device,
+    providerID: fixture.device.providerID,
+    packages: fixture.packages,
+    recovery: { ...fixture.environment, identity: { ...fixture.identity } },
+  })
+  try {
+    testing.gateRegistryMaintenance(registry)
+    const access = await registry.access(groupID)
+    await access.read()
+    await access.readControl()
+    const accepted = await fixture.acceptedOrdinary(access)
+    expect(await access.adopt(accepted.candidate, accepted.expected, accepted.write)).toBe(
+      'installed',
+    )
+    await access.read()
+    expect(states).toBeGreaterThan(1)
+    expect(candidates).toBeGreaterThan(0)
+  } finally {
+    await registry.dispose()
+    vi.restoreAllMocks()
   }
 })

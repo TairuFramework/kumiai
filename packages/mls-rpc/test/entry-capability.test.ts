@@ -1,14 +1,16 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { coordinatorBinding, type EntryReads, entryCapability } from '../src/entry-capability.js'
 import { createMemoryDevicePersistence } from '../src/memory-device-persistence.js'
 import { createMemoryGroupPersistence } from '../src/memory-group-persistence.js'
 import { createMemoryPrepareTransaction } from '../src/memory-group-state.js'
+import { groupOwnerKey } from '../src/memory-incarnation-stores.js'
 import { createOwnerQueues } from '../src/owner-queue.js'
-import { GroupStateConflictError } from '../src/persistence-errors.js'
+import { GroupStateConflictError, StorageOutcomeUnknownError } from '../src/persistence-errors.js'
 import type { MemoryStoreRows } from '../src/persistence-types.js'
-import { createMemoryTransaction } from '../src/testing.js'
+import { createMemoryTransaction, memoryFaults } from '../src/testing.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
+import { createGatedRegistryFixture as createRegistryFixture } from './fixtures/registry.js'
 import { installSeed, makeStorageSeed } from './fixtures/storage-seed.js'
 
 function deferred() {
@@ -330,3 +332,130 @@ test('capability missing on copied persistence; separate wrappers share coordina
   expect(entryCapability({ ...fixture.groups })).toBeNull()
   expect(coordinatorBinding({ ...fixture.groups })).toBeNull()
 })
+
+for (const mode of ['real-mls', 'double'] as const) {
+  const groupID = `deferred-entry-${mode}`
+  test.each(['late', 'concrete'] as const)(
+    '%s mutation ID binds marker, control and resolve proof',
+    async (kind) => {
+      const fixture = await createRegistryFixture({ mode, groupID, setup: 'seeded' })
+      try {
+        const capability = entryCapability(fixture.device.groups)
+        if (capability === null) throw new Error('Missing entry capability')
+        const mutationID = `${kind}-bound`
+        await capability.run(
+          { groupID, mutationID: kind === 'late' ? null : mutationID },
+          async (reads) => ({
+            expected: await reads.lifetime(),
+            mutationID: kind === 'late' ? mutationID : 'ignored-prepared-id',
+            value: undefined,
+          }),
+          async (stores) => {
+            expect(coordinatorBinding(fixture.device.groups)?.owners.current()?.mutationID).toBe(
+              mutationID,
+            )
+            await stores.incarnation(1).control.apply({}, mutationID)
+          },
+        )
+        expect(
+          (await fixture.inspectRows())['group-owner']?.get(groupOwnerKey(groupID)),
+        ).toMatchObject({ mutationID })
+        expect((await fixture.device.groups.load(groupID))?.mutationID).toBe(mutationID)
+        expect(
+          await fixture.device.groups.ports({ groupID, incarnation: 1 }).control.lastMutation(),
+        ).toBe(mutationID)
+        expect(await fixture.device.groups.resolve(groupID, mutationID)).toBe('committed')
+      } finally {
+        await fixture.close()
+      }
+    },
+  )
+
+  test('late mutation ID absent refuses before work and preserves rows', async () => {
+    const fixture = await createRegistryFixture({ mode, groupID, setup: 'seeded' })
+    try {
+      const capability = entryCapability(fixture.device.groups)
+      if (capability === null) throw new Error('Missing entry capability')
+      const before = await fixture.inspectRows()
+      const work = vi.fn(async () => undefined)
+      await expect(
+        capability.run(
+          { groupID, mutationID: null },
+          async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+          work,
+        ),
+      ).rejects.toThrow('mutation ID')
+      expect(work).not.toHaveBeenCalled()
+      expect(await fixture.inspectRows()).toEqual(before)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  test.each(['commit', 'rollback'] as const)(
+    'late mutation ID retains pending %s proof under the bound ID',
+    async (outcome) => {
+      const db = createMemoryTransaction({ rows: {} })
+      const owners = createOwnerQueues()
+      const groups = createMemoryGroupPersistence({
+        db,
+        owners,
+        providerID: 'bound-proof-provider',
+        atRest: createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(65) }),
+      })
+      await installSeed(
+        groups,
+        await makeStorageSeed({ id: groupID, incarnation: 1, epoch: 0, mode }),
+        'seed',
+      )
+      const capability = entryCapability(groups)
+      if (capability === null) throw new Error('Missing entry capability')
+      const mutationID = `pending-${outcome}`
+      const fault = memoryFaults(db).rejectCommitPending()
+      let resolved = false
+      const result = capability
+        .run(
+          { groupID, mutationID: null },
+          async (reads) => ({ expected: await reads.lifetime(), mutationID, value: undefined }),
+          async (stores) => {
+            expect(owners.current()?.mutationID).toBe(mutationID)
+            await stores.incarnation(1).control.apply({}, mutationID)
+            return 'committed-result'
+          },
+        )
+        .then(
+          (value) => value,
+          (error: unknown) => {
+            if (error instanceof StorageOutcomeUnknownError) return 'rolled-back'
+            throw error
+          },
+        )
+      let pending = false
+      try {
+        await Promise.race([
+          fault.barrierWaiting,
+          result.then(() => {
+            throw new Error('Entry settled before pending proof')
+          }),
+        ])
+        pending = true
+        expect(owners.joinProof({ groupID }, mutationID)).not.toBeNull()
+        const proof = groups.resolve(groupID, mutationID).then((value) => {
+          resolved = true
+          return value
+        })
+        await Promise.resolve()
+        expect(resolved).toBe(false)
+        await fault.finish(outcome)
+        expect(await proof).toBe(outcome === 'commit' ? 'committed' : 'rolled-back')
+        expect(await result).toBe(outcome === 'commit' ? 'committed-result' : 'rolled-back')
+        expect(db.snapshot()['group-owner']?.get(groupOwnerKey(groupID))).toMatchObject({
+          mutationID: outcome === 'commit' ? mutationID : 'seed',
+        })
+      } finally {
+        if (pending) await fault.finish(outcome)
+        await result
+      }
+    },
+  )
+}

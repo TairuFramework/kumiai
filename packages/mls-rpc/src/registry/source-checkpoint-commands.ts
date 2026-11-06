@@ -103,15 +103,18 @@ export async function signInstalledCheckpoint(params: {
           suite.signature.sign(identity.privateKey, checkpointSignatureInput(body)),
         ),
       )
+      scope.assertLive()
       return { expected: lifetime, value: { debt, frame } }
     },
     async (stores, prepared) => {
+      params.assertCurrent()
       if (prepared === null) return null
       await stores.checkpoints.put({
         ...prepared.debt,
         frame: prepared.frame,
         publishID: prepared.debt.publishID ?? crypto.randomUUID(),
       })
+      params.assertCurrent()
       return copyBytes(prepared.frame)
     },
   )

@@ -257,7 +257,14 @@ export function sourceCryptoScope(
     },
     call: (fn) => {
       assertLive()
-      return ownerAttemptCallback(attempt, fn)
+      const result = ownerAttemptCallback(attempt, fn)
+      if (result instanceof Promise)
+        return result.then((value: unknown) => {
+          assertLive()
+          return value
+        }) as typeof result
+      assertLive()
+      return result
     },
   }
 }

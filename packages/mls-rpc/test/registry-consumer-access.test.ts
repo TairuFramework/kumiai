@@ -2,6 +2,11 @@ import type { ControlBuildPort, Operation } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import { createControlBuildPort } from '../src/control-build.js'
+import {
+  drainRegistryMaintenance,
+  dropRegistryOwner,
+  gateRegistryMaintenance,
+} from '../src/testing.js'
 import { createGatedRegistryFixture as createRegistryFixture } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
 
@@ -68,6 +73,88 @@ for (const mode of ['real-mls', 'double'] as const) {
       await f.close()
     }
   })
+
+  test(`maintenance after pending adoption proof retains control and applied evidence (${mode})`, async () => {
+    const groupID = `superseded-adoption-${mode}`
+    const f = await createRegistryFixture({ mode, groupID, setup: 'seeded' })
+    try {
+      const gate = gateRegistryMaintenance(f.registry)
+      const registryAccess = await f.registry.access(groupID)
+      const access = registryAccess
+      const { candidate, expected, write } = await f.acceptedOrdinary(registryAccess)
+      const mutationID = `adoption-${mode}`
+      const fault = f.armNextWorkFault('pending')
+      const replacing = access.adopt(candidate, expected, { ...write, mutationID })
+      await fault.rejected
+      await fault.finish('commit')
+      await replacing
+      expect(await f.device.groups.resolve(groupID, mutationID)).toBe('committed')
+      const control = f.device.groups.ports(registryAccess.key).control
+      const before = await control.load()
+      expect(before.applied.length).toBeGreaterThan(0)
+      const version = registryAccess.stateVersion()
+      // Reopening removes the installed hand-off, so load must reserve again.
+      dropRegistryOwner(registryAccess)
+      const reloaded = await f.registry.access(groupID)
+      gate.release()
+      await drainRegistryMaintenance(reloaded)
+      expect(reloaded.stateVersion()).toBe(version + 1)
+      await expect(f.device.groups.resolve(groupID, mutationID)).rejects.toMatchObject({
+        name: 'GroupStateUncertainError',
+      })
+      expect(await control.load()).toEqual(before)
+      expect(await control.lastMutation()).toBe(mutationID)
+      expect((await f.device.groups.loadTrust(groupID))?.installed.epoch).toBe(1)
+      expect(reloaded.epoch()).toBe(1)
+    } finally {
+      await f.close()
+    }
+  })
+
+  test.each(['rollback', 'pending-rollback', 'pending-commit'] as const)(
+    `factory-selected adoption ID binds all writes after proof (${mode}, %s)`,
+    async (kind) => {
+      const groupID = `consumer-proof-${mode}-${kind}`
+      const f = await createRegistryFixture({ mode, groupID, setup: 'seeded' })
+      try {
+        const registryAccess = await f.registry.access(groupID)
+        const access = registryAccess
+        const { candidate, expected, write } = await f.acceptedOrdinary(registryAccess)
+        const before = await f.inspectRows()
+        const control = f.device.groups.ports(registryAccess.key).control
+        const mutationID = `selected-${mode}-${kind}`
+        const fault = kind === 'rollback' ? undefined : f.armNextWorkFault('pending')
+        if (kind === 'rollback') f.armNextWorkFault('before-commit')
+        const replacing = access.adopt(candidate, expected, { ...write, mutationID }).then(
+          () => 'installed',
+          () => 'rolled-back',
+        )
+        if (fault !== undefined) {
+          await fault.rejected
+          expect(await f.inspectRows()).toEqual(before)
+          expect(access.epoch()).toBe(0)
+          await fault.finish(kind === 'pending-commit' ? 'commit' : 'rollback')
+        }
+        expect(await replacing).toBe(kind === 'pending-commit' ? 'installed' : 'rolled-back')
+        if (kind === 'pending-commit')
+          expect(await f.device.groups.resolve(groupID, mutationID)).toBe('committed')
+        else
+          await expect(f.device.groups.resolve(groupID, mutationID)).rejects.toMatchObject({
+            name: 'GroupStateUncertainError',
+          })
+        if (kind === 'pending-commit') {
+          expect((await f.device.groups.load(groupID))?.mutationID).toBe(mutationID)
+          expect(await control.lastMutation()).toBe(mutationID)
+          expect((await control.load()).commitOnce).toBeNull()
+          expect((await f.device.groups.loadTrust(groupID))?.installed.epoch).toBe(1)
+          expect((await f.device.groups.loadState(registryAccess.key))?.version).toBeGreaterThan(1)
+          expect(access.epoch()).toBe(1)
+        } else expect(await f.inspectRows()).toEqual(before)
+      } finally {
+        await f.close()
+      }
+    },
+  )
 
   test(`registry consumer adopts accepted candidates and retains public control (${mode})`, async () => {
     const groupID = crypto.randomUUID()

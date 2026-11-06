@@ -480,6 +480,7 @@ describe('managed crypto commands', () => {
       const f = group.fixture()
       const entry = entryCapability(f.device.groups)
       if (entry === null) throw new Error('Missing entry')
+      let senderAtPause: GroupHandle | undefined
       let primitiveCalls = 0
       let pause = false
       const entered = deferred<void>()
@@ -542,7 +543,15 @@ describe('managed crypto commands', () => {
           : group.access().receive([{ ciphertext, expectedAAD: opts.aad }])
       }
       if (operation === 'seal') {
-        if (mode === 'real-mls')
+        if (mode === 'real-mls') {
+          const encrypt = GroupHandle.prototype.encryptApplication
+          vi.spyOn(GroupHandle.prototype, 'encryptApplication').mockImplementation(function (
+            this: GroupHandle,
+            ...args
+          ) {
+            senderAtPause = this
+            return Reflect.apply(encrypt, this, args)
+          })
           probe.observe(async () => {
             calls()
             if (pause) {
@@ -551,10 +560,11 @@ describe('managed crypto commands', () => {
               await release.promise
             }
           })
-        else {
+        } else {
           const encrypt = MemoryControlHandle.prototype.encryptApplication
           vi.spyOn(MemoryControlHandle.prototype, 'encryptApplication').mockImplementation(
             async function (this: MemoryControlHandle, ...args) {
+              senderAtPause = this
               calls()
               const result = await Reflect.apply(encrypt, this, args)
               if (pause) {
@@ -578,7 +588,8 @@ describe('managed crypto commands', () => {
         await entered.promise
         const atPause = primitiveCalls
         const receiveSlot = registryReceiveSlots.get(group.access())
-        const handleAtPause = receiveSlot?.receive
+        const handleAtPause = operation === 'seal' ? senderAtPause : receiveSlot?.receive
+        expect(handleAtPause, 'observe the actual suspended sender or receiver').toBeDefined()
         const progressAtPause =
           handleAtPause == null ? null : encodeClientState(handleAtPause.state)
         const consumedAtPause = structuredClone(receiveSlot?.consumed)

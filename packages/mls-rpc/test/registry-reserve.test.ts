@@ -71,6 +71,79 @@ function unmodifiedRestore(
 
 for (const mode of ['real-mls', 'double'] as const) {
   describe(`installation reservations (${mode})`, () => {
+    test('concurrent staged decrypt drains before seed capture', async () => {
+      const fixture = await setup(mode)
+      const input = await fixture.makeHandle(0)
+      const { restoreGroup } = await import('@kumiai/mls')
+      const { restoreMemoryControlHandle } = await import('./fixtures/sealed-memory-mls.js')
+      const sender = await (mode === 'real-mls' ? restoreGroup : restoreMemoryControlHandle)({
+        state: structuredClone(input.state),
+        credential: input.credential,
+        ledgerEntries: input.ledgerTokens,
+        options: fixture.environment.options,
+      })
+      const ciphertext = await sender.encrypt(new Uint8Array([7]))
+      const entered = deferred<void>()
+      const released = deferred<void>()
+      // Refusing staged persistence rolls the receive back before acceptance captures it.
+      const decrypting = input.decryptStaged(ciphertext, {}, async () => {
+        entered.resolve()
+        await released.promise
+        throw new Error('receive rollback')
+      })
+      const rolledBack = expect(decrypting).rejects.toThrow('receive rollback')
+      await entered.promise
+      let settled = false
+      const reserve = vi.spyOn(reservations, 'reserveFromBytes')
+      const accepting = fixture.registry.seed(input, { packageUse: null }).finally(() => {
+        settled = true
+      })
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(settled).toBe(false)
+      } finally {
+        released.resolve()
+        await rolledBack
+        await accepting
+      }
+      const result = await reserve.mock.results[0]?.value
+      expect(result.reservation).toMatchObject({ start: 0, limit: 16 })
+      expect((await stored(fixture)).record.state).toEqual(result.state)
+      expect((await stored(fixture)).generation).toBe(16)
+    })
+
+    test('seed reads host getters only during relinquishment', async () => {
+      const fixture = await setup(mode)
+      const input = await fixture.makeHandle(0)
+      const accept = () => fixture.registry.seed(input, { packageUse: null })
+      const reads: Array<string> = []
+      let armed = false
+      // Preserve canonical identity: an outer Proxy would be rejected before transfer.
+      for (const key of [
+        'state',
+        'epoch',
+        'groupID',
+        'credential',
+        'ledgerTokens',
+        'listMembers',
+        'exportSecret',
+        'confirmAdopted',
+      ] as const) {
+        const value = Reflect.get(input, key, input)
+        Object.defineProperty(input, key, {
+          configurable: true,
+          get() {
+            // confirmAdopted only flushes queued events; it touches no captured state.
+            if (armed && key !== 'confirmAdopted') reads.push(key)
+            return typeof value === 'function' ? value.bind(input) : value
+          },
+        })
+      }
+      armed = true
+      await accept()
+      armed = false
+      expect(reads).toEqual(['state', 'ledgerTokens', 'credential'])
+    })
     test('seed advances only the stored state and transfers ownership', async () => {
       const fixture = await setup(mode)
       const input = await fixture.makeHandle(0)

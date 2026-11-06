@@ -13,6 +13,7 @@ import {
   denyApplicationSend,
   encodeClientState,
   type GroupHandle,
+  type HoldingToken,
   isApplicationSendDenied,
   ownApplicationGeneration,
   relinquishSend,
@@ -410,3 +411,170 @@ test('testing reservation refuses another handle token and an expired token', as
   expect(encodeClientState(handle.state)).toEqual(before)
   expect(ownApplicationGeneration(other.state)).toBe(0)
 })
+
+test('an unconsumed persist token for another handle waits without consuming authorization', async () => {
+  const input = await fresh()
+  const other = await restore(input, encodeClientState(input.state))
+  const before = { state: encodeClientState(input.state) }
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const holder = serializeHandle(other, async () => {
+    entered.resolve()
+    await release.promise
+  })
+  await entered.promise
+  let borrowed!: Promise<unknown>
+  let settled = false
+  try {
+    await input.bootstrapLedger(input.ledgerTokens, {
+      persist: async (candidate, ctx) => {
+        borrowed = relinquishSend(other, ctx).then(
+          (value) => {
+            settled = true
+            return value
+          },
+          (error: unknown) => {
+            settled = true
+            return error
+          },
+        )
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        expect(settled).toBe(false)
+        const intended = relinquishSend(candidate, ctx)
+        const bounded = new Promise<never>((_resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Persist token deadlock')), 2000)
+          void intended.finally(() => clearTimeout(timer)).catch(() => {})
+        })
+        expect((await Promise.race([intended, bounded])).state).toEqual(before.state)
+        expect(settled).toBe(false)
+      },
+    })
+  } finally {
+    release.resolve()
+    await holder
+  }
+  expect(await borrowed).toMatchObject({ state: before.state })
+})
+
+test('an expired unconsumed persist token waits for the current holder', async () => {
+  const input = await fresh()
+  let context: { holding?: HoldingToken } | undefined
+  await input.bootstrapLedger(input.ledgerTokens, {
+    persist: async (_candidate, ctx) => {
+      context = ctx
+    },
+  })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const holder = serializeHandle(input, async () => {
+    entered.resolve()
+    await release.promise
+  })
+  await entered.promise
+  let captured = false
+  const transfer = relinquishSend(input, context).then((value) => {
+    captured = true
+    return value
+  })
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(captured).toBe(false)
+  } finally {
+    release.resolve()
+    await holder
+  }
+  await transfer
+  expect(captured).toBe(true)
+})
+
+test.each(['commit', 'rollback'] as const)(
+  'borrowed persist token waits for the bootstrap holder to %s',
+  async (outcome) => {
+    const input = await fresh()
+    const before = { state: encodeClientState(input.state) }
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let borrowed!: Promise<Awaited<ReturnType<typeof relinquishSend>>>
+    let captured = false
+    const holder = input.bootstrapLedger(input.ledgerTokens, {
+      persist: async (candidate, ctx) => {
+        await relinquishSend(candidate, ctx)
+        borrowed = relinquishSend(candidate, ctx).then((value) => {
+          captured = true
+          return value
+        })
+        entered.resolve()
+        await release.promise
+        if (outcome === 'rollback') throw new Error('bootstrap rollback')
+      },
+    })
+    const completion = holder.then(
+      () => null,
+      (error: unknown) => error,
+    )
+    await entered.promise
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(captured).toBe(false)
+    } finally {
+      release.resolve()
+    }
+    expect(await completion).toEqual(outcome === 'commit' ? null : new Error('bootstrap rollback'))
+    expect((await borrowed).state).toEqual(before.state)
+    expect(captured).toBe(true)
+  },
+)
+
+test.each(['commit', 'rollback'] as const)(
+  'borrowed persist token waits for the incoming-commit holder to %s',
+  async (outcome) => {
+    const { group } = await pipelineGroup({ standard: true })
+    const identity = agent(61)
+    const now = Math.floor(Date.now() / 1000)
+    const { author, joined } = await lowLevelWelcome(
+      group,
+      identity,
+      await timedBinding({ identity, iat: now - 60, exp: now + 3600 }),
+    )
+    const input = await restoreGroup({
+      state: joined.state,
+      credential: joined.credential,
+      ledgerEntries: joined.ledgerTokens,
+    })
+    const epoch = Number(input.epoch)
+    const { commitMessage } = await mls.commitKeyRotation(author)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let captured = false
+    let borrowed: Promise<Awaited<ReturnType<typeof relinquishSend>>> | undefined
+    const holder = input
+      .processMessage(commitMessage, {
+        persist: async (candidate, ctx) => {
+          await relinquishSend(candidate, ctx)
+          borrowed = relinquishSend(candidate, ctx).then((value) => {
+            captured = true
+            return value
+          })
+          entered.resolve()
+          await release.promise
+          if (outcome === 'rollback') throw new Error('receive rollback')
+        },
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+    await entered.promise
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(captured).toBe(false)
+    } finally {
+      release.resolve()
+    }
+    expect(await holder).toEqual(outcome === 'commit' ? null : new Error('receive rollback'))
+    const transfer = await borrowed
+    if (transfer === undefined) throw new Error('Missing borrowed transfer')
+    const state = decodeClientState(transfer.state)
+    expect(Number(state?.groupContext.epoch)).toBe(outcome === 'commit' ? epoch + 1 : epoch)
+  },
+)
