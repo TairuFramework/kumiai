@@ -26,6 +26,7 @@ import {
   type RegistryFixtureBase,
   registryFixtureRestore,
 } from './fixtures/registry.js'
+import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
 
 function registry(fixture: RegistryFixtureBase) {
   return createGroupHandleRegistry({
@@ -488,88 +489,89 @@ test('registry captured declarations specialise portable opaque trust without ch
   expectTypeOf<Extract<keyof LegacyRegistryRecoverySource, 'trustDigest'>>().toEqualTypeOf<never>()
 })
 
-test.each(['switch', 'Welcome'] as const)(
-  'switch and Welcome leave old references refused: %s',
-  async (replacement) => {
-    const { sourceReplayFixture } = await import('./fixtures/source-replay.js')
-    const { createRegistryGroupMLS } = await import('../src/registry-group-mls.js')
-    const { createLedgerEntrySlot } = await import('../src/mls.js')
-    const { registryLeaseSnapshot, gateRegistryMaintenance, drainRegistryMaintenance } =
-      await import('../src/testing.js')
-    const s = await sourceReplayFixture({}, replacement === 'Welcome')
-    try {
-      const access = await s.f.registry.access(s.key.groupID)
-      gateRegistryMaintenance(s.f.registry).release()
-      await drainRegistryMaintenance(access)
-      const clone = registryLeaseSnapshot(access)?.copy.clone()
-      expect(clone).toBeDefined()
-      const mls = await createRegistryGroupMLS({
-        registry: s.f.registry,
-        key: s.key,
-        recovery: s.f.environment,
-        identity: s.f.identity,
-        target: { targetID: 'registry-recovery-hub', topicID: 'commits/replay' },
-        entrySlot: createLedgerEntrySlot(),
-      })
-      const pending = await mls.capturedRecovery?.restoreRecovery(
-        s.record.candidate,
-        s.record.requestKey,
-      )
-      if (pending === undefined) throw new Error('Missing prepared facade')
-      expect(pending.serialize().length).toBeGreaterThan(0)
-      await s.f.device.groups.ports(s.key).outbox.put({
-        seq: 0,
-        protocol: 'chat',
-        prc: 'posted',
-        data: new Uint8Array([1]),
-        status: 'accepted',
-        lastAttempt: null,
-      })
-      s.params.source = await s.f.registry.recoverySource(s.key.groupID)
-      const destination =
-        replacement === 'switch'
-          ? await s.switchCandidate(await s.managed())
-          : await (async () => {
-              const welcome = s.welcome
-              if (welcome === null) throw new Error('Missing Welcome')
-              return s.f.registry.seed(welcome.newer, {
-                replace: true,
-                packageUse: welcome.packageUse,
-              })
-            })()
-      await expect(access.read(() => {})).rejects.toMatchObject({
-        name: 'DisplacedGroupHandleError',
-      })
-      await expect(clone?.encrypt(new Uint8Array([1]))).rejects.toMatchObject({
-        name: 'ApplicationSendRefusedError',
-      })
-      expect(() => pending.serialize()).toThrow()
-      await expect(pending.confirmationKey('stale', 'stale')).rejects.toMatchObject({
-        name: 'DisplacedGroupHandleError',
-      })
-      await expect(s.replay()).rejects.toMatchObject({ name: 'DisplacedGroupHandleError' })
-      const old = await s.f.device.groups.ports(s.key).outbox.list()
-      expect(old).toEqual([])
-      expect(await s.f.device.groups.ports(destination).outbox.list()).toEqual([])
-      expect(await s.f.device.groups.ports(s.key).outbox.events()).toContainEqual(
-        expect.objectContaining({
-          kind: 'failed',
-          reason: 'incarnation-abandoned',
-          nextIncarnation: destination.incarnation,
-          entry: expect.objectContaining({ status: 'failed' }),
-        }),
-      )
-      const fresh = await createRegistryGroupMLS({
-        registry: s.f.registry,
-        key: destination,
-        recovery: s.f.environment,
-        identity: s.f.identity,
-        target: { targetID: 'registry-recovery-hub', topicID: 'commits/replay' },
-        entrySlot: createLedgerEntrySlot(),
-      })
-      expect(await fresh.exportRecoverySecret()).toHaveLength(32)
-    } finally {
-      await s.f.close()
-    }
-  },
-)
+describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) => {
+  test.each(['switch', 'Welcome'] as const)(
+    'switch and Welcome leave old references refused: %s',
+    async (replacement) => {
+      const { createRegistryGroupMLS } = await import('../src/registry-group-mls.js')
+      const { createLedgerEntrySlot } = await import('../src/mls.js')
+      const { registryLeaseSnapshot, gateRegistryMaintenance, drainRegistryMaintenance } =
+        await import('../src/testing.js')
+      const s = await sourceReplayFixture({ ...mode, welcomeSource: replacement === 'Welcome' })
+      try {
+        const access = await s.f.registry.access(s.key.groupID)
+        gateRegistryMaintenance(s.f.registry).release()
+        await drainRegistryMaintenance(access)
+        const clone = registryLeaseSnapshot(access)?.copy.clone()
+        expect(clone).toBeDefined()
+        const mls = await createRegistryGroupMLS({
+          registry: s.f.registry,
+          key: s.key,
+          recovery: s.f.environment,
+          identity: s.f.identity,
+          target: { targetID: 'registry-recovery-hub', topicID: 'commits/replay' },
+          entrySlot: createLedgerEntrySlot(),
+        })
+        const pending = await mls.capturedRecovery?.restoreRecovery(
+          s.record.candidate,
+          s.record.requestKey,
+        )
+        if (pending === undefined) throw new Error('Missing prepared facade')
+        expect(pending.serialize().length).toBeGreaterThan(0)
+        await s.f.device.groups.ports(s.key).outbox.put({
+          seq: 0,
+          protocol: 'chat',
+          prc: 'posted',
+          data: new Uint8Array([1]),
+          status: 'accepted',
+          lastAttempt: null,
+        })
+        s.params.source = await s.f.registry.recoverySource(s.key.groupID)
+        const destination =
+          replacement === 'switch'
+            ? await s.switchCandidate(await s.managed())
+            : await (async () => {
+                const welcome = s.welcome
+                if (welcome === null) throw new Error('Missing Welcome')
+                return s.f.registry.seed(welcome.newer, {
+                  replace: true,
+                  packageUse: welcome.packageUse,
+                })
+              })()
+        await expect(access.read(() => {})).rejects.toMatchObject({
+          name: 'DisplacedGroupHandleError',
+        })
+        await expect(clone?.encrypt(new Uint8Array([1]))).rejects.toMatchObject({
+          name: 'ApplicationSendRefusedError',
+        })
+        expect(() => pending.serialize()).toThrow()
+        await expect(pending.confirmationKey('stale', 'stale')).rejects.toMatchObject({
+          name: 'DisplacedGroupHandleError',
+        })
+        await expect(s.replay()).rejects.toMatchObject({ name: 'DisplacedGroupHandleError' })
+        const old = await s.f.device.groups.ports(s.key).outbox.list()
+        expect(old).toEqual([])
+        expect(await s.f.device.groups.ports(destination).outbox.list()).toEqual([])
+        expect(await s.f.device.groups.ports(s.key).outbox.events()).toContainEqual(
+          expect.objectContaining({
+            kind: 'failed',
+            reason: 'incarnation-abandoned',
+            nextIncarnation: destination.incarnation,
+            entry: expect.objectContaining({ status: 'failed' }),
+          }),
+        )
+        const fresh = await createRegistryGroupMLS({
+          registry: s.f.registry,
+          key: destination,
+          recovery: s.f.environment,
+          identity: s.f.identity,
+          target: { targetID: 'registry-recovery-hub', topicID: 'commits/replay' },
+          entrySlot: createLedgerEntrySlot(),
+        })
+        expect(await fresh.exportRecoverySecret()).toHaveLength(32)
+      } finally {
+        await s.f.close()
+      }
+    },
+  )
+})

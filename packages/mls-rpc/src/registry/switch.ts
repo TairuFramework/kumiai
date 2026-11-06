@@ -1,4 +1,9 @@
-import { encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
+import {
+  type ControllerBinding,
+  encodeClientState,
+  type GroupHandle,
+  relinquishSend,
+} from '@kumiai/mls'
 import {
   APP_TOPIC_LABEL,
   type CheckpointRecord,
@@ -73,6 +78,7 @@ import type { registrySourceExecutor } from './source-executor.js'
 import type { SourceBinding, SourceExecutor } from './source-executor-types.js'
 import {
   ownedRecoveryScope,
+  RecoveryBindingRenewal,
   type RecoveryCommands,
   registerRecoveryEntryRunner,
   scopedRecoveryEnvironment,
@@ -368,7 +374,6 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       throw new GroupStateConflictError('Recovery candidate binding is superseded')
     if (!sameStoredValue(binding, saved.binding)) saved.retryBinding = copyStoredValue(binding)
     saved.automatic = automatic
-    saved.retry = false
     const completed = await source.executor.execute({
       binding,
       command: 'recovery.switch.prepare',
@@ -523,44 +528,66 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     }))
     assertSafety(control)
     if (automatic && control.commitOnce !== null) {
-      await capability.read(groupID, async (reads) => {
-        const scope = await ownedRecoveryScope(
-          environment.source().executor,
-          binding,
-          reads,
-          signal,
-        )
-        const current = await readRecoverySource(reads, groupID)
-        matchSource(current, source)
-        const record = confirmedRecord(
-          await readRecoveryRecordInReads(reads, source.key, authorisationID),
-          rejoinID,
-        )
-        if (
-          !('format' in record) ||
-          record.trigger !== 'automatic' ||
-          authorisationID !== undefined
-        )
-          throw new RegistryResyncRefusedError({ reason: 'tuple' })
-        const captured = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-        const inspected = await inspectRecoveryCapture({
-          source: current,
-          reply: {
-            sealed: captured.attestedReply,
-            requestID: captured.requestID,
-            requestKey: record.requestKey,
-            epochFloor: null,
-          },
-          environment: scopedRecoveryEnvironment(environment.recovery, scope),
+      let renewed: ControllerBinding | null | undefined
+      for (;;) {
+        const inspected = await capability.read(groupID, async (reads) => {
+          const scope = await ownedRecoveryScope(
+            environment.source().executor,
+            binding,
+            reads,
+            signal,
+          )
+          const current = await readRecoverySource(reads, groupID)
+          matchSource(current, source)
+          const record = confirmedRecord(
+            await readRecoveryRecordInReads(reads, source.key, authorisationID),
+            rejoinID,
+          )
+          if (
+            !('format' in record) ||
+            record.trigger !== 'automatic' ||
+            authorisationID !== undefined
+          )
+            throw new RegistryResyncRefusedError({ reason: 'tuple' })
+          const captured = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+          let inspected: Awaited<ReturnType<typeof inspectRecoveryCapture>>
+          try {
+            inspected = await inspectRecoveryCapture({
+              source: current,
+              reply: {
+                sealed: captured.attestedReply,
+                requestID: captured.requestID,
+                requestKey: record.requestKey,
+                epochFloor: null,
+              },
+              environment: {
+                ...scopedRecoveryEnvironment(environment.recovery, scope),
+                recoveryBinding: async (request) => {
+                  scope.assertLive()
+                  if (renewed !== undefined) return copyStoredValue(renewed)
+                  throw new RecoveryBindingRenewal(request, current)
+                },
+              },
+            })
+          } catch (error) {
+            if (!(error instanceof RecoveryBindingRenewal)) throw error
+            return { renewal: error.request }
+          }
+          if (
+            inspected === null ||
+            inspected.epoch <= (current.identity?.epoch ?? 0) ||
+            inspected.epoch !== record.target.groupInfoEpoch ||
+            !sameStoredValue(inspected.authenticator, record.target.groupInfoAuthenticator)
+          )
+            throw new RegistryResyncRefusedError({ reason: 'tuple' })
+          return null
         })
-        if (
-          inspected === null ||
-          inspected.epoch <= (current.identity?.epoch ?? 0) ||
-          inspected.epoch !== record.target.groupInfoEpoch ||
-          !sameStoredValue(inspected.authenticator, record.target.groupInfoAuthenticator)
+        if (inspected === null) break
+        // Public renewal runs after release. The next read revalidates the original binding and source.
+        renewed = copyStoredValue(
+          (await environment.recovery.recoveryBinding?.(inspected.renewal)) ?? null,
         )
-          throw new RegistryResyncRefusedError({ reason: 'tuple' })
-      })
+      }
     }
     // A losing attempt never obtains a settlement capable of lifting the winner's fence.
     const attempt = retirement.beginRetirement(source.key)
@@ -840,6 +867,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 domain: await retirementDomain(reads, nextLifetime, [state]),
               })
               retryPlan = retry
+              savedCandidate.retry = false
               frozenClosing = (frozen as typeof frozen & { closing: ClosingMutation }).closing
               return frozen
             },

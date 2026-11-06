@@ -1804,67 +1804,90 @@ for (const mode of ['real-mls', 'double'] as const)
       }
     })
 
-    test('rowless dead-only peer prefix commits its cursor and survives reopen', async () => {
-      const handler = vi.fn(async () => {})
-      const s = await setup(mode, handler)
-      try {
-        const wrong = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
-          aad: encodeAppAAD({ topicID: 'wrong-topic', intent: 'log' }),
-        })
-        s.messages.set(s.topicID, [
-          { sequenceID: '10', payload: wrong },
-          { sequenceID: '2', payload: new Uint8Array([255]) },
-          { sequenceID: '20', payload: new Uint8Array([0]) },
-          { sequenceID: '3', payload: new Uint8Array() },
-        ])
-        const before = await s.f.inspectRows()
-        const binding = appBatch(s.groupCrypto)
-        if (binding === undefined) throw new Error('Missing binding')
-        const open = binding.openReady.bind(binding)
-        const scheduled = vi.spyOn(binding.scheduler, 'schedule')
-        const settle = async () => {
-          for (let turn = 0; turn < 4; turn++) {
-            for (let microtask = 0; microtask < 30; microtask++) await Promise.resolve()
-            await Promise.allSettled(scheduled.mock.results.map((result) => result.value))
-          }
-        }
-        const ready = Promise.withResolvers<{ disarm(): void }>()
-        const opened = vi.spyOn(binding, 'openReady').mockImplementationOnce(async (...args) => {
-          const result = await open(...args)
-          ready.resolve(s.f.armNextWorkFault('before-commit'))
-          return result
-        })
-        s.peer.retryAppDelivery()
-        await vi.waitFor(() => expect(opened).toHaveBeenCalledOnce())
-        const fault = await ready.promise
-        await settle()
-        expect(await s.f.inspectRows()).toEqual(before)
-        expect(await s.ports.cursor.load(s.topicID)).toBeNull()
-        expect(handler).not.toHaveBeenCalled()
-        fault.disarm()
-        s.peer.retryAppDelivery()
-        await settle()
-        expect(await s.ports.cursor.load(s.topicID)).toBe('3')
-        expect(handler).not.toHaveBeenCalled()
-        expect(s.completed).not.toHaveBeenCalled()
-        expect(await s.group.access().pending.list()).toEqual([])
-        await s.group.reopen()
-        expect(await s.group.fixture().device.groups.ports(s.key).cursor.load(s.topicID)).toBe('3')
-        const reopened = await setup(mode, handler, ['chat'], s.group, s.messages)
+    test.each(['whole', 'yielded'] as const)(
+      'rowless dead-only peer prefix commits its cursor and survives reopen: %s',
+      async (quantum) => {
+        const handler = vi.fn(async () => {})
+        const s = await setup(mode, handler)
         try {
-          expect(
-            reopened.fetch.mock.calls.some(
-              ([request]) => request.topicID === s.topicID && request.after === '3',
-            ),
-          ).toBe(true)
+          const wrong = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+            aad: encodeAppAAD({ topicID: 'wrong-topic', intent: 'log' }),
+          })
+          s.messages.set(s.topicID, [
+            { sequenceID: '10', payload: wrong },
+            { sequenceID: '2', payload: new Uint8Array([255]) },
+            { sequenceID: '20', payload: new Uint8Array([0]) },
+            { sequenceID: '3', payload: new Uint8Array() },
+          ])
+          const before = await s.f.inspectRows()
+          const binding = appBatch(s.groupCrypto)
+          if (binding === undefined) throw new Error('Missing binding')
+          const open = binding.openReady.bind(binding)
+          const scheduled = vi.spyOn(binding.scheduler, 'schedule')
+          const ready = Promise.withResolvers<{
+            mutationID: Promise<string>
+            disarm(): void
+          } | null>()
+          const consumed: Array<Array<string>> = []
+          const opened = vi
+            .spyOn(binding, 'openReady')
+            .mockImplementation(async (frames, budget) => {
+              let taken = 0
+              // Fix the scheduling quantum, including a forced yield, independently of machine load.
+              const limit = quantum === 'yielded' && consumed.length === 0 ? 1 : budget.maxFrames
+              const result = await open(frames, { ...budget, take: () => taken++ < limit })
+              consumed.push(frames.slice(0, result.consumed).map(({ frame }) => frame.position))
+              if (consumed.length === 1)
+                ready.resolve(quantum === 'whole' ? s.f.armNextWorkFault('before-commit') : null)
+              return result
+            })
+          s.peer.retryAppDelivery()
+          const fault = await ready.promise
+          if (fault !== null) {
+            await fault.mutationID
+            await Promise.allSettled(scheduled.mock.results.map((result) => result.value))
+          } else
+            await vi.waitFor(async () => expect(await s.ports.cursor.load(s.topicID)).toBe('3'))
+          expect(consumed).toEqual(
+            quantum === 'yielded' ? [['10'], ['2', '20', '3']] : [['10', '2', '20', '3']],
+          )
+          expect(opened).toHaveBeenCalledTimes(quantum === 'yielded' ? 2 : 1)
+          if (fault !== null) {
+            expect(await s.f.inspectRows()).toEqual(before)
+            expect(await s.ports.cursor.load(s.topicID)).toBeNull()
+            fault.disarm()
+          } else expect(await s.ports.cursor.load(s.topicID)).toBe('3')
           expect(handler).not.toHaveBeenCalled()
-          expect(await reopened.group.access().pending.list()).toEqual([])
+          s.peer.retryAppDelivery()
+          await vi.waitFor(async () => expect(await s.ports.cursor.load(s.topicID)).toBe('3'))
+          expect(
+            opened,
+            'cursor retry never reopens the classified dead prefix',
+          ).toHaveBeenCalledTimes(quantum === 'yielded' ? 2 : 1)
+          expect(await s.ports.cursor.load(s.topicID)).toBe('3')
+          expect(handler).not.toHaveBeenCalled()
+          expect(s.completed).not.toHaveBeenCalled()
+          expect(await s.group.access().pending.list()).toEqual([])
+          await s.group.reopen()
+          expect(await s.group.fixture().device.groups.ports(s.key).cursor.load(s.topicID)).toBe(
+            '3',
+          )
+          const reopened = await setup(mode, handler, ['chat'], s.group, s.messages)
+          try {
+            expect(
+              reopened.fetch.mock.calls.some(
+                ([request]) => request.topicID === s.topicID && request.after === '3',
+              ),
+            ).toBe(true)
+            expect(handler).not.toHaveBeenCalled()
+            expect(await reopened.group.access().pending.list()).toEqual([])
+          } finally {
+            await reopened.peer.dispose()
+            await reopened.peer.drained()
+          }
         } finally {
-          await reopened.peer.dispose()
-          await reopened.peer.drained()
+          await s.close()
         }
-      } finally {
-        await s.close()
-      }
-    })
+      },
+    )
   })
