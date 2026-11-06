@@ -54,6 +54,7 @@ import {
   wireformats,
 } from 'ts-mls'
 
+import { copyBytes } from './bytes.js'
 import type { RecoveryAdoptionDependencies, RecoveryRouting } from './mls.js'
 import type { GroupRecoveryTrust } from './persistence-types.js'
 import {
@@ -580,7 +581,7 @@ async function capturedPending(
 ): Promise<CapturedPendingRecovery> {
   const source = copyRecoverySource(snapshot.source)
   const target = copyRecoveryTargetCapture(snapshot.target)
-  const key = requestKey.slice()
+  const key = copyBytes(requestKey)
   let group: GroupHandle
   try {
     environment.assertNotTerminal?.()
@@ -631,7 +632,7 @@ async function capturedPending(
       return copyRecoveryTargetCapture(target)
     },
     get commit() {
-      return snapshot.commit.slice()
+      return copyBytes(snapshot.commit)
     },
     epoch: snapshot.epoch,
     markBindingUnusable: () => binding.markCandidateBindingUnusable(group),
@@ -666,8 +667,8 @@ export async function buildRecoveryCandidate(params: {
   assertOwner(source, environment)
   if (!params.target.targetID || !params.target.topicID)
     throw new TypeError('Invalid recovery target')
-  const sealed = params.sealed.slice()
-  const requestKey = params.requestKey.slice()
+  const sealed = copyBytes(params.sealed)
+  const requestKey = copyBytes(params.requestKey)
   environment.assertNotTerminal?.()
   const reply = await authenticateRecoveryReply({
     trust: source.trust,
@@ -743,7 +744,7 @@ export async function buildRecoveryCandidate(params: {
   const target = {
     ...params.target,
     groupInfoEpoch: Number(info.groupInfo.groupContext.epoch),
-    groupInfoAuthenticator: reply.groupInfoAuthenticator.slice(),
+    groupInfoAuthenticator: copyBytes(reply.groupInfoAuthenticator),
     captureHead: validateCaptureHead(reply.captureHead),
   }
   return await capturedPending(

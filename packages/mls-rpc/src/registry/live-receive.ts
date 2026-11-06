@@ -9,6 +9,7 @@ import {
 import { decodeAppAAD, FrameEpochError, GroupSafetyHeldError, type SafetyHold } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
 
+import { copyBytes } from '../bytes.js'
 import { assertOpenableEpoch } from '../crypto.js'
 import { sameStoredValue } from '../memory-incarnation-stores.js'
 import type { OwnerQueues } from '../owner-queue.js'
@@ -114,8 +115,8 @@ export function createLiveReceive(params: {
   ): Promise<Array<ReceiveResult>> {
     if (inputs.length > 64) throw new RangeError('App batch exceeds 64 frames')
     const frames = inputs.map(({ ciphertext, expectedAAD }) => ({
-      ciphertext: ciphertext.slice(),
-      expectedAAD: expectedAAD?.slice(),
+      ciphertext: copyBytes(ciphertext),
+      expectedAAD: expectedAAD === undefined ? undefined : copyBytes(expectedAAD),
     }))
     const signal = slot.cancellation.signal
     function assertCallAvailable(): void {
@@ -258,7 +259,7 @@ export function createLiveReceive(params: {
           results.push({
             kind: 'opened',
             ...opened,
-            aad: expectedAAD.slice(),
+            aad: copyBytes(expectedAAD),
             frameEpoch: epoch,
             handleEpoch: current,
           })

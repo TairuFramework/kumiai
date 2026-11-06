@@ -74,6 +74,7 @@ import { ciphersuites, decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 
 import { type ControlHandleAccess, guardedReplace } from './access.js'
 import { processOwnedCommit } from './apply-commit.js'
+import { copyBytes } from './bytes.js'
 import { createControlAdoptionPort } from './control-adoption.js'
 import { createControlValidationPort, validateRecoveryCommit } from './control-validation.js'
 import { createGroupCryptoBase, registryControlEntryLabels } from './crypto.js'
@@ -360,6 +361,8 @@ export type GroupMLSParams = GroupMLSDependencies & {
   identity: OwnIdentity
   /** The slot the handle was built with. See {@link LedgerEntrySlot}. */
   entrySlot: LedgerEntrySlot
+  /** Must match the paired GroupCrypto entry label. */
+  entryLabel?: string
   /**
    * The group's recovery secret, read under `access.read`. Defaults to
    * {@link deriveRecoverySecret}. A host whose groups already use another derivation passes it
@@ -413,7 +416,7 @@ export async function deriveRecoverySecret(handle: GroupHandle): Promise<Uint8Ar
  *    host must not put anything on it that confidentiality depends on.
  */
 export function createGroupMLS(params: GroupMLSParams): GroupMLS {
-  return createGroupMLSBase(params)
+  return createGroupMLSBase(params, undefined, params.entryLabel)
 }
 
 function createGroupMLSBase(
@@ -1134,8 +1137,12 @@ function createGroupMLSBase(
       commands.execute(
         'control.processCommit',
         {
-          commit: commit.slice(),
-          context: { ...context, sealedEntries: context.sealedEntries?.slice() },
+          commit: copyBytes(commit),
+          context: {
+            ...context,
+            sealedEntries:
+              context.sealedEntries === undefined ? undefined : copyBytes(context.sealedEntries),
+          },
         },
         {
           now: Date.now(),

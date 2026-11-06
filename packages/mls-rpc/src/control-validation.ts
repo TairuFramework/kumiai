@@ -44,6 +44,7 @@ import { toB64U } from '@sozai/codec'
 import { CodecError } from 'ts-mls'
 
 import type { ControlHandleAccess } from './access.js'
+import { copyBytes } from './bytes.js'
 import { decodeControlJournal } from './control-journal.js'
 import { deriveEntryKey, openEntries } from './crypto.js'
 import { createLedgerEntrySlot } from './mls.js'
@@ -186,7 +187,7 @@ export function createControlValidationPort(params: {
     async restoreValidation(built) {
       let journal: ReturnType<typeof decodeControlJournal>
       try {
-        journal = decodeControlJournal(built.journal.slice())
+        journal = decodeControlJournal(copyBytes(built.journal))
       } catch {
         return null
       }
@@ -207,7 +208,7 @@ export function createControlValidationPort(params: {
       } = params.options
       const restore = async () => {
         const slot = createLedgerEntrySlot()
-        const state = decodeClientState(journal.sourceState.slice())
+        const state = decodeClientState(copyBytes(journal.sourceState))
         if (state === undefined)
           throw new CommitValidationUnavailableError('Retained source unavailable', {
             reason: 'missing-key',
@@ -280,7 +281,7 @@ export function createControlValidationPort(params: {
           if (!(await source.verifyCommitSignature(commit))) return false
           assertNotTerminal()
           const candidate = denyApplicationSend(
-            restrictCommitAuthoring(await params.restoreCandidate(journal.candidate.slice())),
+            restrictCommitAuthoring(await params.restoreCandidate(copyBytes(journal.candidate))),
           )
           const history = candidate.state.historicalReceiverData.get(BigInt(identity.epoch))
           return (
@@ -312,10 +313,10 @@ export function createControlValidationPort(params: {
         async readCommitHeader(commit) {
           const restored = await restore()
           assertNotTerminal()
-          const header = await restored.group.readCommitHeader(commit.slice())
+          const header = await restored.group.readCommitHeader(copyBytes(commit))
           if (header === null) return null
           const converted = { ...header, epoch: Number(header.epoch) }
-          reads.set(converted, { restored, header, commit: commit.slice() })
+          reads.set(converted, { restored, header, commit: copyBytes(commit) })
           return converted
         },
         verifyOwn,
@@ -323,7 +324,7 @@ export function createControlValidationPort(params: {
           let commit: Uint8Array
           let sealedEntries: Uint8Array
           try {
-            const handshake = decodeHandshakeFrame(frame.payload.slice())
+            const handshake = decodeHandshakeFrame(copyBytes(frame.payload))
             if (handshake.version !== HANDSHAKE_VERSION)
               return { kind: 'unavailable', reason: 'unsupported-version' }
             if (handshake.kind !== HANDSHAKE_KIND.commit)
@@ -445,7 +446,7 @@ export function createControlValidationPort(params: {
             }
             try {
               assertNotTerminal()
-              const opened = openEntries(key, sealedEntries.slice())
+              const opened = openEntries(key, copyBytes(sealedEntries))
               try {
                 return decodeLedgerEntries(opened)
               } catch (error) {

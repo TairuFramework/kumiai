@@ -1,6 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 
+import { copyBytes } from './bytes.js'
 import type { CheckpointRecord, CheckpointService } from './checkpoint-types.js'
 import type { GroupKey } from './control/types.js'
 import { assertLogPosition } from './cursor.js'
@@ -158,7 +159,7 @@ export function createCheckpointWorker(params: Params): {
       try {
         await mux.publish({
           topicID,
-          payload: debt.frame.slice(),
+          payload: copyBytes(debt.frame),
           publishID: debt.publishID,
           retain: 'log',
         })
@@ -229,7 +230,7 @@ export function createCheckpointWorker(params: Params): {
         let hash: string | undefined
         if (message.payload.length <= 4096) {
           hash = toB64U(sha256(message.payload))
-          if (!seen.has(hash)) cursor.intake = message.payload.slice()
+          if (!seen.has(hash)) cursor.intake = copyBytes(message.payload)
         }
         const next = { ...cursor, position: message.sequenceID }
         await checkpoints.updateRecords({ put: [next] })

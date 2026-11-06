@@ -51,6 +51,7 @@ import type { Runtime } from '@sozai/runtime'
 import type { ControlHandleAccess } from '../access.js'
 import { processOwnedCommit } from '../apply-commit.js'
 import { autoRotationRequest, buildKeyRotation, isAutoRotation } from '../auto-rotation.js'
+import { copyBytes } from '../bytes.js'
 import { createControlAdoptionPort } from '../control-adoption.js'
 import {
   createStandaloneControlBuildPort,
@@ -105,8 +106,14 @@ export function copyControlInput<T>(command: string, value: T): T {
   if (command !== 'control.processCommit') return copyStoredValue(value)
   const input = value as ManagedCommitInput
   return {
-    commit: input.commit.slice(),
-    context: { ...input.context, sealedEntries: input.context.sealedEntries?.slice() },
+    commit: copyBytes(input.commit),
+    context: {
+      ...input.context,
+      sealedEntries:
+        input.context.sealedEntries === undefined
+          ? undefined
+          : copyBytes(input.context.sealedEntries),
+    },
   } as T
 }
 export type CommitCommands = {

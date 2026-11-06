@@ -1,9 +1,27 @@
+import { Buffer } from 'node:buffer'
 import { describe, expect, test } from 'vitest'
 
 import { sealDeliveredEntries } from './fixtures/commits.js'
 import { createMemoryGroupMLS, memoryEntryID } from './fixtures/memory-group-mls.js'
 
 describe('GroupMLS port', () => {
+  test.each(['commit', 'sealedEntries'] as const)(
+    'double admission detaches Buffer %s',
+    async (field) => {
+      const reader = createMemoryGroupMLS({ epoch: 1 })
+      const author = createMemoryGroupMLS({ epoch: 1 })
+      const token = 'signed-buffer-token'
+      const commit = Buffer.from(author.buildCommit([token]))
+      const sealedEntries = Buffer.from(await sealDeliveredEntries(1, [token]))
+      const pending = reader.processCommit(commit, { sealedEntries })
+      const admitted = { commit, sealedEntries }
+      admitted[field].fill(0)
+      await expect(pending, 'admitted Buffer bytes survive caller mutation').resolves.toMatchObject(
+        { applied: true, advanced: true },
+      )
+      expect(reader.ledgerIDs()).toEqual([memoryEntryID(token)])
+    },
+  )
   test('processCommit advances the epoch and reports it', async () => {
     const mls = createMemoryGroupMLS({ recoverySecret: new Uint8Array(32).fill(1) })
     expect(await mls.processCommit(mls.buildCommit(), { senderDID: 'did:key:zA' })).toMatchObject({

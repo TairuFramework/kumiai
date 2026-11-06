@@ -17,6 +17,7 @@ import {
 } from '@kumiai/rpc'
 
 import type { ControlHandleAccess, PersistContext } from './access.js'
+import { copyBytes } from './bytes.js'
 import { assertSealedEntryBlob, deriveEntryKey, openEntries } from './crypto.js'
 import { inboundCommitContext } from './inbound-commit.js'
 import type { LedgerEntrySlot } from './mls.js'
@@ -209,8 +210,14 @@ export async function processOwnedCommit(params: {
   sourceScope?: SourceCryptoScope
   deferNotifications?: (notify: () => void) => void
 }): Promise<ProcessCommitResult> {
-  const commit = params.commit.slice()
-  const context = { ...params.context, sealedEntries: params.context.sealedEntries?.slice() }
+  const commit = copyBytes(params.commit)
+  const context = {
+    ...params.context,
+    sealedEntries:
+      params.context.sealedEntries === undefined
+        ? undefined
+        : copyBytes(params.context.sealedEntries),
+  }
   const { access, identity, entrySlot, deferNotifications } = params
   const call: SourceCryptoScope['call'] = params.sourceScope?.call ?? ((fn) => fn())
   const eligible = await access.readControl(async (scope) => {

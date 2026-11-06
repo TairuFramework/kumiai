@@ -8,6 +8,7 @@ import type {
   NotMemberEvidence,
 } from '@kumiai/rpc'
 
+import { copyBytes } from './bytes.js'
 import { provenCheckpointFacts } from './checkpoint-store.js'
 import type { EntryCapability, EntryReads } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
@@ -127,9 +128,9 @@ export function createNotMemberHandler(params: {
   const key = { ...params.key }
   return async (input) => {
     const proof = {
-      evidence: input.evidence.slice(),
+      evidence: copyBytes(input.evidence),
       requestID: input.requestID,
-      requestKey: input.requestKey.slice(),
+      requestKey: copyBytes(input.requestKey),
     }
     try {
       await entry.run(

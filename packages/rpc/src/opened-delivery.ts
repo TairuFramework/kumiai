@@ -3,6 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { SuppressConfig } from '@kumiai/broadcast'
 import { toUTF } from '@sozai/codec'
 
+import { copyBytes } from './bytes.js'
 import type { GroupKey } from './control/types.js'
 import type { PendingAppFrame, PendingAppFrames } from './crypto.js'
 import type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
@@ -154,7 +155,7 @@ export type OpenedAppHandler<TTx extends GroupTransaction> = {
 }
 
 function copyOpenedRecord(record: PendingAppFrame): PendingAppFrame {
-  return { ...record, frame: { ...record.frame }, payload: record.payload.slice() }
+  return { ...record, frame: { ...record.frame }, payload: copyBytes(record.payload) }
 }
 
 function assertRecordKey(record: PendingAppFrame, key: GroupKey): void {

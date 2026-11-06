@@ -1,6 +1,7 @@
 import { type CheckpointFactRecord, PeerRemovedError } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
 
+import { copyBytes } from './bytes.js'
 import { checkpointPreparation } from './checkpoint-capture.js'
 import type {
   ClosingDomain,
@@ -367,7 +368,7 @@ export function closingCheckpointPreparation(
   const captured =
     entry === undefined ? undefined : active.get(entry.attempt())?.captures.get(record.id)
   return captured !== undefined && sameStoredValue(captured, record.canonical)
-    ? captured.slice()
+    ? copyBytes(captured)
     : undefined
 }
 
@@ -392,7 +393,7 @@ export function captureClosingWrite(
   bytes: Uint8Array,
 ): void {
   const frozen = entry === undefined ? undefined : active.get(entry.attempt())
-  frozen?.sealed.set(JSON.stringify([namespace, incarnation]), bytes.slice())
+  frozen?.sealed.set(JSON.stringify([namespace, incarnation]), copyBytes(bytes))
 }
 
 export function assertClosingWrites(entry: OwnerEntry, tx: MemoryTransaction): void {

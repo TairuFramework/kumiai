@@ -7,6 +7,7 @@ import { concatBytes } from '@noble/hashes/utils.js'
 import { canonicalStringify, fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type { AnchorStore } from '../../src/anchor.js'
+import { copyBytes } from '../../src/bytes.js'
 import type { CheckpointCoverage, CheckpointPort } from '../../src/checkpoint-types.js'
 import { digestAppliedCommit } from '../../src/classify.js'
 import { encodeCommitFrame } from '../../src/commit-frame.js'
@@ -2507,8 +2508,14 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         return { epoch, valid: true }
       }),
     processCommit: (input: Uint8Array, inputContext: CommitContext) => {
-      const commit = input.slice()
-      const context = { ...inputContext, sealedEntries: inputContext.sealedEntries?.slice() }
+      const commit = copyBytes(input)
+      const context = {
+        ...inputContext,
+        sealedEntries:
+          inputContext.sealedEntries === undefined
+            ? undefined
+            : copyBytes(inputContext.sealedEntries),
+      }
       return serialise(async () => {
         const parsed = decodeMemoryCommit(commit)
         if (parsed == null) {

@@ -12,6 +12,7 @@ import { RETAINED_EPOCHS_MAX } from './app-frame.js'
 import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
 import { createAppOutboxAcceptance } from './app-outbox.js'
 import { createBufferedControlIntake } from './buffered-control.js'
+import { copyBytes } from './bytes.js'
 import { createCheckpointWorker } from './checkpoint-worker.js'
 import { classifyCommit, digestAppliedCommit } from './classify.js'
 import { createMonotoneClock } from './clock.js'
@@ -2882,7 +2883,7 @@ export function createGroupPeerWithControlWalk<
       return {
         kind: 'complete',
         key: { ...source.key },
-        identity: { ...identity, authenticator: identity.authenticator.slice() },
+        identity: { ...identity, authenticator: copyBytes(identity.authenticator) },
         stateVersion: source.stateVersion,
         head: commitLogHead,
       }
@@ -3859,8 +3860,8 @@ export function createGroupPeerWithControlWalk<
         return {
           kind: value.kind,
           epoch: value.epoch,
-          local: value.local.slice(),
-          remote: value.remote.slice(),
+          local: copyBytes(value.local),
+          remote: copyBytes(value.remote),
         }
       case 'digest-divergence':
         return {
@@ -4755,9 +4756,9 @@ export function createGroupPeerWithControlWalk<
       diagnosticAbsences.set(evidenceID, verified, Date.now() + 30_000)
     try {
       await params.onNotMember?.({
-        evidence: sealed.slice(),
+        evidence: copyBytes(sealed),
         requestID,
-        requestKey: requestKey.slice(),
+        requestKey: copyBytes(requestKey),
       })
     } catch {
       // Diagnosis persistence cannot terminate recovery.
@@ -6747,6 +6748,6 @@ async function readLegacyRecoverySource(mls: GroupMLS): Promise<ControlSource> {
   return {
     ...source,
     epoch: source.identity.epoch,
-    authenticator: source.identity.authenticator.slice(),
+    authenticator: copyBytes(source.identity.authenticator),
   }
 }

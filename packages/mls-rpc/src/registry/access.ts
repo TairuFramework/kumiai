@@ -1263,8 +1263,8 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                         next,
                         adoption === undefined
                           ? undefined
-                          : copyStoredValue(
-                              sourceScope.call(() => adoption(copyStoredValue(staged(next)))),
+                          : sourceScope.call(() =>
+                              copyStoredValue(adoption(copyStoredValue(staged(next)))),
                             ),
                         ctx,
                       )

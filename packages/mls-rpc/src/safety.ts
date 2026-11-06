@@ -17,6 +17,7 @@ import {
 } from '@kumiai/rpc'
 
 import { acknowledgeBranchAbandonment, branchAbandonmentEvents } from './branch-history.js'
+import { copyBytes } from './bytes.js'
 import { createClearReportedHold, writeAppHoldReport } from './clear-hold.js'
 import { coordinatorBinding } from './entry-capability.js'
 import {
@@ -207,7 +208,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
       const key = { ...requested }
       const evidence =
         supplied.kind === 'epoch-authenticator'
-          ? { ...supplied, local: supplied.local.slice(), remote: supplied.remote.slice() }
+          ? { ...supplied, local: copyBytes(supplied.local), remote: copyBytes(supplied.remote) }
           : { ...supplied }
       const detectedAt = Date.now()
       if (!validKey(key)) throw new ForkReportRefusedError({ reason: 'key' })

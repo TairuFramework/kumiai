@@ -22,6 +22,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 
 import { projectBranchHistory } from './branch-history.js'
+import { copyBytes } from './bytes.js'
 import { provenCheckpointFacts, readCheckpointCoverage } from './checkpoint-store.js'
 import type { EntryCapability } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
@@ -206,7 +207,7 @@ export function createCheckpointPort(params: {
       })
     },
     compare(requestedKey, input) {
-      const frame = input.slice()
+      const frame = copyBytes(input)
       return read(async (records) => {
         return compareRecords(records, requestedKey, frame)
       })
@@ -559,7 +560,7 @@ export function createCheckpointService(params: CheckpointServiceParams): Checkp
   return {
     ...port,
     importCheckpoint: async (requestedKey, input) => {
-      await act({ kind: 'import', key: { ...requestedKey }, frame: input.slice() })
+      await act({ kind: 'import', key: { ...requestedKey }, frame: copyBytes(input) })
     },
     forkNotices: async (groupID) =>
       groupID !== key.groupID

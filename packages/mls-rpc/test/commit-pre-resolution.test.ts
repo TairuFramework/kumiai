@@ -1,6 +1,9 @@
+import { Buffer } from 'node:buffer'
 import { MissingLedgerEntriesError, readCommitEntryIDs } from '@kumiai/mls'
+import { encodeLedgerEntries } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
+import { createGroupCrypto } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
@@ -11,7 +14,7 @@ import {
   testHandleAccess,
 } from './fixtures/real-group.js'
 
-async function fixture(name: string, size = 1) {
+async function fixture(name: string, size = 1, entryLabel?: string) {
   const group = await createRealGroup(size, name)
   const member = group.members[0]
   if (member === undefined) throw new Error('Missing member')
@@ -25,9 +28,45 @@ async function fixture(name: string, size = 1) {
     ...testGroupMLSDependencies(access),
     identity: member.identity,
     entrySlot: member.slot,
+    entryLabel,
   })
   return { group, member, access, mls }
 }
+
+test('standalone simple access preserves the paired crypto custom entry label', async () => {
+  const { group, access, member, mls } = await fixture('standalone-custom-label', 1, 'host-entries')
+  const commit = await buildRealCommit(group)
+  const crypto = createGroupCrypto({ access, entryLabel: 'host-entries' })
+  const entries = encodeLedgerEntries([...group.bodies.values()])
+  const { sealed } = await crypto.sealEntries(entries)
+  await expect(
+    crypto.openEntries(sealed),
+    'calibrate the paired custom-label crypto',
+  ).resolves.toEqual(entries)
+  await expect(
+    mls.processCommit(commit, { sealedEntries: sealed }),
+    'commit application uses the same custom label',
+  ).resolves.toMatchObject({ applied: true, advanced: true })
+  expect(member.handle.ledgerTokens).toEqual(expect.arrayContaining([...group.bodies.values()]))
+})
+
+test.each(['commit', 'sealedEntries'] as const)(
+  'standalone admission detaches Buffer %s before its first await',
+  async (field) => {
+    const { group, member, mls } = await fixture(`standalone-buffer-${field}`)
+    const commit = Buffer.from(await buildRealCommit(group))
+    const sealedEntries = Buffer.from(
+      await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
+    )
+    const work = mls.processCommit(commit, { sealedEntries })
+    const admitted = { commit, sealedEntries }
+    admitted[field].fill(0)
+    await expect(work, 'admitted Buffer bytes survive caller mutation').resolves.toMatchObject({
+      applied: true,
+      advanced: true,
+    })
+  },
+)
 
 test('a commit opens delivered bodies inside its mutation without another access read', async () => {
   const { group, member, access, mls } = await fixture('owned-real-commit')

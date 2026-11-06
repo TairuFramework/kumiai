@@ -1,9 +1,11 @@
+import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
 import * as Mls from '@kumiai/mls'
 import { createKeyPackageBundle, GroupHandle } from '@kumiai/mls'
 import type { LogHub } from '@kumiai/rpc'
 import {
   asLogPosition,
+  type CommitContext,
   ControlWriteNotCommittedError,
   controlBatch,
   digestAppliedCommit,
@@ -26,6 +28,7 @@ import * as cryptoCommands from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
+import { ReentrantOwnershipError } from '../src/persistence-errors.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryHandleAccess } from '../src/registry-handle-access.js'
@@ -45,6 +48,156 @@ import { memoryModel } from './fixtures/sealed-memory-mls.js'
 import { flushReady } from './fixtures/source-executor.js'
 
 afterEach(() => vi.restoreAllMocks())
+
+test.each(
+  (['real-mls', 'double'] as const).flatMap((mode) =>
+    [false, true].flatMap((context) =>
+      ['ordinary', 'batched'].flatMap((path) =>
+        (['commit', 'sealedEntries'] as const).map((field) => ({ mode, context, path, field })),
+      ),
+    ),
+  ),
+)(
+  '$path admission detaches Buffer $field ($mode, context=$context)',
+  async ({ mode, context, path, field }) => {
+    const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
+      backgroundMaintenance: 'gated',
+      ownershipContext: context ? createAsyncLocalOwnershipContext() : undefined,
+    })
+    try {
+      const f = group.fixture()
+      const author = group.group.committer
+      const local = group.group.members[0]
+      if (local === undefined) throw new Error('Missing local member')
+      const token = await Mls.signLedgerEntry(author.identity, {
+        type: 'note',
+        groupID: group.key.groupID,
+        subject: author.identity.id,
+        value: 'Buffer admission',
+      })
+      const commit = Buffer.from(
+        mode === 'real-mls'
+          ? (await Mls.commitLedgerEntries(author.handle, [token])).commitMessage
+          : memoryModel(author.handle).buildCommit([token]),
+      )
+      const sender = cryptoCommands.createGroupCrypto({
+        access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
+      })
+      const sealedEntries = Buffer.from(
+        (await sender.sealEntries(encodeLedgerEntries([token]))).sealed,
+      )
+      const mls = await createRegistryGroupMLS({
+        registry: f.registry,
+        key: group.key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: local.slot,
+        target: { targetID: 'hub', topicID: 'buffer-admission' },
+      })
+      const apply = () => {
+        const pending =
+          path === 'ordinary' ? mls.processCommit(commit, { sealedEntries }) : undefined
+        if (pending !== undefined) {
+          const admitted = { commit, sealedEntries }
+          admitted[field].fill(0)
+          return pending
+        }
+        const batch = controlBatch(mls)
+        if (batch === undefined) throw new Error('Missing control batch')
+        return batch
+          .run({
+            source: 'buffer-admission',
+            prepare: (scope) => {
+              const pending = scope.prepareCommit(commit, { sealedEntries })
+              const admitted = { commit, sealedEntries }
+              admitted[field].fill(0)
+              return pending
+            },
+          })
+          .then((result) => result.value)
+      }
+      await expect(apply(), 'admitted Buffer bytes survive caller mutation').resolves.toMatchObject(
+        { applied: true, advanced: true },
+      )
+      expect(await f.device.groups.loadState(group.key)).toMatchObject({
+        ledger: expect.arrayContaining([token]),
+      })
+    } finally {
+      await group.close()
+    }
+  },
+)
+
+test.each(
+  (['real-mls', 'double'] as const).flatMap((mode) =>
+    [false, true].flatMap((context) =>
+      ['ordinary', 'batched'].map((path) => ({ mode, context, path })),
+    ),
+  ),
+)(
+  '$path adoption result getters cannot enter a root ($mode, context=$context)',
+  async ({ mode, context, path }) => {
+    const { group, f, mls, commit } = await terminalFixture(context, mode)
+    let nested: Promise<unknown> | undefined
+    let entered = false
+    let getterCalls = 0
+    try {
+      const capability = entryCapability(f.device.groups)
+      if (capability === null) throw new Error('Missing capability')
+      const input: CommitContext = {
+        adoption: (staged) => ({
+          mutationID: crypto.randomUUID(),
+          get changes() {
+            getterCalls++
+            try {
+              nested = capability.read(group.key.groupID, async () => {
+                entered = true
+              })
+            } catch (error) {
+              nested = Promise.reject(error)
+            }
+            void nested.catch(() => {})
+            return {
+              commitOnce: null,
+              cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+              putApplied: [
+                {
+                  epoch: staged.epochAfter,
+                  digest: digestAppliedCommit(commit),
+                  payloadDigest: 'getter-removal',
+                  sequenceID: asLogPosition('01'),
+                  opID: null,
+                  removed: staged.removed,
+                },
+              ],
+            }
+          },
+        }),
+      }
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing control batch')
+      const pending =
+        path === 'ordinary'
+          ? mls.processCommit(commit, input)
+          : batch
+              .run({
+                source: 'adoption-getters',
+                prepare: (scope) => scope.prepareCommit(commit, input),
+              })
+              .then((result) => result.value)
+      await expect(pending).resolves.toMatchObject({ applied: true, advanced: false })
+      expect(getterCalls, 'returned adoption getters are evaluated').toBeGreaterThan(0)
+      await expect(
+        nested,
+        'adoption getters retain the callback root guard',
+      ).rejects.toBeInstanceOf(ReentrantOwnershipError)
+      expect(entered, 'a getter cannot enqueue a root for later execution').toBe(false)
+    } finally {
+      await Promise.allSettled([nested])
+      await group.close()
+    }
+  },
+)
 
 function assertPublicData(value: unknown): void {
   if (value === null || value === undefined) return
