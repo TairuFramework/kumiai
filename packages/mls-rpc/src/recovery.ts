@@ -658,7 +658,7 @@ async function capturedPending(
       throw new RecoveryCandidateError('Captured recovery confirmation tag mismatch')
   }
   const markBindingUnusable = binding.candidateBindingMarker(group)
-  return {
+  const pending: CapturedPendingRecovery = {
     get candidateIdentity() {
       return {
         ...source.key,
@@ -691,9 +691,14 @@ async function capturedPending(
       const narrowed = validateRecoverySource(expected as RegistryRecoverySource)
       if (!sameOrigin(source, narrowed) || typeof write !== 'function')
         throw new TypeError('Captured recovery source mismatch')
-      await environment.accept(group, { source: copyRecoverySource(narrowed), proof, write })
+      await environment.accept(
+        { id: snapshot.requestID },
+        { source: copyRecoverySource(narrowed), proof, write },
+      )
     },
   }
+  candidateGroups.set(pending, group)
+  return pending
 }
 
 export async function buildRecoveryCandidate(params: {
@@ -809,6 +814,16 @@ export async function buildRecoveryCandidate(params: {
     requestKey,
     environment,
   )
+}
+
+const candidateGroups = new WeakMap<CapturedPendingRecovery, GroupHandle>()
+export async function restoreRecoveryCandidateGroupInScope(
+  params: Parameters<typeof restoreRecoveryCandidate>[0],
+): Promise<GroupHandle> {
+  const pending = await restoreRecoveryCandidate(params)
+  const group = candidateGroups.get(pending)
+  if (group === undefined) throw new RecoveryCandidateError('Missing restored candidate')
+  return group
 }
 
 export async function restoreRecoveryCandidate(params: {

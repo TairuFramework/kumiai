@@ -6,27 +6,37 @@ import type {
   CapturedRecoveryPort,
   CapturedRejoinRecord,
   EpochIdentity,
+  GroupKey,
   GroupMLS,
   PendingRecovery,
+  ResyncProof,
 } from '@kumiai/rpc'
+import { controlSafetyHeld, isHardControlHold } from '@kumiai/rpc'
 
 import { branchAbandonmentPreparer } from '../branch-history.js'
-import type { EntryReads } from '../entry-capability.js'
+import type { ClosingMutation, EntryReads } from '../entry-capability.js'
 import { entryReadsAttempt } from '../entry-capability.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import { DisplacedGroupHandleError, GroupStateConflictError } from '../persistence-errors.js'
 import {
   type RecoveryBindingRequest,
   type RecoveryCandidate,
+  reconcileRecoveryCaptureInScope,
   validateRecoveryCandidateInScope,
 } from '../recovery.js'
 import type { RegistryRecoveryCoordinator } from './recovery-coordinator.js'
+import { readRecoveryRecordInReads } from './recovery-coordinator.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
 import { sourceCryptoScope } from './source-crypto-commands.js'
 import { admitOwnedSource, assertCryptoBinding } from './source-executor.js'
 import type { SourceBinding, SourceCommand, SourceExecutor } from './source-executor-types.js'
-import type { RegistryRecoverySource } from './types.js'
+import { replayRecoveryInScope } from './switch.js'
+import type {
+  ManagedRecoveryCandidate,
+  RegistryRecoverySource,
+  RegistrySwitchParams,
+} from './types.js'
 import type { RecoveryEnvironment } from './validation.js'
 
 type CommandFor<F extends (...args: never) => unknown> = SourceCommand<
@@ -38,6 +48,15 @@ export type RecoveryValidationCommands = {
   'recovery.abandonment': CommandFor<RegistryRecoveryCoordinator['prepareBranchAbandonment']>
 }
 export type RecoveryCommands = RecoveryValidationCommands & {
+  'recovery.resolveSwitch': CommandFor<RegistryRecoveryCoordinator['resolveRecoverySwitch']>
+  'recovery.replay': SourceCommand<
+    { key: GroupKey; recordID: string; authorisationID?: string },
+    ManagedRecoveryCandidate
+  >
+  'recovery.switch.prepare': SourceCommand<
+    [ManagedRecoveryCandidate, RegistrySwitchParams],
+    ClosingMutation
+  >
   'recovery.legacyBuild': CommandFor<GroupMLS['applyRecovery']>
   'recovery.legacyRestore': CommandFor<GroupMLS['restoreRecovery']>
   'recovery.request': CommandFor<GroupMLS['createRecoveryRequest']>
@@ -64,6 +83,9 @@ export type RecoveryCommands = RecoveryValidationCommands & {
   >
 }
 const names = new Set<string>([
+  'recovery.resolveSwitch',
+  'recovery.replay',
+  'recovery.switch.prepare',
   'recovery.validateCandidate',
   'recovery.abandonment',
   'recovery.legacyBuild',
@@ -126,6 +148,11 @@ type RecoveryRegistration = {
     command: T,
     input: RecoveryCommands[T]['input'],
   ): Promise<RecoveryCommands[T]['output']>
+  acceptManaged(
+    source: RegistryRecoverySource,
+    proof: ResyncProof,
+    write: AdoptionWriteFactory,
+  ): Promise<void>
   acceptLegacy(candidate: RecoveryCandidate, write: AdoptionWriteFactory): Promise<void>
   assertCurrent(): void
 }
@@ -193,6 +220,35 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     accept: async () => {
       throw new Error('Validation cannot install')
     },
+  }
+  if (command === 'recovery.replay') {
+    return (await replayRecoveryInScope({
+      ...params,
+      input: params.input as RecoveryCommands['recovery.replay']['input'],
+      environment,
+    })) as RecoveryCommands[T]['output']
+  }
+  if (command === 'recovery.reconcile') {
+    const [record, reply] = params.input as RecoveryCommands['recovery.reconcile']['input']
+    if (record.stage === 'confirmed' && record.forkRecovery === undefined) {
+      const control = await params.reads.control(binding.key.incarnation)
+      if (controlSafetyHeld(control) !== null || isHardControlHold(control.controlHold))
+        return { kind: 'held' } as RecoveryCommands[T]['output']
+      const saved = await readRecoveryRecordInReads(
+        params.reads,
+        binding.key,
+        record.authorisationID ?? undefined,
+      )
+      if (!sameStoredValue(saved, record) || !sameStoredValue(record.source.key, binding.key))
+        throw new GroupStateConflictError('Accepted recovery moved')
+      return (await reconcileRecoveryCaptureInScope({
+        source: record.source as RegistryRecoverySource,
+        target: record.target,
+        record,
+        reply,
+        environment,
+      })) as RecoveryCommands[T]['output']
+    }
   }
   if (command === 'recovery.validateCandidate') {
     const value = await validateRecoveryCandidateInScope({
@@ -414,9 +470,9 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         get target() {
           return copyStoredValue(target)
         },
-        // The internal raw-candidate accept hook is retained until switch orchestration migrates.
         onAccepted: (...args: Parameters<CapturedPendingRecovery['onAccepted']>) => {
-          return (saved.pending as CapturedPendingRecovery).onAccepted(...args)
+          registration.assertCurrent()
+          return registration.acceptManaged(args[0] as RegistryRecoverySource, args[1], args[2])
         },
       } satisfies CapturedPendingRecovery
     }
@@ -424,11 +480,15 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   return result as RecoveryCommands[T]['output']
 }
 export type RecoveryEntryCommand =
+  | 'recovery.resolveSwitch'
+  | 'recovery.switch.prepare'
   | 'recovery.authoriseFork'
   | 'recovery.checkFork'
   | 'recovery.settleFork'
 export function isRecoveryEntryCommand(command: string): command is RecoveryEntryCommand {
   return (
+    command === 'recovery.resolveSwitch' ||
+    command === 'recovery.switch.prepare' ||
     command === 'recovery.authoriseFork' ||
     command === 'recovery.checkFork' ||
     command === 'recovery.settleFork'
@@ -440,12 +500,19 @@ type RecoveryEntryRunner = <T extends RecoveryEntryCommand>(
   input: RecoveryCommands[T]['input'],
   signal: AbortSignal,
 ) => Promise<RecoveryCommands[T]['output']>
-const entryRunners = new WeakMap<SourceExecutor, RecoveryEntryRunner>()
+const entryRunners = new WeakMap<SourceExecutor, Map<RecoveryEntryCommand, RecoveryEntryRunner>>()
 export function registerRecoveryEntryRunner(
   executor: SourceExecutor,
   runner: RecoveryEntryRunner,
+  commands: Array<RecoveryEntryCommand> = [
+    'recovery.authoriseFork',
+    'recovery.checkFork',
+    'recovery.settleFork',
+  ],
 ): void {
-  entryRunners.set(executor, runner)
+  const runners = entryRunners.get(executor) ?? new Map<RecoveryEntryCommand, RecoveryEntryRunner>()
+  for (const command of commands) runners.set(command, runner)
+  entryRunners.set(executor, runners)
 }
 export function runRecoveryEntry<T extends RecoveryEntryCommand>(
   executor: SourceExecutor,
@@ -454,12 +521,13 @@ export function runRecoveryEntry<T extends RecoveryEntryCommand>(
   input: RecoveryCommands[T]['input'],
   signal: AbortSignal,
 ): Promise<RecoveryCommands[T]['output']> {
-  const run = entryRunners.get(executor)
+  const run = entryRunners.get(executor)?.get(command)
   if (run === undefined) throw new GroupStateConflictError('Missing recovery entry runner')
   return run(binding, command, input, signal)
 }
 export function copyRecoveryInput<T>(command: string, input: T): T {
-  if (!isRecoveryEntryCommand(command)) return copyStoredValue(input)
+  if (!['recovery.authoriseFork', 'recovery.checkFork', 'recovery.settleFork'].includes(command))
+    return copyStoredValue(input)
   const args = input as Array<unknown>
   return [...copyStoredValue(args.slice(0, -1)), args.at(-1)] as T
 }

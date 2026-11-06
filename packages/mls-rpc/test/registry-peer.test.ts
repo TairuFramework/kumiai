@@ -25,6 +25,7 @@ import {
   encodeCommitFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
+  PeerRemovedError,
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -52,6 +53,7 @@ import * as verdictAPI from '../src/registry/verdict.js'
 import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance } from '../src/testing.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import {
   createNotMemberFixture,
@@ -1071,9 +1073,9 @@ describe('registry peer recovery coordination', () => {
         s.recovery.record.switchMutationID,
         s.recovery.record.switchMutationID,
       ])
-      expect(calls.mock.calls.map(([candidate]) => encodeClientState(candidate.state))).toEqual([
-        encodeClientState(s.recovery.candidate.state),
-        encodeClientState(s.recovery.candidate.state),
+      expect(calls.mock.calls.map(([candidate]) => Object.keys(candidate))).toEqual([
+        ['id'],
+        ['id'],
       ])
       expect(owner.installedKey()).toEqual(destination)
     } finally {
@@ -1182,7 +1184,7 @@ describe('registry peer recovery coordination', () => {
         })
       }
       if (kind === 'missing-initial-proof') {
-        await s.f.registry.switchIncarnation(s.recovery.candidate, {
+        await switchRecovery(s.f.registry, s.recovery.candidate, {
           source: await s.f.registry.recoverySource(groupID),
           rejoinID: s.recovery.record.id,
           proof: s.recovery.proof,
@@ -2265,3 +2267,82 @@ test('registry peer forwards the canonical completion for its requested key', as
     await owner.drained()
   }
 })
+
+for (const lifecycle of ['live', 'removed'] as const) {
+  test(`confirmed replay reacquires after released record reads: ${lifecycle}`, async () => {
+    const s = await setup()
+    const coordinator = registryRecoveryCoordinator(s.f.registry)
+    const original = coordinator.readRecoveryRecord
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    let calls = 0
+    const read = vi.spyOn(coordinator, 'readRecoveryRecord').mockImplementation(async (...args) => {
+      const value = await original(...args)
+      if (++calls === 2) {
+        entered.resolve()
+        await release.promise
+      }
+      return value
+    })
+    const codec = await import('../src/recovery-codec.js')
+    const decode = vi.spyOn(codec, 'decodeCapturedRecoveryCandidate')
+    const auth = vi.spyOn(mlsAPI, 'authenticateRecoveryReply')
+    const restore = vi.spyOn(mlsAPI, 'restoreGroup')
+    let owner: api.RegistryPeer | undefined
+    try {
+      owner = await s.start()
+      await entered.promise
+      if (lifecycle === 'removed') {
+        const { entryCapability } = await import('../src/entry-capability.js')
+        const entry = entryCapability(s.f.device.groups)
+        if (entry === null) throw new Error('Missing entry')
+        const mutationID = crypto.randomUUID()
+        await entry.run(
+          { groupID, mutationID },
+          async (reads, closing) => {
+            const state = await reads.state(1)
+            if (state === null || state.deleted) throw new Error('Missing state')
+            const terminal = { ...state, version: state.version + 1, terminal: true }
+            return closing.freeze({
+              source,
+              reason: 'terminal',
+              prepared: { expected: await reads.lifetime(), value: terminal },
+              domain: { states: [terminal], lifetime: null },
+            })
+          },
+          async (stores, terminal) => {
+            await stores.incarnation(1).state.save(terminal)
+            await stores.incarnation(1).control.apply({ deleteRejoin: true }, mutationID)
+          },
+        )
+      }
+      decode.mockClear()
+      auth.mockClear()
+      restore.mockClear()
+      release.resolve()
+      const result = await owner.ready.catch((error: unknown) => error)
+      if (lifecycle === 'removed') {
+        expect(decode, 'released reads grant no candidate decode authority').not.toHaveBeenCalled()
+        expect(auth, 'removed replay authenticates nothing').not.toHaveBeenCalled()
+        expect(restore, 'removed replay restores nothing').not.toHaveBeenCalled()
+        expect(result).toBeInstanceOf(PeerRemovedError)
+        expect(s.created).toEqual([])
+      } else {
+        expect(decode, 'live replay decodes its real candidate').toHaveBeenCalled()
+        expect(auth, 'live replay authenticates its real candidate').toHaveBeenCalled()
+        expect(restore, 'live replay restores its real candidate').toHaveBeenCalled()
+        expect(owner.installedKey()).toEqual(destination)
+        expect(s.created.map(({ key }) => key)).toEqual([destination])
+      }
+    } finally {
+      release.resolve()
+      read.mockRestore()
+      decode.mockRestore()
+      auth.mockRestore()
+      restore.mockRestore()
+      owner?.dispose()
+      await owner?.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+}

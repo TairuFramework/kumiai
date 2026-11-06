@@ -47,6 +47,7 @@ import { entryCapability } from '../../src/entry-capability.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
 import type { GroupRecoveryTrust } from '../../src/persistence-types.js'
 import { recoveryTrustDigest } from '../../src/recovery-trust-digest.js'
+import { registrySourceExecutor } from '../../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../../src/registry/trust.js'
 import type { RegistryRecoverySource } from '../../src/registry/types.js'
 import { registryOptions } from '../../src/registry/validation.js'
@@ -752,15 +753,22 @@ export async function createForkRecoveryRealFixture(
         target,
         environment: local.environment,
         readRecoverySource: () => local.registry.recoverySource(key.groupID),
-        async accept(candidate, { source, proof, write }) {
+        async accept(_candidate, { source, proof, write }) {
           const record = (await local.device.groups.ports(key).control.load()).rejoin
           if (record === null || !('format' in record)) throw new Error('Missing branch record')
           const staged = {
             incarnation: key.incarnation + 1,
-            epochAfter: Number(candidate.epoch),
+            epochAfter: record.epochAfter,
             removed: false,
-            epochAuthenticator: candidate.state.keySchedule.epochAuthenticator,
+            epochAuthenticator: record.candidateIdentity.authenticator,
           }
+          const candidate = (
+            await registrySourceExecutor(local.registry).executor.execute({
+              binding: await registrySourceExecutor(local.registry).control.admit(key, 'recovery'),
+              command: 'recovery.replay',
+              input: { key, recordID: record.id },
+            })
+          ).value
           await local.registry.switchIncarnation(candidate, {
             source,
             proof,

@@ -34,6 +34,7 @@ export type RegistrySwitchBlock = {
 }
 
 export type RegistrySafetyCapability<TTx extends GroupTransaction> = RegistryConsumers & {
+  switchBlocked(key: GroupKey): Promise<RegistrySwitchBlock | null>
   onSwitchBlocked(key: GroupKey, sink: (block: RegistrySwitchBlock | null) => void): () => void
   onAdmissionChanged(key: GroupKey, listener: (committedNext: number) => void): () => void
   settleAppPublications(groupID: string): Promise<void>

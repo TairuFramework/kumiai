@@ -49,6 +49,7 @@ import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinato
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { deferred } from '../src/runtime.js'
 import { capturedRecord, createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import {
   createAsyncLocalOwnershipContext,
   openedDeliveryContext,
@@ -435,7 +436,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           },
           'save-confirmed-manual',
         )
-        const installedKey = await fixture.registry.switchIncarnation(recovery.candidate, {
+        const installedKey = await switchRecovery(fixture.registry, recovery.candidate, {
           source: await fixture.registry.recoverySource(key.groupID),
           rejoinID: recovery.record.id,
           proof: recovery.proof,
@@ -1528,7 +1529,7 @@ test('authenticated refusal preserves manual source and halt', async () => {
     })
     const before = await local.inspectRows()
     await expect(
-      local.registry.switchIncarnation(candidate, {
+      switchRecovery(local.registry, candidate, {
         source: await local.registry.recoverySource(key.groupID),
         rejoinID: record.id,
         proof: { ...record.target, position, payloadDigest: record.payloadDigest, verdict },
@@ -1821,7 +1822,7 @@ test('saved manual authority fences late ordinary switches', async () => {
     })
     const before = await fixture.inspectRows()
     await expect(
-      fixture.registry.switchIncarnation(recovery.candidate, {
+      switchRecovery(fixture.registry, recovery.candidate, {
         source: await fixture.registry.recoverySource(key.groupID),
         rejoinID: recovery.record.id,
         proof: recovery.proof,

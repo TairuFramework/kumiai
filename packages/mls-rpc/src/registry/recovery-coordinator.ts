@@ -135,6 +135,12 @@ export function executeBoundRecoveryEntry<T extends RecoveryEntryCommand>(
   if (execute === undefined) throw new TypeError('Registered recovery coordinator required')
   return execute(binding, command, input)
 }
+const recoveryConfigurations = new WeakMap<GroupHandleRegistry, () => void>()
+export function configureRegistryRecoveryCommands(registry: GroupHandleRegistry): void {
+  const configure = recoveryConfigurations.get(registry)
+  if (configure === undefined) throw new GroupStateConflictError('Missing recovery configuration')
+  configure()
+}
 const coordinators = new WeakMap<GroupHandleRegistry, RegistryRecoveryCoordinator>()
 export function registryRecoveryCoordinator(
   registry: GroupHandleRegistry,
@@ -509,13 +515,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
       }
     },
     readRecoveryRecord: (key, authorisationID) =>
-      entry.read(key.groupID, async (reads) =>
-        copyStoredValue(
-          authorisationID === undefined
-            ? (await reads.control(key.incarnation)).rejoin
-            : manualRecoveryAttempt(await reads.checkpoints(), key, authorisationID).attempt,
-        ),
-      ),
+      entry.read(key.groupID, (reads) => readRecoveryRecordInReads(reads, key, authorisationID)),
     async assignSwitchID(record) {
       if (record.trigger === 'manual' && record.authorisationID !== null) {
         const control = coordinator
@@ -581,6 +581,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
       }
       // Read crosses the completion fence even when a later marker hid the saved ID.
       return await entry.read(key.groupID, async (reads) => {
+        const bound = resolutionBindings.get(record)
         const saved =
           record.trigger === 'manual' && record.authorisationID !== null
             ? manualRecoveryAttempt(await reads.checkpoints(), key, record.authorisationID).attempt
@@ -588,6 +589,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
         const destination = { groupID: key.groupID, incarnation: key.incarnation + 1 }
         const metadata = await reads.metadata(destination.incarnation)
         const initial = metadata?.initialIdentity ?? null
+        if (metadata === null && saved?.stage !== 'adopted') await readSourceMetadata(reads, key)
         const trust =
           saved?.stage === 'confirmed' ? await readRetainedTrust(reads, key) : await reads.trust()
         const authenticator = record.candidateIdentity.authenticator
@@ -609,6 +611,8 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
           spent
         )
           return { kind: 'committed', destination }
+        if (bound !== undefined)
+          await ownedRecoveryScope(bound.executor, bound.binding, reads, bound.signal)
         if (
           proof !== 'committed' &&
           record.stage === 'confirmed' &&
@@ -622,6 +626,41 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
         return { kind: 'pending' }
       })
     },
+  }
+  const resolveSwitch = coordinator.resolveRecoverySwitch
+  const resolutionBindings = new WeakMap<
+    CapturedRejoinRecord,
+    {
+      executor: ReturnType<typeof registrySourceExecutor>['executor']
+      binding: SourceBinding
+      signal: AbortSignal
+    }
+  >()
+  recoveryConfigurations.set(params.registry, () => {
+    const source = registrySourceExecutor(params.registry)
+    registerRecoveryEntryRunner(
+      source.executor,
+      async (origin, _command, input, signal) => {
+        const [record] = input as RecoveryCommands['recovery.resolveSwitch']['input']
+        resolutionBindings.set(record, { executor: source.executor, binding: origin, signal })
+        try {
+          return (await resolveSwitch(record)) as never
+        } finally {
+          resolutionBindings.delete(record)
+        }
+      },
+      ['recovery.resolveSwitch'],
+    )
+  })
+  coordinator.resolveRecoverySwitch = async (record) => {
+    entry.assertRoot()
+    const result = await resolveSwitch(record)
+    if (result.kind !== 'rolled-back') return result
+    const source = registrySourceExecutor(params.registry)
+    const binding = await source.control.admit(record.source.key, 'recovery')
+    return (
+      await source.executor.execute({ binding, command: 'recovery.resolveSwitch', input: [record] })
+    ).value
   }
   const raw = {
     'recovery.authoriseFork': coordinator.authoriseForkRecovery,
@@ -653,12 +692,14 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
     const input = copyRecoveryInput(command, supplied)
     const source = registrySourceExecutor(params.registry)
     registerRecoveryEntryRunner(source.executor, async (origin, command, input, signal) => {
+      if (command === 'recovery.resolveSwitch' || command === 'recovery.switch.prepare')
+        throw new GroupStateConflictError('Unexpected recovery coordinator command')
       const args = [...input]
       const environment = args.at(-1) as RecoveryEnvironment
       const tagged = { ...environment }
       environmentBindings.set(tagged, { executor: source.executor, binding: origin, signal })
       args[args.length - 1] = tagged
-      const run = raw[command] as (
+      const run = raw[command as keyof typeof raw] as (
         ...args: Array<unknown>
       ) => Promise<RecoveryCommands[typeof command]['output']>
       return await run(...args)
@@ -670,6 +711,18 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
   coordinator.settleForkRecoveryCapture = (...args) => execute('recovery.settleFork', args)
   boundRecoveryEntries.set(params.registry, executeBound)
   coordinators.set(params.registry, coordinator)
+}
+
+export async function readRecoveryRecordInReads(
+  reads: EntryReads,
+  key: GroupKey,
+  authorisationID?: string,
+): Promise<StoredRejoinRecord | null> {
+  return copyStoredValue(
+    authorisationID === undefined
+      ? (await reads.control(key.incarnation)).rejoin
+      : manualRecoveryAttempt(await reads.checkpoints(), key, authorisationID).attempt,
+  )
 }
 
 const archives = new WeakSet<CheckpointRecord>()

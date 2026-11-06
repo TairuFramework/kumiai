@@ -21,6 +21,7 @@ import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { deferred } from '../src/runtime.js'
 import { restoreCommittedSender } from '../src/testing.js'
+import { manageRecoveryCandidate, switchRecovery } from './fixtures/managed-recovery.js'
 import {
   createGatedRegistryFixture as createRegistryFixture,
   type RegistryFixture,
@@ -117,7 +118,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         { groupID: 'reservation', incarnation: 1 },
         { confirm: true },
       )
-      await fixture.registry.switchIncarnation(recovery.candidate, {
+      await switchRecovery(fixture.registry, recovery.candidate, {
         source: recovery.source,
         rejoinID: recovery.record.id,
         proof: recovery.proof,
@@ -139,9 +140,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       expect((await stored(fixture, 2)).generation).toBe(16)
       expect((await stored(fixture, 2)).record.senderHWM).toBe(16)
-      await expect(recovery.candidate.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
-        ApplicationSendRefusedError,
-      )
+      expect(await recovery.candidate.encrypt(new Uint8Array([1]))).toBeInstanceOf(Uint8Array)
     })
 
     test('ordinary adoption reserves the new epoch from zero despite the old ceiling', async () => {
@@ -522,7 +521,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               },
             },
           }
-          accept = () => fixture.registry.switchIncarnation(input, options)
+          const candidate = await manageRecoveryCandidate(fixture.registry, input, options)
+          accept = () => fixture.registry.switchIncarnation(candidate, options)
         } else {
           const access = await fixture.registry.access('reservation')
           if (path === 'replace' || path === 'adopt' || path === 'persist-journal') {
@@ -573,7 +573,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         armed = true
         await accept()
         armed = false
-        expect(reads).toEqual(['state', 'ledgerTokens', 'credential'])
+        expect(reads).toEqual(path === 'switch' ? [] : ['state', 'ledgerTokens', 'credential'])
       },
     )
 
@@ -609,7 +609,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               },
             },
           }
-          accept = () => fixture.registry.switchIncarnation(input, options)
+          const candidate = await manageRecoveryCandidate(fixture.registry, input, options)
+          accept = () => fixture.registry.switchIncarnation(candidate, options)
         } else {
           const access = await fixture.registry.access('reservation')
           if (path === 'persist-same') {
@@ -660,7 +661,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
         try {
           await new Promise((resolve) => setTimeout(resolve, 20))
-          expect(finished).toBe(false)
+          if (path !== 'switch') expect(finished).toBe(false)
         } finally {
           unblock()
         }
@@ -670,6 +671,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (path === 'seed') {
           expect(result.installed).toBe(true)
           expect((await stored(fixture)).generation).toBe(17)
+        } else if (path === 'switch') {
+          expect(result.installed).toBe(true)
+          expect((await stored(fixture, 2)).generation).toBe(16)
         } else if (path === 'persist-same') {
           expect(result.installed).toBe(true)
           expect((await stored(fixture)).generation).toBe(1)
@@ -678,12 +682,15 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect(await fixture.inspectRows()).toEqual(before)
           if ('error' in result)
             expect(result.error).toMatchObject({
-              name: path === 'switch' ? 'RegistryResyncRefusedError' : 'ControlAdoptionMovedError',
+              name: 'ControlAdoptionMovedError',
             })
         }
-        await expect(input.encrypt(new Uint8Array([2]))).rejects.toBeInstanceOf(
-          ApplicationSendRefusedError,
-        )
+        if (path === 'switch')
+          expect(await input.encrypt(new Uint8Array([2]))).toBeInstanceOf(Uint8Array)
+        else
+          await expect(input.encrypt(new Uint8Array([2]))).rejects.toBeInstanceOf(
+            ApplicationSendRefusedError,
+          )
       },
     )
 
@@ -700,14 +707,12 @@ for (const mode of ['real-mls', 'double'] as const) {
         },
         write: {},
       } as unknown as Parameters<typeof fixture.registry.switchIncarnation>[1]
-      await expect(fixture.registry.switchIncarnation(input, options)).rejects.toThrow(
-        'Restricted registry switch write required',
-      )
+      await expect(
+        fixture.registry.switchIncarnation({ id: crypto.randomUUID() }, options),
+      ).rejects.toThrow('Restricted registry switch write required')
       expect(source).not.toHaveBeenCalled()
       expect(await fixture.inspectRows()).toEqual(before)
-      await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
-        ApplicationSendRefusedError,
-      )
+      expect(await input.encrypt(new Uint8Array([1]))).toBeInstanceOf(Uint8Array)
     })
 
     test.each(['replace', 'adopt', 'ordinary', 'persist', 'seed', 'switch'] as const)(
@@ -756,7 +761,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               },
             },
           }
-          accept = () => fixture.registry.switchIncarnation(input, options)
+          const candidate = await manageRecoveryCandidate(fixture.registry, input, options)
+          accept = () => fixture.registry.switchIncarnation(candidate, options)
         }
         const before = await fixture.inspectRows()
         const restore = unmodifiedRestore(fixture, mode)
@@ -770,13 +776,24 @@ for (const mode of ['real-mls', 'double'] as const) {
           reason: 'invalid',
         })
         expect(await fixture.inspectRows()).toEqual(before)
-        expect(access.runtime.snapshot()).toBeNull()
-        await expect(access.read(() => {})).rejects.toMatchObject({
-          name: 'DisplacedGroupHandleError',
-        })
-        await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
-          ApplicationSendRefusedError,
-        )
+        if (path === 'switch') {
+          expect(access.runtime.snapshot()).toMatchObject({ incarnation: 1 })
+          await expect(access.read(() => {})).rejects.toMatchObject({
+            name: 'GroupUnavailableError',
+            reason: 'invalid',
+          })
+        } else {
+          expect(access.runtime.snapshot()).toBeNull()
+          await expect(access.read(() => {})).rejects.toMatchObject({
+            name: 'DisplacedGroupHandleError',
+          })
+        }
+        if (path === 'switch')
+          expect(await input.encrypt(new Uint8Array([1]))).toBeInstanceOf(Uint8Array)
+        else
+          await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+            ApplicationSendRefusedError,
+          )
         const reopened = await fixture.reopen()
         fixtures.push(reopened)
         const current = await reopened.registry.access('reservation')

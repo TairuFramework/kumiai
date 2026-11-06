@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import { absenceFreshness } from '../src/safety-conditions.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 
 const absence: AuthenticatedRosterAbsence = {
   groupID: 'absence-freshness',
@@ -576,7 +577,7 @@ test('late condition proof cannot affect a replacement incarnation', async () =>
     const recovery = await f.confirmedRecovery()
     if (!('format' in recovery.record) || recovery.record.switchMutationID === null)
       throw new Error('Missing confirmed switch')
-    const destination = await f.local().registry.switchIncarnation(recovery.candidate, {
+    const destination = await switchRecovery(f.local().registry, recovery.candidate, {
       source: recovery.source,
       rejoinID: recovery.record.id,
       proof: recovery.proof,
@@ -645,7 +646,7 @@ test.each(['seed', 'own-commit', 'confirmed-recovery'] as const)(
         const recovery = await f.confirmedRecovery()
         if (!('format' in recovery.record) || recovery.record.switchMutationID === null)
           throw new Error('Missing confirmed recovery')
-        destination = await f.local().registry.switchIncarnation(recovery.candidate, {
+        destination = await switchRecovery(f.local().registry, recovery.candidate, {
           source: recovery.source,
           rejoinID: recovery.record.id,
           proof: recovery.proof,

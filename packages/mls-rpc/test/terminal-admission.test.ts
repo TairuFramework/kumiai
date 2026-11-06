@@ -322,3 +322,76 @@ test.each(['restore', 'seal'] as const)(
     }
   },
 )
+
+test.each(['device', 'group', 'metadata'] as const)(
+  'direct managed switch refuses %s admission before private preparation',
+  async (scope) => {
+    const { sourceReplayFixture } = await import('./fixtures/source-replay.js')
+    const { createGroupHandleRegistry } = await import('../src/registry/registry.js')
+    const s = await sourceReplayFixture()
+    let owner: ReturnType<typeof createGroupHandleRegistry> | undefined
+    const capture = vi.spyOn(Mls, 'relinquishSend')
+    const restore = vi.spyOn(Mls, 'restoreGroup')
+    try {
+      const candidate = await s.managed()
+      if (scope === 'device') {
+        const device = await s.f.device.load()
+        await s.f.device.transition(
+          { mutationID: crypto.randomUUID(), expectedRevision: device.revision, group: null },
+          async (stores) => {
+            await stores.restore.save({
+              id: 'declared-switch',
+              stage: 'invalidate',
+              remainingGroups: [s.key.groupID],
+            })
+          },
+        )
+      } else if (scope === 'group') {
+        await s.entry.run(
+          { groupID: s.key.groupID, mutationID: 'group-quarantine' },
+          async (reads) => ({ expected: await reads.lifetime(), value: null }),
+          async (stores) => {
+            const lifetime = await stores.lifetime.load()
+            if (lifetime === null) throw new Error('Missing lifetime')
+            await stores.lifetime.save({
+              ...lifetime,
+              restorePending: true,
+              revision: lifetime.revision + 1,
+              mutationID: 'group-quarantine',
+            })
+          },
+        )
+      } else await s.f.mutateMetadata(s.key, () => null)
+      await s.f.registry.dispose()
+      owner = createGroupHandleRegistry({
+        persistence: s.f.device,
+        providerID: s.f.device.providerID,
+        packages: s.f.packages,
+        recovery: s.f.environment,
+        restore: registryFixtureRestore(s.f),
+        restoreCandidate: async () => {
+          throw new Error('Raw candidate restoration forbidden')
+        },
+      })
+      capture.mockClear()
+      restore.mockClear()
+      const result = await owner
+        .switchIncarnation(candidate, s.params)
+        .catch((error: unknown) => error)
+      expect(
+        capture,
+        'admission precedes capture for semantic switch inputs too',
+      ).not.toHaveBeenCalled()
+      expect(restore).not.toHaveBeenCalled()
+      expect(result).toMatchObject({
+        name: 'GroupUnavailableError',
+        reason: scope === 'metadata' ? 'invalid' : 'restore-pending',
+      })
+    } finally {
+      capture.mockRestore()
+      restore.mockRestore()
+      await owner?.dispose().catch(() => {})
+      await s.f.close()
+    }
+  },
+)

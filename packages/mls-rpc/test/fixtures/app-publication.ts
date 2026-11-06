@@ -16,6 +16,7 @@ import { encodeStoredValue } from '../../src/persistence-codec.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
 import type { OwnershipContextPort } from '../../src/persistence-types.js'
 import { registryLiveSend } from '../../src/registry/live-send.js'
+import { switchRecovery } from './managed-recovery.js'
 import { createRegistryFixture, type RegistryFixture } from './registry.js'
 import { retireStoredSource } from './retired-source.js'
 
@@ -189,7 +190,7 @@ export async function createAppPublicationFixture(
           await access.replace(next.candidate, () => next.write)
         } else if (kind === 'incarnation') {
           const recovery = await fixture.confirmedRecovery(key, { confirm: true })
-          await fixture.registry.switchIncarnation(recovery.candidate, {
+          await switchRecovery(fixture.registry, recovery.candidate, {
             source: recovery.source,
             rejoinID: recovery.record.id,
             proof: recovery.proof,

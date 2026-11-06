@@ -7,6 +7,7 @@ import {
   decodeGroupAnchor,
   encodeClientState,
   type GroupHandle,
+  type GroupOptions,
   ledgerEntryDigest,
   openRecoveryVerdict,
   openRecoveryVerdictFromTrust,
@@ -93,6 +94,7 @@ export async function verifyRegistryResync(params: {
   candidate: GroupHandle
   record: StoredRejoinRecord
   authorisationID?: string
+  options?: GroupOptions
   proof: LegacyResyncProof | ResyncProof
 }): Promise<void> {
   const { candidate, record, proof } = params
@@ -198,7 +200,7 @@ export async function verifyRegistryResync(params: {
         sealed: capturedSnapshot.attestedReply,
         requestID: record.requestID,
         requestKey: record.requestKey,
-        options: {},
+        options: params.options ?? {},
       })
       requireMatch(
         reply !== null &&
@@ -263,14 +265,15 @@ export async function verifyRegistryResync(params: {
         sameBytes(anchor, source.trust.genesisAnchor),
       'candidate',
     )
-    if (standardCapture && candidate.ledgerTokens.length > 0) {
-      // Empty standard candidates bootstrap through the destination after switching.
+    if (standardCapture) {
       const head = readLedgerHead(candidate)
       requireMatch(head !== null, 'candidate')
-      assertHeadMatches(
-        head.head,
-        computeHead(candidate.groupID, candidate.ledgerTokens.map(ledgerEntryDigest)),
-      )
+      // Empty candidates bootstrap through the destination against this authenticated head.
+      if (candidate.ledgerTokens.length > 0)
+        assertHeadMatches(
+          head.head,
+          computeHead(candidate.groupID, candidate.ledgerTokens.map(ledgerEntryDigest)),
+        )
     }
 
     reason = 'source'
@@ -349,7 +352,7 @@ export async function verifyRegistryResync(params: {
             sealed: proof.verdict,
             requestID: record.requestID,
             requestKey: record.requestKey,
-            options: {},
+            options: params.options ?? {},
           })
     requireMatch(opened.verdict.verdict === 'confirmed', 'unaccepted')
     // Captured signer eligibility and floors were authenticated against origin trust above.

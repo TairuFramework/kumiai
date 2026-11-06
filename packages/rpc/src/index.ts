@@ -366,6 +366,7 @@ export {
   copyRecoveryTargetCapture,
   type ForkRecoveryAttempt,
   type ForkRecoveryAuthorisation,
+  type ManagedRecoveryCandidate,
   type RecoveryCompletion,
   type RecoveryContinuation,
   type RecoveryContinuationPort,

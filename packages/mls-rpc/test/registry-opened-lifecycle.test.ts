@@ -53,6 +53,7 @@ import { registrySafety } from '../src/registry/safety.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { retireToSuccessor } from '../src/successor.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
 import {
@@ -236,7 +237,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             format: 'legacy',
           })
           begin = async () =>
-            env.fixture.registry.switchIncarnation(recovery.candidate, {
+            switchRecovery(env.fixture.registry, recovery.candidate, {
               source: await env.fixture.registry.recoverySource(env.key.groupID),
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -1986,7 +1987,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                     successor: { groupID: 'other', incarnation: 1 },
                   })
                 else
-                  await env.fixture.registry.switchIncarnation(candidate, {
+                  await switchRecovery(env.fixture.registry, candidate, {
                     source: await env.fixture.registry.recoverySource(env.key.groupID),
                     rejoinID: 'absent',
                     proof: {

@@ -24,6 +24,7 @@ import {
   controlSafetyHeld,
   isHardControlHold,
   type OpenedDeliveryContext,
+  PeerRemovedError,
   RecoveryTargetBehindError,
 } from '@kumiai/rpc'
 
@@ -47,12 +48,7 @@ import {
   SpentSetCorruptError,
 } from './persistence-errors.js'
 import type { GroupKey, GroupTransaction } from './persistence-types.js'
-import {
-  RecoveryCandidateError,
-  reconcileRecoveryCapture,
-  restoreRecoveryCandidate,
-} from './recovery.js'
-import { decodeCapturedRecoveryCandidate } from './recovery-codec.js'
+import { RecoveryCandidateError, reconcileRecoveryCapture } from './recovery.js'
 import { recoveryCompletionContexts } from './recovery-completion-context.js'
 import { validateCapturedRecoveryRecord } from './recovery-record.js'
 import {
@@ -66,7 +62,8 @@ import {
   readRetainedTrust,
   registrySafety,
 } from './registry/safety.js'
-import { automaticRegistrySwitches } from './registry/switch.js'
+import { registrySourceExecutor } from './registry/source-executor.js'
+import { automaticRegistrySwitches, recoveryCandidateStaged } from './registry/switch.js'
 import { createRecoverySwitchFactory, toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
@@ -636,18 +633,14 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
                 return { kind: 'retry', reason: 'target-behind' }
               return await coordinator.settleForkRecoveryCapture({ record, reply }, params.recovery)
             }
-            // Installation already refused. Settlement authenticates X against its immutable public origin.
+            const source = registrySourceExecutor(registry)
+            const binding = await source.control.admit(record.source.key, 'recovery')
             return await reconcileRecoveryCapture({
-              source: record.source as RegistryRecoverySource,
-              target,
-              record,
-              reply,
-              environment: {
-                ...params.recovery,
-                denySend: true,
-                accept: async () => {
-                  throw new Error('Settlement cannot install recovery')
-                },
+              executor: source.executor,
+              request: {
+                binding,
+                command: 'recovery.reconcile',
+                input: [record, reply],
               },
             })
           },
@@ -715,58 +708,35 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       verdict: record.verdict.slice(),
     }
     const write = createRecoverySwitchFactory(record)
-    if (record.forkRecovery !== undefined) {
-      const saved = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-      if (
-        !(await coordinator.checkForkRecoveryCapture(
-          {
-            attempt: {
-              id: record.id,
-              source: record.source.key,
-              forkRecovery: record.forkRecovery,
-            },
-            reply: {
-              sealed: saved.attestedReply,
-              requestID: saved.requestID,
-              requestKey: record.requestKey,
-              epochFloor: null,
-            },
-          },
-          params.recovery,
-        ))
-      )
-        throw new RegistryResyncRefusedError({ reason: 'tuple' })
-    }
-    const pending = await restoreRecoveryCandidate({
-      source,
-      candidate: record.candidate,
-      requestKey: record.requestKey,
-      environment: {
-        ...params.recovery,
-        denySend: true,
-        async accept(candidate, input) {
-          const staged = {
-            incarnation: source.key.incarnation + 1,
-            epochAfter: Number(candidate.epoch),
-            removed: candidate.state.groupActiveState.kind === 'removedFromGroup',
-            epochAuthenticator: candidate.state.keySchedule.epochAuthenticator.slice(),
-          }
-          if (record.trigger === 'automatic') automaticRegistrySwitches.add(candidate)
-          try {
-            await registry.switchIncarnation(candidate, {
-              source: input.source,
-              rejoinID: record.id,
-              proof: input.proof,
-              write: toRegistrySwitchWrite({ record, staged, write: input.write(staged) }),
-            })
-          } finally {
-            automaticRegistrySwitches.delete(candidate)
-          }
+    if (source.trust.credential.id !== params.recovery.identity.id)
+      throw new RecoveryCandidateError('Invalid captured recovery environment')
+    const executor = registrySourceExecutor(registry)
+    const binding = await executor.control.admit(key, 'recovery')
+    const candidate = (
+      await executor.executor.execute({
+        binding,
+        command: 'recovery.replay',
+        input: {
+          key,
+          recordID: record.id,
+          authorisationID: manualID(),
         },
-      },
-    })
-    await pending.onAccepted(source, proof, write)
+      })
+    ).value
+    const staged = recoveryCandidateStaged(executor.executor, candidate)
+    if (record.trigger === 'automatic') automaticRegistrySwitches.add(candidate)
+    try {
+      await registry.switchIncarnation(candidate, {
+        source,
+        rejoinID: record.id,
+        proof,
+        write: toRegistrySwitchWrite({ record, staged, write: write(copyStoredValue(staged)) }),
+      })
+    } finally {
+      automaticRegistrySwitches.delete(candidate)
+    }
   }
+
   async function pause(delay: number): Promise<void> {
     if (disposed) return
     await new Promise<void>((resolve) => {
@@ -873,6 +843,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           await coordinator.assignSwitchID(record)
           continue
         }
+        switchBlock = await capability.switchBlocked(key)
         const resolved = await coordinator.resolveRecoverySwitch(record)
         if (disposed) return
         if (resolved.kind === 'committed') {
@@ -939,7 +910,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         }
         if (
           !(error instanceof RegistrySourceMovedError) &&
-          (error instanceof GroupStateConflictError ||
+          (error instanceof PeerRemovedError ||
+            error instanceof GroupStateConflictError ||
             error instanceof RegistryResyncRefusedError ||
             error instanceof RegistryRetireHookError ||
             error instanceof RecoveryCandidateError ||

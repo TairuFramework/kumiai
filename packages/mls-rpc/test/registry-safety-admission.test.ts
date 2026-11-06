@@ -22,6 +22,7 @@ import { recoveryTrustFor } from '../src/registry/trust.js'
 import { deferred } from '../src/runtime.js'
 import { registryLeaseSnapshot } from '../src/testing.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import {
   createRegistryFixture,
   type RegistryFixture,
@@ -380,7 +381,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             afterHook = await fixture.inspectRows()
           })
           await expect(
-            owner.switchIncarnation(recovery.candidate, {
+            switchRecovery(owner, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -449,7 +450,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             ).rejects.toMatchObject({ reason: 'fork-halted' })
           } else {
             await expect(
-              owner.switchIncarnation(recovery.candidate, {
+              switchRecovery(owner, recovery.candidate, {
                 source: recovery.source,
                 rejoinID: recovery.record.id,
                 proof: recovery.proof,
@@ -572,7 +573,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   replace: true,
                   packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
                 })
-              : owner.switchIncarnation(fresh, {
+              : switchRecovery(owner, fresh, {
                   source: recovery.source,
                   rejoinID: recovery.record.id,
                   proof: recovery.proof,
@@ -852,7 +853,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           armed = true
           const before = await fixture.inspectRows()
           await expect(
-            owner.switchIncarnation(recovery.candidate, {
+            switchRecovery(owner, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -891,7 +892,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         registrySafety(owner)?.latch(key, 'fork-halted')
         const before = await fixture.inspectRows()
         await expect(
-          owner.switchIncarnation(recovery.candidate, {
+          switchRecovery(owner, recovery.candidate, {
             source: recovery.source,
             rejoinID: recovery.record.id,
             proof: recovery.proof,
@@ -1290,7 +1291,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           )
           const before = await fixture.inspectRows()
           await expect(
-            owner.switchIncarnation(recovery.candidate, {
+            switchRecovery(owner, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,

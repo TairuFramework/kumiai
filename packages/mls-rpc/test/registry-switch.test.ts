@@ -35,6 +35,7 @@ import {
   restoreCommittedSender,
 } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import {
   createGatedRegistryFixture as createRegistryFixture,
   type RegistryFixtureBase,
@@ -100,7 +101,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       return { fixture, owner, access, recovery, params, hooks: () => hooks }
     }
     type Setup = Awaited<ReturnType<typeof setup>>
-    const run = (s: Setup) => s.owner.switchIncarnation(s.recovery.candidate, s.params)
+    const run = (s: Setup) => switchRecovery(s.owner, s.recovery.candidate, s.params)
     async function unchanged(s: Setup, name?: string) {
       const before = await s.fixture.inspectRows()
       const call = expect(run(s)).rejects
@@ -141,7 +142,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const owner = registry(fixture)
           if ('format' in recovery.record && recovery.record.switchMutationID === null)
             throw new Error('Missing switch ID')
-          await owner.switchIncarnation(recovery.candidate, {
+          await switchRecovery(owner, recovery.candidate, {
             source: recovery.source,
             rejoinID: recovery.record.id,
             proof: recovery.proof,
@@ -227,8 +228,10 @@ for (const mode of ['real-mls', 'double'] as const) {
                   message: 'Registry switch confirmed record moved',
                 }
               : phase === 'adopted'
-                ? { reason: 'malformed' }
-                : { name: 'RegistrySourceMovedError', message: 'Registry switch source moved' },
+                ? { reason: 'unaccepted' }
+                : phase === 'confirmed'
+                  ? { name: 'RecoveryCandidateError' }
+                  : { name: 'RegistrySourceMovedError', message: 'Registry switch source moved' },
           )
           expect((await s.fixture.device.groups.ports(key).control.load()).rejoin).toEqual(
             phase === 'work' ? s.recovery.record : record,
@@ -286,7 +289,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const before = await fixture.inspectRows()
           const restores = fixture.restoreCount(groupID)
           await expect(
-            owner.switchIncarnation(recovery.candidate, {
+            switchRecovery(owner, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -306,7 +309,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           ).rejects.toMatchObject({ reason: 'restore-pending' })
           expect(begin).not.toHaveBeenCalled()
           expect(await fixture.inspectRows()).toEqual(before)
-          expect(fixture.restoreCount(groupID)).toBe(restores + 1)
+          expect(fixture.restoreCount(groupID)).toBe(restores)
           expect(() => retirement.assertAvailable(groupID)).not.toThrow()
           await owner.dispose()
         } finally {
@@ -326,7 +329,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(source).toEqual(recovery.source)
         const restores = fixture.restoreCount(groupID)
         expect(
-          await owner.switchIncarnation(recovery.candidate, {
+          await switchRecovery(owner, recovery.candidate, {
             source,
             rejoinID: recovery.record.id,
             proof: recovery.proof,
@@ -344,7 +347,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             },
           }),
         ).toEqual(destination)
-        expect(fixture.restoreCount(groupID)).toBe(restores + 1)
+        expect(fixture.restoreCount(groupID)).toBe(restores + 2)
         expect(await fixture.device.groups.loadState(key)).toMatchObject({ deleted: true })
         expect(await fixture.device.groups.loadState(destination)).toMatchObject({
           version: 1,
@@ -563,7 +566,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           },
         })
         const owner = registry(fixture)
-        await owner.switchIncarnation(recovery.candidate, {
+        await switchRecovery(owner, recovery.candidate, {
           source: await owner.recoverySource(groupID),
           rejoinID: recovery.record.id,
           proof: recovery.proof,
@@ -692,13 +695,13 @@ for (const mode of ['real-mls', 'double'] as const) {
         s.params.write.mutationID = 'different-replay-mutation'
         expect(await run(s)).toEqual(destination)
         expect(s.hooks()).toBe(1)
-        expect(s.fixture.restoreCount(groupID)).toBe(restores + 2)
+        expect(s.fixture.restoreCount(groupID)).toBe(restores)
         expect(await s.fixture.inspectRows()).toEqual(before)
         s.params.proof = { ...s.params.proof, payloadDigest: 'different' }
         await expect(run(s)).rejects.toThrow()
         s.params.proof = s.recovery.proof
         const alternate = await s.fixture.advance(s.recovery.candidate)
-        await expect(s.owner.switchIncarnation(alternate, s.params)).rejects.toThrow()
+        await expect(switchRecovery(s.owner, alternate, s.params)).rejects.toThrow()
         expect(await s.fixture.inspectRows()).toEqual(before)
         // Replay is still owed after the installed incarnation is retired.
         const groups = s.fixture.device.groups
@@ -844,7 +847,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           writes++
         })
         await expect(
-          s.owner.switchIncarnation(next.candidate, {
+          switchRecovery(s.owner, next.candidate, {
             source: savedSource,
             rejoinID: next.record.id,
             proof: next.proof,
@@ -908,7 +911,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const first = run(s)
         await entered.promise
         await expect(
-          s.owner.switchIncarnation(s.recovery.candidate, {
+          switchRecovery(s.owner, s.recovery.candidate, {
             ...s.params,
             write: { ...s.params.write, mutationID: 'competitor' },
           }),

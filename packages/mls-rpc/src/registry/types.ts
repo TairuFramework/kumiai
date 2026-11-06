@@ -120,16 +120,18 @@ export type RegistrySwitchWrite = {
   source: { rejoinID: string; authorisationID?: string }
   destination: { control: { cursor: { position: LogPosition; epoch: number } } }
 }
+export type ManagedRecoveryCandidate = { id: string }
+export type RegistrySwitchParams = {
+  source: LegacyRegistryRecoverySource | RegistryRecoverySource
+  rejoinID: string
+  proof: LegacyResyncProof | ResyncProof
+  write: RegistrySwitchWrite
+}
 export type GroupHandleRegistry = {
   effectiveNext(key: GroupKey): number | null
   switchIncarnation(
-    candidate: GroupHandle,
-    params: {
-      source: LegacyRegistryRecoverySource | RegistryRecoverySource
-      rejoinID: string
-      proof: LegacyResyncProof | ResyncProof
-      write: RegistrySwitchWrite
-    },
+    candidate: ManagedRecoveryCandidate,
+    params: RegistrySwitchParams,
   ): Promise<GroupKey>
   start(): Promise<void>
   seed(

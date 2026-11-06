@@ -10,6 +10,7 @@ import type { MemoryTransaction, TransactionalGroupEffects } from '../src/persis
 import { registryLiveSend } from '../src/registry/live-send.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { preparedTransition } from './fixtures/closing.js'
+import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import {
   createRegistryFixture,
@@ -680,6 +681,37 @@ for (const mode of ['real-mls', 'double'] as const) {
         'queued %s movement refuses preparation',
         async (kind) => {
           const f = await setup()
+          const recovery =
+            kind === 'incarnation'
+              ? await f.fixture.confirmedRecovery(f.key, { confirm: true })
+              : null
+          const switchParams =
+            recovery === null
+              ? null
+              : {
+                  source: recovery.source,
+                  rejoinID: recovery.record.id,
+                  proof: recovery.proof,
+                  write: {
+                    mutationID:
+                      'format' in recovery.record && recovery.record.switchMutationID !== null
+                        ? recovery.record.switchMutationID
+                        : crypto.randomUUID(),
+                    source: { rejoinID: recovery.record.id },
+                    destination: {
+                      control: {
+                        cursor: {
+                          position: recovery.proof.position,
+                          epoch: Number(recovery.candidate.epoch),
+                        },
+                      },
+                    },
+                  },
+                }
+          const candidate =
+            recovery === null || switchParams === null
+              ? null
+              : await manageRecoveryCandidate(f.fixture.registry, recovery.candidate, switchParams)
           const entered = Promise.withResolvers<void>()
           const release = Promise.withResolvers<void>()
           const run = f.capability.run.bind(f.capability)
@@ -701,26 +733,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               const next = await f.fixture.acceptedOrdinary(f.access)
               await f.access.replace(next.candidate, () => next.write)
             } else if (kind === 'incarnation') {
-              const recovery = await f.fixture.confirmedRecovery(f.key, { confirm: true })
-              if (!('format' in recovery.record) || recovery.record.switchMutationID === null)
-                throw new Error('Missing captured switch')
-              await f.fixture.registry.switchIncarnation(recovery.candidate, {
-                source: recovery.source,
-                rejoinID: recovery.record.id,
-                proof: recovery.proof,
-                write: {
-                  mutationID: recovery.record.switchMutationID,
-                  source: { rejoinID: recovery.record.id },
-                  destination: {
-                    control: {
-                      cursor: {
-                        position: recovery.proof.position,
-                        epoch: Number(recovery.candidate.epoch),
-                      },
-                    },
-                  },
-                },
-              })
+              if (candidate === null || switchParams === null)
+                throw new Error('Missing managed switch')
+              await f.fixture.registry.switchIncarnation(candidate, switchParams)
             } else {
               const next = await f.fixture.acceptedOrdinary(f.access)
               await f.access.replace(next.candidate, () => next.write)

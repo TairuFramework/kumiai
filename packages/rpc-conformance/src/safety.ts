@@ -21,6 +21,7 @@ import type {
 } from './manual-recovery.js'
 import type { ConformanceBranchAbandonedEvent } from './persistence-fixture.js'
 import type { ConformanceRegistryFixture, ConformanceRegistryHandle } from './registry-fixture.js'
+import { switchRecovery } from './registry-fixture.js'
 
 export type RosterAbsenceScenario = 'absent' | 'present' | 'wrong-key' | 'expired' | 'imported'
 export type RosterAbsenceFixture = {
@@ -693,7 +694,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
         await fixture.safety().ackEvent(key, event.id)
         const before = await fixture.inspectRows()
         await expect(
-          fixture.registry.switchIncarnation(recovery.candidate, {
+          switchRecovery(fixture, fixture.registry, recovery.candidate, {
             source: recovery.source,
             rejoinID: recovery.record.id,
             proof: recovery.proof,

@@ -31,6 +31,7 @@ import type { GroupHandleRegistry } from '../src/registry/types.js'
 import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
+import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
 import {
   createRegistryFixture,
   type RegistryFixtureBase,
@@ -223,27 +224,28 @@ for (const mode of ['real-mls', 'double'] as const) {
         return () => owner.seed(candidate, { packageUse: null })
       }
       const recovery = await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
-      return () =>
-        owner.switchIncarnation(recovery.candidate, {
-          source: recovery.source,
-          rejoinID: recovery.record.id,
-          proof: recovery.proof,
-          write: {
-            mutationID:
-              'format' in recovery.record
-                ? (recovery.record.switchMutationID ?? 'disposal-switch')
-                : 'disposal-switch',
-            source: { rejoinID: recovery.record.id },
-            destination: {
-              control: {
-                cursor: {
-                  position: recovery.proof.position,
-                  epoch: Number(recovery.candidate.epoch),
-                },
+      const params = {
+        source: recovery.source,
+        rejoinID: recovery.record.id,
+        proof: recovery.proof,
+        write: {
+          mutationID:
+            'format' in recovery.record
+              ? (recovery.record.switchMutationID ?? 'disposal-switch')
+              : 'disposal-switch',
+          source: { rejoinID: recovery.record.id },
+          destination: {
+            control: {
+              cursor: {
+                position: recovery.proof.position,
+                epoch: Number(recovery.candidate.epoch),
               },
             },
           },
-        })
+        },
+      }
+      const candidate = await manageRecoveryCandidate(owner, recovery.candidate, params)
+      return () => owner.switchIncarnation(candidate, params)
     }
     async function installOtherGroup(fixture: RegistryFixtureBase) {
       const otherKey = { groupID: 'group-B', incarnation: 1 }
@@ -990,16 +992,15 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect(finished).toBe(false)
           expect(() => registry(fixture)).toThrow('live registry')
           release.resolve()
-          expect(await issued).toEqual({
-            groupID: kind === 'seed' ? `${groupID}-new` : groupID,
-            incarnation: kind === 'seed' ? 1 : 2,
-          })
+          if (kind === 'switch')
+            await expect(issued).rejects.toBeInstanceOf(DisplacedGroupHandleError)
+          else expect(await issued).toEqual({ groupID: `${groupID}-new`, incarnation: 1 })
           await disposing
           const replacement = registry(fixture)
           await replacement.dispose()
         } finally {
           release.resolve()
-          await issued
+          await issued?.catch(() => {})
           await disposing
           await fixture.close()
         }

@@ -6,6 +6,7 @@ import type {
   ConformanceRegistryHandle,
   ConformanceRegistrySwitchWrite,
 } from './registry-fixture.js'
+import { switchRecovery } from './registry-fixture.js'
 
 type RegistryConformanceParams<THandle extends ConformanceRegistryHandle> = {
   name: string
@@ -171,7 +172,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
             proof: ordinary.proof,
             write: switchWrite(ordinary),
           }
-          await fixture.registry.switchIncarnation(ordinary.candidate, input)
+          await switchRecovery(fixture, fixture.registry, ordinary.candidate, input)
           const expected =
             outcome === 'adopted ID'
               ? [prior]
@@ -199,7 +200,12 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
             [],
           )
           fixture = await fixture.reopen()
-          await fixture.registry.switchIncarnation(ordinary.candidate, input)
+          const restores = fixture.restoreCount(groupID)
+          expect(await fixture.resolveRecoverySwitch(ordinary.record)).toEqual({
+            kind: 'committed',
+            destination: otherIncarnation,
+          })
+          expect(fixture.restoreCount(groupID)).toBe(restores)
           expect(await fixture.device.groups.ports(key).control.load()).toEqual(retired)
           await fixture.device.groups
             .ports(key)
@@ -228,7 +234,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           write: switchWrite(recovery),
         }
         expect(await fixture.safety().events(key)).toEqual([])
-        await fixture.registry.switchIncarnation(recovery.candidate, params)
+        await switchRecovery(fixture, fixture.registry, recovery.candidate, params)
         const reports = (await fixture.safety().events(key)).filter(
           (event) => event.kind === 'branch-abandoned',
         )
@@ -245,7 +251,10 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         })
         fixture = await fixture.reopen()
         expect(await fixture.safety().events(key)).toEqual(reports)
-        await fixture.registry.switchIncarnation(recovery.candidate, params)
+        expect((await fixture.device.groups.ports(key).control.load()).rejoin).toMatchObject({
+          id: recovery.record.id,
+          stage: 'adopted',
+        })
         expect(await fixture.safety().events(key)).toEqual(reports)
         const destination = { ...key, incarnation: 2 }
         const before = await fixture.device.groups.loadState(destination)
@@ -397,7 +406,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
               packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
             }),
           () =>
-            owner.switchIncarnation(recovery.candidate, {
+            switchRecovery(fixture, owner, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -677,7 +686,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
               packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
             }),
           () =>
-            owner.switchIncarnation(recovery.candidate, {
+            switchRecovery(fixture, owner, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -818,7 +827,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         if (fault === 'verdict') proof = { ...proof, verdict: new Uint8Array([0]) }
         const before = await fixture.inspectRows()
         const outcome = await caught(
-          owner.switchIncarnation(recovery.candidate, {
+          switchRecovery(fixture, owner, recovery.candidate, {
             source,
             rejoinID: recovery.record.id,
             proof,
@@ -864,7 +873,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           }))
         })
         const outcome = await caught(
-          owner.switchIncarnation(recovery.candidate, {
+          switchRecovery(fixture, owner, recovery.candidate, {
             source,
             rejoinID: recovery.record.id,
             proof: recovery.proof,
@@ -1427,7 +1436,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             const pending = fixture.armWorkFault(write.mutationID, 'pending')
             fault = pending
             const operation = caught(
-              owner.switchIncarnation(recovery.candidate, {
+              switchRecovery(fixture, owner, recovery.candidate, {
                 source,
                 rejoinID: recovery.record.id,
                 proof: recovery.proof,
@@ -1597,9 +1606,9 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         const source = await fixture.registry.recoverySource(groupID)
         const write = switchWrite(recovery)
         const switchParams = { source, rejoinID: recovery.record.id, proof: recovery.proof, write }
-        expect(await fixture.registry.switchIncarnation(recovery.candidate, switchParams)).toEqual(
-          destination,
-        )
+        expect(
+          await switchRecovery(fixture, fixture.registry, recovery.candidate, switchParams),
+        ).toEqual(destination)
         await fixture.device.groups
           .ports(destination)
           .control.apply({ deleteOutcomes: [] }, 'later-control')
@@ -1611,11 +1620,13 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         })
         const before = await fixture.inspectRows()
         const count = fixture.restoreCount(groupID)
-        expect(await fixture.registry.switchIncarnation(recovery.candidate, switchParams)).toEqual(
+        if (!('format' in recovery.record)) throw new Error('Captured recovery required')
+        expect(await fixture.resolveRecoverySwitch(recovery.record)).toEqual({
+          kind: 'committed',
           destination,
-        )
+        })
         expect(hooks).toBe(0)
-        expect(fixture.restoreCount(groupID)).toBe(count + 1)
+        expect(fixture.restoreCount(groupID)).toBe(count)
         expect(await fixture.inspectRows()).toEqual(before)
         expect((await fixture.device.groups.ports(key).control.load()).rejoin).toEqual({
           ...recovery.record,
@@ -1809,7 +1820,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                     packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
                   })
                 : action === 'switch'
-                  ? owner.switchIncarnation(recovery.candidate, {
+                  ? switchRecovery(fixture, owner, recovery.candidate, {
                       source: recovery.source,
                       rejoinID: recovery.record.id,
                       proof: recovery.proof,
@@ -1879,7 +1890,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                   replace: true,
                   packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
                 })
-              : owner.switchIncarnation(recovery.candidate, {
+              : switchRecovery(fixture, owner, recovery.candidate, {
                   source: recovery.source,
                   rejoinID: recovery.record.id,
                   proof: recovery.proof,
@@ -1931,6 +1942,18 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             const candidate = await fixture.makeHandle(3)
             const owner = fixture.registry
             await owner.start()
+            const write = switchWrite(recovery)
+            const switchParams = {
+              source: recovery.source,
+              rejoinID: recovery.record.id,
+              proof: recovery.proof,
+              write,
+            }
+            const managed =
+              action === 'switch'
+                ? await fixture.manageRecoveryCandidate(owner, recovery.candidate, switchParams)
+                : null
+
             held =
               action === 'delete'
                 ? fixture.holdRestore(groupID)
@@ -1947,7 +1970,6 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             const suspendedColdLoads = fixture.coldLoadCount(groupID)
             expect(suspendedColdLoads, 'suspended access started one cold state load').toBe(1)
             if (outcome === 'refusal') fixture.armNextWorkFault('before-commit')
-            const write = switchWrite(recovery)
             if (outcome !== 'refusal') pending = fixture.armNextWorkFault('pending')
             const operation = caught<unknown>(
               action === 'seed'
@@ -1956,12 +1978,13 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                     packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
                   })
                 : action === 'switch'
-                  ? owner.switchIncarnation(recovery.candidate, {
-                      source: recovery.source,
-                      rejoinID: recovery.record.id,
-                      proof: recovery.proof,
-                      write,
-                    })
+                  ? owner.switchIncarnation(
+                      managed ??
+                        (() => {
+                          throw new Error('Missing managed candidate')
+                        })(),
+                      switchParams,
+                    )
                   : owner.delete(key),
             )
             // Admission queues behind restore; hold its returned result before publication.

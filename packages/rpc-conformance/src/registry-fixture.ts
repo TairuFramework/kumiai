@@ -2,6 +2,7 @@ import type { ConformanceAnchorSlot } from './anchor-store.js'
 import type {
   ConformanceAdoptionExpected,
   ConformanceAdoptionWrite,
+  ConformanceCapturedRejoinRecord,
   ConformanceControlChanges,
   ConformanceControlSnapshot,
   ConformanceGroupCondition,
@@ -155,6 +156,7 @@ export type ConformanceRegistrySwitchWrite = {
   source: { rejoinID: string; authorisationID?: string }
   destination: { control: { cursor: { position: string; epoch: number } } }
 }
+export type ConformanceManagedRecoveryCandidate = { id: string }
 export type ConformanceRegistry<THandle> = {
   start(): Promise<void>
   access(groupID: string): Promise<ConformanceRegistryAccess<THandle>>
@@ -164,7 +166,7 @@ export type ConformanceRegistry<THandle> = {
   ): Promise<ConformanceGroupKey>
   recoverySource(groupID: string): Promise<ConformanceRegistryRecoverySource>
   switchIncarnation(
-    candidate: THandle,
+    candidate: ConformanceManagedRecoveryCandidate,
     params: {
       source: ConformanceLegacyRegistryRecoverySource | ConformanceRegistryRecoverySource
       rejoinID: string
@@ -279,6 +281,16 @@ export type ConformanceRegistryFixture<
   THandle,
   TTx extends ConformanceGroupTransaction = ConformanceGroupTransaction,
 > = Omit<ConformanceRegistryFixtureBase<THandle, TTx>, 'reopen'> & {
+  resolveRecoverySwitch(
+    record: ConformanceCapturedRejoinRecord,
+  ): Promise<
+    { kind: 'committed'; destination: ConformanceGroupKey } | { kind: 'rolled-back' | 'pending' }
+  >
+  manageRecoveryCandidate(
+    registry: ConformanceRegistry<THandle>,
+    candidate: THandle,
+    params: Parameters<ConformanceRegistry<THandle>['switchIncarnation']>[1],
+  ): Promise<ConformanceManagedRecoveryCandidate>
   registry: ConformanceRegistry<THandle>
   manualRecovery(): ConformanceManualRecoveryStore
   safety(): ConformanceGroupSafety
@@ -289,3 +301,15 @@ export type ConformanceRegistryRecoverySource =
   ConformanceRecoverySource<ConformanceGroupRecoveryTrust>
 export type ConformanceRegistryResyncProof<Position extends string = string> =
   ConformanceResyncProof<Position>
+
+export async function switchRecovery<THandle>(
+  fixture: Pick<ConformanceRegistryFixture<THandle>, 'manageRecoveryCandidate'>,
+  registry: ConformanceRegistry<THandle>,
+  candidate: THandle,
+  params: Parameters<ConformanceRegistry<THandle>['switchIncarnation']>[1],
+): Promise<ConformanceGroupKey> {
+  return registry.switchIncarnation(
+    await fixture.manageRecoveryCandidate(registry, candidate, params),
+    params,
+  )
+}

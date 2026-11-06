@@ -43,6 +43,7 @@ import type { RegistrySwitchWrite } from '../src/registry/types.js'
 import { verifyRegistryResync } from '../src/registry/verdict.js'
 import { deferred } from '../src/runtime.js'
 import { registryLeaseSnapshot } from '../src/testing.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import {
   createRegistryFixture,
@@ -244,7 +245,7 @@ async function setup(
     },
   }
   const run = () =>
-    owner.switchIncarnation(recovery.candidate, {
+    switchRecovery(owner, recovery.candidate, {
       source: recovery.source,
       rejoinID: recovery.record.id,
       proof: recovery.proof,
@@ -346,7 +347,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('controller-less candidate ledger must reproduce the authenticated MLS head', async () => {
+    test('managed switch restores its recorded ledger independently of a fixture handle', async () => {
       const s = await setup(mode, 'controller-less')
       try {
         const token = await signLedgerEntry(s.fixture.identity, {
@@ -360,11 +361,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         await expect(verifyRegistryResync(s)).rejects.toEqual(
           new RegistryResyncRefusedError({ reason: 'candidate' }),
         )
-        await expect(s.run()).rejects.toEqual(
-          new RegistryResyncRefusedError({ reason: 'candidate' }),
-        )
         expect(await s.fixture.inspectRows()).toEqual(before)
-        expect(await s.fixture.device.groups.loadState(destination)).toBeNull()
+        expect(await s.run()).toEqual(destination)
+        const installed = await s.fixture.device.groups.loadState(destination)
+        if (installed === null || installed.deleted) throw new Error('Missing installed candidate')
+        expect(installed.ledger).not.toContain(token)
       } finally {
         await s.fixture.close()
       }
@@ -476,7 +477,10 @@ for (const mode of ['real-mls', 'double'] as const) {
         await expect(verifyRegistryResync({ ...s, source: s.recovery.source })).rejects.toEqual(
           new RegistryResyncRefusedError({ reason: 'source' }),
         )
-        await expect(s.run()).rejects.toEqual(new RegistryResyncRefusedError({ reason: 'source' }))
+        await expect(s.run()).rejects.toMatchObject({
+          name: 'RecoveryCandidateError',
+          message: 'Captured recovery origin mismatch',
+        })
         expect(await s.fixture.inspectRows()).toEqual(before)
         expect((await s.fixture.device.groups.ports(key).control.load()).rejoin).toEqual(saved)
         expect(await s.fixture.device.groups.loadState(destination)).toBeNull()
@@ -584,9 +588,10 @@ for (const mode of ['real-mls', 'double'] as const) {
         await expect(verifyRegistryResync(s)).rejects.toEqual(
           new RegistryResyncRefusedError({ reason: 'candidate' }),
         )
-        await expect(s.run()).rejects.toEqual(
-          new RegistryResyncRefusedError({ reason: 'candidate' }),
-        )
+        await expect(s.run()).rejects.toMatchObject({
+          name: 'RecoveryCandidateError',
+          message: 'Captured recovery attestation mismatch',
+        })
         expect(await s.fixture.inspectRows()).toEqual(before)
         expect(await s.fixture.device.groups.loadState(destination)).toBeNull()
       } finally {
@@ -688,9 +693,32 @@ for (const mode of ['real-mls', 'double'] as const) {
         await s.fixture.installRows({ key, control: { putRejoin: s.record } })
         s.recovery.source = await s.owner.recoverySource(groupID)
         const before = await s.fixture.inspectRows()
-        await expect(s.run()).rejects.toEqual(
-          new RegistryResyncRefusedError({ reason: tamperReasons[fault] }),
-        )
+        const replayRefusal = {
+          reply: {
+            name: 'RecoveryCandidateError',
+            message: 'Captured recovery attestation mismatch',
+          },
+          'source tree': {
+            name: 'RecoveryCandidateError',
+            message: 'Captured recovery attestation mismatch',
+          },
+          candidate: { name: 'RecoveryCandidateError' },
+          'request key': { name: 'RecoveryCandidateError' },
+          digest: { name: 'TypeError', message: 'Invalid recovery commit digest' },
+          'payload digest': {
+            name: 'TypeError',
+            message: 'Invalid recovery candidate identity or payload digest',
+          },
+          'origin digest': { name: 'TypeError', message: 'Recovery trust digest mismatch' },
+        }
+        if (fault in replayRefusal)
+          await expect(s.run()).rejects.toMatchObject(
+            replayRefusal[fault as keyof typeof replayRefusal],
+          )
+        else
+          await expect(s.run()).rejects.toEqual(
+            new RegistryResyncRefusedError({ reason: tamperReasons[fault] }),
+          )
         expect(await s.fixture.inspectRows()).toEqual(before)
         expect(await s.fixture.device.groups.loadState(destination)).toBeNull()
       } finally {

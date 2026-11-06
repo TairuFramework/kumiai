@@ -62,7 +62,10 @@ import {
   registryMaintenanceGates,
   sendCompatible,
 } from './live-send.js'
-import { bindRegistryRecoveryCoordinator } from './recovery-coordinator.js'
+import {
+  bindRegistryRecoveryCoordinator,
+  configureRegistryRecoveryCommands,
+} from './recovery-coordinator.js'
 import { eligibilityOf, type Reservation } from './reserve.js'
 import { deleteIncarnations } from './retired.js'
 import {
@@ -1094,7 +1097,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     start,
     held,
   })
-  const { switchIncarnation, dispose: disposeSwitches } = createRegistrySwitch({
+  const {
+    switchIncarnation,
+    dispose: disposeSwitches,
+    configure: configureSwitch,
+  } = createRegistrySwitch({
     persistence: persistence.groups,
     capability,
     retirement,
@@ -1104,6 +1111,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     // Issued switches remain tracked while disposal closes public admission.
     start: initialise,
     held,
+    source: () => registrySourceExecutor(registry),
   })
   const registry: GroupHandleRegistry = {
     start,
@@ -1239,6 +1247,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     },
   }
   bindRegistrySafety(registry, {
+    switchBlocked: readSwitchBlock,
     onSwitchBlocked(key, sink) {
       let listeners = switchBlockListeners.get(key.groupID)
       if (listeners === undefined) {
@@ -1352,6 +1361,8 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       lifecycle: { beforeUse: start, assertCurrent: assertOpen },
     }),
   )
+  configureSwitch(registrySourceExecutor(registry).executor)
+  configureRegistryRecoveryCommands(registry)
   registerSourceLoader(binding, async (key, reads) => {
     const slot = groupSlot(key.groupID)
     retirement.assertAvailable(key.groupID)

@@ -3,7 +3,6 @@ import * as Mls from '@kumiai/mls'
 import {
   type ControllerBinding,
   createGroup,
-  type GroupHandle,
   sealCapturedGroupInfo,
   sealRecoveryVerdict,
   verifyRecoveryRequest,
@@ -27,6 +26,7 @@ import * as recoveryPublicState from '../src/recovery-public-state.js'
 import { forkCaptureTranscriptPermitted } from '../src/registry/recovery-coordinator.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createCapturedFormerMember } from './fixtures/captured-recovery.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { testGroupMLSDependencies } from './fixtures/real-group.js'
 
 test('retained former-member proof authenticates through the public trust adapter', async () => {
@@ -1563,10 +1563,11 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       }
       const proof = { ...pending.target, position, payloadDigest: record.payloadDigest, verdict }
       await pending.onAccepted(s.source, proof, () => ({ mutationID: 'switch-X', changes: {} }))
-      const args = s.accepted[0] as [GroupHandle, unknown] | undefined
+      const args = s.accepted[0] as [{ id: string }, unknown] | undefined
       if (args === undefined) throw new Error('Missing delegated candidate')
-      expect(args[0].ledgerTokens).toEqual([])
-      expect(await args[0].isLedgerComplete()).toBe(false)
+      expect(Object.keys(args[0])).toEqual(['id'])
+      const snapshot = recoveryCodec.decodeCapturedRecoveryCandidate(record.candidate, s.requestKey)
+      expect(snapshot.replyLedger).toEqual([])
       const tokens = s.responder.handle.ledgerTokens
       const selected =
         ledger === 'complete' || ledger === 'missing head'
@@ -1577,8 +1578,8 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
               ? s.source.trust.ledger
               : []
       const candidate = await Mls.restoreGroup({
-        state: args[0].state,
-        credential: args[0].credential,
+        state: snapshot.state,
+        credential: s.source.trust.credential,
         ledgerEntries: selected,
         options: fixture.environment.options,
       })
@@ -1602,7 +1603,7 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       fixture.onPhase('work', () => {
         writes++
       })
-      const switched = owner.switchIncarnation(candidate, {
+      const switched = switchRecovery(owner, candidate, {
         source: await owner.recoverySource(s.source.key.groupID),
         rejoinID: record.id,
         proof,
@@ -1612,7 +1613,7 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
           destination: { control: { cursor: { position, epoch: pending.epoch } } },
         },
       })
-      if (ledger === 'partial' || ledger === 'stale' || ledger === 'missing head') {
+      if (ledger === 'missing head') {
         await expect(switched).rejects.toMatchObject({ reason: 'candidate' })
         expect(writes).toBe(0)
         expect(await fixture.inspectRows()).toEqual(before)
@@ -1621,19 +1622,22 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       const destination = await switched
       expect(destination.incarnation).toBe(s.source.key.incarnation + 1)
       const access = await owner.access(s.source.key.groupID)
-      expect(await access.read((handle) => handle.ledgerTokens)).toEqual(selected)
-      if (ledger === 'empty') {
+      expect(await access.read((handle) => handle.ledgerTokens)).toEqual([])
+      if (ledger === 'empty' || ledger === 'partial' || ledger === 'stale') {
         const beforeBootstrap = await fixture.inspectRows()
         await expect(
           access.mutate(async (handle) => {
-            await handle.bootstrapLedger(tokens.slice(1))
+            await handle.bootstrapLedger(ledger === 'empty' ? tokens.slice(1) : selected)
           }),
         ).rejects.toThrow()
         expect(await fixture.inspectRows()).toEqual(beforeBootstrap)
         await access.mutate(async (handle) => {
           await handle.bootstrapLedger(tokens)
         })
-      }
+      } else
+        await access.mutate(async (handle) => {
+          await handle.bootstrapLedger(selected)
+        })
       expect(await access.read((handle) => handle.isLedgerComplete())).toBe(true)
       expect(await access.read((handle) => handle.ledgerTokens)).toEqual(tokens)
       const saved = await fixture.device.groups.loadState(destination)

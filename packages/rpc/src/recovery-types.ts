@@ -87,6 +87,7 @@ export type RecoveryReconciliation =
   | { kind: 'unapplied-later'; epoch: number; leafDigest: string }
   | { kind: 'retry'; reason?: 'target-behind' | 'capture-authenticator-disagreement' }
   | { kind: 'held' }
+export type ManagedRecoveryCandidate = { id: string }
 export type CapturedPendingRecovery = Omit<LegacyPendingRecovery, 'onAccepted'> & {
   candidateIdentity: EpochIdentity
   source: RecoverySource<unknown>

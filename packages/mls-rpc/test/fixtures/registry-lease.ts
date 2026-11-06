@@ -38,6 +38,7 @@ import type {
 } from '../../src/registry/types.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import * as testing from '../../src/testing.js'
+import { switchRecovery } from './managed-recovery.js'
 import { loadLifecyclePipelineFixture } from './real-group.js'
 import {
   createRegistryFixture,
@@ -233,7 +234,7 @@ export async function createRegistryLeaseFixture(
                 group: group.group.committer.handle,
               },
             })
-      key = await fixture.registry.switchIncarnation(recovery.candidate, {
+      key = await switchRecovery(fixture.registry, recovery.candidate, {
         source: recovery.source,
         rejoinID: recovery.record.id,
         proof: recovery.proof,

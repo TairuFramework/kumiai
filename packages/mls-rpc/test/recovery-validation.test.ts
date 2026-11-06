@@ -8,6 +8,7 @@ import { decodeRecoveryRecord } from '../src/recovery-record.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { deferred } from '../src/runtime.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
 
@@ -61,7 +62,7 @@ async function setup() {
     )
   }
   const switchSource = () =>
-    f.registry.switchIncarnation(recovery.candidate, {
+    switchRecovery(f.registry, recovery.candidate, {
       source: recovery.source,
       rejoinID: record.id,
       proof: recovery.proof,

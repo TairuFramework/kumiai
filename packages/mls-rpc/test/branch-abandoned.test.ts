@@ -29,6 +29,7 @@ import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinato
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import {
@@ -74,7 +75,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           key,
           recovery,
           params,
-          run: () => fixture.registry.switchIncarnation(recovery.candidate, params),
+          run: () => switchRecovery(fixture.registry, recovery.candidate, params),
         }
       }
 
@@ -199,7 +200,12 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(events.filter((row) => row.kind === 'branch-abandoned')).toHaveLength(1)
             const cold = await h.fixture.reopen()
             expect(await cold.safety().events(h.key)).toEqual(events)
-            await cold.registry.switchIncarnation(h.recovery.candidate, h.params)
+            const restores = cold.restores()
+            expect((await cold.device.groups.ports(h.key).control.load()).rejoin).toEqual({
+              ...h.recovery.record,
+              stage: 'adopted',
+            })
+            expect(cold.restores()).toBe(restores)
             expect(await cold.safety().events(h.key)).toEqual(events)
             const event = events[0]
             if (event === undefined) throw new Error('Missing report')
@@ -271,7 +277,7 @@ test.each(
           },
         },
       }
-      const run = () => f.local().registry.switchIncarnation(recovery.candidate, params)
+      const run = () => switchRecovery(f.local().registry, recovery.candidate, params)
       const fault = f.local().armWorkFault(params.write.mutationID, 'pending')
       const switching = run().then(
         (value) => ({ value }),
@@ -328,7 +334,11 @@ test.each(
       const cold = await f.local().reopen()
       try {
         expect(await cold.safety().events(source)).toEqual(events)
-        await cold.registry.switchIncarnation(recovery.candidate, params)
+        const restores = cold.restores()
+        expect(
+          await registryRecoveryCoordinator(cold.registry).resolveRecoverySwitch(recovery.record),
+        ).toEqual({ kind: 'committed', destination: { ...source, incarnation: 2 } })
+        expect(cold.restores()).toBe(restores)
         expect(await cold.safety().events(source)).toEqual(events)
         const service = createCheckpointService({
           registry: cold.registry,
@@ -617,7 +627,7 @@ test.each([false, true])(
         responder: { identity: real.committer.identity, group: responder },
         lineage: ahead ? lineage : undefined,
       })
-      await fixture.registry.switchIncarnation(recovery.candidate, {
+      await switchRecovery(fixture.registry, recovery.candidate, {
         source: recovery.source,
         rejoinID: recovery.record.id,
         proof: recovery.proof,
@@ -841,7 +851,7 @@ test.each(['valid', 'invalid-signature', 'shared-addition', 'remote-removal'] as
         responder: { identity: real.committer.identity, group: continuing },
         lineage,
       })
-      await local.registry.switchIncarnation(recovery.candidate, {
+      await switchRecovery(local.registry, recovery.candidate, {
         source: recovery.source,
         rejoinID: recovery.record.id,
         proof: recovery.proof,

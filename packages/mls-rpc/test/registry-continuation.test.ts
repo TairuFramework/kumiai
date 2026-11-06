@@ -7,6 +7,7 @@ import * as MlsRPC from '../src/index.js'
 import * as Recovery from '../src/recovery.js'
 import * as RecoveryCodec from '../src/recovery-codec.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import {
   createRegistryFixture,
@@ -48,7 +49,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         missingLedger: true,
         format,
       })
-      await fixture.registry.switchIncarnation(recovery.candidate, {
+      await switchRecovery(fixture.registry, recovery.candidate, {
         source: await fixture.registry.recoverySource(groupID),
         rejoinID: recovery.record.id,
         proof: recovery.proof,
@@ -427,7 +428,7 @@ test('captured switch resumes its empty destination ledger and preserves settled
       options: fixture.environment.options,
     })
     expect(await candidate.isLedgerComplete()).toBe(false)
-    await fixture.registry.switchIncarnation(candidate, {
+    await switchRecovery(fixture.registry, candidate, {
       source: await fixture.registry.recoverySource(groupID),
       rejoinID: recovery.record.id,
       proof: recovery.proof,

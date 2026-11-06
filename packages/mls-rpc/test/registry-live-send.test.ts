@@ -23,6 +23,7 @@ import {
   isLiveHandle,
   registryLeaseSnapshot,
 } from '../src/testing.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { createRegistryLeaseFixture } from './fixtures/registry-lease.js'
@@ -1129,7 +1130,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const base = fixture.fixture()
         const recovery = await base.confirmedRecovery(fixture.key, { confirm: true })
         const fault = base.armNextWorkFault('pending')
-        const switching = base.registry.switchIncarnation(recovery.candidate, {
+        const switching = switchRecovery(base.registry, recovery.candidate, {
           source: recovery.source,
           rejoinID: recovery.record.id,
           proof: recovery.proof,

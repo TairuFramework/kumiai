@@ -28,6 +28,7 @@ import { prepareCheckpointInstallation } from '../src/checkpoint-capture.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
@@ -265,7 +266,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             const recovery = await fixture.confirmedRecovery(key, { confirm: true })
             if (!('format' in recovery.record) || recovery.record.switchMutationID === null)
               throw new Error('Missing switch')
-            const destination = await fixture.registry.switchIncarnation(recovery.candidate, {
+            const destination = await switchRecovery(fixture.registry, recovery.candidate, {
               source: recovery.source,
               rejoinID: recovery.record.id,
               proof: recovery.proof,

@@ -76,6 +76,10 @@ import type {
   PersistenceEvent,
   TransactionalGroupEffects,
 } from '../../src/persistence-types.js'
+import {
+  type RegistryRecoveryCoordinator,
+  registryRecoveryCoordinator,
+} from '../../src/registry/recovery-coordinator.js'
 import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import { serveRetiredObligations } from '../../src/registry/retired.js'
 import { registryRetirement } from '../../src/registry/retirement.js'
@@ -92,6 +96,7 @@ import { createGroupSafety, type GroupSafety } from '../../src/safety.js'
 import { gateRegistryMaintenance, restoreCommittedSender } from '../../src/testing.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
 import { createDevicePackages, provisionDevicePackage } from './device-packages.js'
+import { manageRecoveryCandidate, switchRecovery } from './managed-recovery.js'
 import { openedDeliveryContext } from './ownership-context.js'
 import { createRealGroup, testGroupMLSDependencies, testHandleAccess } from './real-group.js'
 import {
@@ -116,6 +121,8 @@ export type RegistryRowSetup = {
   manualRecoveries?: Array<ManualRecoveryRecord>
 }
 export type RegistryFixture = Omit<RegistryFixtureBase, 'reopen'> & {
+  resolveRecoverySwitch: RegistryRecoveryCoordinator['resolveRecoverySwitch']
+  manageRecoveryCandidate: typeof manageRecoveryCandidate
   registry: GroupHandleRegistry
   manualRecovery(): ManualRecoveryStore
   safety(): GroupSafety
@@ -687,6 +694,9 @@ async function assemble(
       })
       return history
     },
+    manageRecoveryCandidate,
+    resolveRecoverySwitch: (record) =>
+      registryRecoveryCoordinator(fixture.registry).resolveRecoverySwitch(record),
     async confirmedRecovery(sourceKey, options) {
       const record = await fixture.device.groups.loadState(sourceKey)
       if (record === null || record.deleted || record.state === null)
@@ -1439,7 +1449,7 @@ export async function createForkNoticeFixture(params: {
       const recovery = await fixture.confirmedRecovery(key, { confirm: true })
       if (!('format' in recovery.record) || recovery.record.switchMutationID === null)
         throw new Error('Missing captured switch')
-      serviceKey = await fixture.registry.switchIncarnation(recovery.candidate, {
+      serviceKey = await switchRecovery(fixture.registry, recovery.candidate, {
         source: recovery.source,
         rejoinID: recovery.record.id,
         proof: recovery.proof,

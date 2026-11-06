@@ -7,6 +7,7 @@ import type {
 } from './control-store.js'
 import type { ConformanceGroupKey } from './persistence-fixture.js'
 import type { ConformanceRegistryFixture, ConformanceRegistryHandle } from './registry-fixture.js'
+import { switchRecovery } from './registry-fixture.js'
 import type { ConformanceGroupSafety, ConformanceManualRecovery } from './safety.js'
 
 export type ConformanceCallTimeRecoveryTarget<Hub> = {
@@ -145,7 +146,9 @@ export function testManualRecoveryConformance<
           remoteDigest: 'theirs',
         })
         const before = await fixture.device.groups.ports(key).control.load()
-        const installedKey = await fixture.registry.switchIncarnation(
+        const installedKey = await switchRecovery(
+          fixture,
+          fixture.registry,
           selectedRecovery.recovery.candidate,
           {
             source: await fixture.registry.recoverySource(key.groupID),
@@ -192,7 +195,7 @@ export function testManualRecoveryConformance<
           { ...selectedRecovery.write, source: { rejoinID: selectedRecovery.record.id } },
         ]) {
           await expect(
-            fixture.registry.switchIncarnation(selectedRecovery.recovery.candidate, {
+            switchRecovery(fixture, fixture.registry, selectedRecovery.recovery.candidate, {
               source: await fixture.registry.recoverySource(key.groupID),
               rejoinID: selectedRecovery.record.id,
               proof: selectedRecovery.recovery.proof,
@@ -203,7 +206,7 @@ export function testManualRecoveryConformance<
         }
         fixture.armNextWorkFault('before-commit')
         await expect(
-          fixture.registry.switchIncarnation(selectedRecovery.recovery.candidate, {
+          switchRecovery(fixture, fixture.registry, selectedRecovery.recovery.candidate, {
             source: await fixture.registry.recoverySource(key.groupID),
             rejoinID: selectedRecovery.record.id,
             proof: selectedRecovery.recovery.proof,
@@ -247,7 +250,7 @@ export function testManualRecoveryConformance<
                 ? { ...selectedRecovery.recovery.proof, verdict: new Uint8Array([1]) }
                 : selectedRecovery.recovery.proof
           await expect(
-            fixture.registry.switchIncarnation(selectedRecovery.recovery.candidate, {
+            switchRecovery(fixture, fixture.registry, selectedRecovery.recovery.candidate, {
               source:
                 failure === 'trust'
                   ? selectedRecovery.recovery.source
@@ -269,7 +272,7 @@ export function testManualRecoveryConformance<
           .apply({ recoveryEpochFloor: 40 }, 'manual-higher-floor')
         const before = await fixture.inspectRows()
         await expect(
-          fixture.registry.switchIncarnation(selectedRecovery.recovery.candidate, {
+          switchRecovery(fixture, fixture.registry, selectedRecovery.recovery.candidate, {
             source: await fixture.registry.recoverySource(key.groupID),
             rejoinID: selectedRecovery.record.id,
             proof: selectedRecovery.recovery.proof,
@@ -292,7 +295,9 @@ export function testManualRecoveryConformance<
           },
         })
         const sourceBefore = await fixture.device.groups.ports(key).control.load()
-        const installedKey = await fixture.registry.switchIncarnation(
+        const installedKey = await switchRecovery(
+          fixture,
+          fixture.registry,
           selectedRecovery.recovery.candidate,
           {
             source: await fixture.registry.recoverySource(key.groupID),
@@ -867,7 +872,7 @@ export function testManualRecoveryConformance<
         ).rejects.toThrow()
         const before = await fixture.inspectRows()
         await expect(
-          fixture.registry.switchIncarnation(pending.recovery.candidate, {
+          switchRecovery(fixture, fixture.registry, pending.recovery.candidate, {
             source: await fixture.registry.recoverySource(key.groupID),
             rejoinID: pending.record.id,
             proof: pending.recovery.proof,

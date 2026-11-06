@@ -112,7 +112,7 @@ import {
 } from './registry/control-batch.js'
 import { controlCommands } from './registry/source-control-commands.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
-import type { RegistryRecoverySource } from './registry/types.js'
+import type { ManagedRecoveryCandidate, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 import { assertNotTerminal } from './terminal-admission.js'
 
@@ -323,7 +323,7 @@ export type RecoveryAdoptionDependencies = {
   environment: RecoveryEnvironment
   readRecoverySource(): Promise<RegistryRecoverySource>
   accept(
-    candidate: GroupHandle,
+    candidate: ManagedRecoveryCandidate,
     params: {
       source: RegistryRecoverySource
       proof: ResyncProof

@@ -18,6 +18,7 @@ import {
   type LogPosition,
   PeerRemovedError,
   RecoveryTargetBehindError,
+  type ResyncProof,
   type SendAdmission,
 } from '@kumiai/rpc'
 
@@ -76,6 +77,7 @@ import {
   registerRecoveryCommands,
   scopedRecoveryEnvironment,
 } from './registry/source-recovery-commands.js'
+import { recoveryCandidateStaged } from './registry/switch.js'
 import { toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
@@ -553,17 +555,12 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         const record = (await control.load()).rejoin
         if (record == null || !('format' in record) || record.format !== 2)
           throw new TypeError('Captured recovery record required')
-        const staged = {
-          incarnation: key.incarnation + 1,
-          epochAfter: Number(candidate.epoch),
-          removed: candidate.state.groupActiveState.kind === 'removedFromGroup',
-          epochAuthenticator: candidate.state.keySchedule.epochAuthenticator.slice(),
-        }
+        const staged = recoveryCandidateStaged(sourceExecutor.executor, candidate)
         await registry.switchIncarnation(candidate, {
           source,
           proof,
           rejoinID: record.id,
-          write: toRegistrySwitchWrite({ record, staged, write: write(staged) }),
+          write: toRegistrySwitchWrite({ record, staged, write: write(copyStoredValue(staged)) }),
         })
       },
     },
@@ -609,6 +606,27 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     binding: origin,
     acceptLegacy: (candidate: RecoveryCandidate, write: AdoptionWriteFactory) =>
       guardedReplace(lazy, candidate.group, write),
+    async acceptManaged(
+      expected: RegistryRecoverySource,
+      proof: ResyncProof,
+      write: AdoptionWriteFactory,
+    ) {
+      const record = (await control.load()).rejoin
+      if (record === null || !('format' in record))
+        throw new TypeError('Captured recovery record required')
+      const candidate = (
+        await sourceExecutor.executor.execute({
+          binding: origin,
+          command: 'recovery.replay',
+          input: {
+            key,
+            recordID: record.id,
+            authorisationID: manualRecovery?.authorisationID,
+          },
+        })
+      ).value
+      await adoption.accept(candidate, { source: expected, proof, write })
+    },
     assertCurrent: () => assertCryptoBinding(sourceExecutor.executor, origin),
     async port(
       reads: EntryReads,

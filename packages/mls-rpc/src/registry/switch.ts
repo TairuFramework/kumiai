@@ -1,4 +1,4 @@
-import { type GroupHandle, relinquishSend } from '@kumiai/mls'
+import { encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
 import {
   APP_TOPIC_LABEL,
   type CheckpointRecord,
@@ -9,6 +9,7 @@ import {
   isHardControlHold,
   RecoveryTargetBehindError,
   type SafetyHold,
+  type StagedAdoption,
   type StoredRejoinRecord,
 } from '@kumiai/rpc'
 
@@ -20,10 +21,10 @@ import {
   retirementDomain,
 } from '../closing-preparation.js'
 import {
+  type ClosingMutation,
   coordinatorBinding,
   type EntryCapability,
   type EntryReads,
-  entryReadsAttempt,
 } from '../entry-capability.js'
 import {
   hasActiveManualRecovery,
@@ -39,12 +40,19 @@ import {
   StorageOutcomeUnknownError,
 } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
-import { inspectRecoveryCapture } from '../recovery.js'
-import { decodeCapturedRecoveryCandidate } from '../recovery-codec.js'
+import {
+  inspectRecoveryCapture,
+  restoreRecoveryCandidateGroupInScope,
+  validateRecoveryCandidateInScope,
+} from '../recovery.js'
+import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from '../recovery-codec.js'
 import { recoveryTrustDigest } from '../recovery-trust-digest.js'
 import { clearGroupCondition } from '../safety-conditions.js'
 import type { ColdEnvironment } from './cold.js'
-import { checkForkRecoveryCaptureInReads } from './recovery-coordinator.js'
+import {
+  checkForkRecoveryCaptureInReads,
+  readRecoveryRecordInReads,
+} from './recovery-coordinator.js'
 import {
   capturedRecord,
   type Reservation,
@@ -60,21 +68,166 @@ import {
 } from './retirement.js'
 import { accountedAdministrativeVersion } from './runtime-facts.js'
 import { readRecoverySource } from './source.js'
-import { readSourceMetadata } from './source-command-runtime.js'
-import { sourceCryptoScope } from './source-crypto-commands.js'
-import { scopedRecoveryEnvironment } from './source-recovery-commands.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
+import type { registrySourceExecutor } from './source-executor.js'
+import type { SourceBinding, SourceExecutor } from './source-executor-types.js'
+import {
+  ownedRecoveryScope,
+  type RecoveryCommands,
+  registerRecoveryEntryRunner,
+  scopedRecoveryEnvironment,
+} from './source-recovery-commands.js'
 import { recoveryTrustFor } from './trust.js'
 import type {
-  GroupHandleRegistry,
   LegacyRegistryRecoverySource,
+  ManagedRecoveryCandidate,
   RegistryRecoverySource,
+  RegistrySwitchParams,
   RegistrySwitchWrite,
 } from './types.js'
 import { type RecoveryEnvironment, validateRegistryHandle } from './validation.js'
 import { verifyRegistryResync } from './verdict.js'
 
 // Explicit host requests and automatic recovery carry separate retirement authority.
-export const automaticRegistrySwitches = new WeakSet<GroupHandle>()
+export const automaticRegistrySwitches = new WeakSet<ManagedRecoveryCandidate>()
+
+type ManagedCandidate = {
+  binding: SourceBinding
+  record: StoredRejoinRecord
+  staged: StagedAdoption
+  retry: boolean
+  automatic: boolean
+  retryBinding?: SourceBinding
+  accepted?: { source: RegistrySwitchParams['source']; proof: RegistrySwitchParams['proof'] }
+  source: RegistryRecoverySource
+}
+const managedCandidates = new WeakMap<SourceExecutor, Map<string, ManagedCandidate>>()
+const replayEnvironments = new WeakMap<SourceExecutor, ColdEnvironment>()
+
+export function recoveryCandidateStaged(
+  executor: SourceExecutor,
+  candidate: ManagedRecoveryCandidate,
+) {
+  const saved = managedCandidates.get(executor)?.get(candidate.id)
+  if (saved === undefined) throw new GroupStateConflictError('Unknown recovery candidate')
+  return copyStoredValue(saved.staged)
+}
+
+async function restoreRecordInScope(params: {
+  record: StoredRejoinRecord
+  source: RegistryRecoverySource
+  scope: SourceCryptoScope
+  environment: RecoveryEnvironment
+  cold: ColdEnvironment
+}): Promise<GroupHandle> {
+  const { record, source, scope } = params
+  scope.assertLive()
+  if ('format' in record) {
+    await validateRecoveryCandidateInScope({
+      record,
+      source,
+      environment: {
+        ...params.environment,
+        assertNotTerminal: scope.assertLive,
+        accept: async () => {
+          throw new Error('Validation cannot install')
+        },
+      },
+    })
+    return scope.protect(
+      await scope.call(() =>
+        restoreRecoveryCandidateGroupInScope({
+          source,
+          candidate: record.candidate,
+          requestKey: record.requestKey,
+          environment: {
+            ...params.environment,
+            assertNotTerminal: scope.assertLive,
+            denySend: true,
+            accept: async () => {
+              throw new Error('Replay cannot install')
+            },
+          },
+        }),
+      ),
+    )
+  }
+  const snapshot =
+    'format' in record
+      ? decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+      : decodeRecoveryCandidate(record.candidate, record.requestKey)
+  scope.assertLive()
+  const candidate = scope.protect(
+    await scope.call(() =>
+      restoreCaptured(params.cold, {
+        ...source.key,
+        incarnation: source.key.incarnation + 1,
+        version: 1,
+        deleted: false,
+        terminal: false,
+        epoch: snapshot.epoch,
+        epochAuthenticator: new Uint8Array(snapshot.state.keySchedule.epochAuthenticator),
+        state: encodeClientState(snapshot.state),
+        credential: source.trust.credential,
+        ledger: snapshot.replyLedger,
+        senderHWM: 0,
+      }),
+    ),
+  )
+  scope.assertLive()
+  if (
+    !sameStoredValue(record.candidateIdentity, {
+      ...source.key,
+      incarnation: source.key.incarnation + 1,
+      epoch: Number(candidate.epoch),
+      authenticator: candidate.state.keySchedule.epochAuthenticator,
+    })
+  )
+    throw new RegistryResyncRefusedError({ reason: 'candidate' })
+  return candidate
+}
+
+export async function replayRecoveryInScope(params: {
+  executor: SourceExecutor
+  binding: SourceBinding
+  reads: EntryReads
+  source: RegistryRecoverySource
+  scope: SourceCryptoScope
+  environment: RecoveryEnvironment
+  input: RecoveryCommands['recovery.replay']['input']
+}): Promise<ManagedRecoveryCandidate> {
+  const { input, scope } = params
+  if (!sameStoredValue(input.key, params.binding.key))
+    throw new GroupStateConflictError('Recovery replay source moved')
+  // Admission precedes even the record lookup: removal may also have deleted the record.
+  const record = confirmedRecord(
+    await readRecoveryRecordInReads(params.reads, input.key, input.authorisationID),
+    input.recordID,
+  )
+  const cold = replayEnvironments.get(params.executor)
+  if (cold === undefined) throw new GroupStateConflictError('Missing recovery replay environment')
+  const candidate = await restoreRecordInScope({ ...params, record, cold })
+  scope.assertLive()
+  const saved: ManagedCandidate = {
+    binding: copyStoredValue(params.binding),
+    record: copyStoredValue(record),
+    staged: {
+      incarnation: record.candidateIdentity.incarnation,
+      epochAfter: Number(candidate.epoch),
+      removed: candidate.state.groupActiveState.kind === 'removedFromGroup',
+      epochAuthenticator: new Uint8Array(candidate.state.keySchedule.epochAuthenticator),
+    },
+    source: copyStoredValue(params.source),
+    retry: false,
+    automatic: false,
+  }
+  const id = crypto.randomUUID()
+  const rows = managedCandidates.get(params.executor) ?? new Map<string, ManagedCandidate>()
+  rows.set(id, saved)
+  managedCandidates.set(params.executor, rows)
+  // Keep only the validated envelope and public association, never the restored handle.
+  return { id }
+}
 
 function exactFields(
   value: unknown,
@@ -170,6 +323,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
   ownerDID: string
   start(): Promise<void>
   held(key: GroupKey): SafetyHold
+  source(): ReturnType<typeof registrySourceExecutor>
 }) {
   const { persistence, capability, retirement } = environment
   const retirementPlans = new Map<string, RetirementRetry>()
@@ -190,26 +344,119 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
   if (coordinator === null) throw new GroupStateConflictError('Missing switch coordinator')
   const stopClosure = observeSourceClosure(coordinator, (key) => purgePlans(key.groupID))
   async function switchIncarnation(
-    input: GroupHandle,
-    params: Parameters<GroupHandleRegistry['switchIncarnation']>[1],
+    input: ManagedRecoveryCandidate,
+    params: RegistrySwitchParams,
   ): Promise<{ key: GroupKey; reservation: Reservation | null }> {
-    retirement.assertEntry(() => params.source.key)
-    const automatic = automaticRegistrySwitches.delete(input)
-    const captured = await relinquishSend(input)
+    capability.assertRoot()
     validateWrite(params.write)
+    retirement.assertEntry(() => params.source.key)
+    const candidate = copyStoredValue(input)
+    const automatic = automaticRegistrySwitches.delete(input)
+    const request = copyStoredValue(params)
+    await environment.start()
+    const source = environment.source()
+    const saved = managedCandidates.get(source.executor)?.get(candidate.id)
+    const replay = await semanticReplay(candidate, request)
+    if (replay !== null) return { key: replay, reservation: null }
+    // Device admission precedes G and any access to the private envelope.
+    const binding =
+      saved !== undefined && !saved.retry
+        ? copyStoredValue(saved.binding)
+        : await source.control.admit(request.source.key, 'recovery')
+    if (saved === undefined) throw new GroupStateConflictError('Unknown recovery candidate')
+    if (!sameStoredValue(binding, saved.binding) && !saved.retry)
+      throw new GroupStateConflictError('Recovery candidate binding is superseded')
+    if (!sameStoredValue(binding, saved.binding)) saved.retryBinding = copyStoredValue(binding)
+    saved.automatic = automatic
+    saved.retry = false
+    const completed = await source.executor.execute({
+      binding,
+      command: 'recovery.switch.prepare',
+      input: [candidate, request],
+    })
+    const result = switchResults.get(completed.value)
+    if (result === undefined) throw new GroupStateConflictError('Switch did not settle')
+    switchResults.delete(completed.value)
+    return result
+  }
+  async function semanticReplay(
+    input: ManagedRecoveryCandidate,
+    params: RegistrySwitchParams,
+  ): Promise<GroupKey | null> {
+    const { source, rejoinID, proof, write } = params
+    return capability.read(source.key.groupID, async (reads) => {
+      const record = await readRecoveryRecordInReads(
+        reads,
+        source.key,
+        write.source.authorisationID,
+      )
+      if (record?.stage !== 'adopted') return null
+      const saved = managedCandidates.get(environment.source().executor)?.get(input.id)
+      const destination = { ...source.key, incarnation: source.key.incarnation + 1 }
+      const metadata = await reads.metadata(destination.incarnation)
+      const trust = await reads.trust()
+      if (
+        saved === undefined ||
+        record.id !== rejoinID ||
+        write.source.rejoinID !== rejoinID ||
+        !sameStoredValue(record, {
+          ...saved.record,
+          stage: 'adopted',
+          ...('format' in record ? { destinationKey: destination } : {}),
+        }) ||
+        !sameStoredValue(record.candidateIdentity, metadata?.initialIdentity) ||
+        !trust?.spentEpochAuthenticators.some((value) =>
+          sameStoredValue(value, record.candidateIdentity.authenticator),
+        ) ||
+        !sameStoredValue(write.destination.control.cursor, {
+          position: record.position,
+          epoch: record.epochAfter,
+        }) ||
+        proof.position !== record.position ||
+        proof.payloadDigest !== record.payloadDigest ||
+        !sameStoredValue(proof.verdict, record.verdict) ||
+        !sameStoredValue(source, saved.accepted?.source ?? saved.source) ||
+        (saved.accepted !== undefined && !sameStoredValue(proof, saved.accepted.proof)) ||
+        ('format' in record &&
+          (!sameStoredValue(record.target, {
+            targetID: proof.targetID,
+            topicID: proof.topicID,
+            groupInfoEpoch: proof.groupInfoEpoch,
+            groupInfoAuthenticator:
+              'groupInfoAuthenticator' in proof ? proof.groupInfoAuthenticator : undefined,
+            captureHead: proof.captureHead,
+          }) ||
+            record.switchMutationID !== write.mutationID))
+      )
+        throw new RegistryResyncRefusedError({ reason: 'tuple' })
+      return destination
+    })
+  }
+  async function switchOwned(
+    input: ManagedRecoveryCandidate,
+    params: RegistrySwitchParams,
+    binding: SourceBinding,
+    signal: AbortSignal,
+  ): Promise<{
+    result: { key: GroupKey; reservation: Reservation | null }
+    closing: ClosingMutation
+  }> {
+    validateWrite(params.write)
+    retirement.assertEntry(() => params.source.key)
+    const automatic =
+      managedCandidates.get(environment.source().executor)?.get(input.id)?.automatic === true
     const { source, rejoinID, proof, write } = copyStoredValue(params)
     const groupID = source.key.groupID
     const planKey = JSON.stringify([groupID, write.mutationID])
     observePlans(groupID)
     const destination = { groupID, incarnation: source.key.incarnation + 1 }
-    const capturedState = capturedRecord(captured, destination, 1)
-    const candidate = await restoreCaptured(environment.cold, capturedState)
-    const cursor = { position: proof.position, epoch: Number(candidate.epoch) }
+    const cursor = { position: proof.position, epoch: write.destination.control.cursor.epoch }
     if (
       write.source.rejoinID !== rejoinID ||
       !sameStoredValue(write.destination.control.cursor, cursor)
     )
       throw new RegistryResyncRefusedError({ reason: 'tuple' })
+    let frozenClosing: ClosingMutation | undefined
     const authorisationID = write.source.authorisationID
     function assertChoice(records: Array<CheckpointRecord>): void {
       if (authorisationID === undefined && hasActiveManualRecovery(records, source.key))
@@ -242,6 +489,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
           break
         }
       }
+      await ownedRecoveryScope(environment.source().executor, binding, reads, signal)
       assertChoice(await reads.checkpoints())
       const control = await reads.control(source.key.incarnation)
       const manual =
@@ -254,13 +502,6 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       if (record?.stage === 'adopted') {
         if (record.id !== rejoinID) throw new RegistryResyncRefusedError({ reason: 'unaccepted' })
         // Durable adoption proves this semantic replay even after later markers or retirement.
-        await verifyRegistryResync({
-          source,
-          authorisationID,
-          candidate,
-          record: { ...record, stage: 'confirmed' },
-          proof,
-        })
         return true
       }
       if (resolved === 'committed')
@@ -271,7 +512,8 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       confirmedRecord(record, rejoinID)
       return false
     })
-    if (replay) return { key: destination, reservation: null }
+    if (replay)
+      throw new GroupStateConflictError('Switch concurrently adopted; resolve saved mutation')
 
     retirement.assertAvailable(groupID)
     await environment.start()
@@ -281,34 +523,44 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     }))
     assertSafety(control)
     if (automatic && control.commitOnce !== null) {
-      matchSource(initialSource, source)
-      const confirmed = confirmedRecord(control.rejoin, rejoinID)
-      if (
-        authorisationID !== undefined ||
-        !('format' in confirmed) ||
-        confirmed.trigger !== 'automatic'
-      )
-        throw new RegistryResyncRefusedError({ reason: 'tuple' })
-      const saved = decodeCapturedRecoveryCandidate(confirmed.candidate, confirmed.requestKey)
-      const inspected = await inspectRecoveryCapture({
-        source: source as RegistryRecoverySource,
-        reply: {
-          sealed: saved.attestedReply,
-          requestID: saved.requestID,
-          requestKey: confirmed.requestKey,
-          epochFloor: null,
-        },
-        environment: environment.recovery,
+      await capability.read(groupID, async (reads) => {
+        const scope = await ownedRecoveryScope(
+          environment.source().executor,
+          binding,
+          reads,
+          signal,
+        )
+        const current = await readRecoverySource(reads, groupID)
+        matchSource(current, source)
+        const record = confirmedRecord(
+          await readRecoveryRecordInReads(reads, source.key, authorisationID),
+          rejoinID,
+        )
+        if (
+          !('format' in record) ||
+          record.trigger !== 'automatic' ||
+          authorisationID !== undefined
+        )
+          throw new RegistryResyncRefusedError({ reason: 'tuple' })
+        const captured = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+        const inspected = await inspectRecoveryCapture({
+          source: current,
+          reply: {
+            sealed: captured.attestedReply,
+            requestID: captured.requestID,
+            requestKey: record.requestKey,
+            epochFloor: null,
+          },
+          environment: scopedRecoveryEnvironment(environment.recovery, scope),
+        })
+        if (
+          inspected === null ||
+          inspected.epoch <= (current.identity?.epoch ?? 0) ||
+          inspected.epoch !== record.target.groupInfoEpoch ||
+          !sameStoredValue(inspected.authenticator, record.target.groupInfoAuthenticator)
+        )
+          throw new RegistryResyncRefusedError({ reason: 'tuple' })
       })
-      if (
-        inspected === null ||
-        inspected.groupID !== groupID ||
-        inspected.epoch <= (source.identity?.epoch ?? 0) ||
-        inspected.epoch !== confirmed.target.groupInfoEpoch ||
-        !sameStoredValue(inspected.authenticator, confirmed.target.groupInfoAuthenticator)
-      )
-        throw new RegistryResyncRefusedError({ reason: 'tuple' })
-      await verifyRegistryResync({ source, candidate, record: confirmed, proof })
     }
     // A losing attempt never obtains a settlement capable of lifting the winner's fence.
     const attempt = retirement.beginRetirement(source.key)
@@ -321,8 +573,15 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     let hooked = false
     let retryPlan: RetirementRetry | undefined
     function settle(outcome: 'committed' | 'rolled-back'): void {
-      if (outcome === 'committed') purgePlans(groupID)
-      else if (retryPlan !== undefined && !disposed) retirementPlans.set(planKey, retryPlan)
+      if (outcome === 'committed') {
+        const saved = managedCandidates.get(environment.source().executor)?.get(input.id)
+        if (saved !== undefined) saved.accepted = copyStoredValue({ source, proof })
+        purgePlans(groupID)
+      } else if (retryPlan !== undefined && !disposed) {
+        retirementPlans.set(planKey, retryPlan)
+        const saved = managedCandidates.get(environment.source().executor)?.get(input.id)
+        if (saved !== undefined) saved.retry = true
+      }
       attempt.settle(outcome)
       stopObservation()
     }
@@ -344,11 +603,15 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
           stopObservation = capability.observe(groupID, (observation) => {
             if (observation.mutationID === write.mutationID) settle('committed')
           })
-          return await capability.run(
+          const result = await capability.run(
             { groupID, mutationID: write.mutationID },
             async (reads, closing) => {
-              await readSourceMetadata(reads, source.key)
-              const recoveryScope = sourceCryptoScope(entryReadsAttempt(reads), () => {})
+              const recoveryScope = await ownedRecoveryScope(
+                environment.source().executor,
+                binding,
+                reads,
+                signal,
+              )
               const recoveryEnvironment = scopedRecoveryEnvironment(
                 environment.recovery,
                 recoveryScope,
@@ -373,6 +636,36 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                   : manual.attempt,
                 rejoinID,
               )
+              const savedCandidate = managedCandidates
+                .get(environment.source().executor)
+                ?.get(input.id)
+              if (
+                savedCandidate === undefined ||
+                (!sameStoredValue(savedCandidate.binding, binding) &&
+                  !sameStoredValue(savedCandidate.retryBinding, binding)) ||
+                !sameStoredValue(savedCandidate.record, record)
+              )
+                throw new GroupStateConflictError('Recovery candidate record moved')
+              const restoredCandidate = await restoreRecordInScope({
+                record,
+                source: current,
+                scope: recoveryScope,
+                environment: recoveryEnvironment,
+                cold: environment.cold,
+              })
+              const captured = await relinquishSend(restoredCandidate)
+              recoveryScope.assertLive()
+              const capturedState = capturedRecord(captured, destination, 1)
+              const candidate =
+                'format' in record
+                  ? recoveryScope.protect(
+                      await recoveryScope.call(() =>
+                        restoreCaptured(environment.cold, capturedState),
+                      ),
+                    )
+                  : restoredCandidate
+              if (cursor.epoch !== Number(candidate.epoch))
+                throw new RegistryResyncRefusedError({ reason: 'tuple' })
               if ('format' in record) {
                 if (manual !== null && record.target.groupInfoEpoch < (manual.epochFloor ?? 0))
                   throw new RecoveryTargetBehindError('Manual recovery capture is target-behind')
@@ -400,7 +693,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                         requestKey: record.requestKey,
                         epochFloor: floor,
                       },
-                      environment.recovery,
+                      recoveryEnvironment,
                     ))
                   )
                     throw new RecoveryTargetBehindError('Fork recovery capture is target-behind')
@@ -418,7 +711,9 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 record,
                 proof,
                 authorisationID,
+                options: recoveryEnvironment.options,
               })
+              recoveryScope.assertLive()
               // Spent admission is independent of provider CAS and candidate epoch ordering.
               if (
                 current.trust.spentEpochAuthenticators.some((spent) =>
@@ -545,6 +840,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 domain: await retirementDomain(reads, nextLifetime, [state]),
               })
               retryPlan = retry
+              frozenClosing = (frozen as typeof frozen & { closing: ClosingMutation }).closing
               return frozen
             },
             async (stores, prepared) => {
@@ -635,6 +931,9 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               return { key: destination, reservation: prepared.reservation }
             },
           )
+          if (frozenClosing === undefined)
+            throw new GroupStateConflictError('Missing frozen switch')
+          return { result, closing: frozenClosing }
         } catch (error) {
           if (!(error instanceof RetirementWorkChangedError)) throw error
           stopObservation()
@@ -648,7 +947,24 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       stopDrainObservation()
     }
   }
+  const switchResults = new WeakMap<
+    ClosingMutation,
+    { key: GroupKey; reservation: Reservation | null }
+  >()
   return {
+    configure(executor: SourceExecutor) {
+      replayEnvironments.set(executor, environment.cold)
+      registerRecoveryEntryRunner(
+        executor,
+        async (origin, _command, args, signal) => {
+          const [candidate, input] = args as RecoveryCommands['recovery.switch.prepare']['input']
+          const prepared = await switchOwned(candidate, input, origin, signal)
+          switchResults.set(prepared.closing, prepared.result)
+          return prepared.closing as never
+        },
+        ['recovery.switch.prepare'],
+      )
+    },
     switchIncarnation,
     dispose() {
       disposed = true

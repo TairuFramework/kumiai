@@ -28,6 +28,7 @@ import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { retireToSuccessor } from '../src/successor.js'
 import { preparedTransition } from './fixtures/closing.js'
+import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRegistryFixture, registryFixtureForceOwnerMarker } from './fixtures/registry.js'
 import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
@@ -622,7 +623,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
                 successor: { groupID: 'other', incarnation: 1 },
               })
             else if (entry === 'lifecycle switch')
-              nested = env.fixture.registry.switchIncarnation(await env.fixture.makeHandle(2), {
+              nested = switchRecovery(env.fixture.registry, await env.fixture.makeHandle(2), {
                 source: await env.fixture.registry.recoverySource(env.key.groupID),
                 rejoinID: 'absent',
                 proof: {
@@ -1187,7 +1188,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
             format: 'legacy',
           })
           lifecycle = async () =>
-            env.fixture.registry.switchIncarnation(recovery.candidate, {
+            switchRecovery(env.fixture.registry, recovery.candidate, {
               source: await env.fixture.registry.recoverySource(env.key.groupID),
               rejoinID: recovery.record.id,
               proof: recovery.proof,
@@ -1756,7 +1757,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               confirm: true,
               format: 'legacy',
             })
-            const newKey = await fixture.registry.switchIncarnation(recovery.candidate, {
+            const newKey = await switchRecovery(fixture.registry, recovery.candidate, {
               source: await fixture.registry.recoverySource(groupID),
               rejoinID: recovery.record.id,
               proof: recovery.proof,
