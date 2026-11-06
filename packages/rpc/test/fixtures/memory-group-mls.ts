@@ -1832,6 +1832,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
               const identity = record.candidateIdentity
               if (
                 identity == null ||
+                typeof identity !== 'object' ||
+                Array.isArray(identity) ||
                 identity.groupID !== saved.source.key.groupID ||
                 identity.incarnation !== saved.source.key.incarnation + 1 ||
                 identity.epoch !== held.info.epoch + 1 ||

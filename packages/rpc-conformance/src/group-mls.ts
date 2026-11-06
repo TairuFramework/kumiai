@@ -579,6 +579,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       'key',
       'candidate',
       'missing candidate identity',
+      'array candidate identity',
       'candidate group',
       'candidate incarnation',
       'candidate epoch',
@@ -632,6 +633,8 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         }
         if (field === 'missing candidate identity')
           Reflect.deleteProperty(record, 'candidateIdentity')
+        if (field === 'array candidate identity')
+          record.candidateIdentity = Object.assign([], record.candidateIdentity)
         if (field === 'candidate group') record.candidateIdentity.groupID = 'other'
         if (field === 'candidate incarnation') record.candidateIdentity.incarnation++
         if (field === 'candidate epoch') record.candidateIdentity.epoch++
