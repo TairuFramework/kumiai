@@ -35,7 +35,6 @@ import {
   type RecoveryEvent,
   type StrandObservation,
 } from '@kumiai/rpc'
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../../../../packages/mls-rpc/src/app-publication.js'
@@ -545,7 +544,7 @@ export async function makeCheckpointPeer(
   })
   const readEvidence = vi.fn(() => groups.readEvidence(key))
   const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
-    sourceWire: createMemorySourceWire(),
+    sourceWire: await registry.registry.sourceWire(key),
     completion,
     openedDeliveryContext,
     ...callbacks,

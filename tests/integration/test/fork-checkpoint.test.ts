@@ -8,7 +8,10 @@ import {
 import { digestAppliedCommit } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import * as checkpointModule from '../../../packages/mls-rpc/src/checkpoint.js'
 import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
+import { registrySourceExecutor } from '../../../packages/mls-rpc/src/registry/source-executor.js'
+import * as checkpointWorkerModule from '../../../packages/rpc/src/checkpoint-worker.js'
 import { createCheckpointSplitView } from './fixtures/checkpoint-split-view.js'
 import { createForkFixture } from './fixtures/fork-halt.js'
 
@@ -33,6 +36,61 @@ async function published(f: Awaited<ReturnType<typeof setup>>) {
       expect(device.hub.published.filter((row) => row.topicID === f.topicID)).toHaveLength(2)
   })
 }
+
+test('checkpoint fixture retains registry admission after signing settles', async () => {
+  const entered =
+    Promise.withResolvers<Parameters<typeof checkpointModule.createCheckpointService>[0]>()
+  const release = Promise.withResolvers<void>()
+  const starts: Array<Promise<void>> = []
+  const createWorker = checkpointWorkerModule.createCheckpointWorker
+  vi.spyOn(checkpointWorkerModule, 'createCheckpointWorker').mockImplementation((params) => {
+    const worker = createWorker(params)
+    return {
+      ...worker,
+      start() {
+        const running = worker.start()
+        starts.push(running)
+        return running
+      },
+    }
+  })
+  const create = checkpointModule.createCheckpointService
+  let parked = false
+  vi.spyOn(checkpointModule, 'createCheckpointService').mockImplementation((params) => {
+    const service = create(params)
+    return {
+      ...service,
+      async signInstalled(...args) {
+        const signed = await service.signInstalled(...args)
+        if (!parked && signed !== null) {
+          parked = true
+          entered.resolve(params)
+          await release.promise
+        }
+        return signed
+      },
+    }
+  })
+  const f = await setup()
+  try {
+    const params = await entered.promise
+    const device = [f.left, f.right].find((d) => d.fixture.registry === params.registry)
+    if (device === undefined) throw new Error('Missing signing device')
+    const gate = await params.registry.sourceWire(params.key)
+    const publish = vi.spyOn(device.hub, 'publish')
+    const error = new Error('checkpoint source superseded')
+    registrySourceExecutor(params.registry).control.invalidate(params.key, error)
+    expect(() => gate.assertInvocation()).toThrow(error)
+    release.resolve()
+    await Promise.all(starts)
+    expect(
+      publish,
+      'closed signing authority cannot publish the delayed result',
+    ).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+  }
+})
 
 test('both installed split views detect without halting', async () => {
   const f = await setup()

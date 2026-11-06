@@ -397,7 +397,7 @@ export function createGroupPeerWithControlWalk<
   }
   const completion = input.completion
   const originalBatch = appBatch(input.crypto)
-  const batch = originalBatch === undefined ? undefined : terminalPort(originalBatch)
+  const batch = originalBatch === undefined ? undefined : sourcePort(originalBatch)
   const originalControlBinding = input.mls == null ? undefined : controlBatch(input.mls)
   const controlBinding: ControlBatchBinding | undefined =
     originalControlBinding === undefined
@@ -405,7 +405,7 @@ export function createGroupPeerWithControlWalk<
       : {
           key: originalControlBinding.key,
           run: (work) => {
-            sourceWire.assertInvocation()
+            assertSourceInvocation()
             return originalControlBinding.run({ ...work, signal: terminalControlSignal() })
           },
         }
@@ -422,6 +422,11 @@ export function createGroupPeerWithControlWalk<
       ? input.openedDeliveryContext
       : requireOpenedDeliveryContext(input.openedDeliveryContext)
   const openedScope = { owner: {}, key: completion.key }
+  // Key disposal belongs to completion, never to the guarded source facade.
+  const releaseRequest = input.mls?.releaseRecoveryRequest.bind(input.mls)
+  const releaseCompletedRecoveryRequest = (reference: Uint8Array): void => {
+    releaseRequest?.(reference)
+  }
   const boundary = createHostBoundary()
   // Certified removal outlives the public host boundary.
   const settlementBoundary = createHostBoundary()
@@ -446,25 +451,20 @@ export function createGroupPeerWithControlWalk<
   const applyResolved: typeof applyControlResolved = (store, changes, mutationID) =>
     applyControlResolved(store, changes, mutationID, undefined, controlAbort.signal)
   let locallyRemoved = false
-  // Refuse private-state work at the port, including continuations admitted before removal.
-  function terminalPort<TPort extends object>(
-    port: TPort,
-    allowed: Array<PropertyKey> = [],
-  ): TPort {
+  // All private ports, including returned facades, use the same source boundary.
+  function sourcePort<TPort extends object>(port: TPort, allowed: Array<PropertyKey> = []): TPort {
     return new Proxy({} as TPort, {
       get: (_target, key) => {
         const value: unknown = Reflect.get(port, key, port)
         if (typeof value !== 'function') return value
         return (...args: Array<unknown>) => {
-          if (!allowed.includes(key) && removalCommitted())
-            throw new PeerRemovedError('Peer was removed')
           const callback = Reflect.get(port, key, port) as (...args: Array<unknown>) => unknown
-          if (!allowed.includes(key)) sourceWire.assertInvocation()
+          if (!allowed.includes(key)) assertSourceInvocation()
           const result = Reflect.apply(callback, port, args)
           if (key === 'restoreValidation' || key === 'restoreRecovery' || key === 'applyRecovery')
             return Promise.resolve(result).then((restored) => {
               return restored !== null && typeof restored === 'object'
-                ? terminalPort(restored)
+                ? sourcePort(restored)
                 : restored
             })
           return result
@@ -486,8 +486,7 @@ export function createGroupPeerWithControlWalk<
       if (typeof value !== 'function') return value
       return (...args: Array<unknown>) => {
         if (key === 'fetchTopic' || key === 'publish') {
-          if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
-          sourceWire.assertInvocation()
+          assertSourceInvocation()
         }
         return Reflect.apply(value, network, args)
       }
@@ -499,34 +498,34 @@ export function createGroupPeerWithControlWalk<
     prepareBuild:
       input.prepareBuild === undefined
         ? undefined
-        : terminalPort({ prepareBuild: input.prepareBuild }).prepareBuild,
-    adopt: input.adopt === undefined ? undefined : terminalPort({ adopt: input.adopt }).adopt,
+        : sourcePort({ prepareBuild: input.prepareBuild }).prepareBuild,
+    adopt: input.adopt === undefined ? undefined : sourcePort({ adopt: input.adopt }).adopt,
   })
-  params.crypto = terminalPort(params.crypto, ['epoch', 'frameEpoch', 'frameAAD'])
+  params.crypto = sourcePort(params.crypto, ['epoch', 'frameEpoch', 'frameAAD'])
   if (params.mls !== undefined) {
     const port = params.mls
-    const guarded = terminalPort(port, ['sendAdmission', 'onSafetyHold', 'onSafetyChanged'])
+    const guarded = sourcePort(port, ['sendAdmission', 'onSafetyHold', 'onSafetyChanged'])
     params.mls = {
       ...guarded,
       isLedgerComplete: async () => {
         if (sourceStopped() || removalCommitted()) return false
-        sourceWire.assertInvocation()
+        assertSourceInvocation()
         return port.isLedgerComplete()
       },
       ...(port.capturedRecovery === undefined
         ? {}
-        : { capturedRecovery: terminalPort(port.capturedRecovery) }),
+        : { capturedRecovery: sourcePort(port.capturedRecovery) }),
     }
   }
-  if (params.validation !== undefined) params.validation = terminalPort(params.validation)
+  if (params.validation !== undefined) params.validation = sourcePort(params.validation)
   if (params.appPublication !== undefined)
-    params.appPublication = terminalPort(params.appPublication, ['assertRoot', 'snapshot'])
+    params.appPublication = sourcePort(params.appPublication, ['assertRoot', 'snapshot'])
   if (params.checkpoints !== undefined) {
     const checkpoints = params.checkpoints
     params.checkpoints = {
       ...checkpoints,
       signInstalled: (...args) => {
-        sourceWire.assertInvocation()
+        assertSourceInvocation()
         return checkpoints.signInstalled(...args)
       },
     }
@@ -1323,6 +1322,7 @@ export function createGroupPeerWithControlWalk<
    */
   let disposed = false
   const unwatchSource = sourceWire.onRevoked((error) => {
+    if (sourceRevocation !== undefined) return
     sourceRevocation = error
     stopSourceWork()
     // The closing entry retains persistence authority; revocation must not cancel its signal.
@@ -1337,9 +1337,20 @@ export function createGroupPeerWithControlWalk<
   const assertNotDisposed = (): void => {
     if (disposed) throw new PeerDisposedError('Peer is disposed')
   }
+  // Every source port and retained continuation crosses this captured authority.
+  function assertSourceInvocation(): void {
+    if (sourceRevocation !== undefined) throw sourceRevocation
+    if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
+    sourceWire.assertInvocation()
+  }
   const assertLive = (): void => {
     assertNotDisposed()
     if (sourceRevocation !== undefined) throw sourceRevocation
+  }
+  function continueSource(work: () => void): void {
+    if (sourceStopped() || removalCommitted()) return
+    assertSourceInvocation()
+    work()
   }
   function sourceStopped(): boolean {
     return disposed || sourceRevocation !== undefined
@@ -1610,20 +1621,8 @@ export function createGroupPeerWithControlWalk<
    * why a loss is RETURNED to the host, never handed to it under the lock.
    */
   let commitTail: Promise<void> = Promise.resolve()
-  const runSerial = <T>(fn: () => Promise<T>): Promise<T> => {
-    const op = commitTail.then(async () => {
-      controlReplayed = false
-      if (safetyHold() === null && epochNeedsBuild && mls != null && !removalCommitted())
-        await refreshControl()
-      if (safetyHold() === null && epochNeedsBuild && mls != null && !removalCommitted()) {
-        await resolveAnchorRotation({ port: mls })
-        if (anchorPending == null && epochRuntime.hasInboxLane()) {
-          await rebuildEpoch()
-          epochNeedsBuild = false
-        }
-      }
-      return await fn()
-    })
+  const runCompletionSerial = <T>(fn: () => Promise<T>): Promise<T> => {
+    const op = commitTail.then(fn)
     commitTail = op.then(
       () => {},
       () => {},
@@ -1642,6 +1641,33 @@ export function createGroupPeerWithControlWalk<
       },
     )
   }
+
+  const runSerial = <T>(fn: () => Promise<T>): Promise<T> =>
+    runCompletionSerial(async () => {
+      controlReplayed = false
+      if (
+        !sourceStopped() &&
+        safetyHold() === null &&
+        epochNeedsBuild &&
+        mls != null &&
+        !removalCommitted()
+      )
+        await refreshControl()
+      if (
+        !sourceStopped() &&
+        safetyHold() === null &&
+        epochNeedsBuild &&
+        mls != null &&
+        !removalCommitted()
+      ) {
+        await resolveAnchorRotation({ port: mls })
+        if (anchorPending == null && epochRuntime.hasInboxLane()) {
+          await rebuildEpoch()
+          epochNeedsBuild = false
+        }
+      }
+      return await fn()
+    })
 
   /**
    * Whether saved operations have been settled in the lane operation now running. Cleared when an
@@ -3022,7 +3048,7 @@ export function createGroupPeerWithControlWalk<
   function advertiseBufferedControl(): void {
     if (
       controlBinding === undefined ||
-      disposed ||
+      sourceStopped() ||
       !controlPreparationReady ||
       safetyHold() !== null ||
       removalCommitted() ||
@@ -3140,13 +3166,15 @@ export function createGroupPeerWithControlWalk<
         }
       })
       .catch(() => {
-        if (disposed) return
         retryBufferedPreparation()
       })
       .finally(() => {
         if (controlAttempt === attempt) controlAttempt = undefined
-        if (consumed && !disposed) advertiseBufferedControl()
         controlChecks.delete(check)
+        if (consumed) continueSource(advertiseBufferedControl)
+      })
+      .catch(() => {
+        retryBufferedPreparation()
       })
     controlChecks.add(check)
   }
@@ -3536,10 +3564,10 @@ export function createGroupPeerWithControlWalk<
       Math.max(0, deadline - Date.now()),
     )
   }
-  const refreshControl = async (
-    freshEvidence?: ControlEvidenceSnapshot,
-    proven?: { control: PublicControlSnapshot; epoch: number },
-  ): Promise<void> => {
+  const refreshStoredControl = async (proven?: {
+    control: PublicControlSnapshot
+    epoch: number
+  }): Promise<PublicControlSnapshot | undefined> => {
     if (control == null) return
     const generation = safetyGeneration
     let snapshot = proven?.control ?? (await control.load())
@@ -3560,10 +3588,10 @@ export function createGroupPeerWithControlWalk<
     }
     if (snapshot.commitOnce !== null && !snapshot.commitOnce.reported)
       scheduleBuildReport(snapshot.commitOnce.deadline)
-    if (generation !== safetyGeneration) return await refreshControl(freshEvidence)
+    if (generation !== safetyGeneration) return await refreshStoredControl()
     for (const [id, buffers] of ownedRecoveryBuffers) {
       if (snapshot.rejoin?.id === id) continue
-      mls?.releaseRecoveryRequest(buffers.requestKey)
+      releaseCompletedRecoveryRequest(buffers.requestKey)
       buffers.requestKey.fill(0)
       buffers.candidate.fill(0)
       ownedRecoveryBuffers.delete(id)
@@ -3579,41 +3607,6 @@ export function createGroupPeerWithControlWalk<
     if (controlHold !== null) {
       stranded = true
       healRequested = false
-    }
-    const currentEpoch =
-      removalCommitted() || safetyHold() !== null || params.recoveryOnly
-        ? undefined
-        : (proven?.epoch ?? (await mls?.readEpoch()))
-    if (params.recoveryOnly || snapshot.commitOnce === null || hardControlHeld()) {
-      unresolvedControlSlot = false
-      slotEvidenceStamp = null
-      cancelControlSlotRetry()
-    } else if (params.readEvidence !== undefined && proven === undefined) {
-      const slot = snapshot.commitOnce
-      const row = snapshot.applied.find((row) => row.epoch === slot.epoch)
-      const stamp = JSON.stringify([
-        slot.incarnation,
-        slot.epoch,
-        slot.publishID,
-        slot.payloadDigest,
-        currentEpoch,
-        snapshot.cursor?.epoch,
-        row?.payloadDigest,
-        row?.removed,
-        snapshot.operations.some((op) => op.id === slot.opID),
-        slot.reported,
-      ])
-      if (freshEvidence !== undefined || stamp !== slotEvidenceStamp) {
-        unresolvedControlSlot = true
-        try {
-          const evidence = freshEvidence ?? (await params.readEvidence())
-          unresolvedControlSlot = hasUnresolvedControlSlot(snapshot, evidence)
-          slotEvidenceStamp = stamp
-          if (!unresolvedControlSlot) cancelControlSlotRetry()
-        } catch {
-          // A transient read cannot undo a committed ack or prove slot settlement.
-        }
-      }
     }
     const activeOperations = executableOperations(snapshot)
     const firstOperation = activeOperations[0]
@@ -3661,8 +3654,19 @@ export function createGroupPeerWithControlWalk<
     durableStrand = snapshot.strand
     if (safetyHold() !== null) {
       stranded ||= snapshot.strand !== null || cursor?.stranded === true
-      return
+      return snapshot
     }
+    if (!params.recoveryOnly && !sourceStopped() && !removalCommitted())
+      refreshControlCursor(snapshot, proven?.epoch ?? appliedEpoch)
+    if (params.recoveryOnly || snapshot.commitOnce === null || hardControlHeld()) {
+      unresolvedControlSlot = false
+      slotEvidenceStamp = null
+      cancelControlSlotRetry()
+    }
+    return snapshot
+  }
+  function refreshControlCursor(snapshot: PublicControlSnapshot, currentEpoch: number): void {
+    const cursor = snapshot.cursor
     if (cursor != null && cursor.epoch === currentEpoch) {
       if (cursor.position != null && (reconciledHead == null || reconciledHead < cursor.position))
         reconciledHead = cursor.position
@@ -3686,6 +3690,56 @@ export function createGroupPeerWithControlWalk<
         stranded = true
       }
     }
+  }
+  const refreshControl = async (
+    freshEvidence?: ControlEvidenceSnapshot,
+    proven?: { control: PublicControlSnapshot; epoch: number },
+  ): Promise<void> => {
+    const snapshot = await refreshStoredControl(proven)
+    if (
+      snapshot === undefined ||
+      params.recoveryOnly ||
+      sourceStopped() ||
+      removalCommitted() ||
+      safetyHold() !== null
+    )
+      return
+    const currentEpoch = proven?.epoch ?? (await mls?.readEpoch())
+    if (sourceStopped() || removalCommitted()) return
+    if (
+      snapshot.commitOnce !== null &&
+      !hardControlHeld() &&
+      params.readEvidence !== undefined &&
+      proven === undefined
+    ) {
+      const slot = snapshot.commitOnce
+      const row = snapshot.applied.find((row) => row.epoch === slot.epoch)
+      const stamp = JSON.stringify([
+        slot.incarnation,
+        slot.epoch,
+        slot.publishID,
+        slot.payloadDigest,
+        currentEpoch,
+        snapshot.cursor?.epoch,
+        row?.payloadDigest,
+        row?.removed,
+        snapshot.operations.some((op) => op.id === slot.opID),
+        slot.reported,
+      ])
+      if (freshEvidence !== undefined || stamp !== slotEvidenceStamp) {
+        unresolvedControlSlot = true
+        try {
+          const evidence = freshEvidence ?? (await params.readEvidence())
+          unresolvedControlSlot = hasUnresolvedControlSlot(snapshot, evidence)
+          slotEvidenceStamp = stamp
+          if (!unresolvedControlSlot) cancelControlSlotRetry()
+        } catch {
+          // A transient read cannot undo a committed ack or prove slot settlement.
+        }
+      }
+    }
+    if (!sourceStopped() && !removalCommitted() && safetyHold() === null)
+      refreshControlCursor(snapshot, currentEpoch ?? appliedEpoch)
   }
 
   const unknownChanges = (snapshot: ControlSnapshot) => {
@@ -4335,7 +4389,7 @@ export function createGroupPeerWithControlWalk<
         try {
           // Held storage retries must survive a rejected startup without enabling network work.
           if (initialSafetyLoaded && safetyHold() !== null) {
-            await runSerial(serviceStorageOnly)
+            await runCompletionSerial(serviceStorageOnly)
             retry = hasOperations
             if (!retry) operationBackoff = 1000
             return
@@ -4653,10 +4707,10 @@ export function createGroupPeerWithControlWalk<
   const ack = async (id: string): Promise<void> => {
     await ready
     assertNotDisposed()
-    await runSerial(async () => {
+    await runCompletionSerial(async () => {
       if (control != null) await applyResolved(control, { deleteOutcomes: [id] }, newPublishID())
       emittedOutcomes.delete(id)
-      await refreshControl()
+      await refreshStoredControl()
     })
     scheduleControlSlotRetry(0)
   }
@@ -4667,7 +4721,7 @@ export function createGroupPeerWithControlWalk<
       await ready
       assertNotDisposed()
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
-      await runSerial(async () => {
+      await runCompletionSerial(async () => {
         if (control == null) return
         const snapshot = await control.load()
         if (
@@ -4685,7 +4739,7 @@ export function createGroupPeerWithControlWalk<
           deleteWelcomes: snapshot.welcomes.map(({ opID }) => opID),
         }
         await applyResolved(control, changes, newPublishID())
-        await refreshControl()
+        await refreshStoredControl()
         pendingRecovery = null
         awaitingBootstrap = null
         inFlightEntries = null
@@ -6143,12 +6197,16 @@ export function createGroupPeerWithControlWalk<
   }
 
   let pendingRestored = false
+  let pendingRestoration: Promise<void> | undefined
+  const ensurePendingRestored = (): Promise<void> => {
+    pendingRestoration ??= restorePending().then(() => {
+      if (!disposed) pendingRestored = true
+    })
+    return pendingRestoration
+  }
   const serviceStorageOnly = async (): Promise<void> => {
     storageServicePending = true
-    if (!pendingRestored) {
-      await restorePending()
-      pendingRestored = true
-    }
+    if (!pendingRestored) await ensurePendingRestored()
     if (disposed) return
     await settleOperations()
     await deliverPendingWelcomes()
@@ -6205,11 +6263,11 @@ export function createGroupPeerWithControlWalk<
       : mls?.onSafetyHold?.(latchSafetyHold)
   const safetyReady = refreshControl()
   const initialise = async (): Promise<void> => {
-    await safetyReady
-    initialSafetyLoaded = true
     const stopped = () =>
       sourceStopped() || removalCommitted() || (manual === undefined && safetyHold() !== null)
     try {
+      await safetyReady
+      initialSafetyLoaded = true
       if (stopped()) return
       if (params.recoveryOnly) {
         await assertRecoveryOpen()
@@ -6266,8 +6324,7 @@ export function createGroupPeerWithControlWalk<
       }
       if (stopped()) return
       if (removalCommitted()) {
-        await restorePending()
-        pendingRestored = true
+        await ensurePendingRestored()
         appLane.retryDelivery()
         return
       }
@@ -6297,8 +6354,7 @@ export function createGroupPeerWithControlWalk<
         }
       }
       if (stopped()) return
-      await restorePending()
-      pendingRestored = true
+      await ensurePendingRestored()
       if (stopped()) return
       await initControlLanes()
       if (stopped()) return
@@ -6378,17 +6434,20 @@ export function createGroupPeerWithControlWalk<
       advertiseBufferedControl()
       if (startupComplete && controlBinding !== undefined) appLane.kick()
     } catch (error) {
-      if (!(error instanceof PeerRemovedError && removalCommitted()) && !safetyRefusal(error))
+      if (
+        !sourceStopped() &&
+        !(error instanceof PeerRemovedError && removalCommitted()) &&
+        !safetyRefusal(error)
+      )
         throw error
     } finally {
       // Owed storage work survives every early safety exit, without control topics or a drain.
-      if (!disposed && removalCommitted()) {
-        await restorePending()
-        pendingRestored = true
+      if (!disposed && (sourceRevocation !== undefined || removalCommitted())) {
+        await ensurePendingRestored()
         appLane.retryDelivery()
       } else if (!disposed && safetyHold() !== null) {
         try {
-          await runSerial(serviceStorageOnly)
+          await runCompletionSerial(serviceStorageOnly)
         } catch {
           // Owed-work failures neither reject readiness nor replace an earlier startup error.
           scheduleOperations(operationBackoff)
@@ -6413,7 +6472,7 @@ export function createGroupPeerWithControlWalk<
   void ready
     .then(
       async () => {
-        await runSerial(deliverPendingWelcomes)
+        await runCompletionSerial(deliverPendingWelcomes)
         if (sourceStopped() || removalCommitted()) return
         logDelivery?.trigger()
         const recoverySnapshot = await control?.load()
@@ -6526,8 +6585,10 @@ export function createGroupPeerWithControlWalk<
     retryAppDelivery: rootEntry(async (topicID?: string) => {
       if (disposed) return
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
+      if (!pendingRestored) await ensurePendingRestored()
+      if (disposed) return
       appLane.retryDelivery(topicID)
-      retryAppPull()
+      continueSource(retryAppPull)
     }, true),
     dropAppFrame: rootEntry(async (topicID: string, position: string) => {
       await ready
