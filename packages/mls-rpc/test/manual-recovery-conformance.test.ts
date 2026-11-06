@@ -409,8 +409,15 @@ for (const mode of ['real-mls', 'double'] as const) {
       const key = { groupID: 'manual-recovery', incarnation: 1 }
       let privateSpies: Array<ReturnType<typeof vi.spyOn>> = []
       try {
-        const recovery = await fixture.confirmedRecovery(key, { confirm: true })
+        const recovery = await fixture.confirmedRecovery(key, {
+          confirm: true,
+          missingLedger: true,
+        })
         if (!('format' in recovery.record)) throw new Error('Captured recovery required')
+        const missing = recovery.record.ledgerBefore[0]
+        if (missing === undefined) throw new Error('Missing reenact token')
+        expect(recovery.candidate.ledgerTokens).not.toContain(missing)
+        expect(recovery.record.ledgerBefore.filter((token) => token === missing)).toHaveLength(2)
         const storage = fixture.manualRecovery()
         const saved = await storage.authoriseManualRecovery(key, {
           mode: 'resync',
@@ -506,15 +513,52 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (continuation === null) throw new Error('Missing manual continuation')
         const complete = destinationRestart.created[0]?.recoveryCompletion
         expect(complete).toBeTypeOf('function')
-        await complete?.({
+        if (complete == null) throw new Error('Missing manual completion facade')
+        const destinationBefore = await fixture.device.groups.ports(installedKey).control.load()
+        await complete({
           ledger: recovery.candidate.ledgerTokens,
           mutationID: 'complete-manual-facade',
         })
+        expect(
+          await continuations.loadRecoveryContinuation(installedKey),
+          'manual facade settles continuation before direct finisher',
+        ).toBeNull()
+        const completed = await fixture.device.groups.ports(key).control.load()
+        expect(completed.outcomes, 'manual facade reports missing ledger tokens once').toEqual([
+          ...before.outcomes,
+          {
+            id: recovery.record.id,
+            opID: null,
+            at: expect.any(Number),
+            kind: 'reenact',
+            tokens: [missing],
+          },
+        ])
+        expect(await fixture.device.groups.ports(installedKey).control.load()).toEqual(
+          destinationBefore,
+        )
+        await complete({
+          ledger: recovery.candidate.ledgerTokens,
+          mutationID: 'complete-manual-facade-retry',
+        })
+        expect(await fixture.device.groups.ports(key).control.load()).toEqual(completed)
+        for (const mutationID of ['ack-manual-completion', 'ack-manual-completion-retry'])
+          await fixture.device.groups
+            .ports(key)
+            .control.apply({ deleteOutcomes: [recovery.record.id] }, mutationID)
+        const acknowledged = await fixture.device.groups.ports(key).control.load()
+        expect(acknowledged.outcomes).toEqual(before.outcomes)
+        await complete({
+          ledger: recovery.candidate.ledgerTokens,
+          mutationID: 'complete-manual-after-ack',
+        })
+        expect(await fixture.device.groups.ports(key).control.load()).toEqual(acknowledged)
         await continuations.finishRecoveryContinuation({
           continuation,
           ledger: recovery.candidate.ledgerTokens,
           mutationID: 'complete-manual',
         })
+        expect(await fixture.device.groups.ports(key).control.load()).toEqual(acknowledged)
         expect(await continuations.loadRecoveryContinuation(installedKey)).toBeNull()
         const completedRestart = await manualOwner(
           fixture,
@@ -563,6 +607,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         for (const spy of privateSpies)
           expect(spy, 'manual completion stays source-free').toHaveBeenCalledTimes(0)
         expect(fixture.restoreCount(key.groupID)).toBe(0)
+        expect(await fixture.device.groups.loadState(key)).toMatchObject({ deleted: true })
       } finally {
         for (const spy of privateSpies) spy.mockRestore()
         await fixture.close()

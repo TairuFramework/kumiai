@@ -1829,6 +1829,26 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
               const text = (value: unknown): value is string =>
                 typeof value === 'string' && value.length > 0
               validateCaptureHead(record.expectedHead)
+              const identity = record.candidateIdentity
+              if (
+                identity == null ||
+                identity.groupID !== saved.source.key.groupID ||
+                identity.incarnation !== saved.source.key.incarnation + 1 ||
+                identity.epoch !== held.info.epoch + 1 ||
+                !(identity.authenticator instanceof Uint8Array) ||
+                toB64U(identity.authenticator) !==
+                  toB64U(
+                    sha256(
+                      concatBytes(
+                        held.info.authenticator === undefined
+                          ? authenticator()
+                          : fromB64U(held.info.authenticator),
+                        commit,
+                      ),
+                    ),
+                  )
+              )
+                throw new TypeError('Captured recovery candidate identity mismatch')
               if (
                 record.format !== 2 ||
                 !text(record.id) ||

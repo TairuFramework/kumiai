@@ -578,6 +578,11 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       'request',
       'key',
       'candidate',
+      'missing candidate identity',
+      'candidate group',
+      'candidate incarnation',
+      'candidate epoch',
+      'candidate authenticator',
       'origin',
       'target',
       'authenticator',
@@ -604,6 +609,18 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         if (pending === null || 'renewalRequired' in pending)
           throw new Error('Missing captured candidate')
         const record = s.record(pending, held.request, held.requestKey, 'captured-X')
+        expect((await s.responder.processCommit(pending.commit, {})).advanced).toBe(true)
+        const fresh = await s.requester.createRecoveryRequest('recapture')
+        const reply = {
+          sealed: await s.responder.sealGroupInfo(fresh.request, null),
+          requestID: 'recapture',
+          requestKey: fresh.requestKey,
+          epochFloor: null,
+        }
+        expect(await port.reconcileCapture(record, reply)).toMatchObject({
+          kind: 'accepted',
+          epoch: pending.epoch,
+        })
         if (field === 'digest') record.digest = 'other'
         if (field === 'payload') record.payload = new Uint8Array([1])
         if (field === 'epoch') record.epochAfter++
@@ -613,6 +630,12 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const last = record.candidate.length - 1
           record.candidate[last] = (record.candidate[last] ?? 0) ^ 1
         }
+        if (field === 'missing candidate identity')
+          Reflect.deleteProperty(record, 'candidateIdentity')
+        if (field === 'candidate group') record.candidateIdentity.groupID = 'other'
+        if (field === 'candidate incarnation') record.candidateIdentity.incarnation++
+        if (field === 'candidate epoch') record.candidateIdentity.epoch++
+        if (field === 'candidate authenticator') record.candidateIdentity.authenticator.fill(0)
         if (field === 'origin') record.source.stateVersion++
         if (field === 'target') record.target.topicID = 'other'
         if (field === 'authenticator') record.target.groupInfoAuthenticator.fill(0)
@@ -628,15 +651,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         if (field === 'mutation') record.switchMutationID = ''
         if (field === 'ledger') Reflect.set(record, 'ledgerBefore', [42])
         if (field === 'id') record.id = ''
-        const fresh = await s.requester.createRecoveryRequest('recapture')
-        await expect(
-          port.reconcileCapture(record, {
-            sealed: await s.responder.sealGroupInfo(fresh.request, null),
-            requestID: 'recapture',
-            requestKey: fresh.requestKey,
-            epochFloor: null,
-          }),
-        ).rejects.toThrow()
+        await expect(port.reconcileCapture(record, reply)).rejects.toThrow()
         expect(s.accepted()).toBe(0)
         expect(await s.requester.readEpoch()).toBe(pending.epoch - 1)
       },
