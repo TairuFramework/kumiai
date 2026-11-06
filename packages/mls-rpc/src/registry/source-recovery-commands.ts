@@ -208,6 +208,7 @@ type Candidate = {
   envelope: Uint8Array
   admittedEnvelope: Uint8Array
   requestKey: Uint8Array
+  record?: Awaited<ReturnType<typeof recoveryCandidateRequestKey>>['record']
   legacy: boolean
 }
 const candidates = new WeakMap<RecoveryRegistration, Map<string, Candidate>>()
@@ -310,11 +311,10 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   const captured = port.capturedRecovery
   if (captured === undefined) throw new GroupStateConflictError('Captured recovery port required')
   const input = copyStoredValue(params.input)
-  const resolveKey = (reference: Uint8Array, requestID?: string, candidate?: Uint8Array) =>
+  let candidateRecord: Candidate['record']
+  const resolveKey = (reference: Uint8Array, requestID?: string) =>
     recoveryRequestKey(params.reads, binding, reference, {
       requestID,
-      candidate,
-      slot: candidate === undefined ? undefined : registration.candidateSlot,
     })
   if (command === 'recovery.inspect') {
     const [reply] = input as RecoveryCommands['recovery.inspect']['input']
@@ -328,7 +328,16 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     args[2] = await resolveKey(args[2], args[1])
   } else if (command === 'recovery.restore' || command === 'recovery.legacyRestore') {
     const args = input as [Uint8Array, Uint8Array]
-    args[1] = await resolveKey(args[1], undefined, args[0])
+    const resolved = await recoveryCandidateRequestKey(
+      params.reads,
+      binding,
+      args[1],
+      [args[0]],
+      registration.candidateSlot,
+      { allowUnrecordedCandidate: false },
+    )
+    args[1] = resolved.key
+    candidateRecord = resolved.record
   } else if (command === 'recovery.reconcile') {
     const args = input as RecoveryCommands['recovery.reconcile']['input']
     args[0].requestKey = await recoveryRecordKey(params.reads, args[0])
@@ -443,8 +452,10 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         saved.requestKey,
         [saved.admittedEnvelope, saved.envelope],
         registration.candidateSlot,
+        { association: saved.record },
       )
       if (resolved.candidate !== undefined) saved.admittedEnvelope = resolved.candidate
+      saved.record ??= resolved.record
       const key = resolved.key
       const pending = saved.legacy
         ? ((await port.restoreRecovery(saved.envelope, copyStoredValue(key))) as RecoveryCandidate)
@@ -487,6 +498,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
           : envelope,
       ),
       requestKey: copyStoredValue(key),
+      record: candidateRecord,
       legacy,
     }
     const rows = candidates.get(registration) ?? new Map<string, Candidate>()

@@ -573,6 +573,9 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     onSafetyChanged: (sink) => capability.onSafetyChanged(key, sink),
   }
   const groupMLS = createGroupMLS(baseParams)
+  const releaseBinding = recoveryBinding ?? key
+  groupMLS.releaseRecoveryRequest = (reference) =>
+    releaseRecoveryRequest(sourceExecutor.executor, releaseBinding, reference)
   if (recoveryBinding === undefined) {
     const refuse = async () => {
       sourceEntry.assertRoot()
@@ -838,8 +841,6 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   registerRecoveryCommands(sourceExecutor.executor, registration)
   groupMLS.applyRecovery = (...args) => registration.execute('recovery.legacyBuild', args)
   groupMLS.restoreRecovery = (...args) => registration.execute('recovery.legacyRestore', args)
-  groupMLS.releaseRecoveryRequest = (reference) =>
-    releaseRecoveryRequest(sourceExecutor.executor, origin, reference)
   groupMLS.createRecoveryRequest = (...args) => registration.execute('recovery.request', args)
   groupMLS.signRecoveryConfirmation = (...args) => registration.execute('recovery.sign', args)
   groupMLS.exportRecoverySecret = (...args) => registration.execute('recovery.export', args)

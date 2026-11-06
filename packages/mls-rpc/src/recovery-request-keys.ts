@@ -56,6 +56,22 @@ function keyTable(tx: MemoryTransaction, key: GroupKey, atRest: AtRestCodec) {
   return memoryRecordTable<Saved>({ tx, key, namespace: 'recovery-request', atRest })
 }
 const rowID = (reference: Uint8Array, slot: string) => JSON.stringify([toB64U(reference), slot])
+function immutableRecord(record: RequestAssociation): Record<string, unknown> {
+  const value = copyStoredValue(record) as Record<string, unknown>
+  // Publication, confirmation and adoption update these fields on the same request.
+  for (const field of [
+    'candidate',
+    'stage',
+    'expectedHead',
+    'position',
+    'verdict',
+    'refusal',
+    'switchMutationID',
+    'destinationKey',
+  ])
+    delete value[field]
+  return value
+}
 async function savedKeys(
   table: ReturnType<typeof keyTable>,
   reference: Uint8Array,
@@ -135,8 +151,9 @@ async function resolveRecoveryRequest(
     record?: StoredRejoinRecord
     allowUnrecordedCandidate?: boolean
     slot?: string
+    association?: RequestAssociation
   } = {},
-): Promise<{ key: Uint8Array; candidate?: Uint8Array }> {
+): Promise<{ key: Uint8Array; candidate?: Uint8Array; record?: RequestAssociation }> {
   const state = readers.get(entryReadsAttempt(reads))
   if (state === undefined) throw new GroupStateConflictError('Recovery key ownership required')
   const saved = await state.load(binding.key, reference)
@@ -163,6 +180,8 @@ async function resolveRecoveryRequest(
         sameStoredValue(row.record.source.key, binding.key) &&
         (expected.requestID === undefined || row.requestID === expected.requestID) &&
         (expected.record === undefined || sameStoredValue(row.record, expected.record)) &&
+        (expected.association === undefined ||
+          sameStoredValue(immutableRecord(row.record), immutableRecord(expected.association))) &&
         (candidates === undefined ||
           candidates.some((candidate) => sameStoredValue(row.record.candidate, candidate)) ||
           (expected.allowUnrecordedCandidate === true && row.slot === 'fork')),
@@ -171,13 +190,17 @@ async function resolveRecoveryRequest(
       throw new RecoveryCandidateError('Recovery request association mismatch')
     return {
       key: copyBytes(association.key),
+      record:
+        association.record.candidate === undefined
+          ? undefined
+          : copyStoredValue(association.record),
       candidate:
         association.record.candidate === undefined
           ? undefined
           : copyBytes(association.record.candidate),
     }
   }
-  if (expected.record !== undefined)
+  if (expected.record !== undefined || expected.association !== undefined)
     throw new RecoveryCandidateError('Recovery request record is absent')
   const flight = state.vault.get(toB64U(reference))
   if (
@@ -214,11 +237,13 @@ export async function recoveryCandidateRequestKey(
   reference: Uint8Array,
   candidates: Array<Uint8Array>,
   slot: string,
+  expected: { association?: RequestAssociation; allowUnrecordedCandidate?: boolean } = {},
 ) {
   return await resolveRecoveryRequest(reads, binding, reference, {
     candidate: candidates,
-    allowUnrecordedCandidate: true,
+    allowUnrecordedCandidate: expected.allowUnrecordedCandidate ?? true,
     slot,
+    association: expected.association,
   })
 }
 export async function recoveryRecordKey(

@@ -58,7 +58,8 @@ import {
   testGroupMLSDependencies,
 } from './real-group.js'
 import { inspectFixtureRecoveryReply } from './recovery-request.js'
-import { createRegistryFixture } from './registry.js'
+import { createRegistryFixture, retainCapturedDestination } from './registry.js'
+import { registryHandle } from './registry-welcome.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
@@ -575,6 +576,7 @@ export async function createRosterAbsenceRealFixture(
 export async function createForkRecoveryRealFixture(
   _transactional = false,
   params: {
+    mode?: 'real-mls' | 'double'
     holes?: Array<number>
     ownership?: 'supplied' | 'absent'
     noticeEpoch?: number
@@ -605,9 +607,12 @@ export async function createForkRecoveryRealFixture(
   const ownerIdentity = own.identity
   const signerIdentity = peer.identity
   const responderSlot = peer.slot
+  // The requester mode varies; its independent responder supplies real signed fork evidence.
+  const modeFor = (identity: OwnIdentity) =>
+    identity.id === own.identity.id ? (params.mode ?? 'real-mls') : 'real-mls'
   const makeRegistry = (identity: OwnIdentity) =>
     createRegistryFixture({
-      mode: 'real-mls',
+      mode: modeFor(identity),
       backgroundMaintenance: params.backgroundMaintenance,
       setup: 'empty',
       groupID,
@@ -618,31 +623,43 @@ export async function createForkRecoveryRealFixture(
   let local = await makeRegistry(own.identity)
   const remote = await makeRegistry(peer.identity)
   const original = await makeRegistry(peer.identity)
-  let key = await local.registry.seed(await clone(own.handle), {
+  const installed = async (fixture: typeof local, handle: GroupHandle) => {
+    return await registryHandle({
+      mode: modeFor(fixture.identity),
+      handle,
+      options: fixture.environment.options,
+    })
+  }
+  let key = await local.registry.seed(await installed(local, await clone(own.handle)), {
     packageUse: await local.packageUse(),
   })
-  const remoteKey = await remote.registry.seed(await clone(peer.handle), {
+  const remoteKey = await remote.registry.seed(await installed(remote, await clone(peer.handle)), {
     packageUse: await remote.packageUse(),
   })
-  const originalKey = await original.registry.seed(await clone(peer.handle), {
-    packageUse: await original.packageUse(),
-  })
+  const originalKey = await original.registry.seed(
+    await installed(original, await clone(peer.handle)),
+    {
+      packageUse: await original.packageUse(),
+    },
+  )
   async function install(fixture: typeof local, key: typeof remoteKey, handle: GroupHandle) {
     const previous = await fixture.device.groups.loadState(key)
     if (previous === null || previous.deleted) throw new Error('Missing branch installation')
-    await (await fixture.restoreCommittedSender(groupID)).carryReceiveProgress(handle)
+    const next = await installed(fixture, handle)
+    if (modeFor(fixture.identity) !== 'double')
+      await (await fixture.restoreCommittedSender(groupID)).carryReceiveProgress(next)
     await fixture.installRows({
       key,
       state: {
         ...previous,
         version: previous.version + 1,
-        state: encodeClientState(handle.state),
-        credential: handle.credential,
-        ledger: handle.ledgerTokens,
-        epoch: Number(handle.epoch),
-        epochAuthenticator: handle.state.keySchedule.epochAuthenticator.slice(),
+        state: encodeClientState(next.state),
+        credential: next.credential,
+        ledger: next.ledgerTokens,
+        epoch: Number(next.epoch),
+        epochAuthenticator: new Uint8Array(next.state.keySchedule.epochAuthenticator),
       },
-      trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+      trust: recoveryTrustFor(next, key, await fixture.device.groups.loadTrust(key.groupID)),
     })
   }
   const ownResponder = await clone(peer.handle)
@@ -1138,6 +1155,7 @@ export async function createForkRecoveryRealFixture(
         ],
       }
       await local.installRows({ key, control: { putRejoin: record } })
+      retainCapturedDestination(local, { source: { key } })
       return { record, pending }
     },
     async restart() {

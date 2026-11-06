@@ -342,14 +342,14 @@ type CapturedFixtureState = { keys: Set<string>; handles: WeakSet<GroupHandle> }
 const capturedStates = new WeakMap<RegistryFixtureBase, CapturedFixtureState>()
 export function retainCapturedDestination(
   fixture: RegistryFixtureBase,
-  recovery: { candidate: GroupHandle; source: { key: GroupKey } },
+  recovery: { candidate?: GroupHandle; source: { key: GroupKey } },
 ) {
   const retained = capturedStates.get(fixture)
   if (retained === undefined) throw new Error('Missing captured fixture state')
   retained.keys.add(
     JSON.stringify([recovery.source.key.groupID, recovery.source.key.incarnation + 1]),
   )
-  retained.handles.add(recovery.candidate)
+  if (recovery.candidate !== undefined) retained.handles.add(recovery.candidate)
 }
 
 const fixtureRegistries = new WeakMap<RegistryFixtureBase, () => GroupHandleRegistry>()

@@ -2,15 +2,19 @@ import * as Mls from '@kumiai/mls'
 import type { GroupMLS } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
+import * as BranchHistory from '../src/branch-history.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
+import * as Recovery from '../src/recovery.js'
 import * as Codec from '../src/recovery-codec.js'
 import { RecoveryCandidateError } from '../src/recovery-codec.js'
 import * as Keys from '../src/recovery-request-keys.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
+import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustInputs } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
+import { createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
 import { registryFixtureSourceDiagnostics } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
@@ -178,6 +182,145 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       port.releaseRecoveryRequest(forkRequest.requestKey)
       const candidate = await s.managed()
       expect(await s.switchCandidate(candidate)).toEqual({ ...s.key, incarnation: 2 })
+
+      const fork = await createForkRecoveryRealFixture(true, {
+        mode: mode.mode,
+        ownership: mode.context,
+        backgroundMaintenance: 'gated',
+      })
+      try {
+        const facade = captured(fork.requester())
+        const reply = await fork.reply()
+        const coordinator = registryRecoveryCoordinator(fork.local().registry)
+        const forkAuth = facade.authoriseForkRecovery
+        if (forkAuth === undefined) throw new Error('Missing fork authorisation')
+        auth.mockClear()
+        const authority = await forkAuth(reply, fork.noticeID)
+        expect(
+          authority,
+          'valid fork evidence authorises recovery with an opaque reference',
+        ).not.toBeNull()
+        expect(auth, 'fork authorisation authenticates the reply').toHaveBeenCalled()
+        if (authority === null) throw new Error('Missing fork authority')
+        const attempt = (await fork.snapshot()).forkRecoveryAttempt
+        if (attempt == null) throw new Error('Missing fork attempt')
+        auth.mockClear()
+        expect(
+          await coordinator.checkForkRecoveryCapture({ attempt, reply }, fork.local().environment),
+        ).toBe(true)
+        expect(auth, 'successful fork check authenticates the reply').toHaveBeenCalled()
+        auth.mockClear()
+        await expect(
+          coordinator.checkForkRecoveryCapture(
+            { attempt, reply: { ...reply, requestID: 'other-fork-request' } },
+            fork.local().environment,
+          ),
+        ).rejects.toBeInstanceOf(RecoveryCandidateError)
+        expect(auth, 'fork request mismatch refuses before authentication').not.toHaveBeenCalled()
+        auth.mockClear()
+        expect(
+          await forkAuth(reply, fork.noticeID),
+          'repeated authorisation retains the caller reference',
+        ).toEqual(authority)
+        expect(auth).toHaveBeenCalled()
+        const y = await fork.build(authority, reply)
+        if (y === null) throw new Error('Missing fork candidate')
+        const later = await fork.reply(13)
+        const decodeFork = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
+        decodeFork.mockClear()
+        auth.mockClear()
+        expect(
+          await facade.reconcileCapture(
+            { ...y.record, target: { ...y.record.target, targetID: 'other-hub' } },
+            later,
+          ),
+        ).toEqual({ kind: 'retry', reason: 'target-behind' })
+        expect(
+          decodeFork,
+          'fork record mismatch refuses before candidate decoding',
+        ).not.toHaveBeenCalled()
+        expect(auth, 'fork record mismatch refuses before authentication').not.toHaveBeenCalled()
+        decodeFork.mockClear()
+        auth.mockClear()
+        expect(await facade.reconcileCapture(y.record, later)).toMatchObject({
+          kind: 'unapplied-later',
+          epoch: 13,
+        })
+        expect(decodeFork, 'fork reconciliation decodes the saved candidate').toHaveBeenCalled()
+        expect(auth, 'fork reconciliation authenticates the recapture').toHaveBeenCalled()
+        decodeFork.mockRestore()
+
+        const fresh = await fork.reply(13)
+        const nextAuthority = await forkAuth(fresh, fork.noticeID)
+        if (nextAuthority === null) throw new Error('Missing fresh fork authority')
+        const next = await fork.build(nextAuthority, fresh)
+        if (next === null) throw new Error('Missing fresh fork candidate')
+        const decodeAbandonment = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
+        const abandonment = vi.spyOn(Mls, 'verifyRecoveryLineage')
+        const abandonmentAuth = vi.spyOn(Recovery, 'authenticateRecoveryReply')
+        const prepareAbandonment = BranchHistory.branchAbandonmentPreparer
+        const preparer = vi
+          .spyOn(BranchHistory, 'branchAbandonmentPreparer')
+          .mockImplementation((...args) => {
+            const prepare = prepareAbandonment(...args)
+            return async (...input) => {
+              decodeAbandonment.mockClear()
+              abandonment.mockClear()
+              auth.mockClear()
+              abandonmentAuth.mockClear()
+              const [attempt] = input
+              if (attempt.record == null) throw new Error('Missing abandonment record')
+              await expect(
+                prepare({
+                  ...attempt,
+                  record: { ...attempt.record, id: 'other-abandonment-record' },
+                }),
+                'abandonment refuses a replacement record with the same reference and candidate',
+              ).rejects.toBeInstanceOf(RecoveryCandidateError)
+              expect(
+                decodeAbandonment,
+                'abandonment checks the record before decoding',
+              ).not.toHaveBeenCalled()
+              expect(
+                auth,
+                'abandonment checks the record before authentication',
+              ).not.toHaveBeenCalled()
+              expect(abandonmentAuth).not.toHaveBeenCalled()
+              decodeAbandonment.mockClear()
+              abandonment.mockClear()
+              auth.mockClear()
+              abandonmentAuth.mockClear()
+              const event = await prepare(...input)
+              expect(
+                decodeAbandonment,
+                'abandonment decodes the candidate inside its owned preparation',
+              ).toHaveBeenCalled()
+              expect(
+                auth,
+                'abandonment authenticates captured reply bytes inside preparation',
+              ).toHaveBeenCalled()
+              expect(
+                abandonmentAuth,
+                'abandonment independently authenticates its retained reply',
+              ).toHaveBeenCalled()
+              expect(
+                abandonment,
+                'abandonment verifies branch lineage inside preparation',
+              ).toHaveBeenCalled()
+              return event
+            }
+          })
+        const installed = await fork.installY(next)
+        expect(installed.destination).toEqual({ ...installed.sourceKey, incarnation: 2 })
+        expect(preparer, 'the switch runs the abandonment preparation').toHaveBeenCalled()
+        expect(
+          (await fork.local().safety().events(installed.sourceKey)).some(
+            (event) => event.kind === 'branch-abandoned' && event.noticeID === fork.noticeID,
+          ),
+        ).toBe(true)
+      } finally {
+        await fork.close()
+      }
     } finally {
       vi.restoreAllMocks()
       await s.f.close()
@@ -271,6 +414,110 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       port.releaseRecoveryRequest(held.requestKey)
     } finally {
       vi.restoreAllMocks()
+      await s.f.close()
+    }
+  })
+
+  test.each(['id', 'target', 'id-and-target'] as const)(
+    'retained candidate refuses replacement record before private work: %s',
+    async (changed) => {
+      const s = await sourceReplayFixture(mode)
+      const decode = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
+      const restore = vi.spyOn(Mls, 'restoreGroup')
+      try {
+        const port = await open(s)
+        const pending = await captured(port).restoreRecovery(
+          s.record.candidate,
+          s.record.requestKey,
+        )
+        if (s.record.position === undefined) throw new Error('Missing confirmation position')
+        if (changed !== 'id-and-target')
+          expect(await pending.confirmationKey(s.record.position, s.record.digest)).toHaveLength(32)
+        const replacement = {
+          ...s.record,
+          id: changed === 'target' ? s.record.id : 'replacement-record',
+          target:
+            changed === 'id'
+              ? s.record.target
+              : { ...s.record.target, targetID: 'replacement-hub', topicID: 'replacement-topic' },
+        }
+        await s.f.device.groups
+          .ports(s.key)
+          .control.apply({ putRejoin: replacement }, crypto.randomUUID())
+        decode.mockClear()
+        restore.mockClear()
+        await expect(
+          pending.confirmationKey(s.record.position, s.record.digest),
+          'the retained facade refuses a replacement with the same reference and candidate',
+        ).rejects.toBeInstanceOf(RecoveryCandidateError)
+        expect(decode, 'record tuple is checked before candidate decoding').not.toHaveBeenCalled()
+        expect(restore, 'record tuple is checked before private restoration').not.toHaveBeenCalled()
+      } finally {
+        vi.restoreAllMocks()
+        await s.f.close()
+      }
+    },
+  )
+
+  test('retained candidates permit publication and confirmation record updates', async () => {
+    const s = await sourceReplayFixture(mode)
+    try {
+      const control = s.f.device.groups.ports(s.key).control
+      const built = {
+        ...s.record,
+        stage: 'built' as const,
+        position: undefined,
+        verdict: undefined,
+        switchMutationID: null,
+      }
+      await control.apply({ putRejoin: built }, crypto.randomUUID())
+      const port = await open(s)
+      const pending = await captured(port).restoreRecovery(built.candidate, built.requestKey)
+      if (s.record.position === undefined) throw new Error('Missing confirmation position')
+      const key = await pending.confirmationKey(s.record.position, s.record.digest)
+      expect(key).toHaveLength(32)
+      const published = {
+        ...built,
+        stage: 'published' as const,
+        position: s.record.position,
+        expectedHead: s.record.position,
+        candidate: pending.serialize(),
+      }
+      await control.apply({ putRejoin: published }, crypto.randomUUID())
+      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
+      await control.apply(
+        { putRejoin: { ...s.record, candidate: pending.serialize() } },
+        crypto.randomUUID(),
+      )
+      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
+    } finally {
+      await s.f.close()
+    }
+  })
+
+  test('new terminal ports dispose private in-flight requests without transactions', async () => {
+    const s = await sourceReplayFixture(mode)
+    try {
+      const port = await open(s)
+      const held = await port.createRecoveryRequest('terminal-disposal')
+      const copy = new Uint8Array(held.requestKey)
+      await s.entry.read(s.key.groupID, async (reads) => {
+        expect(await Keys.recoveryRequestKey(reads, s.binding, copy)).toHaveLength(32)
+      })
+      await s.remove()
+      const terminal = await open(s)
+      const transactions = registryFixtureSourceDiagnostics(s.f).transactionCount()
+      terminal.releaseRecoveryRequest(held.requestKey)
+      expect(held.requestKey.every((v) => v === 0)).toBe(true)
+      expect(registryFixtureSourceDiagnostics(s.f).transactionCount()).toBe(transactions)
+      await expect(
+        s.entry.read(s.key.groupID, (reads) => Keys.recoveryRequestKey(reads, s.binding, copy)),
+        'terminal disposal removes the private flight entry, even though admission is closed',
+      ).rejects.toBeInstanceOf(RecoveryCandidateError)
+      await expect(terminal.createRecoveryRequest('terminal-refused')).rejects.toMatchObject({
+        name: 'PeerRemovedError',
+      })
+    } finally {
       await s.f.close()
     }
   })
