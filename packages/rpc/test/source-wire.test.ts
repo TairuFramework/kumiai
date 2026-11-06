@@ -1,9 +1,15 @@
+import { encodeEventFrame } from '@kumiai/broadcast'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
 import { createGroupPeer } from '../src/peer.js'
+import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { memoryApplicationPorts } from './fixtures/app-publication.js'
 import { createFakeCrypto, createTestCompletion } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
+import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
+import { memoryOperationHost } from './fixtures/peer.js'
 
 function deferred() {
   let resolve!: () => void
@@ -127,6 +133,7 @@ describe('source wire admission', () => {
     const a = authority()
     const hub = new FakeHub()
     const notices: Array<unknown> = []
+    const crypto = createFakeCrypto({ epoch: 1, localDID: 'local' })
     const peer = createGroupPeer({
       hub,
       sourceWire: a.gate,
@@ -134,16 +141,42 @@ describe('source wire admission', () => {
         notices.push(error)
       },
       completion: createTestCompletion(),
-      crypto: createFakeCrypto({ epoch: 1, localDID: 'local' }),
+      crypto,
       localDID: 'local',
-      protocols: {},
-      handlers: {},
+      protocols: {
+        chat: {
+          posted: { type: 'event', data: { type: 'object' } },
+          echo: { type: 'request', param: { type: 'object' }, result: { type: 'object' } },
+        },
+      },
+      handlers: { chat: {} as never },
     })
     const error = new Error('displaced')
     try {
       await peer.resync()
+      await peer.protocol('chat').dispatch('posted', { data: {} })
+      expect(crypto.starts.wrap).toBe(1)
+      const client = await peer.protocol('chat').to('remote')
+      const starts = crypto.starts
+      const exports = vi.spyOn(crypto, 'exportSecret')
+      const publish = vi.spyOn(hub, 'publish')
+      const fetch = vi.spyOn(hub, 'fetchTopic')
       a.close(error)
       expect(notices).toEqual([error])
+      await expect(peer.protocol('chat').dispatch('posted', { data: {} })).rejects.toBe(error)
+      expect(crypto.starts, 'revoked peer starts no additional source crypto').toEqual(starts)
+      await expect(client.request('echo', { param: {} })).rejects.toBe(error)
+      await expect(peer.resync()).rejects.toBe(error)
+      await expect(peer.protocol('chat').to('remote')).rejects.toBe(error)
+      peer.reauthorize()
+      await peer.retryAppDelivery()
+      expect(await peer.outcomes()).toEqual([])
+      expect(await peer.replay()).toEqual({})
+      await peer.ack('saved-outcome')
+      expect(exports, 'revoked continuations derive no new source secrets').toHaveBeenCalledTimes(0)
+      expect(crypto.starts, 'retained client starts no additional source crypto').toEqual(starts)
+      expect(publish).toHaveBeenCalledTimes(0)
+      expect(fetch).toHaveBeenCalledTimes(0)
     } finally {
       await peer.dispose()
     }
@@ -188,4 +221,57 @@ test('standalone hosts expose admission without handing RPC revocation control',
   expect(Reflect.get(gate, 'revoke')).toBeUndefined()
   expect(Reflect.get(gate, 'reopen')).toBeUndefined()
   expect(() => gate.assertInvocation()).not.toThrow()
+})
+
+test('provisional source revocation retains unpublished outbox records', async () => {
+  vi.useFakeTimers()
+  const a = authority()
+  const crypto = createFakeCrypto({ epoch: 1, localDID: 'local' })
+  const mls = createMemoryGroupMLS({ epoch: 1, localDID: 'local', members: ['local'] })
+  const application = memoryApplicationPorts(mls, crypto)
+  const entry = {
+    seq: 1,
+    protocol: 'chat',
+    prc: 'posted',
+    data: encodeEventFrame('posted', {}),
+    lastAttempt: null,
+    status: 'accepted' as const,
+  }
+  await application.appOutbox.put(entry)
+  const peer = createGroupPeer({
+    sourceWire: a.gate,
+    completion: createTestCompletion(mls.control().key),
+    ...application,
+    appOutboxLimit: 16,
+    hub: new FakeHub(),
+    crypto,
+    mls,
+    anchorStore: createMemoryAnchorStore({ backing: mls.anchorStore() }),
+    appCursorStore: createMemoryAppCursorStore(),
+    ...memoryOperationHost(mls),
+    localDID: 'local',
+    protocols: {},
+    handlers: {},
+  })
+  try {
+    await peer.resync()
+    a.close(new Error('closing outcome unknown'))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await application.appOutbox.list(), 'closure is not terminal commit proof').toEqual([
+      entry,
+    ])
+    vi.spyOn(mls, 'sendAdmission').mockReturnValue({
+      epoch: 1,
+      admissible: false,
+      reason: 'terminal',
+    })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(
+      await application.appOutbox.list(),
+      'proven terminal clearing stays source-free',
+    ).toEqual([])
+  } finally {
+    await peer.dispose()
+    vi.useRealTimers()
+  }
 })

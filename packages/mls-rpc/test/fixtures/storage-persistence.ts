@@ -1378,11 +1378,13 @@ export async function createControlCrashHarness(
       : mode === 'double'
         ? sealedMemoryValidation()
         : createControlValidationPort({ identity, restoreCandidate, options: {} })
+    const sourceWire =
+      registry === undefined ? createMemorySourceWire() : await registry.sourceWire(key)
     let running: ReturnType<typeof createGroupPeerWithControlWalk> | undefined
     const runtime = () => {
       if (running === undefined) {
         running = createGroupPeerWithControlWalk({
-          sourceWire: createMemorySourceWire(),
+          sourceWire,
           completion: createTestCompletion(key, cryptoPort.pending),
           openedDeliveryContext,
           hub: transport,
@@ -1580,6 +1582,7 @@ export async function createControlCrashHarness(
       registry,
       registryAccess,
       controlBinding: controlBatch(mls),
+      sourceWire,
       control,
       key,
       validation,

@@ -7,6 +7,7 @@ import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
 import { issueSourceWireGate } from '../src/registry/source-executor.js'
 import { memoryFaults } from '../src/testing.js'
 import { sourceExecutorFixture } from './fixtures/source-executor.js'
+import { createControlCrashHarness } from './fixtures/storage-persistence.js'
 import { makeStorageSeed, writeInstallationCheckpoint } from './fixtures/storage-seed.js'
 
 function deferred() {
@@ -117,6 +118,21 @@ describe('managed source wire gates', () => {
     const binding = await f.control.admit(f.seed.key, 'source')
     const old = issueSourceWireGate(f.executor, binding)
     old.assertInvocation()
+    const hub = new FakeHub()
+    const publish = vi.spyOn(hub, 'publish')
+    const fetch = vi.spyOn(hub, 'fetchTopic')
+    const subscription = deferred()
+    const subscribe = hub.subscribe.bind(hub)
+    vi.spyOn(hub, 'subscribe').mockImplementation(async (...args) => {
+      await subscription.promise
+      return subscribe(...args)
+    })
+    const stale = createHubMux({ hub, localDID: 'local', sourceWire: old })
+    const payload = new Uint8Array([7])
+    await stale.publish({ topicID: 'topic', payload })
+    expect(publish, 'live payload transport calibration').toHaveBeenCalledTimes(1)
+    stale.retainTopic('topic')
+    const queued = stale.fetchTopic({ topicID: 'topic' }).catch((error: unknown) => error)
     // The closing coordinator invalidates before submission; proven rollback permits admission.
     const fault = memoryFaults(f.db).rejectCommitPending()
     const removal = terminal(f).catch((error: unknown) => error)
@@ -127,8 +143,32 @@ describe('managed source wire gates', () => {
     const freshBinding = await f.control.admit(f.seed.key, 'source')
     const fresh = issueSourceWireGate(f.executor, freshBinding)
     fresh.assertInvocation()
-    expect(() => old.assertInvocation()).toThrow(PeerRemovedError)
-    expect(() => issueSourceWireGate(f.executor, binding)).toThrow(DisplacedGroupHandleError)
+    const current = createHubMux({ hub, localDID: 'local', sourceWire: fresh })
+    try {
+      publish.mockClear()
+      await current.publish({ topicID: 'topic', payload: new Uint8Array([8]) })
+      expect(publish, 'fresh transport succeeds after proven rollback').toHaveBeenCalledTimes(1)
+      publish.mockClear()
+      subscription.resolve()
+      const queuedResult = await queued
+      const payloadResult = await stale
+        .publish({ topicID: 'topic', payload })
+        .catch((error: unknown) => error)
+      expect
+        .soft(fetch, 'queued old task never invokes transport after rollback')
+        .toHaveBeenCalledTimes(0)
+      expect
+        .soft(publish, 'retained old payload never invokes transport after rollback')
+        .toHaveBeenCalledTimes(0)
+      expect(queuedResult).toBeInstanceOf(PeerRemovedError)
+      expect(payloadResult).toBeInstanceOf(PeerRemovedError)
+      expect(() => old.assertInvocation()).toThrow(PeerRemovedError)
+      expect(() => issueSourceWireGate(f.executor, binding)).toThrow(DisplacedGroupHandleError)
+    } finally {
+      subscription.resolve()
+      await stale.dispose()
+      await current.dispose()
+    }
     expect(Object.isFrozen(fresh)).toBe(true)
     expect(Object.isFrozen(fresh.binding.key)).toBe(true)
     await f.save('replacement')
@@ -139,6 +179,12 @@ describe('managed source wire gates', () => {
     destination.assertInvocation()
     expect(() => old.assertInvocation()).toThrow(PeerRemovedError)
     expect(() => fresh.assertInvocation()).toThrow(DisplacedGroupHandleError)
+    f.lifecycle.assertCurrent.mockImplementation(() => {
+      throw new Error('Registry disposed')
+    })
+    expect(() => old.assertInvocation(), 'old terminal refusal survives later teardown').toThrow(
+      PeerRemovedError,
+    )
   })
 
   test.each(['switch', 'readmission'] as const)(
@@ -244,3 +290,32 @@ describe('managed source wire gates', () => {
     }
   })
 })
+
+test.each(['real-mls', 'double'] as const)(
+  'managed control fixture retains its original gate (%s)',
+  async (mode) => {
+    const h = await createControlCrashHarness(mode, undefined, undefined, false, true)
+    const registry = h.registry
+    if (registry === undefined) throw new Error('Missing managed registry')
+    const hub = new FakeHub()
+    const publish = vi.spyOn(hub, 'publish')
+    const mux = createHubMux({ hub, localDID: 'local', sourceWire: h.sourceWire })
+    try {
+      await mux.publish({ topicID: 'topic', payload: new Uint8Array([1]) })
+      expect(publish).toHaveBeenCalledTimes(1)
+      publish.mockClear()
+      await registry.dispose()
+      const result = await mux
+        .publish({ topicID: 'topic', payload: new Uint8Array([2]) })
+        .catch((error: unknown) => error)
+      expect(
+        publish,
+        'managed fixture gate fences transport after registry closure',
+      ).toHaveBeenCalledTimes(0)
+      expect(result).toBeInstanceOf(Error)
+    } finally {
+      await mux.dispose()
+      await h.close()
+    }
+  },
+)

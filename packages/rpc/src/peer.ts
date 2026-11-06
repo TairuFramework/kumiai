@@ -358,6 +358,7 @@ export function createGroupPeerWithControlWalk<
     stepOperation(operationID?: string): Promise<Operation | null>
   }
 } {
+  let sourceRevocation: Error | undefined
   const sourceWire = input.sourceWire
   sourceWire.assertInvocation()
   if (input.manualRecovery !== undefined && input.recoveryOnly !== true)
@@ -403,7 +404,10 @@ export function createGroupPeerWithControlWalk<
       ? undefined
       : {
           key: originalControlBinding.key,
-          run: (work) => originalControlBinding.run({ ...work, signal: terminalControlSignal() }),
+          run: (work) => {
+            sourceWire.assertInvocation()
+            return originalControlBinding.run({ ...work, signal: terminalControlSignal() })
+          },
         }
   const openedBinding = openedDeliveryBinding(input.crypto.pending)
   for (const key of [openedBinding?.key, batch?.key, controlBinding?.key, input.control?.key]) {
@@ -455,6 +459,7 @@ export function createGroupPeerWithControlWalk<
           if (!allowed.includes(key) && removalCommitted())
             throw new PeerRemovedError('Peer was removed')
           const callback = Reflect.get(port, key, port) as (...args: Array<unknown>) => unknown
+          if (!allowed.includes(key)) sourceWire.assertInvocation()
           const result = Reflect.apply(callback, port, args)
           if (key === 'restoreValidation' || key === 'restoreRecovery' || key === 'applyRecovery')
             return Promise.resolve(result).then((restored) => {
@@ -503,7 +508,11 @@ export function createGroupPeerWithControlWalk<
     const guarded = terminalPort(port, ['sendAdmission', 'onSafetyHold', 'onSafetyChanged'])
     params.mls = {
       ...guarded,
-      isLedgerComplete: async () => !removalCommitted() && (await port.isLedgerComplete()),
+      isLedgerComplete: async () => {
+        if (sourceStopped() || removalCommitted()) return false
+        sourceWire.assertInvocation()
+        return port.isLedgerComplete()
+      },
       ...(port.capturedRecovery === undefined
         ? {}
         : { capturedRecovery: terminalPort(port.capturedRecovery) }),
@@ -512,6 +521,16 @@ export function createGroupPeerWithControlWalk<
   if (params.validation !== undefined) params.validation = terminalPort(params.validation)
   if (params.appPublication !== undefined)
     params.appPublication = terminalPort(params.appPublication, ['assertRoot', 'snapshot'])
+  if (params.checkpoints !== undefined) {
+    const checkpoints = params.checkpoints
+    params.checkpoints = {
+      ...checkpoints,
+      signInstalled: (...args) => {
+        sourceWire.assertInvocation()
+        return checkpoints.signInstalled(...args)
+      },
+    }
+  }
   if (params.recoveryOnly && params.mls != null) params.mls = recoveryOnlyMLS(params.mls)
   const {
     hub,
@@ -939,7 +958,7 @@ export function createGroupPeerWithControlWalk<
   const appPullWaiters = new Set<() => void>()
   const armAppPull = (delay: number): void => {
     if (
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       safetyHold() !== null ||
       appPullActive ||
@@ -948,7 +967,7 @@ export function createGroupPeerWithControlWalk<
       return
     appPullTimer = setTimeout(() => {
       appPullTimer = undefined
-      if (disposed || removalCommitted() || safetyHold() !== null) return
+      if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
       appPullActive = true
       appPullNeeded = false
       // Requests arriving during this pass need a subsequent fetch, even if this pass succeeds.
@@ -957,7 +976,7 @@ export function createGroupPeerWithControlWalk<
       void (async () => {
         try {
           await ready
-          if (disposed || removalCommitted() || safetyHold() !== null) return
+          if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
           if (controlBinding !== undefined) {
             await reconcileBufferedControl()
             appLane.kick()
@@ -975,7 +994,7 @@ export function createGroupPeerWithControlWalk<
             retryDelay = appPullBackoff
             appPullBackoff = Math.min(appPullBackoff * 2, 60_000)
           } else {
-            if (disposed || removalCommitted() || safetyHold() !== null) return
+            if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
             // App opening stays outside the commit queue and never waits for durable handlers.
             if (waiters.length !== 0) await appLane.openRetained()
             appPullBackoff = 1000
@@ -1013,22 +1032,22 @@ export function createGroupPeerWithControlWalk<
   let ledgerRetryTimer: ReturnType<typeof setTimeout> | undefined
   let ledgerRetryBackoff = 1000
   const armLedgerRetry = (): void => {
-    if (disposed || removalCommitted() || ledgerRetryTimer != null) return
+    if (sourceStopped() || removalCommitted() || ledgerRetryTimer != null) return
     ledgerRetryTimer = setTimeout(() => {
       ledgerRetryTimer = undefined
-      if (disposed || removalCommitted()) return
+      if (sourceStopped() || removalCommitted()) return
       let ledgerReady = false
       void ready
         .then(() => {
-          if (disposed || removalCommitted()) return
+          if (sourceStopped() || removalCommitted()) return
           return runSerial(async () => {
-            if (disposed || removalCommitted()) return
+            if (sourceStopped() || removalCommitted()) return
             const replayed = await settleOperations()
             if (mls != null && (await ensureLedger(Date.now() + recoveryTimeoutMs))) {
               ledgerReady = true
               await finalizeBootstrap(mls)
             }
-            if (disposed || removalCommitted()) return
+            if (sourceStopped() || removalCommitted()) return
             const pulled = await pullCommits()
             if (!disposed && (replayed || pulled)) await rebuildEpoch()
           })
@@ -1043,7 +1062,7 @@ export function createGroupPeerWithControlWalk<
     ledgerRetryBackoff = Math.min(ledgerRetryBackoff * 2, 60_000)
   }
   const retryAppPull = (): void => {
-    if (disposed || removalCommitted() || safetyHold() !== null) return
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
     appPullBackoff = 1000
     appPullNeeded = true
     if (appPullTimer != null) {
@@ -1109,7 +1128,7 @@ export function createGroupPeerWithControlWalk<
     },
     requestAppPull: () =>
       new Promise<void>((resolve) => {
-        if (disposed || removalCommitted() || safetyHold() !== null) {
+        if (sourceStopped() || removalCommitted() || safetyHold() !== null) {
           resolve()
           return
         }
@@ -1159,6 +1178,10 @@ export function createGroupPeerWithControlWalk<
           queue: appOutboxAcceptance,
           ready: async () => {
             await ready
+            if (sourceRevocation !== undefined) {
+              if (!removalCommitted()) throw sourceRevocation
+              return
+            }
             if (revokeHold) {
               await runSerial(async () => {
                 if (await settleOperations()) await rebuildEpoch()
@@ -1168,9 +1191,10 @@ export function createGroupPeerWithControlWalk<
           floor: () => floor,
           safetyHold,
           held: () =>
+            removalCommitted() ||
+            sourceStopped() ||
             safetyHold() !== null ||
             logSendsHeld() ||
-            removalCommitted() ||
             stranded ||
             (!floor.covered && floor.position !== null) ||
             anchorRecoveryPending ||
@@ -1182,9 +1206,10 @@ export function createGroupPeerWithControlWalk<
           handoffHeld: () => {
             const admission = mls.sendAdmission()
             return (
+              removalCommitted() ||
+              sourceStopped() ||
               safetyHold() !== null ||
               logSendsHeld() ||
-              removalCommitted() ||
               stranded ||
               (!floor.covered && floor.position !== null) ||
               anchorRecoveryPending ||
@@ -1270,7 +1295,7 @@ export function createGroupPeerWithControlWalk<
             // An early safety exit must not make unrestored records look completed.
             if (!pendingRestored) throw new Error('Pending application records are not restored')
             await appLane.completeOpened()
-            assertLive()
+            assertNotDisposed()
             await params.appOutbox.clear()
           },
           cleared: (notice) => notifyHost(params.onAppOutboxCleared, notice),
@@ -1297,9 +1322,9 @@ export function createGroupPeerWithControlWalk<
    * `resync`'s own comment carries the mechanism; read it there rather than restating it here.
    */
   let disposed = false
-  let sourceRevocation: Error | undefined
   const unwatchSource = sourceWire.onRevoked((error) => {
     sourceRevocation = error
+    stopSourceWork()
     // The closing entry retains persistence authority; revocation must not cancel its signal.
     try {
       input.onSourceRevoked?.(error)
@@ -1309,8 +1334,15 @@ export function createGroupPeerWithControlWalk<
   })
   let checkpointWorker: ReturnType<typeof createCheckpointWorker> | undefined
   let disposePromise: Promise<void> | undefined
-  const assertLive = (): void => {
+  const assertNotDisposed = (): void => {
     if (disposed) throw new PeerDisposedError('Peer is disposed')
+  }
+  const assertLive = (): void => {
+    assertNotDisposed()
+    if (sourceRevocation !== undefined) throw sourceRevocation
+  }
+  function sourceStopped(): boolean {
+    return disposed || sourceRevocation !== undefined
   }
 
   let commitUnsubscribe: (() => void) | undefined
@@ -1467,13 +1499,13 @@ export function createGroupPeerWithControlWalk<
     recoveryRetryTimer = undefined
   }
   const retryRecovery = (): void => {
-    if (disposed || removalCommitted()) return
+    if (sourceStopped() || removalCommitted()) return
     recoveryRetryPending = true
     if (recoveryLaneHeld() || recoveryRetryTimer != null || renewalHeld() || refusalHeld) return
     recoveryRetryTimer = setTimeout(() => {
       recoveryRetryTimer = undefined
       if (
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         recoveryLaneHeld() ||
         renewalHeld() ||
@@ -1666,7 +1698,7 @@ export function createGroupPeerWithControlWalk<
     void (async () => {
       const verified = await port.verifyRecoveryRequest(request.request)
       if (
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         safetyHold() !== null ||
         verified == null ||
@@ -1688,7 +1720,7 @@ export function createGroupPeerWithControlWalk<
       )
         return
       if (
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         digestAppliedCommit(request.commit) !== request.commitDigest
       )
@@ -1716,11 +1748,11 @@ export function createGroupPeerWithControlWalk<
             if (confirmationEvaluations.size >= maxPendingConfirmations) return
             evaluation = runSerial(async () => {
               if (
-                disposed ||
+                sourceStopped() ||
                 removalCommitted() ||
                 blocked() ||
                 !(await port.isLedgerComplete()) ||
-                disposed ||
+                sourceStopped() ||
                 removalCommitted() ||
                 blocked()
               )
@@ -1729,11 +1761,11 @@ export function createGroupPeerWithControlWalk<
               if (disposed || blocked()) return { epoch }
               await reconcileCommits()
               if (
-                disposed ||
+                sourceStopped() ||
                 removalCommitted() ||
                 blocked() ||
                 (await port.readEpoch()) !== epoch ||
-                disposed ||
+                sourceStopped() ||
                 removalCommitted() ||
                 blocked()
               )
@@ -1765,7 +1797,7 @@ export function createGroupPeerWithControlWalk<
         disposed ||
         blocked() ||
         !(await port.isLedgerComplete()) ||
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         blocked()
       )
@@ -1787,7 +1819,7 @@ export function createGroupPeerWithControlWalk<
           refusalAuthority: 'authenticated-commit',
         }
       }
-      if (disposed || removalCommitted() || outcome == null || blocked()) return
+      if (sourceStopped() || removalCommitted() || outcome == null || blocked()) return
       const cacheKey = JSON.stringify([
         verified.requesterDID,
         request.requestID,
@@ -1843,10 +1875,10 @@ export function createGroupPeerWithControlWalk<
         )
       }
       if (
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         !(await confirmable()) ||
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         blocked()
       )
@@ -1896,7 +1928,7 @@ export function createGroupPeerWithControlWalk<
     if (
       mls == null ||
       rendezvousTopicID == null ||
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       hardControlHeld() ||
       activeRecovery !== null ||
@@ -2013,7 +2045,7 @@ export function createGroupPeerWithControlWalk<
     if (
       mls == null ||
       rendezvousTopicID == null ||
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       safetyHold() !== null
     )
@@ -2024,7 +2056,7 @@ export function createGroupPeerWithControlWalk<
       pendingLedgerReplies.delete(timer)
       void (async () => {
         try {
-          if (disposed || removalCommitted() || safetyHold() !== null) return
+          if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
           if (
             !(await port.isLedgerComplete()) ||
             disposed ||
@@ -2039,7 +2071,7 @@ export function createGroupPeerWithControlWalk<
           // from `pendingLedgerReplies` when the sweep walked it — too late by construction, not
           // by race. Silent, like `onCommitDelivery`: there is no caller to tell, and the catch
           // below would swallow a throw anyway.
-          if (disposed || removalCommitted() || safetyHold() !== null) return
+          if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
           await mux.publish({
             topicID,
             payload: encodeHandshakeFrame(
@@ -2933,7 +2965,7 @@ export function createGroupPeerWithControlWalk<
         }
       },
       blocked: () =>
-        disposed ||
+        sourceStopped() ||
         removalCommitted() ||
         hardControlHeld() ||
         activeRecovery !== null ||
@@ -2971,7 +3003,7 @@ export function createGroupPeerWithControlWalk<
   let controlPrepareBackoff = 1000
   let controlPrerequisite: Promise<void> | undefined
   function retryBufferedPreparation(): void {
-    if (disposed || removalCommitted() || controlPrepareTimer !== undefined) return
+    if (sourceStopped() || removalCommitted() || controlPrepareTimer !== undefined) return
     controlPrepareTimer = setTimeout(() => {
       controlPrepareTimer = undefined
       advertiseBufferedControl()
@@ -3013,7 +3045,11 @@ export function createGroupPeerWithControlWalk<
       source: JSON.stringify(['control', completion.key.incarnation, occurrence.page.topicID]),
       signal: controlAbort.signal,
       prepare: async (scope) => {
-        if (disposed || removalCommitted() || occurrence.page.generation !== controlGeneration)
+        if (
+          sourceStopped() ||
+          removalCommitted() ||
+          occurrence.page.generation !== controlGeneration
+        )
           throw new Error('Buffered control source moved')
         return await prepareControlOccurrence({
           scope,
@@ -3158,7 +3194,7 @@ export function createGroupPeerWithControlWalk<
   }
   function fetchBufferedControl(): Promise<void> {
     if (
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       controlBinding === undefined ||
       commitTopicID === undefined
@@ -3191,7 +3227,7 @@ export function createGroupPeerWithControlWalk<
             limit: COMMIT_FETCH_LIMIT,
           }),
         )
-        if (disposed || removalCommitted() || generation !== controlGeneration) return
+        if (sourceStopped() || removalCommitted() || generation !== controlGeneration) return
         if (result.messages.length === COMMIT_FETCH_LIMIT)
           assertForwardPage(after === null ? null : asLogPosition(after), result.messages)
         controlFetchBackoff = 1000
@@ -3327,7 +3363,7 @@ export function createGroupPeerWithControlWalk<
     if (mls == null || recoveryLaneHeld() || commitUnsubscribe !== undefined) return
     await assertRecoveryOpen()
     const recoverySecret = await mls.exportRecoverySecret()
-    if (disposed || recoveryLaneHeld()) return
+    if (sourceStopped() || recoveryLaneHeld()) return
     commitTopicID = params.recoveryTarget?.topicID ?? commitTopic(recoverySecret)
     rendezvousTopicID = rendezvousTopic(recoverySecret)
     // Both topics subscribed once for the peer's whole life — NOT rebuilt on resync, so a
@@ -3344,7 +3380,7 @@ export function createGroupPeerWithControlWalk<
         recoverySecret,
         checkpoints: params.checkpoints,
         networkAllowed: () =>
-          !disposed && initialSafetyLoaded && safetyHold() === null && !removalCommitted(),
+          !sourceStopped() && initialSafetyLoaded && safetyHold() === null && !removalCommitted(),
         now: Date.now,
         random: Math.random,
       })
@@ -3403,7 +3439,7 @@ export function createGroupPeerWithControlWalk<
   let internalRetryDelay = 250
   const drainInternalOutcomes = (): void => {
     if (
-      disposed ||
+      sourceStopped() ||
       internalDrain !== null ||
       internalRetry !== undefined ||
       internalOutcomes.length === 0
@@ -3411,7 +3447,7 @@ export function createGroupPeerWithControlWalk<
       return
     internalDrain = (async () => {
       await ready
-      while (!disposed && internalOutcomes.length !== 0) {
+      while (!sourceStopped() && internalOutcomes.length !== 0) {
         const outcome = internalOutcomes[0]
         if (outcome === undefined) break
         await runSerial(async () => {
@@ -3423,7 +3459,7 @@ export function createGroupPeerWithControlWalk<
         internalOutcomes.shift()
         if (params.internalOperations !== undefined) emittedOutcomes.delete(outcome.id)
         internalRetryDelay = 250
-        if (!disposed) {
+        if (!sourceStopped()) {
           if (params.internalOperations !== undefined)
             await params.internalOperations.onOutcome(outcome)
           else notifyHost((value) => params.onInternalOutcome?.(value), outcome)
@@ -3431,7 +3467,7 @@ export function createGroupPeerWithControlWalk<
       }
     })()
       .catch(() => {
-        if (!disposed) {
+        if (!sourceStopped()) {
           internalRetry = setTimeout(() => {
             internalRetry = undefined
             drainInternalOutcomes()
@@ -3687,6 +3723,11 @@ export function createGroupPeerWithControlWalk<
   function commitRemoval(): void {
     locallyRemoved = true
     terminalWorkAbort.abort(new PeerRemovedError('Peer was removed'))
+    stopSourceWork()
+    logDelivery?.removed()
+  }
+
+  function stopSourceWork(): void {
     healRequested = false
     clearRecoveryRetry()
     clearTimeout(ledgerRetryTimer)
@@ -3714,7 +3755,6 @@ export function createGroupPeerWithControlWalk<
     appLane.stopOpening()
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
-    logDelivery?.removed()
     appPullNeeded = false
     appPullRetryNow = false
     clearTimeout(appPullTimer)
@@ -4162,7 +4202,7 @@ export function createGroupPeerWithControlWalk<
   }
   function scheduleControlSlotRetry(delay = controlSlotBackoff): void {
     if (
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       params.recoveryOnly ||
       hardControlHeld() ||
@@ -4185,7 +4225,7 @@ export function createGroupPeerWithControlWalk<
       void (async () => {
         try {
           await ready
-          if (disposed || removalCommitted()) return
+          if (sourceStopped() || removalCommitted()) return
           await runSerial(async () => {
             if (removalCommitted()) return
             await stepLiveBuild(operationDeps())
@@ -4264,7 +4304,7 @@ export function createGroupPeerWithControlWalk<
   let operationTimerDue = Number.POSITIVE_INFINITY
   const scheduleOperations = (delay = 0): void => {
     if (
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       removalCommitted() ||
       control == null ||
@@ -4285,7 +4325,7 @@ export function createGroupPeerWithControlWalk<
       operationTimer = undefined
     }
     const start = (): void => {
-      if (disposed || removalCommitted()) return
+      if (sourceStopped() || removalCommitted()) return
       operationTimer = undefined
       operationTimerDue = Number.POSITIVE_INFINITY
       operationWakePending = false
@@ -4366,17 +4406,18 @@ export function createGroupPeerWithControlWalk<
   }
 
   const repairRejoin = async (): Promise<void> => {
-    if (disposed || removalCommitted() || safetyHold() !== null || awaitingBootstrap == null) return
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null || awaitingBootstrap == null)
+      return
     if (mls != null && !(await mls.isLedgerComplete())) return
-    if (disposed || removalCommitted() || safetyHold() !== null) return
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
     // Restore the subscription before gathering the ledger: responders may already have
     // rotated to the new app anchor. A failed repair remains pending for the next lane call.
     if (mls != null) await resolveAnchorRotation({ port: mls })
-    if (disposed || removalCommitted() || safetyHold() !== null) return
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
     if (anchorPending == null) anchorRecoveryPending = false
     if (rejoinRuntimeNeedsBuild) {
       await rebuildEpoch()
-      if (disposed || removalCommitted() || safetyHold() !== null) return
+      if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
       rejoinRuntimeNeedsBuild = false
     }
   }
@@ -4386,7 +4427,7 @@ export function createGroupPeerWithControlWalk<
     if (removalCommitted() || safetyHold() !== null || awaitingBootstrap == null) return
     if (activeRecovery !== null && capturedPending !== null && !capturedFinishing) return
     if (!(await port.isLedgerComplete())) return
-    if (disposed || removalCommitted() || safetyHold() !== null) return
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
     const { attemptID, trigger, entries } = awaitingBootstrap
     await repairRejoin()
     assertLive()
@@ -4458,11 +4499,11 @@ export function createGroupPeerWithControlWalk<
     if (removalCommitted() || safetyHold() !== null) return false
     if (mls == null || rendezvousTopicID == null) return true
     await repairRejoin()
-    if (disposed || removalCommitted() || safetyHold() !== null) return false
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null) return false
     const port = mls
     const topicID = rendezvousTopicID
     const complete = await port.isLedgerComplete()
-    if (disposed || removalCommitted() || safetyHold() !== null) return false
+    if (sourceStopped() || removalCommitted() || safetyHold() !== null) return false
     if (complete) return true
 
     // Gather the WHOLE ordered ledger — not "the missing ids", which nothing enumerates: the
@@ -4481,7 +4522,7 @@ export function createGroupPeerWithControlWalk<
       await comparisonEpoch(),
     )
     try {
-      if (disposed || removalCommitted() || safetyHold() !== null) return false
+      if (sourceStopped() || removalCommitted() || safetyHold() !== null) return false
       return await new Promise<boolean>((resolve) => {
         let settled = false
         const bootstraps = new Set<Promise<void>>()
@@ -4507,7 +4548,7 @@ export function createGroupPeerWithControlWalk<
         ledgerGatherFinishes.add(finishOnDispose)
         ledgerWaiters.set(requestID, (sealed) => {
           void (async () => {
-            if (settled || disposed || removalCommitted() || safetyHold() !== null) {
+            if (settled || sourceStopped() || removalCommitted() || safetyHold() !== null) {
               finish(false)
               return
             }
@@ -4518,7 +4559,7 @@ export function createGroupPeerWithControlWalk<
               const tokens = await port.openSealedLedger(sealed, requestID, requestKey)
               if (tokens == null) return
               // Timeout or disposal can settle the gather while opening the reply.
-              if (settled || disposed || removalCommitted() || safetyHold() !== null) {
+              if (settled || sourceStopped() || removalCommitted() || safetyHold() !== null) {
                 finish(false)
                 return
               }
@@ -4602,7 +4643,7 @@ export function createGroupPeerWithControlWalk<
   }
   const outcomes = async (): Promise<Array<Outcome>> => {
     await ready
-    assertLive()
+    assertNotDisposed()
     return control == null
       ? []
       : (await control.load()).outcomes.filter(
@@ -4611,7 +4652,7 @@ export function createGroupPeerWithControlWalk<
   }
   const ack = async (id: string): Promise<void> => {
     await ready
-    assertLive()
+    assertNotDisposed()
     await runSerial(async () => {
       if (control != null) await applyResolved(control, { deleteOutcomes: [id] }, newPublishID())
       emittedOutcomes.delete(id)
@@ -4624,7 +4665,7 @@ export function createGroupPeerWithControlWalk<
     publicationAbort?.abort(new RecoveryRequiredError('Control publication abandoned'))
     try {
       await ready
-      assertLive()
+      assertNotDisposed()
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
       await runSerial(async () => {
         if (control == null) return
@@ -4684,12 +4725,12 @@ export function createGroupPeerWithControlWalk<
   const replay = async (): Promise<{ reenact?: Array<string> }> => {
     if (params.recoveryOnly) {
       await ready
-      assertLive()
+      assertNotDisposed()
       return {}
     }
     await ready
-    assertLive()
-    if (removalCommitted()) return {}
+    assertNotDisposed()
+    if (removalCommitted() || sourceRevocation !== undefined) return {}
     if (controlBinding !== undefined) await reconcileBufferedControl()
     if (removalCommitted()) return {}
     const savedRejoin = (await control?.load())?.rejoin
@@ -4733,7 +4774,7 @@ export function createGroupPeerWithControlWalk<
         (await ensureLedger(Date.now() + recoveryTimeoutMs))
       )
         await finalizeBootstrap(mls)
-      assertLive()
+      assertNotDisposed()
       const reenact = pendingReenact
       pendingReenact = []
       return reenact.length === 0 ? {} : { reenact }
@@ -6051,7 +6092,7 @@ export function createGroupPeerWithControlWalk<
    */
   const healIfRequested = async (): Promise<void> => {
     if (
-      disposed ||
+      sourceStopped() ||
       removalCommitted() ||
       recoveryLaneHeld() ||
       (params.recoveryOnly && params.onConfirmedRecovery === undefined) ||
@@ -6122,7 +6163,7 @@ export function createGroupPeerWithControlWalk<
   const unsubscribeSafety =
     mls?.onSafetyChanged !== undefined
       ? mls.onSafetyChanged((reason) => {
-          if (disposed || removalCommitted()) return
+          if (sourceStopped() || removalCommitted()) return
           safetyGeneration++
           if (reason !== null) {
             latchSafetyHold(reason)
@@ -6134,20 +6175,20 @@ export function createGroupPeerWithControlWalk<
           safetyResume = safetyResume
             .then(() => ready)
             .then(async () => {
-              if (disposed || removalCommitted() || safetyHold() !== null) return
+              if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
               await refreshControl()
-              if (disposed || removalCommitted() || safetyHold() !== null) return
+              if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
               mux.resume()
               if (!startupComplete) await initialise()
               await runSerial(async () => {
-                if (disposed || removalCommitted() || safetyHold() !== null) return
+                if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
                 if (await settleOperations()) await rebuildEpoch()
-                if (disposed || removalCommitted() || safetyHold() !== null) return
+                if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
                 await ensureLedger(Date.now() + recoveryTimeoutMs)
-                if (disposed || removalCommitted() || safetyHold() !== null) return
+                if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
                 await reconcileCommits()
               })
-              if (disposed || removalCommitted() || safetyHold() !== null) return
+              if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
               void checkpointWorker?.resume()
               appLane.retryDelivery()
               logDelivery?.trigger()
@@ -6167,7 +6208,7 @@ export function createGroupPeerWithControlWalk<
     await safetyReady
     initialSafetyLoaded = true
     const stopped = () =>
-      disposed || removalCommitted() || (manual === undefined && safetyHold() !== null)
+      sourceStopped() || removalCommitted() || (manual === undefined && safetyHold() !== null)
     try {
       if (stopped()) return
       if (params.recoveryOnly) {
@@ -6373,7 +6414,7 @@ export function createGroupPeerWithControlWalk<
     .then(
       async () => {
         await runSerial(deliverPendingWelcomes)
-        if (disposed || removalCommitted()) return
+        if (sourceStopped() || removalCommitted()) return
         logDelivery?.trigger()
         const recoverySnapshot = await control?.load()
         if (
@@ -6429,9 +6470,11 @@ export function createGroupPeerWithControlWalk<
 
   const rootEntry = <TArgs extends Array<unknown>, TResult>(
     fn: (...args: TArgs) => Promise<TResult>,
+    completionOnly = false,
   ): ((...args: TArgs) => Promise<TResult>) => {
     return async (...args) => {
       if (disposed) return await fn(...args)
+      if (!completionOnly) assertLive()
       // Check ownership synchronously, before any continuation can join the commit tail.
       params.appPublication?.assertRoot()
       return await fn(...args)
@@ -6485,7 +6528,7 @@ export function createGroupPeerWithControlWalk<
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
       appLane.retryDelivery(topicID)
       retryAppPull()
-    }),
+    }, true),
     dropAppFrame: rootEntry(async (topicID: string, position: string) => {
       await ready
       assertLive()
@@ -6503,11 +6546,11 @@ export function createGroupPeerWithControlWalk<
       assertLive()
     }),
     enqueue: rootEntry(enqueue),
-    outcomes: rootEntry(outcomes),
-    ack: rootEntry(ack),
-    abandon: rootEntry(abandon),
+    outcomes: rootEntry(outcomes, true),
+    ack: rootEntry(ack, true),
+    abandon: rootEntry(abandon, true),
     commit: rootEntry(commit),
-    replay: rootEntry(replay),
+    replay: rootEntry(replay, true),
     recover: rootEntry(recover),
     resync: rootEntry(async () => {
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
@@ -6535,6 +6578,7 @@ export function createGroupPeerWithControlWalk<
     }),
     anchorEpoch: () => anchor.epoch,
     reauthorize: () => {
+      if (sourceStopped()) return
       const reason = safetyHold()
       if (reason !== null) throw new GroupSafetyHeldError(reason)
       // No `assertLive`/`ready` wait: rearming a refused subscription is a synchronous, idempotent

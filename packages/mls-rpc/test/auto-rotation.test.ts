@@ -14,7 +14,6 @@ import {
   type OperationRequest,
   type Outcome,
 } from '@kumiai/rpc'
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -81,8 +80,9 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       identity: fixture.identity,
       entrySlot: api.createLedgerEntrySlot(),
     })
+    const wireAdmission = vi.spyOn(fixture.registry, 'sourceWire')
     const peer = createGroupPeer({
-      sourceWire: createMemorySourceWire(),
+      sourceWire: await fixture.registry.sourceWire(f.key),
       completion: createTestCompletion(f.key, f.access().pending),
       openedDeliveryContext,
       mls,
@@ -110,6 +110,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       deliverWelcome: async () => {},
     })
     try {
+      expect(wireAdmission, 'managed peer obtains its registry gate').toHaveBeenCalledWith(f.key)
       const request: OperationRequest = {
         id: 'retained-host-id',
         kind: 'ledger',

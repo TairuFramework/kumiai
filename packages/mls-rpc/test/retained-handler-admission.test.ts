@@ -1,5 +1,4 @@
 import { createGroupPeer, type GroupPeer } from '@kumiai/rpc'
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
@@ -19,13 +18,14 @@ test.each(['real-mls', 'double'] as const)(
     try {
       const access = await fixture.registry.access(groupID)
       const cryptoPort = createGroupCrypto({ access })
+      const sourceWire = await fixture.registry.sourceWire(access.key)
       for (const policy of ['legacy', 'at-least-once', 'transactional'] as const) {
         let peer: Pick<GroupPeer<Record<string, never>>, 'dispose'> | undefined
         const handle = async () => {}
         try {
           expect(() => {
             peer = createGroupPeer({
-              sourceWire: createMemorySourceWire(),
+              sourceWire,
               completion: createTestCompletion(access.key),
               crypto: { ...cryptoPort, pending: undefined },
               hub: {

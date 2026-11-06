@@ -600,14 +600,13 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     return Object.freeze({
       binding,
       assertInvocation() {
-        if (revoked !== null) throw revoked
-        lifecycle.assertCurrent()
-        if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
         if (
           cell.generation !== binding.generation ||
           cell.key?.incarnation !== binding.key.incarnation
         )
-          throw new DisplacedGroupHandleError('Source binding is superseded')
+          throw revoked ?? new DisplacedGroupHandleError('Source binding is superseded')
+        lifecycle.assertCurrent()
+        if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
       },
       onRevoked(listener) {
         if (revoked !== null) listener(revoked)
