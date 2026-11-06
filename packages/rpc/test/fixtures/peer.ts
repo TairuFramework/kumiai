@@ -807,6 +807,7 @@ export async function buildLegacyRejoinRecord(member: TestPeer): Promise<LegacyR
     request,
     requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     source: {
       epoch: member.mls.epoch(),
       authenticator: member.mls.authenticator(),

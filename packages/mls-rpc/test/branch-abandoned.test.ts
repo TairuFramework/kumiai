@@ -1,4 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
+import * as RecoveryPrimitives from '@kumiai/mls'
 import {
   commitInvite,
   commitKeyRotation,
@@ -22,6 +23,8 @@ import {
 } from '../src/branch-history.js'
 import { createCheckpointService } from '../src/checkpoint.js'
 import { entryCapability } from '../src/entry-capability.js'
+import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
+import * as CandidateCodec from '../src/recovery-codec.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
@@ -74,6 +77,37 @@ for (const mode of ['real-mls', 'double'] as const) {
           run: () => fixture.registry.switchIncarnation(recovery.candidate, params),
         }
       }
+
+      test('superseded branch preparation refuses before reopening private candidates', async () => {
+        const h = await setup()
+        const decode = vi.spyOn(CandidateCodec, 'decodeRecoveryCandidate')
+        const restore = vi.spyOn(RecoveryPrimitives, 'restoreGroup')
+        const open = vi.spyOn(RecoveryPrimitives, 'openRecoveryVerdict')
+        try {
+          await h.run()
+          expect(decode.mock.calls.length).toBeGreaterThan(0)
+          expect(restore.mock.calls.length).toBeGreaterThan(0)
+          expect(open.mock.calls.length).toBeGreaterThan(0)
+          decode.mockClear()
+          restore.mockClear()
+          open.mockClear()
+          await expect(
+            registryRecoveryCoordinator(h.fixture.registry).prepareBranchAbandonment({
+              source: h.key,
+              destination: { ...h.key, incarnation: 2 },
+              mutationID: 'retired-abandonment',
+            }),
+          ).rejects.toBeInstanceOf(DisplacedGroupHandleError)
+          expect(decode).toHaveBeenCalledTimes(0)
+          expect(restore).toHaveBeenCalledTimes(0)
+          expect(open).toHaveBeenCalledTimes(0)
+        } finally {
+          decode.mockRestore()
+          restore.mockRestore()
+          open.mockRestore()
+          await h.fixture.close()
+        }
+      })
 
       test('preparation requires a confirmed record and the exact next destination', async () => {
         const h = await setup()

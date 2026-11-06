@@ -12,7 +12,6 @@ import { manualRecoveryAttempt, saveManualRecovery } from '../manual-recovery.js
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import { GroupStateConflictError } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
-import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from '../recovery-codec.js'
 import { recoveryCompletionContexts } from '../recovery-completion-context.js'
 import { registrySafety } from './safety.js'
 import type { GroupHandleRegistry } from './types.js'
@@ -56,17 +55,21 @@ async function installed(
 ): Promise<boolean> {
   const initial = (await reads.metadata(destination.incarnation))?.initialIdentity
   if (initial == null) return false
-  const snapshot =
-    'format' in record
-      ? decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-      : decodeRecoveryCandidate(record.candidate, record.requestKey)
+  const identity = record.candidateIdentity
+  if (
+    identity == null ||
+    identity.groupID !== destination.groupID ||
+    identity.incarnation !== destination.incarnation ||
+    identity.epoch !== record.epochAfter
+  )
+    return false
+  const trust = await reads.trust()
   return (
-    snapshot.epoch === record.epochAfter &&
-    sameStoredValue(initial, {
-      ...destination,
-      epoch: record.epochAfter,
-      authenticator: snapshot.state.keySchedule.epochAuthenticator,
-    })
+    sameStoredValue(initial, record.candidateIdentity) &&
+    (trust?.spentEpochAuthenticators.some((spent) =>
+      sameStoredValue(spent, record.candidateIdentity.authenticator),
+    ) ??
+      false)
   )
 }
 

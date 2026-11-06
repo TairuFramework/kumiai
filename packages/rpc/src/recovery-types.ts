@@ -1,6 +1,7 @@
 import type {
   AdoptionExpected,
   AdoptionWriteFactory,
+  EpochIdentity,
   GroupKey,
   LegacyRejoinRecord,
 } from './control/types.js'
@@ -87,6 +88,7 @@ export type RecoveryReconciliation =
   | { kind: 'retry'; reason?: 'target-behind' | 'capture-authenticator-disagreement' }
   | { kind: 'held' }
 export type CapturedPendingRecovery = Omit<LegacyPendingRecovery, 'onAccepted'> & {
+  candidateIdentity: EpochIdentity
   source: RecoverySource<unknown>
   target: RecoveryTargetCapture
   onAccepted(

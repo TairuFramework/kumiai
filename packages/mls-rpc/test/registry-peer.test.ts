@@ -2010,23 +2010,22 @@ describe('registry peer recovery coordination', () => {
       const resolve = vi.spyOn(registryRecoveryCoordinator(s.f.registry), 'resolveRecoverySwitch')
       const write = vi.spyOn(s.f.registry, 'switchIncarnation')
       if (fault === 'decode') {
-        await expect(resolve(record)).rejects.toBeInstanceOf(RecoveryCandidateError)
-        owner = await s.start()
-        await expect(owner.ready).rejects.toThrow('Invalid saved recovery record')
-      } else {
-        owner = await s.start(
-          fault === 'owner' ? { recovery: { ...s.f.environment, identity: randomIdentity() } } : {},
-        )
-        let failure: unknown
-        void owner.ready.catch((error: unknown) => {
-          failure = error
-        })
-        await vi.waitFor(() => expect(failure).toBeInstanceOf(RecoveryCandidateError), {
-          timeout: 1_000,
-        })
-        owner.dispose()
-        await expect(owner.drained()).rejects.toBeInstanceOf(RecoveryCandidateError)
+        await expect(resolve(record)).resolves.toEqual({ kind: 'rolled-back' })
+        expect(await s.f.inspectRows()).toEqual(before)
+        resolve.mockClear()
       }
+      owner = await s.start(
+        fault === 'owner' ? { recovery: { ...s.f.environment, identity: randomIdentity() } } : {},
+      )
+      let failure: unknown
+      void owner.ready.catch((error: unknown) => {
+        failure = error
+      })
+      await vi.waitFor(() => expect(failure).toBeInstanceOf(RecoveryCandidateError), {
+        timeout: 1_000,
+      })
+      owner.dispose()
+      await expect(owner.drained()).rejects.toBeInstanceOf(RecoveryCandidateError)
       expect(resolve).toHaveBeenCalledTimes(1)
       expect(write).not.toHaveBeenCalled()
       expect(await s.f.inspectRows()).toEqual(before)

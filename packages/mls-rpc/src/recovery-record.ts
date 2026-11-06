@@ -5,6 +5,7 @@ import {
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  type EpochIdentity,
   HANDSHAKE_KIND,
   HANDSHAKE_VERSION,
   type LegacyRejoinRecord,
@@ -13,6 +14,7 @@ import {
 
 import { decodeStoredValue, encodeStoredValue } from './persistence-codec.js'
 import {
+  type CapturedRecoverySnapshot,
   decodeCapturedRecoveryCandidate,
   validateRecoveryCapture,
   validateRecoverySource,
@@ -43,6 +45,10 @@ function bytes(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.length > 0
 }
 
+function identity(value: unknown): value is EpochIdentity {
+  return key(value) && object(value) && counter(value.epoch, 1) && bytes(value.authenticator)
+}
+
 function equalBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index])
 }
@@ -61,6 +67,8 @@ function assertCommon(value: unknown): asserts value is LegacyRejoinRecord | Cap
     !bytes(value.requestKey) ||
     !bytes(value.candidate) ||
     !counter(value.epochAfter, 1) ||
+    !identity(value.candidateIdentity) ||
+    value.candidateIdentity.epoch !== value.epochAfter ||
     !Array.isArray(value.ledgerBefore) ||
     !value.ledgerBefore.every((token) => typeof token === 'string') ||
     (value.position !== undefined && !text(value.position)) ||
@@ -96,6 +104,30 @@ export function validateCapturedRecoveryRecord(input: CapturedRejoinRecord): Cap
   )
     throw new TypeError('Invalid captured recovery stage')
 
+  if (
+    record.candidateIdentity.groupID !== record.source.key.groupID ||
+    record.candidateIdentity.incarnation !== record.source.key.incarnation + 1 ||
+    digestAppliedCommit(record.payload) !== record.payloadDigest
+  )
+    throw new TypeError('Invalid recovery candidate identity or payload digest')
+  const frame = decodeHandshakeFrame(record.payload)
+  if (
+    frame.version !== HANDSHAKE_VERSION ||
+    frame.kind !== HANDSHAKE_KIND.commit ||
+    digestAppliedCommit(decodeCommitFrame(frame.payload).commit) !== record.digest
+  )
+    throw new TypeError('Invalid recovery commit digest')
+  if (
+    (record.stage === 'confirmed' || record.stage === 'adopted') &&
+    (!text(record.position) || !bytes(record.verdict))
+  )
+    throw new TypeError('Invalid recovery confirmation')
+  return record
+}
+
+// Private callers must authenticate this association under recovery ownership.
+export function capturedRecoveryAssociation(input: CapturedRejoinRecord): CapturedRecoverySnapshot {
+  const record = validateCapturedRecoveryRecord(input)
   const candidate = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
   const source = candidate.source
   const saved = record.source
@@ -118,6 +150,10 @@ export function validateCapturedRecoveryRecord(input: CapturedRejoinRecord): Cap
     candidate.searchFrom !== record.searchFrom ||
     candidate.requestID !== record.requestID ||
     candidate.epoch !== record.epochAfter ||
+    !equalBytes(
+      candidate.state.keySchedule.epochAuthenticator,
+      record.candidateIdentity.authenticator,
+    ) ||
     digestAppliedCommit(candidate.commit) !== record.digest ||
     digestAppliedCommit(record.payload) !== record.payloadDigest
   )
@@ -140,7 +176,7 @@ export function validateCapturedRecoveryRecord(input: CapturedRejoinRecord): Cap
     )
       throw new TypeError('Captured recovery confirmation mismatch')
   }
-  return record
+  return candidate
 }
 
 export function decodeRecoveryRecord(value: unknown): DecodedRecoveryRecord {
@@ -155,6 +191,8 @@ export function decodeRecoveryRecord(value: unknown): DecodedRecoveryRecord {
   }
   if (
     !key(value.source?.key) ||
+    value.candidateIdentity.groupID !== value.source.key.groupID ||
+    value.candidateIdentity.incarnation !== value.source.key.incarnation + 1 ||
     !counter(value.source.epoch) ||
     !bytes(value.source.authenticator) ||
     (value.conflictEpoch !== null && !counter(value.conflictEpoch))

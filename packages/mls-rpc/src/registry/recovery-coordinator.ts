@@ -34,7 +34,6 @@ import {
   wireformats,
 } from 'ts-mls'
 
-import { branchAbandonmentPreparer } from '../branch-history.js'
 import { provenCheckpointFacts } from '../checkpoint-store.js'
 import type { EntryCapability, EntryReads } from '../entry-capability.js'
 import { entryReadsAttempt } from '../entry-capability.js'
@@ -53,7 +52,6 @@ import {
 } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
 import { authenticateRecoveryReply, reconcileRecoveryCaptureInScope } from '../recovery.js'
-import { decodeCapturedRecoveryCandidate } from '../recovery-codec.js'
 import { recoveryCompletionContexts } from '../recovery-completion-context.js'
 import type { RecoveryTarget } from '../safety.js'
 import { readRetainedTrust } from './safety.js'
@@ -152,8 +150,13 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
 }): void {
   const { entry, persistence } = params
   const coordinator: RegistryRecoveryCoordinator = {
-    prepareBranchAbandonment(params) {
-      return entry.read(params.source.groupID, (reads) => branchAbandonmentPreparer(reads)(params))
+    async prepareBranchAbandonment(input) {
+      entry.assertRoot()
+      const source = registrySourceExecutor(params.registry)
+      const binding = await source.control.admit(input.source, 'recovery')
+      return (
+        await source.executor.execute({ binding, command: 'recovery.abandonment', input: [input] })
+      ).value
     },
     manualStore: (key, resolveTarget) =>
       createManualRecoveryStore({ registry: params.registry, persistence, key, resolveTarget }),
@@ -396,18 +399,18 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
               const destination = record.destinationKey
               const metadata =
                 destination === null ? null : await reads.metadata(destination.incarnation)
-              const saved = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
               if (
                 record.switchMutationID === null ||
                 destination === null ||
                 !sameStoredValue(destination, key) ||
-                !sameStoredValue(metadata?.initialIdentity, {
+                !sameStoredValue(metadata?.initialIdentity, record.candidateIdentity) ||
+                !sameStoredValue(record.candidateIdentity, {
                   ...destination,
                   epoch: record.epochAfter,
-                  authenticator: saved.state.keySchedule.epochAuthenticator,
+                  authenticator: record.candidateIdentity.authenticator,
                 }) ||
                 !source.trust.spentEpochAuthenticators.some((value) =>
-                  sameStoredValue(value, saved.state.keySchedule.epochAuthenticator),
+                  sameStoredValue(value, record.candidateIdentity.authenticator),
                 )
               )
                 throw new ForkRecoveryRefused()
@@ -587,16 +590,17 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
         const initial = metadata?.initialIdentity ?? null
         const trust =
           saved?.stage === 'confirmed' ? await readRetainedTrust(reads, key) : await reads.trust()
-        const snapshot = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-        const authenticator = snapshot.state.keySchedule.epochAuthenticator
+        const authenticator = record.candidateIdentity.authenticator
         const spent =
           trust?.spentEpochAuthenticators.some((value) => sameStoredValue(value, authenticator)) ??
           false
-        const installed = sameStoredValue(initial, {
-          ...destination,
-          epoch: record.epochAfter,
-          authenticator,
-        })
+        const installed =
+          sameStoredValue(initial, record.candidateIdentity) &&
+          sameStoredValue(record.candidateIdentity, {
+            ...destination,
+            epoch: record.epochAfter,
+            authenticator,
+          })
         if (
           saved !== null &&
           'format' in saved &&

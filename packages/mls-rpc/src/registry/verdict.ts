@@ -36,12 +36,8 @@ import {
   RegistryResyncRefusedError,
 } from '../persistence-errors.js'
 import { createVerdictJudge, knownRecoveryRegistry } from '../recovery.js'
-import {
-  decodeCapturedRecoveryCandidate,
-  decodeRecoveryCandidate,
-  validateRecoverySource,
-} from '../recovery-codec.js'
-import { validateCapturedRecoveryRecord } from '../recovery-record.js'
+import { decodeRecoveryCandidate, validateRecoverySource } from '../recovery-codec.js'
+import { capturedRecoveryAssociation, validateCapturedRecoveryRecord } from '../recovery-record.js'
 import type {
   LegacyRegistryRecoverySource,
   LegacyResyncProof,
@@ -104,6 +100,7 @@ export async function verifyRegistryResync(params: {
   let reason: RegistryResyncRefusalReason = 'malformed'
   try {
     const captured = 'format' in record ? validateCapturedRecoveryRecord(record) : null
+    const capturedSnapshot = captured === null ? null : capturedRecoveryAssociation(captured)
     // Legacy records are non-executable; their proof target/topic/head remain unbound.
     if (captured !== null) {
       requireMatch(
@@ -184,10 +181,15 @@ export async function verifyRegistryResync(params: {
     )
 
     reason = 'candidate'
-    const capturedSnapshot =
-      captured === null
-        ? null
-        : decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+    requireMatch(
+      sameValue(record.candidateIdentity, {
+        ...source.key,
+        incarnation: source.key.incarnation + 1,
+        epoch: Number(candidate.epoch),
+        authenticator: candidate.state.keySchedule.epochAuthenticator,
+      }),
+      'candidate',
+    )
     const snapshot =
       capturedSnapshot ?? decodeRecoveryCandidate(record.candidate, record.requestKey)
     if (capturedSnapshot !== null) {

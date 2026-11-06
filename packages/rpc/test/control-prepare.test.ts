@@ -103,6 +103,12 @@ test.each(['legacy', 'captured'] as const)(
       request: new Uint8Array([2]),
       requestKey: marker,
       candidate: marker,
+      candidateIdentity: {
+        ...mls.control().key,
+        incarnation: 2,
+        epoch: 1,
+        authenticator: new Uint8Array([4]),
+      },
       source: { key: mls.control().key, epoch: 0, authenticator: new Uint8Array([3]), head: null },
       digest: 'commit',
       epochAfter: 1,

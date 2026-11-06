@@ -385,6 +385,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                   reads,
                   source,
                   scope,
+                  environment: params.environment,
                   configuration: recoveryConfiguration,
                   renewal: recoveryBinding,
                   expectedSource: recoveryExpectation,

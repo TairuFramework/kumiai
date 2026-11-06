@@ -57,6 +57,7 @@ export function memoryCapturedRecord(
     request,
     requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     epochAfter: pending.epoch,
     ledgerBefore: [],
   }

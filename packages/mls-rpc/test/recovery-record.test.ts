@@ -45,7 +45,11 @@ import {
   decodeRecoveryCandidate,
   encodeCapturedRecoveryCandidate,
 } from '../src/recovery-codec.js'
-import { decodeRecoveryRecord, validateCapturedRecoveryRecord } from '../src/recovery-record.js'
+import {
+  capturedRecoveryAssociation,
+  decodeRecoveryRecord,
+  validateCapturedRecoveryRecord,
+} from '../src/recovery-record.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
@@ -235,6 +239,7 @@ async function recordFixture(members?: Array<RealMember>) {
     requestID,
     requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     payload,
     digest: digestAppliedCommit(pending.commit),
     payloadDigest: digestAppliedCommit(payload),
@@ -862,7 +867,7 @@ test('captured records validate their immutable origin and digest before use', a
   ]) {
     const invalid = structuredClone(record)
     mutate(invalid)
-    expect(() => validateCapturedRecoveryRecord(invalid)).toThrow()
+    expect(() => capturedRecoveryAssociation(invalid), mutate.toString()).toThrow()
   }
   const decoded = decodeRecoveryRecord(record)
   if (decoded.kind !== 'captured') throw new Error('Wrong record format')
@@ -950,7 +955,7 @@ test('candidate identity cannot be replaced by another source owner', async () =
     encodeCommitFrame(new Uint8Array([9]), new Uint8Array()),
   )
   expect(() =>
-    validateCapturedRecoveryRecord({
+    capturedRecoveryAssociation({
       ...record,
       payload: wrongPayload,
       payloadDigest: digestAppliedCommit(wrongPayload),
@@ -971,5 +976,21 @@ test('exceptional projection operations refuse as group state conflicts', () => 
   )
   for (const trust of [revoked.proxy, throwingKeys]) {
     expect(() => recoveryTrustDigest(trust as GroupRecoveryTrust)).toThrow(GroupStateConflictError)
+  }
+})
+
+test('recovery records require a saved destination identity without reconstructing it', async () => {
+  const { record, legacy } = await recordFixture()
+  for (const saved of [record, legacy]) {
+    expect(() => decodeRecoveryRecord({ ...saved, candidateIdentity: undefined })).toThrow()
+    expect(() =>
+      decodeRecoveryRecord({
+        ...saved,
+        candidateIdentity: {
+          ...saved.candidateIdentity,
+          incarnation: saved.source.key.incarnation,
+        },
+      }),
+    ).toThrow()
   }
 })

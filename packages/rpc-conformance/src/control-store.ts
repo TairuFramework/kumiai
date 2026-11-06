@@ -254,6 +254,7 @@ export type ConformanceLegacyRejoinRecord<Position extends string = string> = {
    * (`mls-rpc/src/recovery.ts:99-108`). Secret.
    */
   candidate: Uint8Array
+  candidateIdentity: ConformanceEpochIdentity
   /** Identity of the state the rejoin replaces; re-checked before adoption. */
   source: {
     key: ConformanceGroupKey
@@ -569,6 +570,12 @@ function records(): ConformanceControlChanges {
       request: new Uint8Array([7]),
       requestKey: new Uint8Array([0, 255, 128, 1]),
       candidate: new Uint8Array([255, 0, 127, 2]),
+      candidateIdentity: {
+        groupID: 'group-A',
+        incarnation: 2,
+        epoch: 5,
+        authenticator: new Uint8Array([10]),
+      },
       source: {
         epoch: 4,
         authenticator: new Uint8Array([8]),

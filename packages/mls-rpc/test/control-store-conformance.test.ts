@@ -274,6 +274,12 @@ test.each([undefined, 9])(
         request: new Uint8Array([1]),
         requestKey: new Uint8Array([255, 0]),
         candidate: new Uint8Array([128, 1]),
+        candidateIdentity: {
+          ...key,
+          incarnation: key.incarnation + 1,
+          epoch: 4,
+          authenticator: new Uint8Array([6]),
+        },
         source: { key, epoch: 3, authenticator: new Uint8Array([5]), head: null },
         digest: 'legacy-commit',
         epochAfter: 4,

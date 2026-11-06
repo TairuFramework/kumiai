@@ -455,7 +455,12 @@ function createGroupMLSBase(
   function makeCandidate(
     data: Omit<
       RecoveryCandidate,
-      'markBindingUnusable' | 'confirmationKey' | 'judgeVerdict' | 'onAccepted' | 'serialize'
+      | 'candidateIdentity'
+      | 'markBindingUnusable'
+      | 'confirmationKey'
+      | 'judgeVerdict'
+      | 'onAccepted'
+      | 'serialize'
     >,
     requestID: string,
     requestKey: Uint8Array,
@@ -475,6 +480,14 @@ function createGroupMLSBase(
     let accepted: Promise<void> | undefined
     return {
       ...data,
+      get candidateIdentity() {
+        return {
+          ...params.control.key,
+          incarnation: params.control.key.incarnation + 1,
+          epoch: data.epoch,
+          authenticator: copyBytes(authenticator),
+        }
+      },
       markBindingUnusable,
       confirmationKey: judge.confirmationKey,
       judgeVerdict: judge.judgeVerdict,

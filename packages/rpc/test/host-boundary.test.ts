@@ -276,6 +276,12 @@ describe('host invocation boundary', () => {
     })
     const receiver = Object.freeze({
       epoch: 1,
+      candidateIdentity: {
+        groupID: 'host-boundary',
+        incarnation: 2,
+        epoch: 1,
+        authenticator: bytes,
+      },
       markBindingUnusable: () => {},
       serialize: () => bytes,
       confirmationKey: async () => new Uint8Array(32),

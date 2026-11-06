@@ -228,6 +228,7 @@ export async function createRegistryRecovery(
     request,
     requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     source: pending.source,
     target: pending.target,
     captureHead: pending.target.captureHead,
@@ -441,6 +442,12 @@ async function createLegacyRegistryRecovery(
       requestID,
       request: new TextEncoder().encode(request.request),
       requestKey: request.ephemeralPrivateKey,
+      candidateIdentity: {
+        ...params.sourceKey,
+        incarnation: params.sourceKey.incarnation + 1,
+        epoch: Number(candidate.epoch),
+        authenticator: new Uint8Array(candidate.state.keySchedule.epochAuthenticator),
+      },
       candidate: encodeRecoveryCandidate(
         {
           state,

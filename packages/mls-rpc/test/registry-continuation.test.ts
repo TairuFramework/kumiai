@@ -1,9 +1,11 @@
 import { encodeClientState, restoreGroup, signLedgerEntry } from '@kumiai/mls'
 import { asLogPosition, type RecoveryContinuation } from '@kumiai/rpc'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import * as MlsRPC from '../src/index.js'
+import * as Recovery from '../src/recovery.js'
+import * as RecoveryCodec from '../src/recovery-codec.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import {
@@ -66,6 +68,71 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       return { fixture, recovery }
     }
+
+    test.each(['captured', 'legacy'] as const)(
+      'recovery completion survives source supersession without private decode (%s)',
+      async (format) => {
+        const initial = await setup(format)
+        let fixture = initial.fixture
+        const decode = vi.spyOn(RecoveryCodec, 'decodeCapturedRecoveryCandidate')
+        const legacyDecode = vi.spyOn(RecoveryCodec, 'decodeRecoveryCandidate')
+        const auth = vi.spyOn(Recovery, 'authenticateRecoveryReply')
+        try {
+          fixture = await fixture.reopen()
+          const continuationPort = port(fixture)
+          const loading = continuationPort.loadRecoveryContinuation(destination)
+          await expect(
+            loading,
+            'completion loads after source supersession',
+          ).resolves.not.toBeNull()
+          const saved = await loading
+          if (saved === null) throw new Error('Missing continuation')
+          await continuationPort.finishRecoveryContinuation({
+            continuation: saved,
+            ledger: [],
+            mutationID: 'source-free-finish',
+          })
+          await continuationPort.finishRecoveryContinuation({
+            continuation: saved,
+            ledger: [],
+            mutationID: 'source-free-retry',
+          })
+          expect(
+            (await fixture.device.groups.ports(source).control.load()).outcomes.filter(
+              (row) => row.id === saved.record.id,
+            ),
+          ).toHaveLength(1)
+          for (const mutationID of ['ack-completion', 'ack-completion-retry'])
+            await fixture.device.groups.ports(source).control.apply(
+              {
+                deleteOutcomes: [saved.record.id],
+              },
+              mutationID,
+            )
+          expect(
+            (await fixture.device.groups.ports(source).control.load()).outcomes.some(
+              (row) => row.id === saved.record.id,
+            ),
+          ).toBe(false)
+          expect(await fixture.device.groups.loadState(source)).toMatchObject({ deleted: true })
+          expect(
+            decode,
+            'completion never decodes captured private candidates',
+          ).toHaveBeenCalledTimes(0)
+          expect(
+            legacyDecode,
+            'completion never decodes legacy private candidates',
+          ).toHaveBeenCalledTimes(0)
+          expect(auth).toHaveBeenCalledTimes(0)
+          expect(fixture.restoreCount(groupID)).toBe(0)
+        } finally {
+          decode.mockRestore()
+          legacyDecode.mockRestore()
+          auth.mockRestore()
+          await fixture.close()
+        }
+      },
+    )
 
     test('switch closes the acknowledged source build before destination completion', async () => {
       const initial = await setup('captured', true)

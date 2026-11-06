@@ -206,6 +206,7 @@ export type LegacyRejoinRecord = {
    * (`mls-rpc/src/recovery.ts:99-108`). Secret.
    */
   candidate: Uint8Array
+  candidateIdentity: EpochIdentity
   /** Identity of the state the rejoin replaces; re-checked before adoption. */
   source: { key: GroupKey; epoch: number; authenticator: Uint8Array; head: LogPosition | null }
   digest: string

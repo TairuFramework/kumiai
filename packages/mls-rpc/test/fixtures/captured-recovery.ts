@@ -96,6 +96,7 @@ export function capturedRecord(
     request,
     requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     epochAfter: pending.epoch,
     ledgerBefore: [...(pending.source.trust as GroupRecoveryTrust).ledger],
   }
@@ -1165,6 +1166,7 @@ export async function createForkRecoveryRealFixture(
         position,
         verdict,
         candidate: pending.serialize(),
+        candidateIdentity: pending.candidateIdentity,
         switchMutationID: crypto.randomUUID(),
       }
       await local.installRows({ key, control: { putRejoin: confirmed } })

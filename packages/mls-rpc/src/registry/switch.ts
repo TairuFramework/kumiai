@@ -19,7 +19,12 @@ import {
   persistenceDigest,
   retirementDomain,
 } from '../closing-preparation.js'
-import { coordinatorBinding, type EntryCapability, type EntryReads } from '../entry-capability.js'
+import {
+  coordinatorBinding,
+  type EntryCapability,
+  type EntryReads,
+  entryReadsAttempt,
+} from '../entry-capability.js'
 import {
   hasActiveManualRecovery,
   manualRecoveryAttempt,
@@ -55,6 +60,9 @@ import {
 } from './retirement.js'
 import { accountedAdministrativeVersion } from './runtime-facts.js'
 import { readRecoverySource } from './source.js'
+import { readSourceMetadata } from './source-command-runtime.js'
+import { sourceCryptoScope } from './source-crypto-commands.js'
+import { scopedRecoveryEnvironment } from './source-recovery-commands.js'
 import { recoveryTrustFor } from './trust.js'
 import type {
   GroupHandleRegistry,
@@ -339,6 +347,12 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
           return await capability.run(
             { groupID, mutationID: write.mutationID },
             async (reads, closing) => {
+              await readSourceMetadata(reads, source.key)
+              const recoveryScope = sourceCryptoScope(entryReadsAttempt(reads), () => {})
+              const recoveryEnvironment = scopedRecoveryEnvironment(
+                environment.recovery,
+                recoveryScope,
+              )
               await assertRetirementDrained(reads)
               assertChoice(await reads.checkpoints())
               assertSafety(await reads.control(source.key.incarnation))
@@ -491,7 +505,11 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                   current,
                   nextLifetime,
                   retirement,
-                  abandonment: await branchAbandonmentPreparer(reads)({
+                  abandonment: await branchAbandonmentPreparer(reads, {
+                    scope: recoveryScope,
+                    source: current,
+                    environment: recoveryEnvironment,
+                  })({
                     source: source.key,
                     destination,
                     mutationID: write.mutationID,

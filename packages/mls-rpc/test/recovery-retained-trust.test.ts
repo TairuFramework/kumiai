@@ -986,6 +986,7 @@ test('captured recapture authenticates and classifies saved X without another bu
     request: s.request,
     requestKey: s.requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     epochAfter: pending.epoch,
     ledgerBefore: [],
   }
@@ -1554,6 +1555,7 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
         request: s.request,
         requestKey: s.requestKey,
         candidate: pending.serialize(),
+        candidateIdentity: pending.candidateIdentity,
         epochAfter: pending.epoch,
         ledgerBefore: s.source.trust.ledger,
         position,

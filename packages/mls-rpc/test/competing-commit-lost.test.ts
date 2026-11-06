@@ -642,6 +642,12 @@ for (const mode of ['real-mls', 'double'] as const) {
                 request: new Uint8Array([2]),
                 requestKey: crypto.getRandomValues(new Uint8Array(32)),
                 candidate: h.candidate,
+                candidateIdentity: {
+                  ...h.key,
+                  incarnation: h.key.incarnation + 1,
+                  epoch: h.sourceEpoch + 1,
+                  authenticator: h.source.epochAuthenticator,
+                },
                 source: {
                   key: h.key,
                   epoch: h.sourceEpoch,

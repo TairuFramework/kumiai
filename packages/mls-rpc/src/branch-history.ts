@@ -22,9 +22,13 @@ import type { EntryReads } from './entry-capability.js'
 import { copyStoredValue } from './memory-incarnation-stores.js'
 import { GroupStateConflictError } from './persistence-errors.js'
 import type { GroupKey, GroupStores, GroupTransaction } from './persistence-types.js'
-import { authenticateRecoveryReply } from './recovery.js'
+import { authenticateRecoveryReply, validateRecoveryCandidateInScope } from './recovery.js'
 import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from './recovery-codec.js'
+import { readSourceMetadata } from './registry/source-command-runtime.js'
+import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 import { recoveryTrustInputs } from './registry/trust.js'
+import type { RegistryRecoverySource } from './registry/types.js'
+import type { RecoveryEnvironment } from './registry/validation.js'
 
 type JournalRecord = Extract<
   CheckpointRecord,
@@ -286,11 +290,20 @@ type AbandonmentParams = {
 }
 
 // The caller has already verified the destination and its installation proof.
-export function branchAbandonmentPreparer(reads: EntryReads) {
+export function branchAbandonmentPreparer(
+  reads: EntryReads,
+  owned?: {
+    environment: RecoveryEnvironment
+    source: RegistryRecoverySource
+    scope: SourceCryptoScope
+  },
+) {
   return async function prepareBranchAbandonment(
     params: AbandonmentParams,
   ): Promise<BranchAbandonedEvent | null> {
     const { source, destination, mutationID } = params
+    await readSourceMetadata(reads, source)
+    owned?.scope.assertLive()
     const records = await reads.checkpoints()
     const record =
       params.record !== undefined ? params.record : (await reads.control(source.incarnation)).rejoin
@@ -300,6 +313,20 @@ export function branchAbandonmentPreparer(reads: EntryReads) {
       destination.incarnation !== source.incarnation + 1
     )
       throw new GroupStateConflictError('Abandonment requires an established switch')
+    if (owned !== undefined && 'format' in record) {
+      await validateRecoveryCandidateInScope({
+        record,
+        source: owned.source,
+        environment: {
+          ...owned.environment,
+          assertNotTerminal: owned.scope.assertLive,
+          accept: async () => {
+            throw new Error('Abandonment cannot install')
+          },
+        },
+      })
+      owned.scope.assertLive()
+    }
     const snapshot =
       'format' in record
         ? decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
@@ -333,8 +360,9 @@ export function branchAbandonmentPreparer(reads: EntryReads) {
           sealed: captured.attestedReply,
           requestID: snapshot.requestID,
           requestKey: record.requestKey,
-          options: {},
+          options: owned?.environment.options ?? {},
         })
+        owned?.scope.assertLive()
         if (
           reply?.lineage !== undefined &&
           reply.responderKeyHash !== undefined &&
@@ -352,6 +380,7 @@ export function branchAbandonmentPreparer(reads: EntryReads) {
               epochAuthenticator: reply.groupInfoAuthenticator,
             }),
           })
+          owned?.scope.assertLive()
           if (lineage !== null)
             remote = reply.lineage.map((frame) => decodeEpochCheckpoint(frame).body)
         }

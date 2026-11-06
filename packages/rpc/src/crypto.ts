@@ -1,5 +1,10 @@
 import type { SafetyHold } from './control/safety.js'
-import type { AdoptionExpected, AdoptionWriteFactory, GroupKey } from './control/types.js'
+import type {
+  AdoptionExpected,
+  AdoptionWriteFactory,
+  EpochIdentity,
+  GroupKey,
+} from './control/types.js'
 import { compareLogPositions, type LogPosition } from './cursor.js'
 import type { CapturedRecoveryPort } from './recovery-types.js'
 
@@ -419,6 +424,7 @@ export type CommitContext = {
  * The caller confirms the target epoch before accepting it.
  */
 export type LegacyPendingRecovery = {
+  candidateIdentity: EpochIdentity
   epoch: number
   /** Mark an authoritative binding/lapse/floor refusal. Bounded memory survives ratchets, not restart. */
   markBindingUnusable(): void

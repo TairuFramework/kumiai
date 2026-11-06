@@ -50,6 +50,7 @@ export const checkpointHostMembers = {
 
 // New recovery methods must be classified alongside the existing acceptance callback.
 export const pendingRecoveryHostMembers = {
+  candidateIdentity: 'data',
   epoch: 'data',
   serialize: 'host',
   markBindingUnusable: 'host',

@@ -131,6 +131,12 @@ const rejoin: LegacyRejoinRecord = {
   request: new Uint8Array([2]),
   requestKey: new Uint8Array([3]),
   candidate: new Uint8Array([4]),
+  candidateIdentity: {
+    groupID: 'group-A',
+    incarnation: 2,
+    epoch: 2,
+    authenticator: new Uint8Array([6]),
+  },
   source: {
     epoch: 1,
     authenticator: new Uint8Array([5]),

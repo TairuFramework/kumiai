@@ -23,6 +23,7 @@ import type {
   ConformanceBuiltCommit,
   ConformanceCapturedRejoinRecord,
   ConformanceControlSnapshot,
+  ConformanceEpochIdentity,
   ConformanceForkRecoveryAuthorisation,
   ConformanceGroupKey,
   ConformanceRecoverySource,
@@ -157,6 +158,7 @@ export type ConformanceBoundRecovery = {
   buildRecoveryCommit: () => Promise<ConformanceCommit>
 }
 export type ConformanceLegacyPendingRecovery = {
+  candidateIdentity: ConformanceEpochIdentity
   epoch: number
   markBindingUnusable: () => void
   confirmationKey: (position: string, commitDigest: string) => Promise<Uint8Array>

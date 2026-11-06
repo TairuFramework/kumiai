@@ -1,3 +1,4 @@
+import * as MLSPrimitives from '@kumiai/mls'
 import {
   commitKeyRotation,
   decodeClientState,
@@ -41,6 +42,7 @@ import { createRegistryAppPublication } from '../src/app-publication.js'
 import { entryCapability } from '../src/entry-capability.js'
 import * as api from '../src/index.js'
 import { createManualRecoveryStore } from '../src/manual-recovery.js'
+import * as CandidateCodec from '../src/recovery-codec.js'
 import { decodeCapturedRecoveryCandidate } from '../src/recovery-codec.js'
 import { recoveryCompletionContexts } from '../src/recovery-completion-context.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
@@ -397,7 +399,7 @@ test('private fork intent abandonment refuses every unrelated change', async () 
 
 for (const mode of ['real-mls', 'double'] as const) {
   for (const context of ['supplied', 'absent'] as const) {
-    test(`manual continuation survives source retirement / ${mode} / ${context}`, async () => {
+    test(`recovery completion survives source supersession without private decode / manual / ${mode} / ${context}`, async () => {
       let fixture = await createRegistryFixture({
         mode,
         groupID: 'manual-recovery',
@@ -405,6 +407,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         ownershipContext: context === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
       })
       const key = { groupID: 'manual-recovery', incarnation: 1 }
+      let privateSpies: Array<ReturnType<typeof vi.spyOn>> = []
       try {
         const recovery = await fixture.confirmedRecovery(key, { confirm: true })
         if (!('format' in recovery.record)) throw new Error('Captured recovery required')
@@ -446,6 +449,12 @@ for (const mode of ['real-mls', 'double'] as const) {
             .apply({ recoveryEpochFloor: 999 }, 'retired-manual-write'),
         ).rejects.toThrow()
         fixture = await fixture.reopen()
+        privateSpies = [
+          vi.spyOn(CandidateCodec, 'decodeCapturedRecoveryCandidate'),
+          vi.spyOn(CandidateCodec, 'decodeRecoveryCandidate'),
+          vi.spyOn(MLSPrimitives, 'authenticateRecoveryReply'),
+          vi.spyOn(MLSPrimitives, 'restoreGroup'),
+        ]
         const hub = new FakeHub()
         const restarted = await manualOwner(fixture, async (id) => ({
           id,
@@ -495,6 +504,12 @@ for (const mode of ['real-mls', 'double'] as const) {
           stage: 'adopted',
         })
         if (continuation === null) throw new Error('Missing manual continuation')
+        const complete = destinationRestart.created[0]?.recoveryCompletion
+        expect(complete).toBeTypeOf('function')
+        await complete?.({
+          ledger: recovery.candidate.ledgerTokens,
+          mutationID: 'complete-manual-facade',
+        })
         await continuations.finishRecoveryContinuation({
           continuation,
           ledger: recovery.candidate.ledgerTokens,
@@ -545,7 +560,11 @@ for (const mode of ['real-mls', 'double'] as const) {
           stage: 'completed',
           destination: installedKey,
         })
+        for (const spy of privateSpies)
+          expect(spy, 'manual completion stays source-free').toHaveBeenCalledTimes(0)
+        expect(fixture.restoreCount(key.groupID)).toBe(0)
       } finally {
+        for (const spy of privateSpies) spy.mockRestore()
         await fixture.close()
       }
     })
@@ -1439,6 +1458,7 @@ test('authenticated refusal preserves manual source and halt', async () => {
       position,
       verdict,
       candidate: pending.serialize(),
+      candidateIdentity: pending.candidateIdentity,
       trigger: 'manual' as const,
       authorisationID: saved.id,
       switchMutationID: crypto.randomUUID(),

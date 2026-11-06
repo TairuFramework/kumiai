@@ -4,15 +4,22 @@ import type {
   AdoptionWriteFactory,
   CapturedPendingRecovery,
   CapturedRecoveryPort,
+  CapturedRejoinRecord,
+  EpochIdentity,
   GroupMLS,
   PendingRecovery,
 } from '@kumiai/rpc'
 
+import { branchAbandonmentPreparer } from '../branch-history.js'
 import type { EntryReads } from '../entry-capability.js'
 import { entryReadsAttempt } from '../entry-capability.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import { DisplacedGroupHandleError, GroupStateConflictError } from '../persistence-errors.js'
-import type { RecoveryBindingRequest, RecoveryCandidate } from '../recovery.js'
+import {
+  type RecoveryBindingRequest,
+  type RecoveryCandidate,
+  validateRecoveryCandidateInScope,
+} from '../recovery.js'
 import type { RegistryRecoveryCoordinator } from './recovery-coordinator.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
@@ -26,7 +33,11 @@ type CommandFor<F extends (...args: never) => unknown> = SourceCommand<
   Parameters<F>,
   Awaited<ReturnType<F>>
 >
-export type RecoveryCommands = {
+export type RecoveryValidationCommands = {
+  'recovery.validateCandidate': SourceCommand<CapturedRejoinRecord, EpochIdentity>
+  'recovery.abandonment': CommandFor<RegistryRecoveryCoordinator['prepareBranchAbandonment']>
+}
+export type RecoveryCommands = RecoveryValidationCommands & {
   'recovery.legacyBuild': CommandFor<GroupMLS['applyRecovery']>
   'recovery.legacyRestore': CommandFor<GroupMLS['restoreRecovery']>
   'recovery.request': CommandFor<GroupMLS['createRecoveryRequest']>
@@ -53,6 +64,8 @@ export type RecoveryCommands = {
   >
 }
 const names = new Set<string>([
+  'recovery.validateCandidate',
+  'recovery.abandonment',
   'recovery.legacyBuild',
   'recovery.legacyRestore',
   'recovery.request',
@@ -168,11 +181,37 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   reads: EntryReads
   source: RegistryRecoverySource
   scope: SourceCryptoScope
+  environment: RecoveryEnvironment
   configuration?: RecoveryRegistration
   renewal?: ControllerBinding | null
   expectedSource?: RecoveryExpectation
 }): Promise<RecoveryCommands[T]['output']> {
   const { scope, command, binding } = params
+  const environment = {
+    ...scopedRecoveryEnvironment(params.environment, scope),
+    assertNotTerminal: scope.assertLive,
+    accept: async () => {
+      throw new Error('Validation cannot install')
+    },
+  }
+  if (command === 'recovery.validateCandidate') {
+    const value = await validateRecoveryCandidateInScope({
+      record: params.input as CapturedRejoinRecord,
+      source: params.source,
+      environment,
+    })
+    scope.assertLive()
+    return value as RecoveryCommands[T]['output']
+  }
+  if (command === 'recovery.abandonment') {
+    const value = await branchAbandonmentPreparer(params.reads, {
+      environment,
+      source: params.source,
+      scope,
+    })(...(params.input as RecoveryCommands['recovery.abandonment']['input']))
+    scope.assertLive()
+    return value as RecoveryCommands[T]['output']
+  }
   const registration =
     params.configuration ?? registrations.get(params.executor)?.get(JSON.stringify(binding))
   if (
@@ -331,7 +370,11 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     rows.set(id, saved)
     candidates.set(registration, rows)
     const commit = copyStoredValue(pending.commit)
+    const candidateIdentity = copyStoredValue(pending.candidateIdentity)
     const common = {
+      get candidateIdentity() {
+        return copyStoredValue(candidateIdentity)
+      },
       get commit() {
         return copyStoredValue(commit)
       },

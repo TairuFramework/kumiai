@@ -244,6 +244,7 @@ export async function createCodecReopenFixture(
     request,
     requestKey,
     candidate: pending.serialize(),
+    candidateIdentity: pending.candidateIdentity,
     source: {
       ...legacySource,
       epoch: legacyIdentity.epoch,

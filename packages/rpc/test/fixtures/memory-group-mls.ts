@@ -1232,7 +1232,19 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
               options.signatureKey == null ? undefined : { [localDID]: options.signatureKey },
           }),
     })
+    const candidateAuthenticator = sha256(
+      concatBytes(
+        info.authenticator === undefined ? authenticator() : fromB64U(info.authenticator),
+        commit,
+      ),
+    )
     return {
+      candidateIdentity: {
+        groupID,
+        incarnation: 2,
+        epoch: info.epoch + 1,
+        authenticator: candidateAuthenticator,
+      },
       serialize: () =>
         sealToKey(
           // Hash before X25519 clamps bits, so every persisted key byte matters.
@@ -1572,6 +1584,14 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
   ): CapturedPendingRecovery {
     return {
       ...pending,
+      get candidateIdentity() {
+        return {
+          ...snapshot.source.key,
+          incarnation: snapshot.source.key.incarnation + 1,
+          epoch: pending.epoch,
+          authenticator: new Uint8Array(pending.candidateIdentity.authenticator),
+        }
+      },
       get source() {
         return copyRecoverySource(snapshot.source)
       },

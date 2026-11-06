@@ -210,6 +210,12 @@ function unsettled(): ControlSnapshot {
       request: new Uint8Array([6]),
       requestKey: new Uint8Array([7]),
       candidate: new Uint8Array([8]),
+      candidateIdentity: {
+        groupID: 'group-A',
+        incarnation: 2,
+        epoch: 2,
+        authenticator: new Uint8Array([10]),
+      },
       source: {
         epoch: 1,
         authenticator: new Uint8Array([1]),

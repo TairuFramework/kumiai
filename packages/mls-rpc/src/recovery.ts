@@ -70,7 +70,7 @@ import {
   publicTreeBytes,
   verifyOfferedGroupInfo,
 } from './recovery-public-state.js'
-import { validateCapturedRecoveryRecord } from './recovery-record.js'
+import { capturedRecoveryAssociation } from './recovery-record.js'
 import type { SourceBinding, SourceExecutor } from './registry/source-executor-types.js'
 import { recoveryTrustInputs } from './registry/trust.js'
 import type { RegistryRecoverySource } from './registry/types.js'
@@ -659,6 +659,14 @@ async function capturedPending(
   }
   const markBindingUnusable = binding.candidateBindingMarker(group)
   return {
+    get candidateIdentity() {
+      return {
+        ...source.key,
+        incarnation: source.key.incarnation + 1,
+        epoch: snapshot.epoch,
+        authenticator: copyBytes(snapshot.state.keySchedule.epochAuthenticator),
+      }
+    },
     get source() {
       return copyRecoverySource(source)
     },
@@ -824,6 +832,24 @@ export async function restoreRecoveryCandidate(params: {
   return await capturedPending(snapshot, params.requestKey, params.environment)
 }
 
+export async function validateRecoveryCandidateInScope(params: {
+  record: CapturedRejoinRecord
+  source: RegistryRecoverySource
+  environment: CapturedRecoveryEnvironment
+}) {
+  assertOwner(params.source, params.environment)
+  params.environment.assertNotTerminal?.()
+  const snapshot = capturedRecoveryAssociation(params.record)
+  if (!sameOrigin(params.source, snapshot.source))
+    throw new RecoveryCandidateError('Captured recovery origin mismatch')
+  await authenticateSnapshot(snapshot, params.record.requestKey, params.environment)
+  params.environment.assertNotTerminal?.()
+  return {
+    ...params.record.candidateIdentity,
+    authenticator: copyBytes(snapshot.state.keySchedule.epochAuthenticator),
+  }
+}
+
 type RecoveryCaptureInput = {
   source: RegistryRecoverySource
   target: RecoveryRouting
@@ -856,8 +882,7 @@ export async function reconcileRecoveryCaptureInScope(
   const source = validateRecoverySource(params.source)
   assertOwner(source, environment)
   environment.assertNotTerminal?.()
-  validateCapturedRecoveryRecord(record)
-  const snapshot = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+  const snapshot = capturedRecoveryAssociation(record)
   if (
     record.target.targetID !== params.target.targetID ||
     record.target.topicID !== params.target.topicID
