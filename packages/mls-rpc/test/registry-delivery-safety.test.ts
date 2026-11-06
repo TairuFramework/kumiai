@@ -37,6 +37,7 @@ import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createTestCompletion } from './fixtures/real-group.js'
+import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
 import { requireValue } from './fixtures/require-value.js'
@@ -178,6 +179,11 @@ for (const mode of ['real-mls', 'double'] as const) {
               privateKey: source.state.signaturePrivateKey,
             },
           })
+          await registerUnmanagedFixtureRequest(
+            registry,
+            h.fixture.ports.device.groups,
+            recovery.record,
+          )
           await h.control.apply(
             { putRejoin: { ...recovery.record, stage: 'published' } },
             'pending-rejoin-gate',

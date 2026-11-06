@@ -3,8 +3,6 @@ import { sealCapturedGroupInfo } from '@kumiai/mls'
 import type { CapturedRejoinRecord } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { reconcileRecoveryCapture } from '../../../packages/mls-rpc/src/recovery.js'
-import { decodeCapturedRecoveryCandidate } from '../../../packages/mls-rpc/src/recovery-codec.js'
 import { operationRequest } from './app-lane-e2e.js'
 import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
 
@@ -187,25 +185,18 @@ test.each(['present', 'absent'] as const)(
       request: new TextDecoder().decode(staleRequest.request),
       captureHead: null,
     })
+    const captured = again.mls.capturedRecovery
+    if (captured === undefined) throw new Error('Missing captured recovery port')
+    await expect(captured.restoreRecovery(saved.candidate, saved.requestKey)).rejects.toThrow()
     expect(
-      await reconcileRecoveryCapture({
-        source: decodeCapturedRecoveryCandidate(saved.candidate, saved.requestKey).source,
-        target: s.target,
-        record: saved,
-        reply: {
-          sealed: staleReply,
-          requestID,
-          requestKey: staleRequest.requestKey,
-          epochFloor: (await again.control.load()).recoveryEpochFloor,
-        },
-        environment: {
-          ...again.fixture.environment,
-          accept: async () => {
-            throw new Error('Stale recapture cannot adopt')
-          },
-        },
+      await captured.inspectCapture({
+        sealed: staleReply,
+        requestID,
+        requestKey: staleRequest.requestKey,
+        epochFloor: (await again.control.load()).recoveryEpochFloor,
       }),
-    ).toEqual({ kind: 'retry', reason: 'target-behind' })
+    ).toBeNull()
+    again.mls.releaseRecoveryRequest(staleRequest.requestKey)
     expect((await again.control.load()).recoveryEpochFloor).toBe(floor)
     expect((await again.control.load()).rejoin).toBeNull()
     await again.peer.recover()

@@ -14,6 +14,7 @@ export function recoveryOnlyMLS(port: GroupMLS): GroupMLS {
     getRecoveryLedger: port.getRecoveryLedger,
     prepareRecovery: refuse,
     createRecoveryRequest: port.createRecoveryRequest,
+    releaseRecoveryRequest: port.releaseRecoveryRequest,
     applyRecovery: refuse,
     restoreRecovery: refuse,
     signRecoveryConfirmation: port.signRecoveryConfirmation,

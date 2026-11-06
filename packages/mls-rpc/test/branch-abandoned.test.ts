@@ -26,6 +26,11 @@ import { entryCapability } from '../src/entry-capability.js'
 import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
 import * as CandidateCodec from '../src/recovery-codec.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
+import {
+  ownedRecoveryScope,
+  scopedRecoveryEnvironment,
+} from '../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
@@ -425,21 +430,30 @@ test.each(['known', 'unknown'] as const)(
       ]
       const entry = entryCapability(f.local().device.groups)
       if (entry === null) throw new Error('Missing entry')
+      const executor = registrySourceExecutor(f.local().registry)
+      const binding = await executor.control.admit(source, 'recovery')
+      const recoverySource = await f.local().registry.recoverySource(source.groupID)
       for (const { notices, want } of cases) {
-        const event = await entry.read(source.groupID, (reads) =>
-          branchAbandonmentPreparer(
+        const event = await entry.read(source.groupID, async (reads) => {
+          const scope = await ownedRecoveryScope(executor.executor, binding, reads)
+          return await branchAbandonmentPreparer(
             copyEntryReads(reads, {
               checkpoints: async () => [
                 ...records.filter((row) => row.kind !== 'notice'),
                 ...notices,
               ],
             }),
+            {
+              scope,
+              source: recoverySource,
+              environment: scopedRecoveryEnvironment(f.local().environment, scope),
+            },
           )({
             source,
             destination: { ...source, incarnation: 2 },
             mutationID: crypto.randomUUID(),
-          }),
-        )
+          })
+        })
         expect(event?.noticeID, JSON.stringify(notices.map((row) => row.id))).toBe(want)
         expect(event?.epochs).toEqual(
           comparison === 'known' ? { from: 10, through: 20 } : 'unknown',

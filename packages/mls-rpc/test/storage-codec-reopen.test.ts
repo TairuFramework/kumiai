@@ -36,6 +36,7 @@ test.each(['legacy', 'captured'] as const)(
       realPort,
       mutationID,
       sourceStateVersion,
+      rawRequestKey,
       controlSnapshot,
     } = await createCodecReopenFixture(groupID, format)
     try {
@@ -59,15 +60,15 @@ test.each(['legacy', 'captured'] as const)(
         record: rejoin,
       })
       expect(rejoin.candidate[0]).toBe(format === 'captured' ? 3 : 2)
-      const restore = (candidate: Uint8Array, requestKey: Uint8Array) => {
+      const restore = (candidate: Uint8Array) => {
         if ('format' in rejoin) {
           const captured = realPort.capturedRecovery
           if (captured === undefined) throw new Error('Missing captured recovery port')
-          return captured.restoreRecovery(candidate, requestKey)
+          return captured.restoreRecovery(candidate, rawRequestKey)
         }
-        return realPort.restoreRecovery(candidate, requestKey)
+        return realPort.restoreRecovery(candidate, rawRequestKey)
       }
-      const restored = await restore(rejoin.candidate, rejoin.requestKey)
+      const restored = await restore(rejoin.candidate)
       expect(restored.judgeVerdict(boundVerdict)).toBe('authoritative')
       expect(await reopened.device.groups.resolve(groupID, mutationID)).toBe('committed')
 
@@ -83,14 +84,14 @@ test.each(['legacy', 'captured'] as const)(
       }
       const candidate =
         'format' in rejoin
-          ? decodeCapturedRecoveryCandidate(rejoin.candidate, rejoin.requestKey)
-          : decodeRecoveryCandidate(rejoin.candidate, rejoin.requestKey)
+          ? decodeCapturedRecoveryCandidate(rejoin.candidate, rawRequestKey)
+          : decodeRecoveryCandidate(rejoin.candidate, rawRequestKey)
       if ('format' in rejoin) {
         expect(rejoin.source.identity?.epoch).toBe(stored.epoch)
         expect(rejoin.source.stateVersion).toBe(sourceStateVersion)
         expect(candidate).toMatchObject({ source: rejoin.source, target: rejoin.target })
         expect(
-          decodeCapturedRecoveryCandidate(rejoin.candidate, rejoin.requestKey).attestedReply.length,
+          decodeCapturedRecoveryCandidate(rejoin.candidate, rawRequestKey).attestedReply.length,
         ).toBeGreaterThan(0)
         expect(rejoin.captureHead).toBe(rejoin.target.captureHead)
       } else {
@@ -139,9 +140,9 @@ test.each(['legacy', 'captured'] as const)(
       const savedRejoin = (await again.device.groups.ports(key).control.load()).rejoin
       if (savedRejoin == null) throw new Error('missing rejoin')
       expect(savedRejoin).toEqual(before)
-      expect(
-        (await restore(savedRejoin.candidate, savedRejoin.requestKey)).judgeVerdict(boundVerdict),
-      ).toBe('authoritative')
+      expect((await restore(savedRejoin.candidate)).judgeVerdict(boundVerdict)).toBe(
+        'authoritative',
+      )
       expect(await again.device.groups.resolve(groupID, mutationID)).toBe('committed')
       const snapshot = controlSnapshot
       const reset = applyChanges(snapshot, readmissionChanges(snapshot))

@@ -15,6 +15,7 @@ import {
   GroupRestoreError as InvalidCandidateError,
   restoreGroup,
 } from '@kumiai/mls'
+import type { StoredRejoinRecord } from '@kumiai/rpc'
 import {
   type AdoptionWrite,
   type AnchorSlot,
@@ -99,6 +100,7 @@ import { createDevicePackages, provisionDevicePackage } from './device-packages.
 import { manageRecoveryCandidate, switchRecovery } from './managed-recovery.js'
 import { openedDeliveryContext } from './ownership-context.js'
 import { createRealGroup, testGroupMLSDependencies, testHandleAccess } from './real-group.js'
+import { registerUnmanagedFixtureRequest } from './recovery-request.js'
 import {
   type CapturedRecoveryFixture,
   createRegistryRecovery,
@@ -157,7 +159,12 @@ export type RegistryFixtureBase = {
   }>
   confirmedRecovery(
     sourceKey: GroupKey,
-    options?: { confirm?: boolean; missingLedger?: boolean; format?: 'legacy' | 'captured' },
+    options?: {
+      confirm?: boolean
+      missingLedger?: boolean
+      format?: 'legacy' | 'captured'
+      registry?: GroupHandleRegistry
+    },
   ): Promise<LegacyRecoveryFixture | CapturedRecoveryFixture>
   installRows(rows: RegistryRowSetup): Promise<void>
   inspectRows(): Promise<MemoryStoreRows>
@@ -345,10 +352,21 @@ export function retainCapturedDestination(
   retained.handles.add(recovery.candidate)
 }
 
+const fixtureRegistries = new WeakMap<RegistryFixtureBase, () => GroupHandleRegistry>()
+export async function registerFixtureRequest(
+  fixture: RegistryFixtureBase,
+  record: StoredRejoinRecord,
+  registry = fixtureRegistries.get(fixture)?.(),
+): Promise<void> {
+  if (registry === undefined) throw new Error('Missing fixture registry')
+  await registerUnmanagedFixtureRequest(registry, fixture.device.groups, record)
+}
+
 export async function registryFixtureCapturedRecovery(
   fixture: RegistryFixtureBase,
   sourceKey: GroupKey,
   options?: {
+    registry?: GroupHandleRegistry
     confirm?: boolean
     missingLedger?: boolean
     responder?: { identity: OwnIdentity; group: GroupHandle }
@@ -370,6 +388,7 @@ export async function registryFixtureCapturedRecovery(
     responder: options?.responder,
     lineage: options?.lineage,
   })
+  await registerFixtureRequest(fixture, result.record, options?.registry)
   retainCapturedDestination(fixture, result)
   if (options?.confirm) {
     await fixture.installRows({ key: sourceKey, control: { putRejoin: result.record } })
@@ -719,6 +738,7 @@ async function assemble(
               format: 'captured',
               recoverySource: await registryFixtureRecoverySource(fixture, sourceKey),
             })
+      await registerFixtureRequest(fixture, result.record, options?.registry)
       if ('format' in result.record) retainCapturedDestination(fixture, result)
       if (!options?.confirm) return result
       const trust = await fixture.device.groups.loadTrust(sourceKey.groupID)
@@ -978,6 +998,7 @@ async function assemble(
       },
     },
   })
+  fixtureRegistries.set(fixture, () => fixture.registry)
   restorers.set(fixture, restore)
   sealFaults.set(fixture, storage.failNextSeal)
   trustReadCounters.set(fixture, () => trustReads)
@@ -1851,6 +1872,7 @@ export async function createNotMemberFixture(
         recoverySource: await registryFixtureRecoverySource(localFixture, localKey),
         responder: { identity: remote.identity, group: await clone(continuing) },
       })
+      await registerFixtureRequest(localFixture, recovery.record)
       retainCapturedDestination(localFixture, recovery)
       await localFixture.installRows({ key: localKey, control: { putRejoin: recovery.record } })
       return { ...recovery, source: await registryFixtureRecoverySource(localFixture, localKey) }

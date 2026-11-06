@@ -849,15 +849,20 @@ export async function restoreRecoveryCandidate(params: {
 
 export async function validateRecoveryCandidateInScope(params: {
   record: CapturedRejoinRecord
+  requestKey?: Uint8Array
   source: RegistryRecoverySource
   environment: CapturedRecoveryEnvironment
 }) {
   assertOwner(params.source, params.environment)
   params.environment.assertNotTerminal?.()
-  const snapshot = capturedRecoveryAssociation(params.record)
+  const snapshot = capturedRecoveryAssociation(params.record, params.requestKey)
   if (!sameOrigin(params.source, snapshot.source))
     throw new RecoveryCandidateError('Captured recovery origin mismatch')
-  await authenticateSnapshot(snapshot, params.record.requestKey, params.environment)
+  await authenticateSnapshot(
+    snapshot,
+    params.requestKey ?? params.record.requestKey,
+    params.environment,
+  )
   params.environment.assertNotTerminal?.()
   return {
     ...params.record.candidateIdentity,
@@ -869,6 +874,7 @@ type RecoveryCaptureInput = {
   source: RegistryRecoverySource
   target: RecoveryRouting
   record: CapturedRejoinRecord
+  requestKey?: Uint8Array
   forkAuthorisation?: ForkRecoveryAuthorisation
   reply: CapturedRecapture
   environment: CapturedRecoveryEnvironment
@@ -897,13 +903,13 @@ export async function reconcileRecoveryCaptureInScope(
   const source = validateRecoverySource(params.source)
   assertOwner(source, environment)
   environment.assertNotTerminal?.()
-  const snapshot = capturedRecoveryAssociation(record)
+  const snapshot = capturedRecoveryAssociation(record, params.requestKey)
   if (
     record.target.targetID !== params.target.targetID ||
     record.target.topicID !== params.target.topicID
   )
     throw new TypeError('Captured recovery origin or target mismatch')
-  await authenticateSnapshot(snapshot, record.requestKey, environment)
+  await authenticateSnapshot(snapshot, params.requestKey ?? record.requestKey, environment)
   environment.assertNotTerminal?.()
   const recaptured = await authenticateRecoveryReply({
     trust: snapshot.source.trust,

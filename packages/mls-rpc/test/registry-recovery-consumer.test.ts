@@ -11,6 +11,7 @@ import * as api from '../src/index.js'
 import * as recovery from '../src/recovery.js'
 import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
+import { inspectFixtureRecoveryReply } from './fixtures/recovery-request.js'
 import { createGatedRegistryFixture as createRegistryFixture } from './fixtures/registry.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
 import { flushReady } from './fixtures/source-executor.js'
@@ -79,17 +80,9 @@ for (const damage of ['null', 'unreadable', 'client-state', 'identity'] as const
         request: new TextDecoder().decode(held.request),
         captureHead: 'head',
       })
-      const trusted = await f.registry.recoverySource(groupID)
       expect(
-        (
-          await recovery.authenticateRecoveryReply({
-            trust: trusted.trust,
-            ...held,
-            sealed,
-            requestID: 'retained',
-            options: f.environment.options,
-          })
-        )?.captureHead,
+        (await inspectFixtureRecoveryReply(f, key, { ...held, sealed, requestID: 'retained' }))
+          ?.captureHead,
       ).toBe('head')
       const verdict = {
         groupID,
@@ -240,7 +233,11 @@ test('registry sealing binds the actual cursor and safety subscriptions use the 
     })
     expect(mls.sendAdmission()).toEqual({ epoch: 0, admissible: true })
     expect(f.restoreCount(groupID)).toBe(restores)
-    const { request, requestKey } = await mls.createRecoveryRequest('capture')
+    const { request, requestKey } = await recovery.createRecoveryRequestFromTrust({
+      trust: (await f.registry.recoverySource(groupID)).trust,
+      identity: f.identity,
+      requestID: 'capture',
+    })
     await control.apply({ cursor: { position: asLogPosition('actual'), epoch: 0 } }, 'cursor')
     await expect(mls.sealGroupInfo(request, asLogPosition('invented'))).rejects.toThrow()
     const sealed = await mls.sealGroupInfo(request, asLogPosition('actual'))
@@ -326,7 +323,11 @@ test('captured sealing retains ownership through signing and retains the capture
       identity: f.identity,
       entrySlot: api.createLedgerEntrySlot(),
     })
-    const held = await mls.createRecoveryRequest('release-capture')
+    const held = await recovery.createRecoveryRequestFromTrust({
+      trust: (await f.registry.recoverySource(groupID)).trust,
+      identity: f.identity,
+      requestID: 'release-capture',
+    })
     const access = await f.registry.access(groupID)
     const authenticator = (await f.registry.recoverySource(groupID)).trust.installed.authenticator
     const entered = Promise.withResolvers<void>()

@@ -90,6 +90,7 @@ export function sourceRecheck(scan: SourceScan, record: LegacyRejoinRecord): Sou
 
 export type LegacyRejoinDeps = {
   control: ControlStore
+  releaseRecoveryRequest(requestKey: Uint8Array): void
   signal?: AbortSignal
   publish(
     payload: Uint8Array,
@@ -130,6 +131,7 @@ export async function stepLegacyRejoin(
     blockingPosition?: LogPosition | null,
   ): Promise<null> => {
     await applyResolved(deps.control, { deleteRejoin: true }, deps.newID(), undefined, deps.signal)
+    deps.releaseRecoveryRequest(record.requestKey)
     deps.discarded(reason, record, blockingPosition)
     return null
   }
@@ -340,6 +342,7 @@ export async function stepRejoin(
           )
         else
           await settleRecovery({
+            releaseRecoveryRequest: deps.releaseRecoveryRequest,
             control: deps.control,
             manualRecovery: deps.manualRecovery,
             record: current,
@@ -355,6 +358,7 @@ export async function stepRejoin(
               current.forkRecovery === undefined ? result.epoch : snapshot.recoveryEpochFloor,
             signal: deps.signal,
           })
+        deps.releaseRecoveryRequest(record.requestKey)
         record.requestKey.fill(0)
         record.candidate.fill(0)
         deps.discarded(accepted ? 'accepted' : 'unapplied-later', record)

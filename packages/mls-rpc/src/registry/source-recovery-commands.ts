@@ -24,6 +24,14 @@ import {
   reconcileRecoveryCaptureInScope,
   validateRecoveryCandidateInScope,
 } from '../recovery.js'
+import {
+  bindRecoveryKeyScope,
+  disposeRecoveryRequests,
+  recoveryCandidateRequestKey,
+  recoveryRecordKey,
+  recoveryRequestKey,
+  retainRecoveryRequest,
+} from '../recovery-request-keys.js'
 import type { RegistryRecoveryCoordinator } from './recovery-coordinator.js'
 import { readRecoveryRecordInReads } from './recovery-coordinator.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
@@ -134,6 +142,7 @@ export class RecoveryBindingRenewal extends Error {
   }
 }
 type RecoveryRegistration = {
+  candidateSlot: string
   binding: SourceBinding
   port(
     reads: EntryReads,
@@ -188,6 +197,7 @@ export function registerRecoveryCommands(
   registrations.set(executor, groups)
 }
 export function releaseRecoveryCommands(executor: SourceExecutor): void {
+  disposeRecoveryRequests(executor)
   registrations.delete(executor)
   entryRunners.delete(executor)
 }
@@ -196,6 +206,7 @@ type Candidate = {
   binding: SourceBinding
   pending: CapturedPendingRecovery | RecoveryCandidate
   envelope: Uint8Array
+  admittedEnvelope: Uint8Array
   requestKey: Uint8Array
   legacy: boolean
 }
@@ -214,6 +225,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   expectedSource?: RecoveryExpectation
 }): Promise<RecoveryCommands[T]['output']> {
   const { scope, command, binding } = params
+  bindRecoveryKeyScope(params.reads, binding)
   const environment = {
     ...scopedRecoveryEnvironment(params.environment, scope),
     assertNotTerminal: scope.assertLive,
@@ -245,7 +257,13 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         source: record.source as RegistryRecoverySource,
         target: record.target,
         record,
-        reply,
+        requestKey: await recoveryRecordKey(params.reads, record),
+        reply: {
+          ...reply,
+          requestKey: await recoveryRequestKey(params.reads, binding, reply.requestKey, {
+            requestID: reply.requestID,
+          }),
+        },
         environment,
       })) as RecoveryCommands[T]['output']
     }
@@ -253,6 +271,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   if (command === 'recovery.validateCandidate') {
     const value = await validateRecoveryCandidateInScope({
       record: params.input as CapturedRejoinRecord,
+      requestKey: await recoveryRecordKey(params.reads, params.input as CapturedRejoinRecord),
       source: params.source,
       environment,
     })
@@ -290,7 +309,31 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   scope.assertLive()
   const captured = port.capturedRecovery
   if (captured === undefined) throw new GroupStateConflictError('Captured recovery port required')
-  const input = params.input
+  const input = copyStoredValue(params.input)
+  const resolveKey = (reference: Uint8Array, requestID?: string, candidate?: Uint8Array) =>
+    recoveryRequestKey(params.reads, binding, reference, {
+      requestID,
+      candidate,
+      slot: candidate === undefined ? undefined : registration.candidateSlot,
+    })
+  if (command === 'recovery.inspect') {
+    const [reply] = input as RecoveryCommands['recovery.inspect']['input']
+    reply.requestKey = await resolveKey(reply.requestKey, reply.requestID)
+  } else if (
+    ['recovery.build', 'recovery.legacyBuild', 'recovery.absence', 'recovery.openVerdict'].includes(
+      command,
+    )
+  ) {
+    const args = input as [Uint8Array, string, Uint8Array]
+    args[2] = await resolveKey(args[2], args[1])
+  } else if (command === 'recovery.restore' || command === 'recovery.legacyRestore') {
+    const args = input as [Uint8Array, Uint8Array]
+    args[1] = await resolveKey(args[1], undefined, args[0])
+  } else if (command === 'recovery.reconcile') {
+    const args = input as RecoveryCommands['recovery.reconcile']['input']
+    args[0].requestKey = await recoveryRecordKey(params.reads, args[0])
+    args[1].requestKey = await resolveKey(args[1].requestKey, args[1].requestID)
+  }
   let result: unknown
   switch (command) {
     case 'recovery.legacyBuild':
@@ -303,11 +346,23 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         ...(input as RecoveryCommands['recovery.legacyRestore']['input']),
       )
       break
-    case 'recovery.request':
-      result = await port.createRecoveryRequest(
-        ...(input as RecoveryCommands['recovery.request']['input']),
-      )
+    case 'recovery.request': {
+      const args = input as RecoveryCommands['recovery.request']['input']
+      const held = await port.createRecoveryRequest(...args)
+      scope.assertLive()
+      result = {
+        request: held.request,
+        requestKey: retainRecoveryRequest(
+          params.reads,
+          binding,
+          args[0],
+          held.requestKey,
+          params.executor,
+        ),
+      }
+      held.requestKey.fill(0)
       break
+    }
     case 'recovery.sign':
       result = await port.signRecoveryConfirmation(
         ...(input as RecoveryCommands['recovery.sign']['input']),
@@ -382,12 +437,18 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
       if (!sameStoredValue(saved.binding, binding))
         throw new DisplacedGroupHandleError('Recovery candidate source is superseded')
       // Restore under this command's authority. Old suites and continuations are never revived.
+      const resolved = await recoveryCandidateRequestKey(
+        params.reads,
+        binding,
+        saved.requestKey,
+        [saved.admittedEnvelope, saved.envelope],
+        registration.candidateSlot,
+      )
+      if (resolved.candidate !== undefined) saved.admittedEnvelope = resolved.candidate
+      const key = resolved.key
       const pending = saved.legacy
-        ? ((await port.restoreRecovery(
-            saved.envelope,
-            copyStoredValue(saved.requestKey),
-          )) as RecoveryCandidate)
-        : await restoreCandidate(saved.envelope, copyStoredValue(saved.requestKey))
+        ? ((await port.restoreRecovery(saved.envelope, copyStoredValue(key))) as RecoveryCandidate)
+        : await restoreCandidate(saved.envelope, copyStoredValue(key))
       result = await pending.confirmationKey(...args)
       scope.assertLive()
       saved.envelope = pending.serialize()
@@ -413,12 +474,18 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     const legacy = command === 'recovery.legacyBuild' || command === 'recovery.legacyRestore'
     const key =
       command === 'recovery.build' || command === 'recovery.legacyBuild'
-        ? (input as RecoveryCommands['recovery.build']['input'])[2]
-        : (input as RecoveryCommands['recovery.restore']['input'])[1]
+        ? (params.input as RecoveryCommands['recovery.build']['input'])[2]
+        : (params.input as RecoveryCommands['recovery.restore']['input'])[1]
+    const envelope = pending.serialize()
     const saved: Candidate = {
       binding: copyStoredValue(binding),
       pending,
-      envelope: pending.serialize(),
+      envelope,
+      admittedEnvelope: copyStoredValue(
+        command === 'recovery.restore' || command === 'recovery.legacyRestore'
+          ? (params.input as RecoveryCommands['recovery.restore']['input'])[0]
+          : envelope,
+      ),
       requestKey: copyStoredValue(key),
       legacy,
     }
@@ -567,6 +634,7 @@ export async function ownedRecoveryScope(
   if (admitted.generation !== binding.generation)
     throw new DisplacedGroupHandleError('Recovery source is superseded')
   if (signal?.aborted) throw signal.reason
+  bindRecoveryKeyScope(reads, binding)
   return sourceCryptoScope(entryReadsAttempt(reads), () => {
     if (signal?.aborted) throw signal.reason
     assertCryptoBinding(executor, binding)

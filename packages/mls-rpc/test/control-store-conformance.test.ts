@@ -272,7 +272,8 @@ test.each([undefined, 9])(
         payloadDigest: 'legacy-payload',
         requestID: 'legacy-request',
         request: new Uint8Array([1]),
-        requestKey: new Uint8Array([255, 0]),
+        // This legacy snapshot is read and retired only; it carries no key authority.
+        requestKey: crypto.getRandomValues(new Uint8Array(32)),
         candidate: new Uint8Array([128, 1]),
         candidateIdentity: {
           ...key,
@@ -293,7 +294,7 @@ test.each([undefined, 9])(
         kind: 'refused' as const,
         reason: 'policy' as const,
       }
-      await control.apply({ putRejoin: rejoin, putResponses: [response] }, 'legacy-record')
+      await control.apply({ putResponses: [response] }, 'legacy-record')
       const location = (await fixture.inspectRawBytes()).find(
         (row) => row.namespace === 'control' && row.groupID === key.groupID,
       )
@@ -310,6 +311,7 @@ test.each([undefined, 9])(
           ...record,
           snapshot: {
             ...legacy,
+            rejoin,
             responses: [response],
             ...(floor === undefined ? {} : { recoveryEpochFloor: floor }),
           },
@@ -322,6 +324,7 @@ test.each([undefined, 9])(
       const loaded = await reopened.device.groups.ports(key).control.load()
       expect(loaded).toEqual({
         ...legacy,
+        rejoin,
         responses: [response],
         recoveryEpochFloor: floor ?? null,
         settledRejoins: [],

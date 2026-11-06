@@ -240,6 +240,7 @@ export type ConformanceGroupMLS<Position extends string = string> = {
   ) => Promise<ConformanceProcessCommitResult>
   exportRecoverySecret: () => Uint8Array | Promise<Uint8Array>
   prepareRecovery: () => Promise<'ready' | 'renewal-required'>
+  releaseRecoveryRequest(requestKey: Uint8Array): void
   createRecoveryRequest: (
     requestID: string,
     deadlineMs?: number,
@@ -405,6 +406,23 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
   }
 
   describe(`GroupMLS conformance — ${label}`, () => {
+    test('recovery request disposal clears caller bytes before and after self removal', async () => {
+      await withGroup(2, 'request-disposal', async (group) => {
+        const port = memberAt(group.members, 0).mls
+        const first = await port.createRecoveryRequest('dispose-live')
+        port.releaseRecoveryRequest(first.requestKey)
+        expect(first.requestKey.every((byte) => byte === 0)).toBe(true)
+        const terminal = await port.createRecoveryRequest('dispose-terminal')
+        const commit = await group.buildCommit({ removes: 0 })
+        await port.processCommit(commit.commit, {
+          ...commit.context,
+          senderDID: group.committerDID,
+        })
+        expect(() => port.releaseRecoveryRequest(terminal.requestKey)).not.toThrow()
+        expect(terminal.requestKey.every((byte) => byte === 0)).toBe(true)
+      })
+    })
+
     test('capture inspection authenticates request-bound public facts without preparing recovery', async () => {
       const fixture = await params.createCapturedRecovery()
       const captured = fixture.requester.capturedRecovery

@@ -92,6 +92,7 @@ import type {
   TransactionalGroupEffects,
   TransactionHookSettlement,
 } from './persistence-types.js'
+import { bindRecoveryKeyReads } from './recovery-request-keys.js'
 import { clearGroupCondition, groupCondition } from './safety-conditions.js'
 
 type Proof = {
@@ -386,6 +387,7 @@ export function createMemoryGroupCoordinator(params: {
       }),
     }
     bindEntryReadsAttempt(reads, entry.attempt())
+    bindRecoveryKeyReads(reads, tx, atRest)
     return Object.freeze(reads)
   }
   async function readOwned<TValue>(

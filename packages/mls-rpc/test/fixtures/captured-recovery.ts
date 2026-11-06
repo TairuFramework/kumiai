@@ -27,7 +27,6 @@ import {
   asLogPosition,
   type CapturedPendingRecovery,
   type CapturedRejoinRecord,
-  type CheckpointRecord,
   commitTopic,
   digestAppliedCommit,
   encodeCommitFrame,
@@ -42,7 +41,6 @@ import { vi } from 'vitest'
 
 import { createCheckpointPort } from '../../src/checkpoint.js'
 import { prepareCheckpointInstallation } from '../../src/checkpoint-capture.js'
-import { provenCheckpointFacts } from '../../src/checkpoint-store.js'
 import { entryCapability } from '../../src/entry-capability.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
 import type { GroupRecoveryTrust } from '../../src/persistence-types.js'
@@ -59,6 +57,7 @@ import {
   type RealMember,
   testGroupMLSDependencies,
 } from './real-group.js'
+import { inspectFixtureRecoveryReply } from './recovery-request.js'
 import { createRegistryFixture } from './registry.js'
 import {
   createTransactionalAccess,
@@ -574,7 +573,7 @@ export async function createRosterAbsenceRealFixture(
 }
 
 export async function createForkRecoveryRealFixture(
-  transactional = false,
+  _transactional = false,
   params: {
     holes?: Array<number>
     ownership?: 'supplied' | 'absent'
@@ -686,99 +685,15 @@ export async function createForkRecoveryRealFixture(
     ),
   }
   let builds = 0
-  const makeMLS = async () => {
-    if (transactional)
-      return createRegistryGroupMLS({
-        registry: local.registry,
-        key,
-        identity: own.identity,
-        entrySlot: own.slot,
-        recovery: local.environment,
-        target,
-      })
-    const { createRegistryHandleAccess } = await import('../../src/registry-handle-access.js')
-    const { registryRecoveryCoordinator } = await import(
-      '../../src/registry/recovery-coordinator.js'
-    )
-    const { toRegistrySwitchWrite } = await import('../../src/registry/switch-write.js')
-    const coordinator = registryRecoveryCoordinator(local.registry)
-    const entry = entryCapability(local.device.groups)
-    if (entry === null) throw new Error('Missing branch coordinator')
-    const underlying = createRegistryHandleAccess({
-      access: await local.registry.access(key.groupID),
-    })
-    let reading: Array<CheckpointRecord> = []
-    const access = {
-      ...underlying,
-      readControl: <T>(fn: Parameters<typeof underlying.readControl<T>>[0]) =>
-        underlying.readControl(async (scope) => {
-          reading = (await scope.loadCheckpoints?.()) ?? []
-          try {
-            return await fn(scope)
-          } finally {
-            reading = []
-          }
-        }),
-    }
-    return createGroupMLS({
-      access,
-      readInstalledRecoveryLineage: async ({ comparisonEpoch, throughEpoch }) => {
-        const facts = provenCheckpointFacts(reading, groupID)
-          .filter(
-            (fact) =>
-              fact.key.incarnation === key.incarnation &&
-              fact.epoch >= comparisonEpoch &&
-              fact.epoch <= throughEpoch,
-          )
-          .sort((a, b) => a.epoch - b.epoch)
-        return facts.flatMap((fact) =>
-          reading.flatMap((row) =>
-            row.kind === 'publication' && row.factID === fact.id && row.frame !== null
-              ? [row.frame]
-              : [],
-          ),
-        )
-      },
-      control: local.device.groups.ports(key).control,
-      readRecoverySource: () => local.registry.recoverySource(key.groupID),
+  const makeMLS = async () =>
+    createRegistryGroupMLS({
+      registry: local.registry,
+      key,
       identity: own.identity,
       entrySlot: own.slot,
-      settleForkRecoveryCapture: (input) =>
-        coordinator.settleForkRecoveryCapture(input, local.environment),
-      authoriseForkRecovery: (reply, noticeID) =>
-        coordinator.authoriseForkRecovery(key, reply, noticeID, local.environment),
-      checkForkRecoveryCapture: (input) =>
-        coordinator.checkForkRecoveryCapture(input, local.environment),
-      recoveryAdoption: {
-        target,
-        environment: local.environment,
-        readRecoverySource: () => local.registry.recoverySource(key.groupID),
-        async accept(_candidate, { source, proof, write }) {
-          const record = (await local.device.groups.ports(key).control.load()).rejoin
-          if (record === null || !('format' in record)) throw new Error('Missing branch record')
-          const staged = {
-            incarnation: key.incarnation + 1,
-            epochAfter: record.epochAfter,
-            removed: false,
-            epochAuthenticator: record.candidateIdentity.authenticator,
-          }
-          const candidate = (
-            await registrySourceExecutor(local.registry).executor.execute({
-              binding: await registrySourceExecutor(local.registry).control.admit(key, 'recovery'),
-              command: 'recovery.replay',
-              input: { key, recordID: record.id },
-            })
-          ).value
-          await local.registry.switchIncarnation(candidate, {
-            source,
-            proof,
-            rejoinID: record.id,
-            write: toRegistrySwitchWrite({ record, staged, write: write(staged) }),
-          })
-        },
-      },
+      recovery: local.environment,
+      target,
     })
-  }
   let requester = await makeMLS()
   let service = serviceFor(local, key)
   const otherFrame = (
@@ -880,12 +795,7 @@ export async function createForkRecoveryRealFixture(
     builds: () => builds,
     reply,
     async inspect(capture: Awaited<ReturnType<typeof reply>>) {
-      const { authenticateRecoveryReply } = await import('../../src/recovery.js')
-      return authenticateRecoveryReply({
-        ...capture,
-        trust: (await local.registry.recoverySource(key.groupID)).trust,
-        options: local.environment.options,
-      })
+      return await inspectFixtureRecoveryReply(local, key, capture)
     },
     async rewriteNotice(update: (notice: ForkNotice) => void) {
       const entry = entryCapability(local.device.groups)
@@ -1000,8 +910,17 @@ export async function createForkRecoveryRealFixture(
     async seedOwnY(authority: ForkRecoveryAuthorisation, stage: 'built' | 'published') {
       const capture = await reply(13, 'own')
       const { buildRecoveryCandidate } = await import('../../src/recovery.js')
+      const { recoveryRequestKey } = await import('../../src/recovery-request-keys.js')
+      const entry = entryCapability(local.device.groups)
+      if (entry === null) throw new Error('Missing fixture owner')
+      const source = registrySourceExecutor(local.registry)
+      const binding = await source.control.admit(key, 'recovery')
+      const rawKey = await entry.read(groupID, (reads) =>
+        recoveryRequestKey(reads, binding, capture.requestKey, { requestID: capture.requestID }),
+      )
       const pending = await buildRecoveryCandidate({
         ...capture,
+        requestKey: rawKey,
         source: await local.registry.recoverySource(groupID),
         target,
         environment: {

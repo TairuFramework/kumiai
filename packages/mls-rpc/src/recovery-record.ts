@@ -126,9 +126,12 @@ export function validateCapturedRecoveryRecord(input: CapturedRejoinRecord): Cap
 }
 
 // Private callers must authenticate this association under recovery ownership.
-export function capturedRecoveryAssociation(input: CapturedRejoinRecord): CapturedRecoverySnapshot {
+export function capturedRecoveryAssociation(
+  input: CapturedRejoinRecord,
+  requestKey = input.requestKey,
+): CapturedRecoverySnapshot {
   const record = validateCapturedRecoveryRecord(input)
-  const candidate = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+  const candidate = decodeCapturedRecoveryCandidate(record.candidate, requestKey)
   const source = candidate.source
   const saved = record.source
   if (

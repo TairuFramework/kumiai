@@ -93,16 +93,19 @@ export async function verifyRegistryResync(params: {
   source: LegacyRegistryRecoverySource | RegistryRecoverySource
   candidate: GroupHandle
   record: StoredRejoinRecord
+  requestKey?: Uint8Array
   authorisationID?: string
   options?: GroupOptions
   proof: LegacyResyncProof | ResyncProof
 }): Promise<void> {
   const { candidate, record, proof } = params
+  const requestKey = params.requestKey ?? record.requestKey
   let source = params.source
   let reason: RegistryResyncRefusalReason = 'malformed'
   try {
     const captured = 'format' in record ? validateCapturedRecoveryRecord(record) : null
-    const capturedSnapshot = captured === null ? null : capturedRecoveryAssociation(captured)
+    const capturedSnapshot =
+      captured === null ? null : capturedRecoveryAssociation(captured, requestKey)
     // Legacy records are non-executable; their proof target/topic/head remain unbound.
     if (captured !== null) {
       requireMatch(
@@ -192,14 +195,13 @@ export async function verifyRegistryResync(params: {
       }),
       'candidate',
     )
-    const snapshot =
-      capturedSnapshot ?? decodeRecoveryCandidate(record.candidate, record.requestKey)
+    const snapshot = capturedSnapshot ?? decodeRecoveryCandidate(record.candidate, requestKey)
     if (capturedSnapshot !== null) {
       const reply = await authenticateRecoveryReply({
         trust: source.trust,
         sealed: capturedSnapshot.attestedReply,
         requestID: record.requestID,
-        requestKey: record.requestKey,
+        requestKey: requestKey,
         options: params.options ?? {},
       })
       requireMatch(
@@ -308,7 +310,7 @@ export async function verifyRegistryResync(params: {
     reason = 'candidate'
     const request = await verifyRecoveryRequest(
       new TextDecoder('utf-8', { fatal: true }).decode(record.request),
-      captured === null ? undefined : record.requestKey,
+      captured === null ? undefined : requestKey,
     )
     requireMatch(
       request.groupID === candidate.groupID &&
@@ -345,13 +347,13 @@ export async function verifyRegistryResync(params: {
             group: candidate,
             sealed: proof.verdict,
             requestID: record.requestID,
-            ephemeralPrivateKey: record.requestKey,
+            ephemeralPrivateKey: requestKey,
           })
         : await openRecoveryVerdictFromTrust({
             trust: source.trust,
             sealed: proof.verdict,
             requestID: record.requestID,
-            requestKey: record.requestKey,
+            requestKey: requestKey,
             options: params.options ?? {},
           })
     requireMatch(opened.verdict.verdict === 'confirmed', 'unaccepted')

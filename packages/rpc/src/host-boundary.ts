@@ -120,6 +120,7 @@ export const mlsHostMembers = {
   processCommit: 'host',
   prepareRecovery: 'host',
   createRecoveryRequest: 'host',
+  releaseRecoveryRequest: 'core', // Transaction-free disposal remains available after close.
   sealGroupInfo: 'host',
   applyRecovery: 'host',
   restoreRecovery: 'host',

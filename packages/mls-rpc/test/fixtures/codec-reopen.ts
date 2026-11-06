@@ -26,8 +26,10 @@ import {
   decodeCapturedRecoveryCandidate,
   encodeCapturedRecoveryCandidate,
 } from '../../src/recovery-codec.js'
+import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import { readRecoverySource } from '../../src/registry/source.js'
 import { recoveryTrustFor } from '../../src/registry/trust.js'
+import { registryOptions } from '../../src/registry/validation.js'
 import { capturedRecord } from './captured-recovery.js'
 import { preparedTransition } from './closing.js'
 import {
@@ -36,6 +38,7 @@ import {
   testGroupMLSDependencies,
   testHandleAccess,
 } from './real-group.js'
+import { registerUnmanagedFixtureRequest } from './recovery-request.js'
 import { createStorageFixture } from './storage-persistence.js'
 import { writeInstallationCheckpoint } from './storage-seed.js'
 
@@ -50,6 +53,7 @@ export async function createCodecReopenFixture(
   realPort: GroupMLS
   mutationID: string
   sourceStateVersion: number
+  rawRequestKey: Uint8Array
   controlSnapshot: ControlSnapshot
 }> {
   // A vacant earlier leaf makes the real external rejoin change the requester's tree position.
@@ -82,7 +86,12 @@ export async function createCodecReopenFixture(
   const state = structuredClone({ ...source.state, unappliedProposals: proposals })
   const key = { groupID: id, incarnation: 1 }
   const mutationID = 'codec-reopen'
-  const fixture = await createStorageFixture({ id: `${id}-seed`, mode: 'real-mls' })
+  const fixture = await createStorageFixture({
+    id: `${id}-seed`,
+    mode: 'real-mls',
+    identity: member.identity,
+    setup: 'empty',
+  })
   const trust = recoveryTrustFor(source, key, null)
   trust.spentEpochAuthenticators.push(trust.installed.authenticator.slice())
   await preparedTransition(
@@ -264,8 +273,30 @@ export async function createCodecReopenFixture(
           ledgerBefore: source.ledgerTokens,
         }
       : legacyRecord()
+  const options = registryOptions({})
+  const registration = createGroupHandleRegistry({
+    persistence: fixture.ports.device,
+    providerID: fixture.ports.device.providerID,
+    packages: fixture.ports.packages,
+    recovery: { identity: member.identity, options },
+    restore: async (record) => {
+      const state = decodeClientState(record.state)
+      if (state === undefined) throw new Error('Missing fixture state')
+      return await restoreGroup({
+        state,
+        credential: record.credential,
+        ledgerEntries: record.ledger,
+        options,
+      })
+    },
+    restoreCandidate: async () => {
+      throw new Error('Fixture registration cannot restore candidates')
+    },
+  })
   try {
+    await registerUnmanagedFixtureRequest(registration, fixture.ports.device.groups, record)
     await fixture.ports.device.groups.ports(key).control.apply({ putRejoin: record }, mutationID)
+    await registration.dispose()
     // The new provider and handle consume only snapshot bytes; the host keeps its signing identity.
     const reopened = await fixture.reopen()
     const stored = await reopened.device.groups.loadState(key)
@@ -303,9 +334,11 @@ export async function createCodecReopenFixture(
       realPort,
       mutationID,
       sourceStateVersion,
+      rawRequestKey: requestKey,
       controlSnapshot,
     }
   } catch (error) {
+    await registration.dispose()
     await fixture.close()
     throw error
   }

@@ -80,6 +80,9 @@ test.each([false, true])(
     const emitted: Array<unknown> = []
     const next = await stepLegacyRejoin(
       {
+        releaseRecoveryRequest: (key) => {
+          key.fill(0)
+        },
         control: member.control,
         publish: unreachable,
         searchLog: unreachable,

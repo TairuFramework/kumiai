@@ -6,6 +6,7 @@ export const groupNamespaces = new Set([
   'checkpoints',
   'state',
   'control',
+  'recovery-request',
   'anchor',
   'pending',
   'poison',

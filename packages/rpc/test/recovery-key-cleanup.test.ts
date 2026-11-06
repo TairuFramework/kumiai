@@ -119,6 +119,9 @@ test('durably owned request key survives until settlement proof', async () => {
       await prove.promise
     }
     const settling = settleRecovery({
+      releaseRecoveryRequest: (key) => {
+        key.fill(0)
+      },
       control: bob.control,
       record,
       provenance: { kind: 'not-accepted', epoch: record.target.groupInfoEpoch + 1 },

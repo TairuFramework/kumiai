@@ -51,6 +51,7 @@ import {
   validateRecoveryCandidateInScope,
 } from '../recovery.js'
 import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from '../recovery-codec.js'
+import { recoveryRecordKey } from '../recovery-request-keys.js'
 import { recoveryTrustDigest } from '../recovery-trust-digest.js'
 import { clearGroupCondition } from '../safety-conditions.js'
 import type { ColdEnvironment } from './cold.js'
@@ -121,16 +122,19 @@ export function recoveryCandidateStaged(
 
 async function restoreRecordInScope(params: {
   record: StoredRejoinRecord
+  reads: EntryReads
   source: RegistryRecoverySource
   scope: SourceCryptoScope
   environment: RecoveryEnvironment
   cold: ColdEnvironment
 }): Promise<GroupHandle> {
   const { record, source, scope } = params
+  const requestKey = await recoveryRecordKey(params.reads, record)
   scope.assertLive()
   if ('format' in record) {
     await validateRecoveryCandidateInScope({
       record,
+      requestKey,
       source,
       environment: {
         ...params.environment,
@@ -145,7 +149,7 @@ async function restoreRecordInScope(params: {
         restoreRecoveryCandidateGroupInScope({
           source,
           candidate: record.candidate,
-          requestKey: record.requestKey,
+          requestKey,
           environment: {
             ...params.environment,
             assertNotTerminal: scope.assertLive,
@@ -160,8 +164,8 @@ async function restoreRecordInScope(params: {
   }
   const snapshot =
     'format' in record
-      ? decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-      : decodeRecoveryCandidate(record.candidate, record.requestKey)
+      ? decodeCapturedRecoveryCandidate(record.candidate, requestKey)
+      : decodeRecoveryCandidate(record.candidate, requestKey)
   scope.assertLive()
   const candidate = scope.protect(
     await scope.call(() =>
@@ -549,7 +553,10 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             authorisationID !== undefined
           )
             throw new RegistryResyncRefusedError({ reason: 'tuple' })
-          const captured = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+          const captured = decodeCapturedRecoveryCandidate(
+            record.candidate,
+            await recoveryRecordKey(reads, record),
+          )
           let inspected: Awaited<ReturnType<typeof inspectRecoveryCapture>>
           try {
             inspected = await inspectRecoveryCapture({
@@ -557,7 +564,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               reply: {
                 sealed: captured.attestedReply,
                 requestID: captured.requestID,
-                requestKey: record.requestKey,
+                requestKey: await recoveryRecordKey(reads, record),
                 epochFloor: null,
               },
               environment: {
@@ -675,6 +682,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 throw new GroupStateConflictError('Recovery candidate record moved')
               const restoredCandidate = await restoreRecordInScope({
                 record,
+                reads,
                 source: current,
                 scope: recoveryScope,
                 environment: recoveryEnvironment,
@@ -705,7 +713,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                   const attempt = snapshot.forkRecoveryAttempt
                   const captured = decodeCapturedRecoveryCandidate(
                     record.candidate,
-                    record.requestKey,
+                    await recoveryRecordKey(reads, record),
                   )
                   if (
                     attempt == null ||
@@ -733,6 +741,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               if ('format' in record && record.switchMutationID !== write.mutationID)
                 throw new RegistryResyncRefusedError({ reason: 'tuple' })
               await verifyRegistryResync({
+                requestKey: await recoveryRecordKey(reads, record),
                 source: current,
                 candidate,
                 record,

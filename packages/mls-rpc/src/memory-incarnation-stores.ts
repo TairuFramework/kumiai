@@ -52,6 +52,7 @@ import type {
   PersistenceEvent,
 } from './persistence-types.js'
 import { recoveryCompletionContexts } from './recovery-completion-context.js'
+import { forkRequestAssociation, saveRecoveryRequestRecord } from './recovery-request-keys.js'
 
 export type GroupOwnerMarker = { revision: number; mutationID: string }
 
@@ -466,6 +467,23 @@ export function createUnlockedIncarnationStores(params: {
         }
         if (previous.recoveryUnavailable === null && snapshot.recoveryUnavailable !== null)
           await putEvent(snapshot.recoveryUnavailable)
+        if (!sameStoredValue(previous.rejoin, snapshot.rejoin))
+          await saveRecoveryRequestRecord({
+            tx,
+            key,
+            atRest,
+            previous: previous.rejoin,
+            next: snapshot.rejoin,
+          })
+        if (!sameStoredValue(previous.forkRecoveryAttempt, snapshot.forkRecoveryAttempt))
+          await saveRecoveryRequestRecord({
+            tx,
+            key,
+            atRest,
+            previous: forkRequestAssociation(previous.forkRecoveryAttempt),
+            next: forkRequestAssociation(snapshot.forkRecoveryAttempt),
+            slot: 'fork',
+          })
         await control.save('current', { snapshot, mutationID })
       },
     },
@@ -624,6 +642,14 @@ export function createUnlockedIncarnationStores(params: {
       for (const entry of await outbox.list()) await remove(entry.seq)
       for (const rows of [anchor, pending, poison, cursor])
         for (const id of rows.ids()) rows.remove(id)
+      if (previous !== null && previous.snapshot.rejoin?.stage !== 'adopted')
+        await saveRecoveryRequestRecord({
+          tx,
+          key,
+          atRest,
+          previous: previous.snapshot.rejoin,
+          next: null,
+        })
       if (previous !== null)
         await control.save('current', {
           mutationID: previous.mutationID,

@@ -67,6 +67,8 @@ type RecoveryFixtureParams = {
   recoverySource?: RegistryRecoverySource
 }
 export type LegacyRecoveryFixture = {
+  // Raw-helper witnesses retain caller-owned keys separately from managed record references.
+  rawRequestKey: Uint8Array
   candidate: GroupHandle
   record: LegacyRejoinRecord
   source: LegacyRegistryRecoverySource
@@ -82,6 +84,7 @@ export type CapturedRecoveryFixture = Omit<LegacyRecoveryFixture, 'record' | 'so
   record: CapturedRejoinRecord
   source: RegistryRecoverySource
   proof: ResyncProof
+  sealCapture(request: Uint8Array): Promise<Uint8Array>
 }
 
 export function createRegistryRecovery(
@@ -248,9 +251,18 @@ export async function createRegistryRecovery(
   }
   return {
     candidate,
+    rawRequestKey: new Uint8Array(requestKey),
     source,
     record,
     proof: { ...pending.target, position, payloadDigest, verdict },
+    sealCapture: (request) =>
+      sealCapturedGroupInfo({
+        group: capture.group,
+        identity: capture.identity,
+        request: new TextDecoder().decode(request),
+        captureHead,
+        lineage: params.lineage,
+      }),
     sealVerdict: verdictSealer({
       candidate,
       remote: accepted,
@@ -406,6 +418,7 @@ async function createLegacyRegistryRecovery(
       : [missing, ...params.source.ledgerTokens, missing]
   return {
     candidate,
+    rawRequestKey: new Uint8Array(request.ephemeralPrivateKey),
     source: {
       key: { ...params.sourceKey },
       stateVersion: 1,

@@ -146,6 +146,9 @@ test('legacy confirmation preserves a captured replacement from the stored rerea
     throw new Error('Unexpected legacy step')
   }
   const deps: RejoinDeps = {
+    releaseRecoveryRequest: (key) => {
+      key.fill(0)
+    },
     control: bob.control,
     publish: unreachable,
     searchLog: unreachable,
@@ -187,6 +190,9 @@ test('adopted legacy completion retains incomplete capture evidence', async () =
     throw new Error('Unexpected legacy work')
   }
   const deps: RejoinDeps = {
+    releaseRecoveryRequest: (key) => {
+      key.fill(0)
+    },
     control: bob.control,
     publish: unreachable,
     searchLog: unreachable,
@@ -1255,6 +1261,9 @@ test('authenticated legacy recovery closes a source build and preserves its inde
     throw new Error('Unexpected recovery step')
   }
   const deps: RejoinDeps = {
+    releaseRecoveryRequest: (key) => {
+      key.fill(0)
+    },
     control: bob.control,
     publish: unreachable,
     searchLog: unreachable,

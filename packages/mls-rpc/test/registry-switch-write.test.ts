@@ -45,6 +45,7 @@ import { deferred } from '../src/runtime.js'
 import { registryLeaseSnapshot } from '../src/testing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
+import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
   createRegistryFixture,
   registryFixtureMutateControl,
@@ -222,7 +223,6 @@ async function setup(
     responder: { identity: responder, group: remote },
   })
   retainCapturedDestination(fixture, recovery)
-  await fixture.installRows({ key, control: { putRejoin: recovery.record } })
   const owner = createGroupHandleRegistry({
     persistence: fixture.device,
     providerID: fixture.device.providerID,
@@ -233,6 +233,9 @@ async function setup(
       throw new Error('Unexpected restore')
     },
   })
+  const rawRequestKey = recovery.rawRequestKey
+  await registerUnmanagedFixtureRequest(owner, fixture.device.groups, recovery.record)
+  await fixture.installRows({ key, control: { putRejoin: recovery.record } })
   recovery.source = {
     ...(await owner.recoverySource(groupID)),
     trustDigest: recoveryTrustDigest(trust),
@@ -259,6 +262,7 @@ async function setup(
   }
   return {
     ...recovery,
+    requestKey: rawRequestKey,
     recovery,
     fixture,
     owner,
@@ -383,7 +387,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               trust: s.source.trust,
               sealed: s.proof.verdict,
               requestID: s.record.requestID,
-              requestKey: s.record.requestKey,
+              requestKey: s.rawRequestKey,
               options: {},
             })
           ).signer,
@@ -402,7 +406,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       async (floor) => {
         const s = await setup(mode)
         try {
-          const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.record.requestKey)
+          const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.rawRequestKey)
           const controller = s.candidate.anchor.controller
           if (controller == null) throw new Error('Missing controller')
           snapshot.knownRegistry.controllers = new Map([
@@ -420,7 +424,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect(snapshot.knownRegistry.controllers).not.toEqual(
             s.source.trust.registry.controllers,
           )
-          s.record.candidate = encodeCapturedRecoveryCandidate(snapshot, s.record.requestKey)
+          s.record.candidate = encodeCapturedRecoveryCandidate(snapshot, s.rawRequestKey)
           await s.fixture.installRows({ key, control: { putRejoin: s.record } })
           s.recovery.source = await s.owner.recoverySource(groupID)
           await expect(verifyRegistryResync(s)).resolves.toBeUndefined()
@@ -535,13 +539,13 @@ for (const mode of ['real-mls', 'double'] as const) {
     ] as const)('authenticated reply %s substitution performs zero writes', async (field) => {
       const s = await setup(mode)
       try {
-        const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.record.requestKey)
+        const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.rawRequestKey)
         const open = (sealed: Uint8Array) =>
           authenticateRecoveryReply({
             trust: s.source.trust,
             sealed,
             requestID: s.record.requestID,
-            requestKey: s.record.requestKey,
+            requestKey: s.rawRequestKey,
             options: {},
           })
         expect(await open(snapshot.attestedReply)).not.toBeNull()
@@ -581,7 +585,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
           expect(await open(snapshot.attestedReply)).not.toBeNull()
         }
-        s.record.candidate = encodeCapturedRecoveryCandidate(snapshot, s.record.requestKey)
+        s.record.candidate = encodeCapturedRecoveryCandidate(snapshot, s.rawRequestKey)
         await s.fixture.installRows({ key, control: { putRejoin: s.record } })
         s.recovery.source = await s.owner.recoverySource(groupID)
         const before = await s.fixture.inspectRows()
@@ -602,7 +606,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('offered membership and path advance from origin before installing once', async () => {
       const s = await setup(mode, true)
       try {
-        const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.record.requestKey)
+        const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.rawRequestKey)
         expect(snapshot.sourceTree).not.toEqual(s.source.trust.signerTree)
         expect(s.record.digest).not.toBe(s.record.payloadDigest)
         await expect(verifyRegistryResync(s)).resolves.toBeUndefined()
@@ -667,12 +671,12 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (fault === 'authenticator') s.proof.groupInfoAuthenticator = new Uint8Array(32)
         if (fault === 'head') s.proof.captureHead = asLogPosition('wrong-capture-head')
         if (fault === 'reply' || fault === 'source tree') {
-          const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.record.requestKey)
+          const snapshot = decodeCapturedRecoveryCandidate(s.record.candidate, s.rawRequestKey)
           if (fault === 'reply')
             snapshot.attestedReply[snapshot.attestedReply.length - 1] =
               (snapshot.attestedReply.at(-1) ?? 0) ^ 1
           else snapshot.sourceTree = snapshot.source.trust.signerTree.slice(0, 1)
-          s.record.candidate = encodeCapturedRecoveryCandidate(snapshot, s.record.requestKey)
+          s.record.candidate = encodeCapturedRecoveryCandidate(snapshot, s.rawRequestKey)
         }
         if (fault === 'candidate') s.record.candidate[30] = (s.record.candidate[30] ?? 0) ^ 1
         if (fault === 'request') s.record.request = new TextEncoder().encode('invalid-request')
@@ -690,7 +694,12 @@ for (const mode of ['real-mls', 'double'] as const) {
           s.record.trigger = 'manual'
           s.record.authorisationID = 'manual-authorisation'
         }
-        await s.fixture.installRows({ key, control: { putRejoin: s.record } })
+        if (fault === 'request key')
+          await registryFixtureMutateControl(s.fixture, key, (control) => ({
+            ...control,
+            rejoin: s.record,
+          }))
+        else await s.fixture.installRows({ key, control: { putRejoin: s.record } })
         s.recovery.source = await s.owner.recoverySource(groupID)
         const before = await s.fixture.inspectRows()
         const replayRefusal = {
@@ -783,7 +792,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               s.record.candidate.length,
               'live private candidate calibrates the witness',
             ).toBeGreaterThan(32)
-            expect(s.record.requestKey.length).toBe(32)
+            expect(s.rawRequestKey.length).toBe(32)
             const bytes = retainedBytes(plans.get(planKey))
             expect
               .soft(
@@ -799,8 +808,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               .soft(
                 bytes.some(
                   (value) =>
-                    value.length === s.record.requestKey.length &&
-                    value.every((byte, i) => byte === s.record.requestKey[i]),
+                    value.length === s.rawRequestKey.length &&
+                    value.every((byte, i) => byte === s.rawRequestKey[i]),
                 ),
                 'retry inputs never retain the request key',
               )
@@ -908,10 +917,13 @@ for (const mode of ['real-mls', 'double'] as const) {
               )
               .toBe(false)
             const mutationID = crypto.randomUUID()
-            await registryFixtureMutateControl(s.fixture, key, (control) => ({
-              ...control,
-              rejoin: { ...s.record, switchMutationID: mutationID },
-            }))
+            await s.fixture.device.groups
+              .ports(key)
+              .control.apply(
+                { putRejoin: { ...s.record, switchMutationID: mutationID } },
+                crypto.randomUUID(),
+              )
+            s.recovery.source = await s.owner.recoverySource(groupID)
             s.write.mutationID = mutationID
             await expect(s.run()).resolves.toEqual(destination)
             expect(

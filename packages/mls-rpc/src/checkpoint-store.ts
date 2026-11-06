@@ -35,6 +35,7 @@ import { cloneValue } from './memory-rows.js'
 import { physicalRecordKey } from './persistence-codec.js'
 import { GroupStateConflictError } from './persistence-errors.js'
 import type { AtRestCodec, MemoryTransaction } from './persistence-types.js'
+import { saveRecoveryRequestRecord } from './recovery-request-keys.js'
 import { supersededRejoinPrepared } from './registry/recovery-coordinator.js'
 import { conditionPreparation, conditionRemovalPrepared } from './safety-conditions.js'
 
@@ -288,10 +289,45 @@ export function createUnlockedCheckpointStore(params: {
         prepared.set(record.id, journal)
         journalCaptures.set(entry, prepared)
       }
+      if (record.kind === 'superseded-rejoin') {
+        const previous = await table.load(record.id)
+        await saveRecoveryRequestRecord({
+          tx,
+          key: record.key,
+          atRest,
+          slot: `history:${record.id}`,
+          previous: previous?.kind === 'superseded-rejoin' ? previous.record : null,
+          next: record.record,
+        })
+      }
+      if (record.kind === 'manual-recovery') {
+        const previous = await table.load(record.id)
+        await saveRecoveryRequestRecord({
+          tx,
+          key: record.key,
+          atRest,
+          previous: previous?.kind === 'manual-recovery' ? previous.value.attempt : null,
+          next: record.value.attempt,
+          slot: `manual:${record.id}`,
+        })
+      }
       await table.save(record.id, record)
     },
     async remove(ids) {
-      for (const id of ids) table.remove(id)
+      for (const id of ids) {
+        const previous = await table.load(id)
+        if (previous?.kind === 'manual-recovery' || previous?.kind === 'superseded-rejoin')
+          await saveRecoveryRequestRecord({
+            tx,
+            key: previous.key,
+            atRest,
+            next: null,
+            previous:
+              previous.kind === 'manual-recovery' ? previous.value.attempt : previous.record,
+            slot: previous.kind === 'manual-recovery' ? `manual:${id}` : `history:${id}`,
+          })
+        table.remove(id)
+      }
     },
   }
 }

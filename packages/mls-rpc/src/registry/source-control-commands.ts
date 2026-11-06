@@ -66,6 +66,7 @@ import type { LedgerEntrySlot } from '../mls.js'
 import { encodeStoredValue } from '../persistence-codec.js'
 import { DisplacedGroupHandleError, GroupStateConflictError } from '../persistence-errors.js'
 import type { GroupKey, GroupTransaction } from '../persistence-types.js'
+import { recoveryRequestKey } from '../recovery-request-keys.js'
 import { buildRevokeProofOnHandle } from '../revoke.js'
 import type { RegistryControlBatchEntry } from './control-batch.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
@@ -459,12 +460,19 @@ export async function runSourceControlRead<TName extends keyof ControlCommands>(
   }
   const context = await registration.read(params.reads, params.scope)
   params.scope.assertLive()
+  const input = copyControlInput(params.command, params.input)
+  if (params.command === 'ledger.open') {
+    const args = input as ControlCommands['ledger.open']['input']
+    args[2] = await recoveryRequestKey(params.reads, params.binding, args[2], {
+      requestID: args[1],
+    })
+  }
   const value = await runOwned(
     registration,
     context,
     params.binding,
     params.command,
-    params.input,
+    input,
     params.configuration,
   )
   params.scope.assertLive()

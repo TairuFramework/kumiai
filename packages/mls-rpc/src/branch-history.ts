@@ -24,6 +24,7 @@ import { GroupStateConflictError } from './persistence-errors.js'
 import type { GroupKey, GroupStores, GroupTransaction } from './persistence-types.js'
 import { authenticateRecoveryReply, validateRecoveryCandidateInScope } from './recovery.js'
 import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from './recovery-codec.js'
+import { recoveryRecordKey } from './recovery-request-keys.js'
 import { readSourceMetadata } from './registry/source-command-runtime.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 import { recoveryTrustInputs } from './registry/trust.js'
@@ -313,9 +314,11 @@ export function branchAbandonmentPreparer(
       destination.incarnation !== source.incarnation + 1
     )
       throw new GroupStateConflictError('Abandonment requires an established switch')
+    const requestKey = await recoveryRecordKey(reads, record)
     if (owned !== undefined && 'format' in record) {
       await validateRecoveryCandidateInScope({
         record,
+        requestKey,
         source: owned.source,
         environment: {
           ...owned.environment,
@@ -329,8 +332,8 @@ export function branchAbandonmentPreparer(
     }
     const snapshot =
       'format' in record
-        ? decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-        : decodeRecoveryCandidate(record.candidate, record.requestKey)
+        ? decodeCapturedRecoveryCandidate(record.candidate, requestKey)
+        : decodeRecoveryCandidate(record.candidate, requestKey)
     const info = decode(mlsMessageDecoder, snapshot.groupInfo)
     const context =
       info?.wireformat === wireformats.mls_group_info ? info.groupInfo.groupContext : null
@@ -352,14 +355,14 @@ export function branchAbandonmentPreparer(
       return null
     let remote: Array<{ epoch: number; authHash: string; parentAuthHash: string | null }> = []
     if ('format' in record && epoch !== null) {
-      const captured = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
+      const captured = decodeCapturedRecoveryCandidate(record.candidate, requestKey)
       const trust = retainedTrust
       if (trust !== null) {
         const reply = await authenticateRecoveryReply({
           trust,
           sealed: captured.attestedReply,
           requestID: snapshot.requestID,
-          requestKey: record.requestKey,
+          requestKey,
           options: owned?.environment.options ?? {},
         })
         owned?.scope.assertLive()

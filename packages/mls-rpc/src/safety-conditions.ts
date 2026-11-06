@@ -15,6 +15,11 @@ import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js
 import { DisplacedGroupHandleError, GroupStateConflictError } from './persistence-errors.js'
 import type { GroupKey, GroupTransaction } from './persistence-types.js'
 import { verifyRosterAbsence } from './recovery.js'
+import {
+  borrowRecoveryRequest,
+  recoveryRequestKey,
+  releaseRecoveryRequest,
+} from './recovery-request-keys.js'
 import { registrySafety } from './registry/safety.js'
 import { readRecoverySource } from './registry/source.js'
 import { registrySourceExecutor } from './registry/source-executor.js'
@@ -138,11 +143,14 @@ export function createNotMemberHandler(params: {
       requestID: input.requestID,
       requestKey: copyBytes(input.requestKey),
     }
+    const sourceExecutor = registrySourceExecutor(params.registry)
+    let releaseBinding: SourceBinding | undefined
+    let borrowed: Uint8Array | undefined
     try {
-      const sourceExecutor = registrySourceExecutor(params.registry)
       let binding: SourceBinding
       try {
         binding = await sourceExecutor.control.admit(key, 'recovery')
+        releaseBinding = binding
       } catch (error) {
         if (error instanceof DisplacedGroupHandleError) return
         throw error
@@ -155,9 +163,20 @@ export function createNotMemberHandler(params: {
           if (lifetime?.activeIncarnation !== key.incarnation) throw new ConditionNoop()
           const scope = await ownedRecoveryScope(sourceExecutor.executor, binding, reads)
           const environment = scopedRecoveryEnvironment(params.recovery, scope)
+          borrowed = await borrowRecoveryRequest(
+            reads,
+            binding,
+            proof.requestID,
+            proof.requestKey,
+            sourceExecutor.executor,
+          )
+          proof.requestKey = borrowed
           const source = await readRecoverySource(reads, key.groupID)
           const verified = await verifyRosterAbsence({
             ...proof,
+            requestKey: await recoveryRequestKey(reads, binding, proof.requestKey, {
+              requestID: proof.requestID,
+            }),
             trust: source.trust,
             options: environment.options,
           })
@@ -295,6 +314,8 @@ export function createNotMemberHandler(params: {
     } catch (error) {
       if (!(error instanceof ConditionNoop)) throw error
     } finally {
+      if (releaseBinding !== undefined && borrowed !== undefined)
+        releaseRecoveryRequest(sourceExecutor.executor, releaseBinding, borrowed)
       proof.requestKey.fill(0)
     }
   }

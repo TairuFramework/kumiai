@@ -589,11 +589,13 @@ export type GroupMLS = {
   processCommit(commit: Uint8Array, context: CommitContext): Promise<ProcessCommitResult>
   /** Check lifecycle binding availability once before a recovery attempt requests GroupInfo. */
   prepareRecovery(): Promise<'ready' | 'renewal-required'>
+  /** Dispose an in-flight request, then clear its reference (caller-owned raw key when unmanaged). */
+  releaseRecoveryRequest(requestKey: Uint8Array): void
   /**
    * Mint the rendezvous request this peer publishes to ask the group for its state: an HPKE
    * keypair for this one request, public half in a token signed by this member's identity key.
-   * The private half is returned as `requestKey`. Every reader takes it explicitly, and the
-   * caller retains it for the attempt (durably for a recorded rejoin).
+   * Managed ports return an opaque `requestKey` reference. Unmanaged ports return the
+   * caller-owned private half. The caller retains it for the attempt (durably for a recorded rejoin).
    */
   createRecoveryRequest(
     requestID: string,

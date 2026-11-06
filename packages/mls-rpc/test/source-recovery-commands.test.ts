@@ -9,7 +9,6 @@ import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
 import * as Recovery from '../src/recovery.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { RecoveryCommands } from '../src/registry/source-recovery-commands.js'
-import { recoveryTrustInputs } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { deferred } from '../src/runtime.js'
 import {
@@ -382,16 +381,17 @@ test('public verification survives terminal without granting authority', async (
       commitDigest: 'd',
     }
     const signature = await s.mls.signRecoveryConfirmation(binding)
-    const source = await s.f.registry.recoverySource(s.key.groupID)
-    const reply = await Mls.authenticateRecoveryReply({
-      trust: recoveryTrustInputs(source.trust),
-      sealed: held.sealed,
-      requestID: 'owned-recovery',
-      requestKey: held.requestKey,
-      options: {},
-    })
-    if (reply === null) throw new Error('Missing authenticated public GroupInfo')
-    const info = decode(mlsMessageDecoder, reply.groupInfo)
+    expect(
+      await s.mls.capturedRecovery?.inspectCapture({
+        ...held,
+        requestID: 'owned-recovery',
+        epochFloor: null,
+      }),
+    ).not.toBeNull()
+    const info = decode(
+      mlsMessageDecoder,
+      (await Mls.exportGroupInfo({ group: s.responder.handle })).groupInfo,
+    )
     if (info?.wireformat !== wireformats.mls_group_info) throw new Error('Missing public GroupInfo')
     const suite = await Mls.nobleCryptoProvider.getCiphersuiteImpl(
       s.responder.handle.context.cipherSuite.id,
@@ -465,24 +465,20 @@ test('candidate facades cache encrypted serialization and re-enter candidate cry
 test('legacy recovery delegates cannot return private candidates', async () => {
   const s = await fixture()
   try {
-    const held = await Mls.createRecoveryRequest({
-      group: s.group,
-      identity: s.f.identity,
-      requestID: 'legacy',
-    })
+    const held = await s.mls.createRecoveryRequest('legacy')
     const sealed = await Mls.sealGroupInfo({
       group: s.responder.handle,
       identity: s.responder.identity,
-      request: held.request,
+      request: new TextDecoder().decode(held.request),
     })
-    const pending = await s.mls.applyRecovery(sealed, 'legacy', held.ephemeralPrivateKey)
+    const pending = await s.mls.applyRecovery(sealed, 'legacy', held.requestKey)
     if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     expect(pending, 'legacy adapters must expose only the candidate facade').not.toHaveProperty(
       'group',
     )
     const saved = pending.serialize()
     await s.remove()
-    await expect(s.mls.restoreRecovery(saved, held.ephemeralPrivateKey)).rejects.toThrow()
+    await expect(s.mls.restoreRecovery(saved, held.requestKey)).rejects.toThrow()
   } finally {
     await s.f.close()
   }
@@ -530,22 +526,18 @@ test('binding renewal revalidates the expected source before retry crypto', asyn
 test('legacy candidate binding refusals survive fresh command scopes', async () => {
   const s = await fixture()
   try {
-    const held = await Mls.createRecoveryRequest({
-      group: s.group,
-      identity: s.f.identity,
-      requestID: 'legacy-binding',
-    })
+    const held = await s.mls.createRecoveryRequest('legacy-binding')
     const sealed = await Mls.sealGroupInfo({
       group: s.responder.handle,
       identity: s.responder.identity,
-      request: held.request,
+      request: new TextDecoder().decode(held.request),
     })
-    const first = await s.mls.applyRecovery(sealed, 'legacy-binding', held.ephemeralPrivateKey)
+    const first = await s.mls.applyRecovery(sealed, 'legacy-binding', held.requestKey)
     if (first == null || 'renewalRequired' in first) throw new Error('Missing candidate')
     first.markBindingUnusable()
     const renew = vi.fn(async () => null)
     s.renew(renew)
-    expect(await s.mls.applyRecovery(sealed, 'legacy-binding', held.ephemeralPrivateKey)).toEqual({
+    expect(await s.mls.applyRecovery(sealed, 'legacy-binding', held.requestKey)).toEqual({
       renewalRequired: true,
     })
     expect(
@@ -794,6 +786,7 @@ for (const ownership of ['supplied', 'absent'] as const) {
       const pending = await captured.applyRecovery(held.sealed, 'owned-recovery', held.requestKey)
       if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
       const record = capturedRecord(pending, held.request, held.requestKey, 'owned-recovery')
+      await s.f.installRows({ key: s.key, control: { putRejoin: record } })
       const reply = {
         sealed: held.sealed,
         requestID: 'owned-recovery',

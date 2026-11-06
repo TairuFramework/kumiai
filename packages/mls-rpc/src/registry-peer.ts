@@ -51,6 +51,7 @@ import type { GroupKey, GroupTransaction } from './persistence-types.js'
 import { RecoveryCandidateError, reconcileRecoveryCapture } from './recovery.js'
 import { recoveryCompletionContexts } from './recovery-completion-context.js'
 import { validateCapturedRecoveryRecord } from './recovery-record.js'
+import { releaseRecoveryRequest } from './recovery-request-keys.js'
 import {
   bindRegistryManualRunner,
   registryRecoveryCoordinator,
@@ -314,6 +315,9 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         },
         crypto.randomUUID(),
       )
+      const source = registrySourceExecutor(registry)
+      // The durable deletion already retired its key. Disposal needs no new source admission.
+      releaseRecoveryRequest(source.executor, record.source.key, record.requestKey)
       record.requestKey.fill(0)
       record.candidate.fill(0)
     })

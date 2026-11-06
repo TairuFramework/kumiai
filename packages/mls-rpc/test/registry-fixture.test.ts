@@ -622,18 +622,18 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('recovery verdict fixture is authoritative', async () => {
       const fixture = await create('seeded')
       try {
-        const { candidate, record } = await fixture.confirmedRecovery(key)
+        const { candidate, record, rawRequestKey } = await fixture.confirmedRecovery(key)
         const snapshot =
           'format' in record
-            ? decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-            : decodeRecoveryCandidate(record.candidate, record.requestKey)
+            ? decodeCapturedRecoveryCandidate(record.candidate, rawRequestKey)
+            : decodeRecoveryCandidate(record.candidate, rawRequestKey)
         expect(encodeClientState(candidate.state)).toEqual(encodeClientState(snapshot.state))
         if (record.verdict === undefined) throw new Error('Missing verdict')
         const opened = await openRecoveryVerdict({
           group: candidate,
           sealed: record.verdict,
           requestID: record.requestID,
-          ephemeralPrivateKey: record.requestKey,
+          ephemeralPrivateKey: rawRequestKey,
         })
         const judge = createVerdictJudge({
           group: candidate,

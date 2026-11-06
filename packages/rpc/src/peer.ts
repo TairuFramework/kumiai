@@ -3511,6 +3511,7 @@ export function createGroupPeerWithControlWalk<
     if (generation !== safetyGeneration) return await refreshControl(freshEvidence)
     for (const [id, buffers] of ownedRecoveryBuffers) {
       if (snapshot.rejoin?.id === id) continue
+      mls?.releaseRecoveryRequest(buffers.requestKey)
       buffers.requestKey.fill(0)
       buffers.candidate.fill(0)
       ownedRecoveryBuffers.delete(id)
@@ -4463,74 +4464,78 @@ export function createGroupPeerWithControlWalk<
       Math.max(recoveryTimeoutMs, recoveryDeadlineMs),
       await comparisonEpoch(),
     )
-    if (disposed || removalCommitted() || safetyHold() !== null) return false
-    return await new Promise<boolean>((resolve) => {
-      let settled = false
-      const bootstraps = new Set<Promise<void>>()
-      const finish = (complete: boolean): void => {
-        if (settled) return
-        settled = true
-        ledgerWaiters.delete(requestID)
-        ledgerGatherFinishes.delete(finishOnDispose)
-        clearTimeout(timer)
-        // Keep the lane until every bootstrap already touching this handle has finished.
-        if (bootstraps.size === 0) resolve(complete && !disposed && safetyHold() === null)
-        else
-          void Promise.allSettled([...bootstraps]).then((results) => {
-            resolve(
-              !disposed &&
-                safetyHold() === null &&
-                (complete || results.some((result) => result.status === 'fulfilled')),
-            )
-          })
-      }
-      const finishOnDispose = () => finish(false)
-      const timer = setTimeout(() => finish(false), Math.max(0, deadline - Date.now()))
-      ledgerGatherFinishes.add(finishOnDispose)
-      ledgerWaiters.set(requestID, (sealed) => {
-        void (async () => {
-          if (settled || disposed || removalCommitted() || safetyHold() !== null) {
-            finish(false)
-            return
-          }
-          try {
-            // Bytes this peer cannot open: another member's reply to another request, or a
-            // hub-injected forgery. Dropped, gather waits — the per-request key is NOT consumed
-            // here, since the next responder's reply is sealed to the same key.
-            const tokens = await port.openSealedLedger(sealed, requestID, requestKey)
-            if (tokens == null) return
-            // Timeout or disposal can settle the gather while opening the reply.
+    try {
+      if (disposed || removalCommitted() || safetyHold() !== null) return false
+      return await new Promise<boolean>((resolve) => {
+        let settled = false
+        const bootstraps = new Set<Promise<void>>()
+        const finish = (complete: boolean): void => {
+          if (settled) return
+          settled = true
+          ledgerWaiters.delete(requestID)
+          ledgerGatherFinishes.delete(finishOnDispose)
+          clearTimeout(timer)
+          // Keep the lane until every bootstrap already touching this handle has finished.
+          if (bootstraps.size === 0) resolve(complete && !disposed && safetyHold() === null)
+          else
+            void Promise.allSettled([...bootstraps]).then((results) => {
+              resolve(
+                !disposed &&
+                  safetyHold() === null &&
+                  (complete || results.some((result) => result.status === 'fulfilled')),
+              )
+            })
+        }
+        const finishOnDispose = () => finish(false)
+        const timer = setTimeout(() => finish(false), Math.max(0, deadline - Date.now()))
+        ledgerGatherFinishes.add(finishOnDispose)
+        ledgerWaiters.set(requestID, (sealed) => {
+          void (async () => {
             if (settled || disposed || removalCommitted() || safetyHold() !== null) {
               finish(false)
               return
             }
-            const bootstrap = port.bootstrapLedger(tokens)
-            bootstraps.add(bootstrap)
-            inFlightBootstraps.add(bootstrap)
             try {
-              await bootstrap
-            } finally {
-              bootstraps.delete(bootstrap)
-              inFlightBootstraps.delete(bootstrap)
+              // Bytes this peer cannot open: another member's reply to another request, or a
+              // hub-injected forgery. Dropped, gather waits — the per-request key is NOT consumed
+              // here, since the next responder's reply is sealed to the same key.
+              const tokens = await port.openSealedLedger(sealed, requestID, requestKey)
+              if (tokens == null) return
+              // Timeout or disposal can settle the gather while opening the reply.
+              if (settled || disposed || removalCommitted() || safetyHold() !== null) {
+                finish(false)
+                return
+              }
+              const bootstrap = port.bootstrapLedger(tokens)
+              bootstraps.add(bootstrap)
+              inFlightBootstraps.add(bootstrap)
+              try {
+                await bootstrap
+              } finally {
+                bootstraps.delete(bootstrap)
+                inFlightBootstraps.delete(bootstrap)
+              }
+              finish(true)
+            } catch (error) {
+              if (safetyRefusal(error)) finish(false)
+              // Recomputed head does not match the authenticated one: this responder withheld,
+              // reordered or truncated an entry. Nothing folded. Wait for the next reply.
             }
-            finish(true)
-          } catch (error) {
-            if (safetyRefusal(error)) finish(false)
-            // Recomputed head does not match the authenticated one: this responder withheld,
-            // reordered or truncated an entry. Nothing folded. Wait for the next reply.
-          }
-        })()
-      })
-      void mux
-        .publish({
-          topicID,
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.ledgerRequest,
-            encodeLedgerRequest(requestID, request),
-          ),
+          })()
         })
-        .catch(() => {})
-    })
+        void mux
+          .publish({
+            topicID,
+            payload: encodeHandshakeFrame(
+              HANDSHAKE_KIND.ledgerRequest,
+              encodeLedgerRequest(requestID, request),
+            ),
+          })
+          .catch(() => {})
+      })
+    } finally {
+      port.releaseRecoveryRequest(requestKey)
+    }
   }
 
   const enqueueChecked = async (request: OperationRequest): Promise<void> => {
@@ -4916,6 +4921,7 @@ export function createGroupPeerWithControlWalk<
     const rendezvous = rendezvousTopicID
     return {
       control,
+      releaseRecoveryRequest: mls.releaseRecoveryRequest,
       signal: controlAbort.signal,
       runSerial,
       now: Date.now,
@@ -5139,6 +5145,7 @@ export function createGroupPeerWithControlWalk<
     }
     return {
       control: store,
+      releaseRecoveryRequest: port.releaseRecoveryRequest,
       manualRecovery: manual,
       signal: controlAbort.signal,
       runSerial,
@@ -5215,6 +5222,7 @@ export function createGroupPeerWithControlWalk<
             ? await params.reconcileAcceptedRecovery(record, reply)
             : await captured.reconcileCapture(record, reply)
         } finally {
+          port.releaseRecoveryRequest(requestKey)
           requestKey.fill(0)
         }
       },
@@ -5568,7 +5576,7 @@ export function createGroupPeerWithControlWalk<
           inFlightEntries = ledgerBefore
           await runSerial(refreshControl)
         } finally {
-          if (!requestKeySaved) requestKey.fill(0)
+          if (!requestKeySaved) port.releaseRecoveryRequest(requestKey)
         }
       }
       if (record.stage === 'adopted') {
@@ -5839,7 +5847,7 @@ export function createGroupPeerWithControlWalk<
               await refreshControl()
               return record
             } finally {
-              if (!requestKeySaved) requestKey.fill(0)
+              if (!requestKeySaved) port.releaseRecoveryRequest(requestKey)
             }
           })
           if (built == null) continue

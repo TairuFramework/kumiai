@@ -587,18 +587,39 @@ test.each([
       })
       // Retained v2 X predates the ordinary construction guard.
       const { buildRecoveryCandidate } = await import('../../../packages/mls-rpc/src/recovery.js')
-      pending = await buildRecoveryCandidate({
-        source: await f.local().registry.recoverySource(f.key.groupID),
-        sealed,
-        requestID,
-        requestKey: held.requestKey,
-        target: { targetID: 'diagnostic-hub', topicID: 'diagnostic-commits' },
-        environment: {
-          ...f.local().environment,
-          accept: async () => {
-            throw new Error('Re-anchor cannot install')
+      const { entryCapability } = await import('../../../packages/mls-rpc/src/entry-capability.js')
+      const { recoveryRequestKey } = await import(
+        '../../../packages/mls-rpc/src/recovery-request-keys.js'
+      )
+      const { registrySourceExecutor } = await import(
+        '../../../packages/mls-rpc/src/registry/source-executor.js'
+      )
+      const { readRecoverySource } = await import(
+        '../../../packages/mls-rpc/src/registry/source.js'
+      )
+      const { ownedRecoveryScope, scopedRecoveryEnvironment } = await import(
+        '../../../packages/mls-rpc/src/registry/source-recovery-commands.js'
+      )
+      const local = f.local()
+      const entry = entryCapability(local.device.groups)
+      if (entry === null) throw new Error('Missing fixture owner')
+      const source = registrySourceExecutor(local.registry)
+      const binding = await source.control.admit(f.key, 'recovery')
+      pending = await entry.read(f.key.groupID, async (reads) => {
+        const scope = await ownedRecoveryScope(source.executor, binding, reads)
+        return await buildRecoveryCandidate({
+          source: await readRecoverySource(reads, f.key.groupID),
+          sealed,
+          requestID,
+          requestKey: await recoveryRequestKey(reads, binding, held.requestKey, { requestID }),
+          target: { targetID: 'diagnostic-hub', topicID: 'diagnostic-commits' },
+          environment: {
+            ...scopedRecoveryEnvironment(local.environment, scope),
+            accept: async () => {
+              throw new Error('Re-anchor cannot install')
+            },
           },
-        },
+        })
       })
     } else pending = await captured.applyRecovery(sealed, requestID, held.requestKey)
     if (pending === null || 'renewalRequired' in pending) throw new Error('Missing saved X')

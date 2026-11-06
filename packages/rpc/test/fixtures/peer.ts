@@ -309,6 +309,7 @@ export function makeMLSPeer(
           ? undefined
           : (record, epoch, leafDigest, recoveryEpochFloor) =>
               settleRecovery({
+                releaseRecoveryRequest: mls.releaseRecoveryRequest,
                 control,
                 record,
                 provenance: { kind: 'accepted-unadoptable', epoch, leafDigest },

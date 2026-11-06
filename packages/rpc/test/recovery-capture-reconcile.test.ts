@@ -41,6 +41,9 @@ async function setup() {
   const events: Array<Outcome> = []
   const publications: Array<{ payload: Uint8Array; id: string; head: string | null }> = []
   const deps = {
+    releaseRecoveryRequest: (key: Uint8Array) => {
+      key.fill(0)
+    },
     control,
     newID: () => `transition-${++id}`,
     now: () => 1234,
@@ -71,6 +74,9 @@ async function setup() {
   }
   return {
     record,
+    releaseRecoveryRequest: (key: Uint8Array) => {
+      key.fill(0)
+    },
     control,
     deps,
     publications,
@@ -170,6 +176,9 @@ test('direct recovery settlement refuses an unsupported-version hold', async () 
   const before = await s.control.load()
   await expect(
     settleRecovery({
+      releaseRecoveryRequest: (key) => {
+        key.fill(0)
+      },
       control: s.control,
       record: s.record,
       provenance: { kind: 'not-accepted', epoch: 7 },
@@ -319,6 +328,9 @@ test.each([
                   expect(leafDigest).toBe('saved-X-leaf')
                   expect(recoveryEpochFloor).toBe(9)
                   await settleRecovery({
+                    releaseRecoveryRequest: (key) => {
+                      key.fill(0)
+                    },
                     control: s.control,
                     record: saved,
                     provenance: { kind: 'accepted-unadoptable', epoch, leafDigest },
@@ -996,6 +1008,9 @@ test('manual refusal stays inside the restricted overlay', async () => {
     await stepRejoin(
       {
         ...s.deps,
+        releaseRecoveryRequest: (key: Uint8Array) => {
+          key.fill(0)
+        },
         control,
         manualRecovery: { authorisationID: 'saved-authority', source: record.source.key },
       },

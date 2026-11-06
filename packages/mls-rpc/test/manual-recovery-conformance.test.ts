@@ -43,9 +43,9 @@ import { entryCapability } from '../src/entry-capability.js'
 import * as api from '../src/index.js'
 import { createManualRecoveryStore } from '../src/manual-recovery.js'
 import * as CandidateCodec from '../src/recovery-codec.js'
-import { decodeCapturedRecoveryCandidate } from '../src/recovery-codec.js'
 import { recoveryCompletionContexts } from '../src/recovery-completion-context.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { deferred } from '../src/runtime.js'
 import { capturedRecord, createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
@@ -1520,16 +1520,17 @@ test('authenticated refusal preserves manual source and halt', async () => {
       localDigest: 'ours',
       remoteDigest: 'theirs',
     })
-    const snapshot = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
-    const candidate = await restoreGroup({
-      state: snapshot.state,
-      credential: snapshot.source.trust.credential,
-      ledgerEntries: snapshot.replyLedger,
-      options: local.environment.options,
-    })
+    const source = registrySourceExecutor(local.registry)
+    const candidate = (
+      await source.executor.execute({
+        binding: await source.control.admit(key, 'recovery'),
+        command: 'recovery.replay',
+        input: { key, recordID: record.id, authorisationID: saved.id },
+      })
+    ).value
     const before = await local.inspectRows()
     await expect(
-      switchRecovery(local.registry, candidate, {
+      local.registry.switchIncarnation(candidate, {
         source: await local.registry.recoverySource(key.groupID),
         rejoinID: record.id,
         proof: { ...record.target, position, payloadDigest: record.payloadDigest, verdict },

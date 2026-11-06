@@ -2789,6 +2789,9 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           throw error
         }
       }),
+    releaseRecoveryRequest(requestKey) {
+      requestKey.fill(0)
+    },
     async createRecoveryRequest(requestID: string, _deadlineMs?: number, comparisonEpoch?: number) {
       const requesterDID = localDID ?? ''
       const privateKey = x25519.utils.randomSecretKey()

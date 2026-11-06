@@ -268,6 +268,13 @@ export function createMemoryPrepareTransaction(params: {
   }
 }
 
+export function memoryTransactionOwners(rows: MemoryTransaction['rows']): OwnerQueues {
+  const binding = transactionBinding(rows)
+  if (binding === undefined) throw new GroupStateConflictError('Missing transaction ownership')
+  binding.attempt.assertLive()
+  return binding.owners
+}
+
 export function memoryTransactionEntry(rows: MemoryTransaction['rows']): OwnerEntry | undefined {
   return transactionBinding(rows)?.entry
 }

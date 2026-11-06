@@ -30,6 +30,7 @@ export function recoveryHeld(
 /** Persist obligations before releasing the only durable copy of X's private state. */
 export async function settleRecovery(params: {
   control: ControlStore
+  releaseRecoveryRequest(requestKey: Uint8Array): void
   record: CapturedRejoinRecord
   provenance:
     | { kind: 'not-accepted'; epoch: number }
@@ -77,6 +78,7 @@ export async function settleRecovery(params: {
     undefined,
     params.signal,
   )
+  params.releaseRecoveryRequest(record.requestKey)
   record.requestKey.fill(0)
   record.candidate.fill(0)
 }

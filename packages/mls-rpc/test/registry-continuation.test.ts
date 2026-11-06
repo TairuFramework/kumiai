@@ -9,6 +9,7 @@ import * as RecoveryCodec from '../src/recovery-codec.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createRealGroup } from './fixtures/real-group.js'
+import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
   createRegistryFixture,
   type RegistryFixture,
@@ -390,6 +391,7 @@ test('captured switch resumes its empty destination ledger and preserves settled
       subject: requester.identity.id,
       value: 'member',
     })
+    await registerUnmanagedFixtureRequest(fixture.registry, fixture.device.groups, recovery.record)
     recovery.record.ledgerBefore = [missing, ...handle.ledgerTokens, missing]
     const settled = {
       kind: 'accepted-unadoptable' as const,

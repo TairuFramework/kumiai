@@ -45,6 +45,11 @@ import {
   recoveryBindingMemory,
   restoreRecoveryCandidate,
 } from './recovery.js'
+import {
+  recoveryRecordKey,
+  recoveryRequestKey,
+  releaseRecoveryRequest,
+} from './recovery-request-keys.js'
 import { bindRegistryControlBatch, registryControlBatch } from './registry/control-batch.js'
 import { committedNext } from './registry/live-send.js'
 import {
@@ -603,6 +608,8 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   const adoption = baseParams.recoveryAdoption
   if (adoption === undefined) throw new TypeError('Missing recovery adoption dependencies')
   const registration = {
+    candidateSlot:
+      manualRecovery === undefined ? 'control' : `manual:${manualRecovery.authorisationID}`,
     binding: origin,
     acceptLegacy: (candidate: RecoveryCandidate, write: AdoptionWriteFactory) =>
       guardedReplace(lazy, candidate.group, write),
@@ -753,7 +760,13 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
               : { manualRecovery: { ...manualRecovery, check: () => checkManual(reads) } }),
           },
           checkForkRecoveryCapture: (input) =>
-            checkForkRecoveryCaptureInReads(reads, input.attempt, input.reply, environment),
+            checkForkRecoveryCaptureInReads(
+              reads,
+              input.attempt,
+              input.reply,
+              environment,
+              input.reply.requestKey,
+            ),
           settleForkRecoveryCapture: undefined,
           authoriseForkRecovery: undefined,
           readInstalledRecoveryLineage: async ({ comparisonEpoch, throughEpoch }) => {
@@ -825,6 +838,8 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   registerRecoveryCommands(sourceExecutor.executor, registration)
   groupMLS.applyRecovery = (...args) => registration.execute('recovery.legacyBuild', args)
   groupMLS.restoreRecovery = (...args) => registration.execute('recovery.legacyRestore', args)
+  groupMLS.releaseRecoveryRequest = (reference) =>
+    releaseRecoveryRequest(sourceExecutor.executor, origin, reference)
   groupMLS.createRecoveryRequest = (...args) => registration.execute('recovery.request', args)
   groupMLS.signRecoveryConfirmation = (...args) => registration.execute('recovery.sign', args)
   groupMLS.exportRecoverySecret = (...args) => registration.execute('recovery.export', args)
@@ -893,7 +908,13 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
             source,
             target,
             record,
-            reply,
+            requestKey: await recoveryRecordKey(reads, record),
+            reply: {
+              ...reply,
+              requestKey: await recoveryRequestKey(reads, origin, reply.requestKey, {
+                requestID: reply.requestID,
+              }),
+            },
             environment: {
               ...environment,
               assertNotTerminal: scope.assertLive,

@@ -36,6 +36,7 @@ import {
 } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
+import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
   createGatedRegistryFixture as createRegistryFixture,
   type RegistryFixtureBase,
@@ -73,8 +74,12 @@ for (const mode of ['real-mls', 'double'] as const) {
     async function setup(extra?: ControlChanges) {
       const fixture = await createRegistryFixture({ mode, setup: 'seeded', groupID })
       if (extra !== undefined) await fixture.installRows({ key, control: extra })
-      const recovery = await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
       const owner = registry(fixture)
+      const recovery = await fixture.confirmedRecovery(key, {
+        confirm: true,
+        format: 'legacy',
+        registry: owner,
+      })
       const access = await owner.access(groupID)
       let hooks = 0
       access.onRetire(async () => {
@@ -119,17 +124,25 @@ for (const mode of ['real-mls', 'double'] as const) {
         try {
           const stored = await fixture.device.groups.loadState(key)
           if (stored === null || stored.deleted) throw new Error('Missing fixture source')
+          const owner = registry(fixture)
           const recovery =
             format === 'captured'
-              ? await registryFixtureCapturedRecovery(fixture, key, { confirm: true })
-              : await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
+              ? await registryFixtureCapturedRecovery(fixture, key, {
+                  confirm: true,
+                  registry: owner,
+                })
+              : await fixture.confirmedRecovery(key, {
+                  confirm: true,
+                  format: 'legacy',
+                  registry: owner,
+                })
           const before = structuredClone(recovery.record)
           if ('format' in recovery.record) {
             expect(recovery.record.source.identity?.epoch).toBe(stored.epoch)
             expect(recovery.record.source.stateVersion).toBe(stored.version)
             const snapshot = decodeCapturedRecoveryCandidate(
               recovery.record.candidate,
-              recovery.record.requestKey,
+              recovery.rawRequestKey,
             )
             expect(snapshot.source).toEqual(recovery.record.source)
             expect(snapshot.target).toEqual(recovery.record.target)
@@ -139,7 +152,6 @@ for (const mode of ['real-mls', 'double'] as const) {
           } else {
             expect(recovery.record.source.epoch).toBe(stored.epoch)
           }
-          const owner = registry(fixture)
           if ('format' in recovery.record && recovery.record.switchMutationID === null)
             throw new Error('Missing switch ID')
           await switchRecovery(owner, recovery.candidate, {
@@ -252,7 +264,13 @@ for (const mode of ['real-mls', 'double'] as const) {
       async (scope) => {
         const fixture = await createRegistryFixture({ mode, setup: 'seeded', groupID })
         try {
-          const recovery = await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
+          const preparationOwner = registry(fixture)
+          const recovery = await fixture.confirmedRecovery(key, {
+            confirm: true,
+            format: 'legacy',
+            registry: preparationOwner,
+          })
+          await preparationOwner.dispose()
           if (scope === 'device') {
             await fixture.device.transition(
               {
@@ -263,7 +281,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               async (stores) => {
                 await stores.restore.save({
                   id: 'switch-restore',
-                  stage: 'groups',
+                  stage: 'invalidate',
                   remainingGroups: [groupID],
                 })
               },
@@ -321,8 +339,12 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('switch recovers unreadable source ciphertext without restoring the old handle', async () => {
       const fixture = await createRegistryFixture({ mode, setup: 'seeded', groupID })
       try {
-        const recovery = await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
         const owner = registry(fixture)
+        const recovery = await fixture.confirmedRecovery(key, {
+          confirm: true,
+          format: 'legacy',
+          registry: owner,
+        })
         await fixture.corruptState(key)
         await expect(fixture.device.groups.loadState(key)).rejects.toThrow()
         const source = await owner.recoverySource(groupID)
@@ -553,7 +575,6 @@ for (const mode of ['real-mls', 'double'] as const) {
             senderHWM: 42,
           },
           trust: recoveryTrustFor(handle, key, null),
-          control: { putRejoin: recovery.record },
           anchor: {
             anchor: { epoch: 4, secret },
             pending: {
@@ -566,6 +587,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           },
         })
         const owner = registry(fixture)
+        await registerUnmanagedFixtureRequest(owner, fixture.device.groups, recovery.record)
+        await fixture.installRows({ key, control: { putRejoin: recovery.record } })
         await switchRecovery(owner, recovery.candidate, {
           source: await owner.recoverySource(groupID),
           rejoinID: recovery.record.id,
@@ -650,7 +673,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (fault === 'candidate history') {
           const snapshot = decodeRecoveryCandidate(
             s.recovery.record.candidate,
-            s.recovery.record.requestKey,
+            s.recovery.rawRequestKey,
           )
           snapshot.state.keySchedule.exporterSecret.fill(0)
           await s.fixture.installRows({
@@ -658,7 +681,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             control: {
               putRejoin: {
                 ...s.recovery.record,
-                candidate: encodeRecoveryCandidate(snapshot, s.recovery.record.requestKey),
+                candidate: encodeRecoveryCandidate(snapshot, s.recovery.rawRequestKey),
               },
             },
           })
@@ -828,6 +851,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         await run(s)
         const next = await s.fixture.confirmedRecovery(destination, {
+          registry: s.owner,
           confirm: true,
           format: 'legacy',
         })

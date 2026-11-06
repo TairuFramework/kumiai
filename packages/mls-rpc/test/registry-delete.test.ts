@@ -223,7 +223,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         const candidate = await fixture.makeHandle(0, `${groupID}-new`)
         return () => owner.seed(candidate, { packageUse: null })
       }
-      const recovery = await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
+      const recovery = await fixture.confirmedRecovery(key, {
+        confirm: true,
+        format: 'legacy',
+        registry: owner,
+      })
       const params = {
         source: recovery.source,
         rejoinID: recovery.record.id,
@@ -413,8 +417,10 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('delete refuses retained adopted continuation without rewriting proof inputs', async () => {
       const fixture = await create()
       try {
-        const { record } = await fixture.confirmedRecovery(key)
+        const preparationOwner = registry(fixture)
+        const { record } = await fixture.confirmedRecovery(key, { registry: preparationOwner })
         await fixture.installRows({ key, control: { putRejoin: record } })
+        await preparationOwner.dispose()
         const nextKey = await switchSource(fixture, record.id)
         const before = await fixture.inspectRows()
         const owner = registry(fixture)

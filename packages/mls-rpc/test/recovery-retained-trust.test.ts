@@ -28,6 +28,7 @@ import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createCapturedFormerMember } from './fixtures/captured-recovery.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { testGroupMLSDependencies } from './fixtures/real-group.js'
+import { registerFixtureRequest } from './fixtures/registry.js'
 
 test('retained former-member proof authenticates through the public trust adapter', async () => {
   const s = await createCapturedFormerMember()
@@ -1597,6 +1598,7 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
         )
         expect(Mls.readLedgerHead(candidate)).toBeNull()
       }
+      await registerFixtureRequest(fixture, record, owner)
       await fixture.installRows({ key: s.source.key, control: { putRejoin: record } })
       const before = await fixture.inspectRows()
       let writes = 0

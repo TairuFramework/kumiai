@@ -58,10 +58,12 @@ import {
   createAsyncLocalOwnershipContext,
   openedDeliveryContext,
 } from './fixtures/ownership-context.js'
+import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
   createNotMemberFixture,
   createRegistryFixture,
   registryFixtureCapturedRecovery,
+  registryFixtureMutateControl,
   registryFixtureRecoverySource,
 } from './fixtures/registry.js'
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
@@ -180,6 +182,8 @@ async function setup(
           sourceTrust: (await f.device.groups.loadTrust(groupID)) ?? undefined,
           responder: { identity: responderIdentity, group: responder },
         })
+  if (fixtureMode.mode === 'real-mls')
+    await registerUnmanagedFixtureRequest(f.registry, f.device.groups, recovery.record)
   if (confirmed) await f.installRows({ key: source, control: { putRejoin: recovery.record } })
   const created: Array<{ key: api.GroupKey; options: api.RegistryPeerOptions }> = []
   let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
@@ -1821,7 +1825,7 @@ describe('registry peer recovery coordination', () => {
       try {
         const snapshot = decodeCapturedRecoveryCandidate(
           s.recovery.record.candidate,
-          s.recovery.record.requestKey,
+          s.recovery.rawRequestKey,
         )
         if (snapshot.boundCommit === undefined) throw new Error('Missing bound commit')
         const tag = snapshot.boundCommit.tag
@@ -1834,7 +1838,7 @@ describe('registry peer recovery coordination', () => {
               tag: `${tag[0] === 'A' ? 'B' : 'A'}${tag.slice(1)}`,
             },
           },
-          s.recovery.record.requestKey,
+          s.recovery.rawRequestKey,
         )
         const record = { ...s.recovery.record, candidate }
         expect(() => validateCapturedRecoveryRecord(record)).not.toThrow()
@@ -1906,7 +1910,7 @@ describe('registry peer recovery coordination', () => {
     try {
       const snapshot = decodeCapturedRecoveryCandidate(
         s.recovery.record.candidate,
-        s.recovery.record.requestKey,
+        s.recovery.rawRequestKey,
       )
       let record = s.recovery.record
       if (fault === 'decode') {
@@ -1930,7 +1934,7 @@ describe('registry peer recovery coordination', () => {
                 },
               },
             },
-            record.requestKey,
+            s.recovery.rawRequestKey,
           ),
         }
       }
@@ -1982,7 +1986,7 @@ describe('registry peer recovery coordination', () => {
                 },
               },
             },
-            record.requestKey,
+            s.recovery.rawRequestKey,
           ),
         }
       }
@@ -1991,7 +1995,7 @@ describe('registry peer recovery coordination', () => {
           ...record,
           candidate: encodeCapturedRecoveryCandidate(
             { ...snapshot, requestID: 'different-authenticated-request' },
-            record.requestKey,
+            s.recovery.rawRequestKey,
           ),
           requestID: 'different-authenticated-request',
         }
@@ -2026,7 +2030,12 @@ describe('registry peer recovery coordination', () => {
           throw new TypeError('Invalid saved attestation tree')
         })
       }
-      await s.f.installRows({ key: source, control: { putRejoin: record } })
+      if (fault === 'authentication')
+        await registryFixtureMutateControl(s.f, source, (control) => ({
+          ...control,
+          rejoin: record,
+        }))
+      else await s.f.installRows({ key: source, control: { putRejoin: record } })
       const before = await s.f.inspectRows()
       const resolve = vi.spyOn(registryRecoveryCoordinator(s.f.registry), 'resolveRecoverySwitch')
       const write = vi.spyOn(s.f.registry, 'switchIncarnation')
@@ -2063,7 +2072,7 @@ describe('registry peer recovery coordination', () => {
     try {
       const snapshot = decodeCapturedRecoveryCandidate(
         s.recovery.record.candidate,
-        s.recovery.record.requestKey,
+        s.recovery.rawRequestKey,
       )
       const judge = createVerdictJudge({
         group: s.recovery.candidate,
@@ -2087,7 +2096,7 @@ describe('registry peer recovery coordination', () => {
         restoreRecoveryCandidate({
           source: { ...s.recovery.source, trustDigest: 'invalid' },
           candidate: s.recovery.record.candidate,
-          requestKey: s.recovery.record.requestKey,
+          requestKey: s.recovery.rawRequestKey,
           environment: { ...s.f.environment, accept: async () => {} },
         }),
       ).rejects.toBeInstanceOf(RecoveryCandidateError)
@@ -2113,7 +2122,7 @@ describe('registry peer recovery coordination', () => {
           restoreRecoveryCandidate({
             source: s.recovery.source,
             candidate: s.recovery.record.candidate,
-            requestKey: s.recovery.record.requestKey,
+            requestKey: s.recovery.rawRequestKey,
             environment: { ...s.f.environment, accept: async () => {} },
           }),
         ).rejects.toBe(error)

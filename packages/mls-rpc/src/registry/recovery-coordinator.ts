@@ -53,6 +53,12 @@ import {
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
 import { authenticateRecoveryReply, reconcileRecoveryCaptureInScope } from '../recovery.js'
 import { recoveryCompletionContexts } from '../recovery-completion-context.js'
+import {
+  borrowRecoveryRequest,
+  recoveryRecordKey,
+  recoveryReplyKey,
+  releaseRecoveryRequest,
+} from '../recovery-request-keys.js'
 import type { RecoveryTarget } from '../safety.js'
 import { readRetainedTrust } from './safety.js'
 import { readRecoverySource } from './source.js'
@@ -219,7 +225,12 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
             source: await readRecoverySource(reads, key.groupID),
             target: record.target,
             record,
-            reply: { ...reply, epochFloor: attempt.forkRecovery.splitEpoch },
+            requestKey: await recoveryRecordKey(reads, record),
+            reply: {
+              ...reply,
+              requestKey: await recoveryReplyKey(reads, key, reply),
+              epochFloor: attempt.forkRecovery.splitEpoch,
+            },
             environment: {
               ...environment,
               accept: async () => {
@@ -281,6 +292,8 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
       }),
     async authoriseForkRecovery(key, input, noticeID, rawEnvironment) {
       const reply = copyStoredValue(input)
+      const bound = environmentBindings.get(rawEnvironment)
+      let borrowed: Uint8Array | undefined
       const mutationID = crypto.randomUUID()
       try {
         const saved = await entry.read(key.groupID, async (reads) => {
@@ -316,6 +329,16 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
           { groupID: key.groupID, mutationID },
           async (reads) => {
             const environment = await recoveryEnvironmentInReads(reads, key, rawEnvironment)
+            if (bound === undefined)
+              throw new GroupStateConflictError('Recovery source binding required')
+            borrowed = await borrowRecoveryRequest(
+              reads,
+              bound.binding,
+              reply.requestID,
+              reply.requestKey,
+              bound.executor,
+            )
+            reply.requestKey = borrowed
             const lifetime = await reads.lifetime()
             if (lifetime?.activeIncarnation !== key.incarnation) throw new ForkRecoveryRefused()
             const control = await reads.control(key.incarnation)
@@ -347,6 +370,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
             const source = await readRecoverySource(reads, key.groupID)
             const verified = await authenticateRecoveryReply({
               ...reply,
+              requestKey: await recoveryReplyKey(reads, key, reply),
               trust: source.trust,
               options: environment.options,
             })
@@ -511,6 +535,8 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
         if (error instanceof ForkRecoveryRefused) return null
         throw error
       } finally {
+        if (borrowed !== undefined && bound !== undefined)
+          releaseRecoveryRequest(bound.executor, bound.binding, borrowed)
         reply.requestKey.fill(0)
       }
     },
@@ -736,6 +762,7 @@ export async function checkForkRecoveryCaptureInReads(
   attempt: ForkRecoveryAttempt,
   reply: CapturedRecapture,
   rawEnvironment: RecoveryEnvironment,
+  requestKey?: Uint8Array,
 ): Promise<boolean> {
   const environment = await recoveryEnvironmentInReads(reads, attempt.source, rawEnvironment)
   const authority = attempt.forkRecovery
@@ -748,6 +775,7 @@ export async function checkForkRecoveryCaptureInReads(
   const source = await readRecoverySource(reads, attempt.source.groupID)
   const captured = await authenticateRecoveryReply({
     ...reply,
+    requestKey: requestKey ?? (await recoveryReplyKey(reads, attempt.source, reply)),
     trust: source.trust,
     options: environment.options,
   })

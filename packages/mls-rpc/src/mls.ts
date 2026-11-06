@@ -887,6 +887,9 @@ function createGroupMLSBase(
       })
     },
 
+    releaseRecoveryRequest: (requestKey) => {
+      requestKey.fill(0)
+    },
     async createRecoveryRequest(requestID: string, deadlineMs?: number, comparisonEpoch?: number) {
       if (params.recoveryAdoption !== undefined) {
         const { trust } = await params.recoveryAdoption.readRecoverySource()
