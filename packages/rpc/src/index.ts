@@ -380,6 +380,7 @@ export {
   validateCaptureHead,
 } from './recovery-types.js'
 export { detectLeafAdmission, detectRosterChange } from './roster.js'
+export type { SourceBinding, SourceWireGate } from './source-wire.js'
 export {
   APP_TOPIC_LABEL,
   COMMIT_LABEL,

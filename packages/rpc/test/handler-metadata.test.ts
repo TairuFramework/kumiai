@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { bindAppBatch } from '../src/app-batch.js'
@@ -117,6 +118,7 @@ describe('peer coordination key validation', () => {
     const installed = vi.mocked(openedModule.createOpenedAppHandler).mock.calls.length
     expect(() =>
       createGroupPeer({
+        sourceWire: createMemorySourceWire(),
         crypto,
         mls: kind === 'opened' ? ({} as never) : undefined,
         hub,
@@ -231,6 +233,7 @@ test('wire and header metadata cannot override authenticated transit facts', asy
   const transact = vi.fn(async () => {})
   const handle = vi.fn(async () => {})
   const peer = createGroupPeer({
+    sourceWire: createMemorySourceWire(),
     hub,
     crypto: receiver,
     localDID: 'bob',

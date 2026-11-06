@@ -1,9 +1,11 @@
 import { decodeFrame, encodeEnvelope, encodeFrame, type MailboxHub } from '@kumiai/hub-tunnel'
-import { FrameEpochError } from '@kumiai/rpc'
+import { FrameEpochError, PeerRemovedError } from '@kumiai/rpc'
+import { createMemorySourceWire, createMemorySourceWireAuthority } from '@kumiai/rpc-conformance'
 import { toB64 } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { MLSEncryptor, type MLSEncryptorParams } from '../src/mls-encryptor.js'
+import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
 import { sourceResultBinding } from '../src/registry/source-crypto-commands.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { GroupRuntimeSnapshot, ReceiveResult } from '../src/registry/types.js'
@@ -32,9 +34,15 @@ for (const mode of ['real-mls', 'double'] as const) {
       const peer = await fixture.peerAccess()
       const peerDID = fixture.group?.sender.identity.id
       if (peerDID === undefined) throw new Error('Missing peer')
-      const params = { access, peerDID, role }
+      const params = {
+        access,
+        peerDID,
+        role,
+        sourceWire: await fixture.fixture().registry.sourceWire(fixture.key),
+      }
       const local = new MLSEncryptor(params)
       const remote = new MLSEncryptor({
+        sourceWire: await fixture.peerSourceWire(),
         access: peer,
         peerDID: fixture.fixture().identity.id,
         role: 'listener',
@@ -60,6 +68,55 @@ for (const mode of ['real-mls', 'double'] as const) {
         aad: new Uint8Array(),
         intent: 'ephemeral',
       })
+    })
+
+    test('submitted transport can settle without authorising follow-up', async () => {
+      const { local, fixture } = await setup()
+      const payload = await local.encrypt(message())
+      let release!: () => void
+      let entered!: () => void
+      const paused = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      const started = new Promise<void>((resolve) => {
+        entered = resolve
+      })
+      let calls = 0
+      const hub = {
+        publish: async () => {
+          calls++
+          entered()
+          await paused
+          return { sequenceID: 'submitted' }
+        },
+      } as unknown as MailboxHub
+      const tracked = local.trackPublish(hub)
+      const submitted = tracked.publish({ senderDID: 'local', topicID: 'mailbox', payload })
+      try {
+        await started
+        await fixture.setUnavailable()
+        release()
+        expect(await submitted).toEqual({ sequenceID: 'submitted' })
+        const restores = fixture.restores()
+        const refused = await tracked
+          .publish({ senderDID: 'local', topicID: 'mailbox', payload })
+          .catch((error: unknown) => error)
+        expect(calls).toBe(1)
+        expect(refused).toBeInstanceOf(PeerRemovedError)
+        await expect(local.encrypt(message())).rejects.toBeInstanceOf(PeerRemovedError)
+        expect(fixture.restores()).toBe(restores)
+      } finally {
+        release()
+        await submitted
+      }
+    })
+
+    test('an encryptor cannot publish a managed seal under another admitted gate', async () => {
+      const { local, fixture, params } = await setup()
+      await local.encrypt(message())
+      const otherGate = await fixture.peerSourceWire()
+      const mismatched = new MLSEncryptor({ ...params, sourceWire: otherGate })
+      await expect(mismatched.encrypt(message())).rejects.toBeInstanceOf(DisplacedGroupHandleError)
     })
 
     test('round-trip carries 1KB of random frame data', async () => {
@@ -550,7 +607,12 @@ function controlledAccess() {
 
 test('receive chunks contain at most 64 unique inputs', async () => {
   const { access, peerDID } = controlledAccess()
-  const local = new MLSEncryptor({ access, peerDID, role: 'listener' })
+  const local = new MLSEncryptor({
+    sourceWire: createMemorySourceWire(),
+    access,
+    peerDID,
+    role: 'listener',
+  })
   const frames = Array.from({ length: 130 }, (_, index) => message('request', `${index}`))
   expect(await Promise.all(frames.map((frame) => local.decrypt(frame)))).toEqual(frames)
   expect(vi.mocked(access.receive).mock.calls.map(([chunk]) => chunk.length)).toEqual([64, 64, 2])
@@ -560,7 +622,12 @@ for (const invalid of ['null', 'missing-peer', 'throwing-members', 'throwing-sna
   test(`watch closes once on ${invalid}, initially and after subscription`, () => {
     for (const initial of [true, false]) {
       const { access, peerDID, publish } = controlledAccess()
-      const local = new MLSEncryptor({ access, peerDID, role: 'dialer' })
+      const local = new MLSEncryptor({
+        sourceWire: createMemorySourceWire(),
+        access,
+        peerDID,
+        role: 'dialer',
+      })
       const dispose = vi.fn(async () => {
         throw new Error('dispose failed')
       })
@@ -608,7 +675,12 @@ test('nameless frames require outstanding dialer replies and non-opened items re
       handleEpoch: 1,
     })),
   )
-  const local = new MLSEncryptor({ access, peerDID, role: 'dialer' })
+  const local = new MLSEncryptor({
+    sourceWire: createMemorySourceWire(),
+    access,
+    peerDID,
+    role: 'dialer',
+  })
   await expect(local.decrypt(message('receive'))).rejects.toThrow('not an outstanding reply')
   await local.encrypt(message())
   expect(await local.decrypt(message('receive'))).toEqual(message('receive'))
@@ -620,7 +692,12 @@ test('nameless frames require outstanding dialer replies and non-opened items re
 
 test('an observed removal clears requests even when the peer is re-added', async () => {
   const { access, peerDID, publish } = controlledAccess()
-  const local = new MLSEncryptor({ access, peerDID, role: 'dialer' })
+  const local = new MLSEncryptor({
+    sourceWire: createMemorySourceWire(),
+    access,
+    peerDID,
+    role: 'dialer',
+  })
   await local.encrypt(message())
   const dispose = vi.fn(async () => {})
   const unwatch = local.watchPeerRemoval(dispose)
@@ -645,7 +722,12 @@ test('an observed removal clears requests even when the peer is re-added', async
 
 test('successful and malformed hub publications are forwarded unchanged', async () => {
   const { access, peerDID } = controlledAccess()
-  const local = new MLSEncryptor({ access, peerDID, role: 'dialer' })
+  const local = new MLSEncryptor({
+    sourceWire: createMemorySourceWire(),
+    access,
+    peerDID,
+    role: 'dialer',
+  })
   const ciphertext = await local.encrypt(message())
   const publish = vi.fn(async () => '1-0')
   const hub = { publish } as unknown as MailboxHub
@@ -662,7 +744,12 @@ test('successful and malformed hub publications are forwarded unchanged', async 
 
 test('a direct incarnation change closes once without a null notification', () => {
   const { access, peerDID, publish } = controlledAccess()
-  const local = new MLSEncryptor({ access, peerDID, role: 'dialer' })
+  const local = new MLSEncryptor({
+    sourceWire: createMemorySourceWire(),
+    access,
+    peerDID,
+    role: 'dialer',
+  })
   const dispose = vi.fn(async () => {})
   const unwatch = local.watchPeerRemoval(dispose)
   const initial = access.runtime.snapshot()
@@ -671,4 +758,64 @@ test('a direct incarnation change closes once without a null notification', () =
   publish({ ...initial, incarnation: initial.incarnation + 1 })
   expect(dispose).toHaveBeenCalledOnce()
   unwatch()
+})
+
+test('tunnel publish checks binding after sealing', async () => {
+  let closed = false
+  const sourceWire = Object.freeze({
+    binding: Object.freeze({
+      key: Object.freeze({ groupID: 'tunnel', incarnation: 1 }),
+      generation: 7,
+    }),
+    assertInvocation() {
+      if (closed) throw new Error('tunnel displaced')
+    },
+    onRevoked() {
+      return () => {}
+    },
+  })
+  const encryptor = new MLSEncryptor({
+    sourceWire,
+    peerDID: 'did:test:remote',
+    role: 'listener',
+    access: {
+      seal: async () => ({ ciphertext: new Uint8Array([9]) }),
+    } as unknown as MLSEncryptorParams['access'],
+  })
+  const payload = await encryptor.encrypt(message())
+  let calls = 0
+  const hub = {
+    publish: async () => {
+      calls++
+      return { sequenceID: 'accepted' }
+    },
+  } as unknown as MailboxHub
+  const tracked = encryptor.trackPublish(hub)
+  await tracked.publish({ senderDID: 'local', topicID: 'mailbox', payload })
+  expect(calls).toBe(1)
+  closed = true
+  const refused = await tracked
+    .publish({ senderDID: 'local', topicID: 'mailbox', payload })
+    .catch((error: unknown) => error)
+  expect(calls, 'revoked tunnel never invokes mailbox publish').toBe(1)
+  expect(refused).toBeInstanceOf(Error)
+  expect((refused as Error).message).toBe('tunnel displaced')
+})
+
+test('wire revocation closes the watched tunnel before removal observation', async () => {
+  const { access, peerDID } = controlledAccess()
+  const authority = createMemorySourceWireAuthority(access.key)
+  const sourceWire = authority.gate
+  const local = new MLSEncryptor({ access, peerDID, sourceWire, role: 'dialer' })
+  let closed = 0
+  const unwatch = local.watchPeerRemoval(async () => {
+    closed++
+  })
+  try {
+    expect(closed).toBe(0)
+    authority.revoke(new Error('closing before proof'))
+    expect(closed).toBe(1)
+  } finally {
+    unwatch()
+  }
 })

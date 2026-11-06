@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { stdout } from 'node:process'
 import { createSigningIdentity } from '@kokuin/token'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest'
 
 import { checkpointServiceHostMembers } from '../src/checkpoint.js'
@@ -735,6 +736,7 @@ test('manual authority cannot construct an ordinary peer', async () => {
   try {
     expect(() => {
       created = createGroupPeerWithControlWalk({
+        sourceWire: createMemorySourceWire(),
         completion: createTestCompletion(),
         hub,
         crypto,

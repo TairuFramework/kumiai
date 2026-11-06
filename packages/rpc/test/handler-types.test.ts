@@ -151,6 +151,7 @@ function _completion(
   const both: typeof params = { ...params, completion, recoveryCompletion, mls: params.mls }
   const withoutMLS: GroupPeerParams<{ chat: typeof protocol }, Transaction> = {
     hub: params.hub,
+    sourceWire: params.sourceWire,
     crypto: params.crypto,
     localDID: params.localDID,
     protocols: params.protocols,
@@ -160,6 +161,7 @@ function _completion(
   // @ts-expect-error handler completion is required even without MLS
   const missing: GroupPeerParams<{ chat: typeof protocol }, Transaction> = {
     hub: params.hub,
+    sourceWire: params.sourceWire,
     crypto: params.crypto,
     localDID: params.localDID,
     protocols: params.protocols,

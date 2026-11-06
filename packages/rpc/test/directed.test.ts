@@ -2,6 +2,7 @@ import type { Client } from '@enkaku/client'
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { encodeFrame } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -61,7 +62,7 @@ function member(
   onWrapAAD?: (aad: Uint8Array | undefined) => void,
 ) {
   const crypto = createFakeCrypto({ localDID })
-  const mux = createHubMux({ hub, localDID })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID })
   const topicID = inboxTopic(SECRET, EPOCH, localDID)
   const acceptor = createInboxAcceptor({
     mux,
@@ -98,7 +99,7 @@ function caller(
   onWrapAAD?: (aad: Uint8Array | undefined) => void,
 ) {
   const crypto = createFakeCrypto({ localDID })
-  const mux = createHubMux({ hub, localDID })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID })
   const receiveTopicID = inboxTopic(SECRET, EPOCH, localDID)
   const created = createDirectedClient<Protocol>({
     mux,
@@ -498,7 +499,7 @@ describe('directed RPC security', () => {
     const hub = new FakeHub()
     const calls: Array<number> = []
     const bobCrypto = createFakeCrypto({ localDID: 'bob' })
-    const bobMux = createHubMux({ hub, localDID: 'bob' })
+    const bobMux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
 
     // Real MLS decrypt has variable latency. Delay the *first* frame's unwrap
     // longer than the second's: if inbound processing were not serialized,
@@ -561,8 +562,8 @@ describe('directed RPC security', () => {
 
 test('directed invocation metadata is per frame across a surviving session', async () => {
   const hub = new FakeHub()
-  const muxA = createHubMux({ hub, localDID: 'alice' })
-  const muxB = createHubMux({ hub, localDID: 'bob' })
+  const muxA = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'alice' })
+  const muxB = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
   const a = createFakeCrypto({ localDID: 'alice', epoch: 4 })
   const b = createFakeCrypto({ localDID: 'bob', epoch: 4, retainedEpochs: 16 })
   for (const epoch of [5, 6, 7, 9]) b.setEpoch(epoch)

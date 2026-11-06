@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
@@ -9,7 +10,12 @@ test('gated retain resumes exactly once with its original options', async () => 
   const hub = new FakeHub()
   const subscribe = vi.spyOn(hub, 'subscribe')
   let allowed = false
-  const mux = createHubMux({ hub, localDID: 'reader', networkAllowed: () => allowed })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'reader',
+    networkAllowed: () => allowed,
+  })
   try {
     mux.retainTopic('deferred', { retention: 604800 })
     mux.resume()
@@ -30,7 +36,12 @@ test('deferred holder released before clear never subscribes', async () => {
   const hub = new FakeHub()
   const subscribe = vi.spyOn(hub, 'subscribe')
   let allowed = false
-  const mux = createHubMux({ hub, localDID: 'reader', networkAllowed: () => allowed })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'reader',
+    networkAllowed: () => allowed,
+  })
   const release = mux.onInbound('released', () => {})
   release()
   allowed = true
@@ -56,6 +67,7 @@ test('clear during pending subscribe retains exactly one holder', async () => {
   )
   let allowed = true
   const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
     hub,
     localDID: 'reader',
     networkAllowed: () => allowed,
@@ -97,6 +109,7 @@ test.each([
     )
     let allowed = true
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'reader',
       networkAllowed: () => allowed,
@@ -134,6 +147,7 @@ test('replacement demand keeps its options across an existing retry backoff', as
   const subscribe = vi.spyOn(hub, 'subscribe').mockRejectedValueOnce(new Error('Disconnected'))
   let allowed = true
   const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
     hub,
     localDID: 'reader',
     networkAllowed: () => allowed,
@@ -162,7 +176,12 @@ test('replacement demand keeps its options across an existing retry backoff', as
 test('receive pauses while held and resumes retained delivery', async () => {
   const hub = new FakeHub()
   let allowed = true
-  const mux = createHubMux({ hub, localDID: 'reader', networkAllowed: () => allowed })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'reader',
+    networkAllowed: () => allowed,
+  })
   const got: Array<number> = []
   mux.onInbound('messages', (message, ack) => {
     got.push(message.payload[0] ?? 0)
@@ -186,7 +205,12 @@ test('receive pauses while held and resumes retained delivery', async () => {
 test('gated late listener waits for release before receiving unmatched mail', async () => {
   const hub = new FakeHub()
   let allowed = true
-  const mux = createHubMux({ hub, localDID: 'reader', networkAllowed: () => allowed })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'reader',
+    networkAllowed: () => allowed,
+  })
   mux.retainTopic('late')
   const got: Array<number> = []
   try {
@@ -209,7 +233,12 @@ test('gated late listener waits for release before receiving unmatched mail', as
 test('a fresh deferred holder keeps its own options after the last holder releases', async () => {
   const hub = new FakeHub()
   let allowed = false
-  const mux = createHubMux({ hub, localDID: 'reader', networkAllowed: () => allowed })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'reader',
+    networkAllowed: () => allowed,
+  })
   const release = mux.onInbound('fresh', () => {}, { retention: 123 })
   release()
   const releaseFresh = mux.onInbound('fresh', () => {}, { retention: 456 })
@@ -226,6 +255,7 @@ test('resume visits each deferred subscription once if the gate closes during su
   let allowed = false
   let reopenAfterCheck = false
   const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
     hub,
     localDID: 'reader',
     networkAllowed: () => {
@@ -259,7 +289,12 @@ test('resume visits each deferred subscription once if the gate closes during su
 test('released in-flight holder never retries a failed subscribe', async () => {
   const hub = new FakeHub()
   const subscribe = vi.spyOn(hub, 'subscribe').mockRejectedValueOnce(new Error('Disconnected'))
-  const mux = createHubMux({ hub, localDID: 'reader', subscribeRetryDelaysMs: [1] })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'reader',
+    subscribeRetryDelaysMs: [1],
+  })
   try {
     const release = mux.onInbound('released-pending', () => {})
     release()

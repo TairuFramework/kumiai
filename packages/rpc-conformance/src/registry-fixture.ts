@@ -1,3 +1,5 @@
+import type { ConformanceSourceWireGate } from './source-wire.js'
+
 type PublicOutcome<T> = T extends { kind: 'unknown' } ? Omit<T, 'lostCommit'> : T
 type PublicRejoin<T> = T extends { source: infer TSource }
   ? Omit<T, 'candidate' | 'requestKey' | 'source'> & { source: Omit<TSource, 'trust'> }
@@ -55,6 +57,7 @@ export type ConformanceRecoveryPendingReason =
   | 'target-behind'
   | 'target-unresolved'
 export type ConformanceRegistryPeerStatus =
+  | { kind: 'source-revoked'; error: Error }
   | { kind: 'starting' | 'running' | 'switching' | 'disposed' }
   | {
       kind: 'switch-blocked'
@@ -163,6 +166,7 @@ export type ConformanceRegistrySwitchWrite = {
 }
 export type ConformanceManagedRecoveryCandidate = { id: string }
 export type ConformanceRegistry<THandle> = {
+  sourceWire(key: ConformanceGroupKey): Promise<ConformanceSourceWireGate>
   start(): Promise<void>
   access(groupID: string): Promise<ConformanceRegistryAccess<THandle>>
   seed(

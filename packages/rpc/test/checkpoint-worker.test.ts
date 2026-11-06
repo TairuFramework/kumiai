@@ -1,5 +1,6 @@
 import { deriveTopicID } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { copyCheckpointValue } from '../src/checkpoint.js'
@@ -352,7 +353,7 @@ test('cursor advances only after proven import and rejects oversized positions',
 test('checkpoint worker shares one receive channel', async () => {
   const hub = new DurableFakeHub()
   const receive = vi.spyOn(hub, 'receive')
-  const mux = createHubMux({ hub, localDID: 'local' })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'local' })
   const ordinary = vi.fn((_message: StoredMessage, ack: () => void) => ack())
   for (const topic of ['commit', 'app', 'rendezvous']) mux.onInbound(topic, ordinary)
   const f = setup(0)

@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
@@ -44,6 +45,7 @@ function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>)
   })
   return {
     peer: createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       openedDeliveryContext,
       mls,

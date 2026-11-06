@@ -31,6 +31,7 @@ import {
 } from '@kumiai/rpc'
 import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import type { CommitOnceEvidence, StorageTestPorts } from '@kumiai/rpc-conformance'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { toB64U } from '@sozai/codec'
 import { expect, vi } from 'vitest'
 
@@ -1381,6 +1382,7 @@ export async function createControlCrashHarness(
     const runtime = () => {
       if (running === undefined) {
         running = createGroupPeerWithControlWalk({
+          sourceWire: createMemorySourceWire(),
           completion: createTestCompletion(key, cryptoPort.pending),
           openedDeliveryContext,
           hub: transport,

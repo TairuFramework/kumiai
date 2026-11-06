@@ -1,4 +1,5 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { fromUTF, toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -10,7 +11,7 @@ const flush = () => new Promise((r) => setTimeout(r, 10))
 describe('createHubMux', () => {
   test('bus.subscribe receives payloads published to the topic (one real subscribe)', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     const got: Array<string> = []
     const unsub = mux.bus.subscribe('topic:x', (bytes) => got.push(toUTF(bytes)))
     expect(hub.subscriberCount('topic:x')).toBe(1)
@@ -30,7 +31,7 @@ describe('createHubMux', () => {
 
   test('the last listener leaving does not unsubscribe', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     const a = mux.bus.subscribe('topic:y', () => {})
     const b = mux.onInbound('topic:y', () => {})
     // One real subscribe across both registrations: the refcount is about local listeners.
@@ -43,7 +44,7 @@ describe('createHubMux', () => {
 
   test('retainTopic subscribes with no listener and passes its options to the hub', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     // The listener-less subscribe is a subscribe, and it is the one that asks the hub to hold
     // the topic's log for a member that is not here to be pushed to. So it carries the window.
     mux.retainTopic('topic:r', { retention: 4321 })
@@ -54,7 +55,7 @@ describe('createHubMux', () => {
 
   test('onInbound fires before sinks receive, exposing senderDID', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     const order: Array<string> = []
     const senders: Array<string> = []
     mux.onInbound('topic:z', (msg: StoredMessage) => {
@@ -77,8 +78,8 @@ describe('createHubMux', () => {
 
   test('hubLike.publish forwards the provided senderDID', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
-    const other = createHubMux({ hub, localDID: 'carol' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
+    const other = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'carol' })
     let seen: StoredMessage | undefined
     other.onInbound('topic:p', (msg) => {
       seen = msg
@@ -93,7 +94,7 @@ describe('createHubMux', () => {
 
   test('dispose stops the drain and leaves the subscriptions standing', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     const got: Array<string> = []
     mux.bus.subscribe('topic:q', (bytes) => got.push(toUTF(bytes)))
     expect(hub.subscriberCount('topic:q')).toBe(1)
@@ -114,7 +115,7 @@ describe('createHubMux', () => {
 
   test('a sink created inside an onInbound listener receives the triggering message (lazy-accept race)', async () => {
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     const got: Array<string> = []
     let started = false
     // Mirrors the directed inbox acceptor: onInbound synchronously creates a
@@ -156,7 +157,7 @@ test.each(['sequenceID', 'head', 'oldest'] as const)(
           }
         : { ...page, [field]: 'p'.repeat(1024 * 1024) }
     }
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     mux.retainTopic('topic:bounded')
     try {
       await expect(mux.fetchTopic({ topicID: 'topic:bounded' })).rejects.toThrow(
@@ -178,7 +179,7 @@ test.each(['sequenceID', 'head', 'oldest'] as const)(
 test('an oversized log acknowledgement cannot become an applied position', async () => {
   const hub = new FakeHub()
   hub.publish = async () => ({ sequenceID: 'p'.repeat(1024 * 1024) })
-  const mux = createHubMux({ hub, localDID: 'bob' })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
   mux.retainTopic('topic:bounded')
   try {
     await expect(

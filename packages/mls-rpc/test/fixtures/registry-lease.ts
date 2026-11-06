@@ -172,6 +172,11 @@ export async function createRegistryLeaseFixture(
       peer = await peerFixture.registry.access(key.groupID)
       return peer
     },
+    async peerSourceWire() {
+      await result.peerAccess()
+      if (peerFixture === null || peer === null) throw new Error('Missing peer')
+      return peerFixture.registry.sourceWire(peer.key)
+    },
     async rotate() {
       const next = await fixture.acceptedOrdinary(access)
       await access.adopt(next.candidate, next.expected, next.write)

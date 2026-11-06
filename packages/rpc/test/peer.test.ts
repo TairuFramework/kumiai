@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -18,6 +19,7 @@ type Protocols = { chat: typeof chat }
 function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   const peer = createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(),
     hub,
     crypto,
@@ -35,6 +37,7 @@ describe('createGroupPeer', () => {
       const handle = async () => {}
       expect(() =>
         createGroupPeer({
+          sourceWire: createMemorySourceWire(),
           completion: createTestCompletion(),
           hub: new FakeHub(),
           crypto: createFakeCrypto({ epoch: 1, localDID: 'alice' }),

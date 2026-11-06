@@ -1,4 +1,4 @@
-import type { GroupKey, PublicControlSnapshot } from '@kumiai/rpc'
+import type { GroupKey, PublicControlSnapshot, SourceBinding } from '@kumiai/rpc'
 
 import type { GroupReadSnapshot } from '../access.js'
 import type { CheckpointCommands } from './source-checkpoint-commands.js'
@@ -6,7 +6,7 @@ import type { ControlCommands } from './source-control-commands.js'
 import type { CryptoCommands } from './source-crypto-commands.js'
 import type { RecoveryCommands } from './source-recovery-commands.js'
 
-export type SourceBinding = { key: GroupKey; generation: number }
+export type { SourceBinding } from '@kumiai/rpc'
 export type BoundSourceResult<TValue> = { binding: SourceBinding; value: TValue }
 export type SourceCommand<TInput, TOutput> = { input: TInput; output: TOutput }
 export type SourceCommands = CheckpointCommands &

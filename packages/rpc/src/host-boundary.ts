@@ -147,6 +147,8 @@ type ParamKind =
   | 'runtime'
 export const peerHostFields = {
   hub: 'transport',
+  sourceWire: 'data',
+  onSourceRevoked: 'callback',
   runtime: 'runtime',
   crypto: 'crypto',
   mls: 'mls',

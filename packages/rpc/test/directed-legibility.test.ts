@@ -1,6 +1,7 @@
 import { RequestError, RequestTimeoutError } from '@enkaku/client'
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { decodeFrame, encodeFrame } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -33,6 +34,7 @@ type RecipientProtocols = { alpha: typeof alpha }
 
 function makeCaller(hub: FakeHub, localDID: string) {
   return createGroupPeer<CallerProtocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(),
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID }),
@@ -44,6 +46,7 @@ function makeCaller(hub: FakeHub, localDID: string) {
 
 function makeRecipientAlphaOnly(hub: FakeHub, localDID: string) {
   return createGroupPeer<RecipientProtocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(),
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID }),

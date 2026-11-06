@@ -54,6 +54,7 @@ import type {
   RecoveryContinuation,
   RecoveryReconciliation,
 } from './recovery-types.js'
+import type { SourceWireGate } from './source-wire.js'
 
 export const DEFAULT_RECOVERY_TIMEOUT_MS = 5000
 export const INTERNAL_OPERATION_PREFIX = 'kumiai/internal/'
@@ -251,6 +252,8 @@ export type GroupPeerParams<
 > = {
   completion: HandlerCompletion<TTx>
   hub: LogHub
+  sourceWire: SourceWireGate
+  onSourceRevoked?: (error: Error) => void
   crypto: GroupCrypto
   /** Required with crypto.pending; propagates delivery tokens across awaits. */
   openedDeliveryContext?: OpenedDeliveryContext

@@ -77,6 +77,7 @@ import {
 } from '@kumiai/rpc'
 import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import type { CommitOnceEvidence, CommitOnceScenario } from '@kumiai/rpc-conformance'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
 
 import {
@@ -511,6 +512,7 @@ export function makeMember(params: MakeMemberParams): Member {
     return result
   }
   const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: memberPersistence.completion,
     openedDeliveryContext,
     appOutboxLimit: 128,

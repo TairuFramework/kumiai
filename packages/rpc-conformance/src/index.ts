@@ -219,3 +219,8 @@ export {
   testReportedHoldStorageConformance,
   testRosterAbsenceConformance,
 } from './safety.js'
+export {
+  type ConformanceSourceWireGate,
+  createMemorySourceWire,
+  createMemorySourceWireAuthority,
+} from './source-wire.js'

@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -36,6 +37,7 @@ describe('control lane lifecycle', () => {
       onAdvance: (e) => crypto.setEpoch(e),
     })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       ...memoryApplicationPorts(mls, crypto),
       appOutboxLimit: 128,
@@ -107,6 +109,7 @@ describe('control lane lifecycle', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({ recoverySecret })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       ...memoryApplicationPorts(mls, crypto),
       appOutboxLimit: 128,
@@ -136,6 +139,7 @@ describe('control lane lifecycle', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({ recoverySecret })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       ...memoryApplicationPorts(mls, crypto),
       appOutboxLimit: 128,
@@ -172,6 +176,7 @@ describe('control lane lifecycle', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({ recoverySecret })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       ...memoryApplicationPorts(mls, crypto),
       appOutboxLimit: 128,
@@ -212,6 +217,7 @@ describe('control lane lifecycle', () => {
       onAdvance: (e) => crypto.setEpoch(e),
     })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       ...memoryApplicationPorts(mls, crypto),
       appOutboxLimit: 128,
@@ -256,6 +262,7 @@ describe('control lane lifecycle', () => {
     const recoverySecret = new Uint8Array(32).fill(0x33)
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(),
       hub,
       crypto,
@@ -274,6 +281,7 @@ describe('control lane lifecycle', () => {
     const hub = new FakeHub()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(),
       hub,
       crypto,
@@ -387,6 +395,7 @@ describe('control lane lifecycle', () => {
     const hub = new FakeHub()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(),
       hub,
       crypto,

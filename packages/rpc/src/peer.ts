@@ -358,6 +358,8 @@ export function createGroupPeerWithControlWalk<
     stepOperation(operationID?: string): Promise<Operation | null>
   }
 } {
+  const sourceWire = input.sourceWire
+  sourceWire.assertInvocation()
   if (input.manualRecovery !== undefined && input.recoveryOnly !== true)
     throw new TypeError('Manual recovery requires a recovery-only peer')
   if (input.recoveryOnly && input.mls == null)
@@ -478,8 +480,10 @@ export function createGroupPeerWithControlWalk<
       const value: unknown = Reflect.get(network, key, network)
       if (typeof value !== 'function') return value
       return (...args: Array<unknown>) => {
-        if ((key === 'fetchTopic' || key === 'publish') && removalCommitted())
-          throw new PeerRemovedError('Peer was removed')
+        if (key === 'fetchTopic' || key === 'publish') {
+          if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
+          sourceWire.assertInvocation()
+        }
         return Reflect.apply(value, network, args)
       }
     },
@@ -634,10 +638,12 @@ export function createGroupPeerWithControlWalk<
   let initialSafetyLoaded = false
   let manualNetworkReady = false
   const mux: HubMux = createHubMux({
+    sourceWire,
     hub,
     localDID,
     deferredStart: true,
     networkAllowed: () =>
+      sourceRevocation === undefined &&
       !disposed &&
       initialSafetyLoaded &&
       !removalCommitted() &&
@@ -1291,6 +1297,16 @@ export function createGroupPeerWithControlWalk<
    * `resync`'s own comment carries the mechanism; read it there rather than restating it here.
    */
   let disposed = false
+  let sourceRevocation: Error | undefined
+  const unwatchSource = sourceWire.onRevoked((error) => {
+    sourceRevocation = error
+    // The closing entry retains persistence authority; revocation must not cancel its signal.
+    try {
+      input.onSourceRevoked?.(error)
+    } catch {
+      /* Notifications cannot interrupt closure. */
+    }
+  })
   let checkpointWorker: ReturnType<typeof createCheckpointWorker> | undefined
   let disposePromise: Promise<void> | undefined
   const assertLive = (): void => {
@@ -6573,6 +6589,7 @@ export function createGroupPeerWithControlWalk<
       }
       if (disposePromise != null) return disposePromise
       disposed = true
+      unwatchSource()
       // Rotation can no longer release sealing writes that transport teardown must drain.
       sealError = new PeerDisposedError('Peer is disposed')
       finishSealBarrier()

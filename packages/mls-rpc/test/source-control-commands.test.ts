@@ -1253,6 +1253,7 @@ test.each(
       const ports = f.device.groups.ports(group.key)
       const port = buffered ? mls : { ...mls }
       const created = createGroupPeerWithControlWalk({
+        sourceWire: await f.registry.sourceWire(group.key),
         hub,
         crypto: cryptoPort,
         mls: port,

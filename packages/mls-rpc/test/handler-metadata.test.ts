@@ -1,5 +1,6 @@
 import type { LogHub } from '@kumiai/rpc'
 import { createGroupPeer } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -52,6 +53,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     const hub = new FakeHub()
     const localCrypto = group.receiver()
     const local = createGroupPeer({
+      sourceWire: await fixture.registry.sourceWire(group.key),
       completion,
       openedDeliveryContext,
       hub,
@@ -115,6 +117,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       deliverWelcome: async () => {},
     })
     const sender = createGroupPeer({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(group.key),
       hub,
       crypto: remote.crypto,

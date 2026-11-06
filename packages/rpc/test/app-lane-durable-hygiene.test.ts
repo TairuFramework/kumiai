@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
@@ -37,7 +38,12 @@ function pendingStore() {
 describe('durable app lane hygiene', () => {
   test('idle joins completion work admitted while another handler is suspended', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onReceiveEnded() {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onReceiveEnded() {},
+    })
     const pending = pendingStore()
     const cursor = createMemoryAppCursorStore()
     const first = Promise.withResolvers<void>()
@@ -153,7 +159,12 @@ describe('durable app lane hygiene', () => {
 
   test('portable completion survives an unavailable root cursor during disposal', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onReceiveEnded() {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onReceiveEnded() {},
+    })
     const cursor = createMemoryAppCursorStore()
     const save = vi.spyOn(cursor, 'save').mockRejectedValue(new Error('root cursor unavailable'))
     const pending = pendingStore()
@@ -250,7 +261,12 @@ describe('durable app lane hygiene', () => {
 
   test('a finished record does not resume another frame stalled at its position', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onReceiveEnded() {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onReceiveEnded() {},
+    })
     const pending = pendingStore()
     const stalled = vi.fn()
     const resumed = vi.fn()
@@ -324,7 +340,12 @@ describe('durable app lane hygiene', () => {
 
   test('expiry settles a sealed frame while a different pending record at its position survives', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onReceiveEnded() {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onReceiveEnded() {},
+    })
     const pending = pendingStore()
     const stalled = vi.fn()
     const resumed = vi.fn()

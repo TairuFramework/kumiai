@@ -1,6 +1,7 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -95,7 +96,12 @@ function fixture(
   }
   const cursor = createMemoryAppCursorStore()
   const hub = new DurableFakeHub()
-  const mux = createHubMux({ hub, localDID: 'bob', onReceiveEnded() {} })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'bob',
+    onReceiveEnded() {},
+  })
   const pruned = vi.fn()
   const drains = { pending: 0, peak: 0, starts: 0 }
   const lane = createAppLane(

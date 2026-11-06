@@ -1,4 +1,5 @@
 import { HeadMismatchError } from '@kumiai/hub-protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -174,6 +175,7 @@ describe('operation compare and set', () => {
 
   test('a peer with no MLS port refuses a commit', async () => {
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(),
       hub: new FakeHub(),
       crypto: createFakeCrypto({ epoch: 1, localDID: 'bob' }),

@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
@@ -50,6 +51,7 @@ function makeDurablePeer(hub: DurableFakeHub, localDID: string, recoverySecret: 
     onAdvance: (e) => crypto.setEpoch(e),
   })
   const peer = createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(mls.control().key, crypto.pending),
     ...memoryApplicationPorts(mls, crypto),
     appOutboxLimit: 128,

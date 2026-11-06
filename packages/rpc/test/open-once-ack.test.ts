@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { FrameEpochError, isFrameAhead } from '../src/crypto.js'
@@ -10,7 +11,12 @@ const flush = () => new Promise((r) => setTimeout(r, 30))
 describe('the open-once path acks what it opens', () => {
   test('an opened frame is acked', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
     const opened: Array<Uint8Array> = []
 
     const path = createOpenOncePath<Uint8Array>({
@@ -37,7 +43,12 @@ describe('the open-once path acks what it opens', () => {
 
   test('a permanently unopenable frame is acked', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     const path = createOpenOncePath<Uint8Array>({
       mux,
@@ -66,7 +77,12 @@ describe('the open-once path acks what it opens', () => {
 
   test('a frame from an epoch already left is acked', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     const path = createOpenOncePath<Uint8Array>({
       mux,
@@ -90,7 +106,12 @@ describe('the open-once path acks what it opens', () => {
 
   test('a frame from an epoch not yet reached is retained, not acked', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     const path = createOpenOncePath<Uint8Array>({
       mux,

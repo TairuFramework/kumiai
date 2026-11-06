@@ -93,6 +93,7 @@ import {
   admitOwnedSource,
   bindRegistrySourceExecutor,
   createSourceExecutor,
+  issueSourceWireGate,
   registrySourceExecutor,
   releaseRegistrySourceExecutor,
 } from './source-executor.js'
@@ -1105,6 +1106,12 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     source: () => registrySourceExecutor(registry),
   })
   const registry: GroupHandleRegistry = {
+    async sourceWire(key) {
+      assertOpen()
+      const source = registrySourceExecutor(registry)
+      const binding = await source.control.admit(key, 'source')
+      return issueSourceWireGate(source.executor, binding)
+    },
     start,
     effectiveNext(key) {
       const owner = slots.get(key.groupID)?.owner

@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
@@ -8,7 +9,12 @@ const flush = () => new Promise((r) => setTimeout(r, 30))
 describe('the bus view relays its ack', () => {
   test('a bus subscriber can ack the frame it was handed', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     let release: (() => void) | undefined
     mux.bus.subscribe('topic:x', (_payload, ack) => {

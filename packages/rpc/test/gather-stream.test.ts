@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
@@ -20,6 +21,7 @@ function makePeer(
   crypto?: FakeCrypto,
 ) {
   return createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(),
     hub,
     crypto: crypto ?? createFakeCrypto({ epoch: 1, localDID }),

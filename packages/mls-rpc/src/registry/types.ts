@@ -13,6 +13,7 @@ import type {
   RecoverySource,
   ResyncProof,
   SendAdmission,
+  SourceWireGate,
 } from '@kumiai/rpc'
 
 import type { HandleAccess } from '../access.js'
@@ -126,6 +127,7 @@ export type RegistrySwitchParams = {
   write: RegistrySwitchWrite
 }
 export type GroupHandleRegistry = {
+  sourceWire(key: GroupKey): Promise<SourceWireGate>
   effectiveNext(key: GroupKey): number | null
   switchIncarnation(
     candidate: ManagedRecoveryCandidate,

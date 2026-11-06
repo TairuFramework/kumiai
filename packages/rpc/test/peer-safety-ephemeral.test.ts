@@ -1,6 +1,7 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { encodeFrame } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -156,7 +157,7 @@ test.each(
   ),
 )('raw directed %s refuses %s before wrap', async (reason, kind) => {
   const hub = new FakeHub()
-  const mux = createHubMux({ hub, localDID: 'alice' })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'alice' })
   const crypto = createFakeCrypto({ localDID: 'alice' })
   const wrap = vi.fn(crypto.wrap)
   const created = createDirectedClient<typeof directedProtocol>({
@@ -188,7 +189,7 @@ test.each(
 
 test.each(reasons)('unrouted NACK handoff rechecks after sealing (%s)', async (reason) => {
   const hub = new FakeHub()
-  const mux = createHubMux({ hub, localDID: 'bob' })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
   let safety: SafetyHold = null
   let receive: ((message: OpenedInbound) => void) | undefined
   const entered = Promise.withResolvers<void>()

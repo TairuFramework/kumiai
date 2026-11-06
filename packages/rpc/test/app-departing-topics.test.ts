@@ -1,5 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor, AnchorSlot } from '../src/anchor.js'
@@ -79,7 +80,12 @@ function fixture(
   })
   const seen: Array<string> = []
   const hub = new DurableFakeHub()
-  const mux = createHubMux({ hub, localDID: 'bob', onReceiveEnded() {} })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'bob',
+    onReceiveEnded() {},
+  })
   const cursor = createMemoryAppCursorStore()
   const stalled = vi.fn()
   const resumed = vi.fn()

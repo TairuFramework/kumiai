@@ -18,6 +18,7 @@ import {
 } from '@kumiai/mls'
 import { createGroupMLS, createLedgerEntrySlot, type UnmanagedHandleAccess } from '@kumiai/mls-rpc'
 import { createGroupPeer, type GroupMLS, type RecoveryEvent } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import {
@@ -143,6 +144,7 @@ function recoveryPeer(params: {
 }) {
   const { hub, identity, access, mls, onRecovery } = params
   return createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     openedDeliveryContext,
     appOutboxLimit: 128,
     hub: hub.connect(identity),

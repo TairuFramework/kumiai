@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { commitLedgerEntries, createGroup, type GroupHandle, signLedgerEntry } from '@kumiai/mls'
 import { createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { createGroupPeer, digestAppliedCommit } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -108,6 +109,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
   })
   appOutbox = host.appOutbox
   const peer = createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     openedDeliveryContext,
     hub: hub.connect(identity),
     crypto,

@@ -1,6 +1,7 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { normalizeDID } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -28,6 +29,7 @@ type Protocols = { proto: typeof proto }
 function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown> = {}) {
   const crypto = createFakeCrypto({ epoch: 1, localDID })
   return createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(),
     hub,
     crypto,

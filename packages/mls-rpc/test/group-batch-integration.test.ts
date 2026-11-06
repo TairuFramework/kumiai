@@ -126,6 +126,7 @@ async function setup(
   if (startupControl)
     messages.set(controlTopicID, [{ sequenceID: '10', payload: new Uint8Array([255]) }])
   const { peer, controlWalk } = createGroupPeerWithControlWalk({
+    sourceWire: await f.registry.sourceWire(key),
     hub,
     onStrand,
     recovery: { timeoutMs: 50, deadlineMs: 100, getDelayMs: () => 0 },

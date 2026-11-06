@@ -6,13 +6,16 @@ import {
   type HubFrame,
   type MailboxHub,
 } from '@kumiai/hub-tunnel'
-import { FrameEpochError } from '@kumiai/rpc'
+import { FrameEpochError, type SourceWireGate } from '@kumiai/rpc'
 import { toB64 } from '@sozai/codec'
 
+import { DisplacedGroupHandleError } from './persistence-errors.js'
+import { sourceResultBinding } from './registry/source-crypto-commands.js'
 import type { GroupRuntimeSnapshot, RegistryHandleAccess } from './registry/types.js'
 
 export type MLSEncryptorParams = {
   access: Pick<RegistryHandleAccess, 'seal' | 'receive' | 'runtime' | 'key'>
+  sourceWire: SourceWireGate
   peerDID: string
   role: 'dialer' | 'listener'
 }
@@ -35,6 +38,7 @@ function replyID(frame: HubFrame): string | null {
 
 export class MLSEncryptor implements Encryptor {
   #access: MLSEncryptorParams['access']
+  #sourceWire: SourceWireGate
   #peerDID: string
   #role: 'dialer' | 'listener'
   #clearGeneration = 0
@@ -51,6 +55,7 @@ export class MLSEncryptor implements Encryptor {
 
   constructor(params: MLSEncryptorParams) {
     this.#access = params.access
+    this.#sourceWire = params.sourceWire
     this.#peerDID = normalizeDID(params.peerDID)
     this.#role = params.role
   }
@@ -62,6 +67,14 @@ export class MLSEncryptor implements Encryptor {
       aad: new Uint8Array(),
       intent: 'ephemeral',
     })
+    const binding = sourceResultBinding(encrypted)
+    if (
+      binding !== undefined &&
+      (binding.key.groupID !== this.#sourceWire.binding.key.groupID ||
+        binding.key.incarnation !== this.#sourceWire.binding.key.incarnation ||
+        binding.generation !== this.#sourceWire.binding.generation)
+    )
+      throw new DisplacedGroupHandleError('Sealed payload belongs to another source binding')
     if (this.#role === 'dialer' && clearGeneration === this.#clearGeneration) {
       const rid = requestID(frame)
       if (rid !== null) {
@@ -80,6 +93,7 @@ export class MLSEncryptor implements Encryptor {
   }
 
   trackPublish(hub: MailboxHub): MailboxHub {
+    const publish = hub.publish
     return {
       ...hub,
       publish: async (params) => {
@@ -90,7 +104,8 @@ export class MLSEncryptor implements Encryptor {
           // Forward a malformed payload to the hub unchanged.
         }
         try {
-          return await hub.publish(params)
+          this.#sourceWire.assertInvocation()
+          return await Reflect.apply(publish, hub, [params])
         } catch (error) {
           const pending =
             ciphertext === undefined ? undefined : this.#pendingPublish.get(ciphertext)
@@ -129,10 +144,13 @@ export class MLSEncryptor implements Encryptor {
   watchPeerRemoval(dispose: () => Promise<void>): () => void {
     let active = true
     let unsubscribe: (() => void) | undefined
+    let unsubscribeWire: (() => void) | undefined
     const unwatch = () => {
       active = false
       unsubscribe?.()
       unsubscribe = undefined
+      unsubscribeWire?.()
+      unsubscribeWire = undefined
       if (this.#closeForRemoval === close) this.#closeForRemoval = undefined
     }
     let observedEpoch: number | undefined
@@ -148,6 +166,8 @@ export class MLSEncryptor implements Encryptor {
       }
     }
     this.#closeForRemoval = close
+    unsubscribeWire = this.#sourceWire.onRevoked(close)
+    if (!active) unwatch()
     const check = (value: GroupRuntimeSnapshot | null) => {
       if (!active) return
       try {

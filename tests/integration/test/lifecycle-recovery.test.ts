@@ -33,6 +33,7 @@ import {
   HANDSHAKE_KIND,
   type RecoveryEvent,
 } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
@@ -191,6 +192,7 @@ function recoveryPeer(params: {
 }) {
   const { hub, identity, access, mls, onRecovery } = params
   return createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     openedDeliveryContext,
     appOutboxLimit: 128,
     hub: hub.connect(identity),

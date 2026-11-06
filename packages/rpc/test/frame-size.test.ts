@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 // Set KUMIAI_PROBE_REPORT=1 to print measurement tables.
 import { expect, test, vi } from 'vitest'
 
@@ -87,7 +88,7 @@ test('frameCapBeforeSideEffects', async () => {
 
 test('all publishing routes reject oversized final payloads', async () => {
   const hub = new FakeHub()
-  const mux = createHubMux({ hub, localDID: 'alice' })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'alice' })
   mux.retainTopic('topic:frames')
   try {
     const payload = new Uint8Array(786_433)
@@ -130,7 +131,7 @@ test('public frame guard checks the payload view at the base64 boundary', () => 
 
 test('control reply limits include handshake and request framing', async () => {
   const hub = new FakeHub()
-  const mux = createHubMux({ hub, localDID: 'alice' })
+  const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'alice' })
   mux.retainTopic('topic:replies')
   try {
     const requestID = 'reply-request'

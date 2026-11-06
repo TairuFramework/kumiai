@@ -33,6 +33,7 @@ import {
   type RecoveryConfirmRequest,
   type RecoveryEvent,
 } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
@@ -194,6 +195,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number } = {}) {
   ) {
     const operationHost = access === aliceAccess ? aliceHost : createOperationHost(access, identity)
     return createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       openedDeliveryContext,
       appOutboxLimit: 128,
       hub: connection,

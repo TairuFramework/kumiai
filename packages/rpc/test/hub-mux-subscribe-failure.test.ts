@@ -3,6 +3,7 @@ import {
   NotSubscribedError,
   RetentionExceededError,
 } from '@kumiai/hub-protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -30,6 +31,7 @@ test.each(['topic', 'all'] as const)(
     const hub = new FakeHub({ maxRetention: 100 })
     let allowed = true
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       networkAllowed: () => allowed,
@@ -59,6 +61,7 @@ test('delayed subscribe retry obeys a live halt', async () => {
   let allowed = true
   const subscribe = vi.spyOn(hub, 'subscribe').mockRejectedValue(new Error('connection lost'))
   const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
     hub,
     localDID: 'bob',
     networkAllowed: () => allowed,
@@ -84,6 +87,7 @@ test('deferred start is gated and idempotent', async () => {
   const subscribe = vi.spyOn(hub, 'subscribe')
   let allowed = false
   const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
     hub,
     localDID: 'bob',
     deferredStart: true,
@@ -108,7 +112,12 @@ test('deferred start is gated and idempotent', async () => {
 test('dispose before deferred start completes without receiving', async () => {
   const hub = new FakeHub()
   const receive = vi.spyOn(hub, 'receive')
-  const mux = createHubMux({ hub, localDID: 'bob', deferredStart: true })
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'bob',
+    deferredStart: true,
+  })
   await mux.dispose()
   mux.start()
   expect(receive).not.toHaveBeenCalled()
@@ -124,7 +133,7 @@ describe('a subscribe the hub refuses', () => {
       await gate.promise
       subscribe(subscriberDID, topic, options)
     }
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     mux.retainTopic(topicID)
 
     const fetch = mux.fetchTopic({ topicID })
@@ -153,7 +162,12 @@ describe('a subscribe the hub refuses', () => {
       await gate.promise
       throw new AuthorizationDeniedError('policy says no')
     }
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
     mux.retainTopic(topicID)
 
     const fetch = mux.fetchTopic({ topicID })
@@ -166,6 +180,7 @@ describe('a subscribe the hub refuses', () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onSubscribeFailed: (failure) => failures.push(failure),
@@ -207,6 +222,7 @@ describe('a subscribe the hub refuses', () => {
   test('a refusal leaves no phantom refcount: a later retain asks again', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
@@ -242,6 +258,7 @@ describe('a subscribe the hub refuses', () => {
     const hub = new FakeHub()
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onSubscribeFailed: (failure) => failures.push(failure),
@@ -267,6 +284,7 @@ describe('a subscribe the hub refuses', () => {
   test('a permanent refusal is asked exactly once — no spin against a settled answer', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
@@ -289,6 +307,7 @@ describe('a subscribe the hub refuses', () => {
   test('a later retain with no window does not quietly settle for the hub default', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
@@ -326,6 +345,7 @@ describe('a subscribe the hub refuses', () => {
     const hub = new FakeHub()
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onSubscribeFailed: (failure) => failures.push(failure),
@@ -353,7 +373,12 @@ describe('a subscribe the hub refuses', () => {
     vi.useFakeTimers()
     try {
       const hub = new FakeHub()
-      const mux = createHubMux({ hub, localDID: 'bob', subscribeRetryDelaysMs: [30_000] })
+      const mux = createHubMux({
+        sourceWire: createMemorySourceWire(),
+        hub,
+        localDID: 'bob',
+        subscribeRetryDelaysMs: [30_000],
+      })
 
       hub.failSubscribeOnce('topic:slow', 99)
       mux.retainTopic('topic:slow', { retention: 60 })
@@ -378,6 +403,7 @@ describe('a subscribe the hub refuses', () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onSubscribeFailed: (failure) => failures.push(failure),
@@ -400,6 +426,7 @@ describe('a subscribe the hub refuses', () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const failures: Array<SubscribeFailure> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onSubscribeFailed: (failure) => failures.push(failure),
@@ -425,6 +452,7 @@ describe('rearming a latched refusal', () => {
   test('an authorization refusal, latched permanent, is re-asked and cleared once the peer is authorized', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
@@ -466,6 +494,7 @@ describe('rearming a latched refusal', () => {
     // refused again — proving rearm asks once and stops rather than spinning.
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
@@ -487,7 +516,12 @@ describe('rearming a latched refusal', () => {
 
   test('rearm is a no-op on a held topic, an unknown topic, and a topic nothing retains', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     // Held: rearm must not disturb a working subscription (no second attempt).
     mux.retainTopic('topic:held', { retention: 50 })
@@ -508,6 +542,7 @@ describe('rearming a latched refusal', () => {
   test('rearmRefusedTopics re-asks every refused topic at once and leaves held ones untouched', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       subscribeRetryDelaysMs: FAST_RETRIES,
@@ -537,7 +572,12 @@ describe('rearming a latched refusal', () => {
 
   test('rearm after dispose is a no-op', async () => {
     const hub = new FakeHub({ maxRetention: 100 })
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
     hub.refuseSubscribeWith('topic:z', new AuthorizationDeniedError('no'))
     mux.retainTopic('topic:z', { retention: 50 })
     await flush()
@@ -563,6 +603,7 @@ describe('a peer whose app-topic subscribe is refused', () => {
     const failures: Array<SubscribeFailure> = []
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(),
       hub,
       crypto,
@@ -611,7 +652,7 @@ describe('the retention defaults', () => {
 
     // The default is accepted by a default hub, and so is a modest override above it.
     const hub = new FakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     mux.retainTopic('topic:default', { retention: DEFAULT_COMMIT_LOG_RETENTION_SECONDS })
     mux.retainTopic('topic:over', { retention: DEFAULT_COMMIT_LOG_RETENTION_SECONDS + 86_400 })
     await flush()
@@ -673,7 +714,11 @@ describe('a subscribe failure with no handler wired', () => {
       const refusing = new FakeHub({ maxRetention: 100 })
 
       // No handler: the peer is not a subscriber of that topic and nothing else would say so.
-      const bare = createHubMux({ hub: refusing, localDID: 'bob' })
+      const bare = createHubMux({
+        sourceWire: createMemorySourceWire(),
+        hub: refusing,
+        localDID: 'bob',
+      })
       bare.retainTopic('topic:x', { retention: 101 })
       await flush()
       expect(refusing.subscriberCount('topic:x')).toBe(0)
@@ -684,6 +729,7 @@ describe('a subscribe failure with no handler wired', () => {
       warnings.length = 0
       const failures: Array<unknown> = []
       const wired = createHubMux({
+        sourceWire: createMemorySourceWire(),
         hub: refusing,
         localDID: 'carol',
         onSubscribeFailed: (failure) => failures.push(failure),

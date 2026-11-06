@@ -1,6 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import { createGroupCrypto, createLedgerEntrySlot, simpleHandleAccess } from '@kumiai/mls-rpc'
 import { APP_TOPIC_LABEL, createGroupPeer, protocolTopic } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createTestCompletion } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
@@ -48,6 +49,7 @@ describe('peer drain over the wire hub', () => {
     }
     const chat = { 'chat/changed': { type: 'event', data: { type: 'object' } } } as const
     const peer = createGroupPeer({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion({ groupID: group.groupID, incarnation: 1 }),
       openedDeliveryContext,
       hub: {

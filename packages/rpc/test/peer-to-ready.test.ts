@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -15,6 +16,7 @@ describe('to() is gated on readiness', () => {
   test('to() called before init resolves instead of throwing Unknown protocol', async () => {
     const hub = new FakeHub()
     const peer = createGroupPeer<Protocols>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(),
       hub,
       crypto: createFakeCrypto({ epoch: 1, localDID: 'alice' }),

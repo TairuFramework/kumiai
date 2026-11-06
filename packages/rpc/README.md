@@ -126,7 +126,8 @@ const openedDeliveryContext = {
 }
 const completion = createHandlerCompletion({ persistence: device.groups, key })
 const crypto = createGroupCrypto({ access: await registry.access(key.groupID) })
-const peer = createGroupPeer({ ...peerParams, crypto, completion, openedDeliveryContext })
+const sourceWire = await registry.sourceWire(key)
+const peer = createGroupPeer({ ...peerParams, sourceWire, crypto, completion, openedDeliveryContext })
 ```
 
 `key` is the actual key returned by `registry.seed`. `device` supplies the registry's persistence.
@@ -594,3 +595,12 @@ until the host acknowledges them.
 `onStrand` and terminal `onRecovery` notices run after the producing commit-lane operation settles.
 `started` is dispatched earlier. None is awaited; throws and rejections are swallowed. `onAppWindowPruned`
 retains its existing behavior.
+
+Peers require `sourceWire`, an immutable `SourceWireGate` for one exact group incarnation and
+lifecycle generation. Managed hosts obtain it from `registry.sourceWire(key)`; standalone hosts
+provide their own explicit gate. `onSourceRevoked` reports closure to the peer owner. Reconstruct
+under fresh admission after proven rollback; old gates never reopen. Transports that defer a
+fetch or publish internally must retain the originating gate and call `assertInvocation()`
+synchronously immediately before their actual transport invocation. A submitted request may
+settle after closure, but its continuation requires admission before initiating another call.
+Device cleanup and retired obligation delivery use their separate host authority.

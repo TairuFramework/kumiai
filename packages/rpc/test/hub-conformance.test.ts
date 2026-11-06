@@ -5,6 +5,7 @@ import {
   testMailboxAckConformance,
 } from '@kumiai/hub-conformance'
 import type { MailboxHub } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, beforeEach, vi } from 'vitest'
 
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
@@ -107,6 +108,7 @@ function createMuxMailboxHub(options: {
 }): MuxMailboxTestHub {
   const inner = new DurableFakeHub(options)
   const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
     hub: inner,
     localDID: MUX_LOCAL_DID,
     onSubscribeFailed: () => {},

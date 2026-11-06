@@ -14,6 +14,7 @@ import {
   type OperationRequest,
   type Outcome,
 } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -81,6 +82,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       entrySlot: api.createLedgerEntrySlot(),
     })
     const peer = createGroupPeer({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(f.key, f.access().pending),
       openedDeliveryContext,
       mls,

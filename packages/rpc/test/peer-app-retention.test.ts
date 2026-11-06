@@ -1,4 +1,5 @@
 import { BROADCAST_VERSION } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { toUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -37,6 +38,7 @@ function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unkno
     epoch: 1,
   })
   const peer = createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(mls.control().key, crypto.pending),
     openedDeliveryContext,
     mls,

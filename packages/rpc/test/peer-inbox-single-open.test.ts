@@ -1,4 +1,5 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -30,6 +31,7 @@ function countingCrypto(base: FakeCrypto): { crypto: FakeCrypto; opens: Array<st
 function makePeer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>) {
   const { crypto, opens } = countingCrypto(createFakeCrypto({ epoch: 1, localDID }))
   const peer = createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(),
     hub,
     crypto,

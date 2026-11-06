@@ -1,5 +1,6 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { getDefaultConfig, reset, setup } from '@sozai/log'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -59,6 +60,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const ended: Array<ReceiveLaneEnded> = []
     let lane: { endLane: () => void } | undefined
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub: {
         ...wrapped,
         receive: (did: string) => {
@@ -94,6 +96,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const ended: Array<ReceiveLaneEnded> = []
     let lane: { endLane: () => void } | undefined
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub: {
         ...wrapped,
         receive: (did: string) => {
@@ -137,6 +140,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     try {
       let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
+        sourceWire: createMemorySourceWire(),
         hub: {
           ...wrapped,
           receive: (did: string) => {
@@ -175,6 +179,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     try {
       let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
+        sourceWire: createMemorySourceWire(),
         hub: {
           ...wrapped,
           receive: (did: string) => {
@@ -235,6 +240,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     try {
       let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
+        sourceWire: createMemorySourceWire(),
         hub: {
           ...wrapped,
           receive: (did: string) => {
@@ -287,6 +293,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     try {
       let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
+        sourceWire: createMemorySourceWire(),
         hub: {
           ...wrapped,
           receive: (did: string) => {
@@ -316,6 +323,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const hub = new FakeHub()
     const ended: Array<ReceiveLaneEnded> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),

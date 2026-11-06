@@ -13,6 +13,7 @@ import type {
   RecoverySource,
   ReportCoverage,
   ResyncProof,
+  SourceWireGate,
 } from '@kumiai/rpc'
 import ts from 'typescript'
 import { expect, expectTypeOf, test } from 'vitest'
@@ -287,6 +288,7 @@ test('the public application surface exposes lease crypto and automatic rotation
     Awaited<ReturnType<api.RegistryHandleAccess['receive']>>[number]
   >()
   expectTypeOf<api.MLSEncryptorParams>().toEqualTypeOf<{
+    sourceWire: SourceWireGate
     access: Pick<api.RegistryHandleAccess, 'seal' | 'receive' | 'runtime' | 'key'>
     peerDID: string
     role: 'dialer' | 'listener'

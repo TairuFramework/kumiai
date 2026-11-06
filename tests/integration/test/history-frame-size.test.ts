@@ -8,6 +8,7 @@ import {
   digestAppliedCommit,
   OperationOutcomeError,
 } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -89,6 +90,7 @@ test('a final frame one byte above the hub cap settles rejected before publishin
   const host = createOperationHost(access, identity)
   const put = vi.spyOn(host.control, 'apply')
   const peer = createGroupPeer<Protocols>({
+    sourceWire: createMemorySourceWire(),
     openedDeliveryContext,
     appOutboxLimit: 128,
     hub: connection,

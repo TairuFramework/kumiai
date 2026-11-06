@@ -1,4 +1,5 @@
 import type { MailboxHub } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
@@ -211,6 +212,7 @@ describe('the commit lane is pull-driven', () => {
     // MailboxHub ever became assignable here, @ts-expect-error would fail the build.
     const wire = (): void => {
       createGroupPeer<Protocols>({
+        sourceWire: createMemorySourceWire(),
         completion: createTestCompletion(),
         // @ts-expect-error a MailboxHub is not a LogHub: the commit lane reads a log
         hub: mailboxOnly,

@@ -97,6 +97,7 @@ async function fixture() {
     restoreCandidate,
   })
   const running = createGroupPeerWithControlWalk({
+    sourceWire: await f.registry.sourceWire(key),
     completion: createTestCompletion(key),
     openedDeliveryContext,
     hub,

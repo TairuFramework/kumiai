@@ -1,5 +1,6 @@
 import type { GatherOptions } from '@kumiai/broadcast'
 import { BroadcastClient } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
@@ -374,6 +375,7 @@ describe('peer host drain', { concurrent: false }, () => {
         return unwrap(...args)
       }
       const bob = createGroupPeer({
+        sourceWire: createMemorySourceWire(),
         completion: createTestCompletion(),
         hub,
         crypto,
@@ -392,6 +394,7 @@ describe('peer host drain', { concurrent: false }, () => {
         },
       })
       const alice = createGroupPeer({
+        sourceWire: createMemorySourceWire(),
         completion: createTestCompletion(),
         hub,
         crypto: createFakeCrypto({ epoch: 1, localDID: 'alice' }),

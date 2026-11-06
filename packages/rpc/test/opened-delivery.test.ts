@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { EventEmitter } from '@sozai/event'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -379,7 +380,12 @@ describe('opened completion policies', () => {
     const f = policyFixture()
     const advance = vi.fn(async () => {})
     registerAppCompletionCoverage(f.completion, () => ({ advance, unbind() {} }))
-    const mux = createHubMux({ hub: new FakeHub(), localDID: 'bob', onReceiveEnded() {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: new FakeHub(),
+      localDID: 'bob',
+      onReceiveEnded() {},
+    })
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     crypto.pending = {
       list: async () => (f.pending() === undefined ? [] : [record]),

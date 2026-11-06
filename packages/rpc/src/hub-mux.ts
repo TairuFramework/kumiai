@@ -16,6 +16,7 @@ import { getReporter } from '@sozai/log'
 import { asDeliveryPosition, assertLogPosition, type DeliveryPosition } from './cursor.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
+import type { SourceWireGate } from './source-wire.js'
 
 /**
  * A subscribe the hub refused for good — either a permanent refusal (it has answered, and the
@@ -81,6 +82,7 @@ const warnReceiveEnded = (ended: ReceiveLaneEnded): void => {
 export type HubMuxParams = {
   /** The real hub. It must serve a log: the commit lane reads one. */
   hub: LogHub
+  sourceWire: SourceWireGate
   /** Authenticated DID used to drain `hub.receive` and stamp bus publishes. */
   localDID: string
   /** Leave receive idle until start. Default: eager. */
@@ -327,7 +329,19 @@ function isPermanentSubscribeFailure(error: unknown): boolean {
  * Expiry drops it unacked so it returns on redelivery rather than reporting false success.
  */
 export function createHubMux(params: HubMuxParams): HubMux {
-  const { hub, localDID } = params
+  const { hub, localDID, sourceWire } = params
+  function invokePublish(request: Parameters<LogHub['publish']>[0]): ReturnType<LogHub['publish']> {
+    const publish = hub.publish
+    sourceWire.assertInvocation()
+    return Reflect.apply(publish, hub, [request])
+  }
+  function invokeFetch(
+    request: Parameters<LogHub['fetchTopic']>[0],
+  ): ReturnType<LogHub['fetchTopic']> {
+    const fetchTopic = hub.fetchTopic
+    sourceWire.assertInvocation()
+    return Reflect.apply(fetchTopic, hub, [request])
+  }
   const onSubscribeFailed = params.onSubscribeFailed ?? warnSubscribeFailed
   const onReceiveEnded = params.onReceiveEnded ?? warnReceiveEnded
   const retryDelaysMs = params.subscribeRetryDelaysMs ?? DEFAULT_SUBSCRIBE_RETRY_DELAYS_MS
@@ -787,7 +801,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(topicID)
       assertFrameFits(payload)
-      await hub.publish({ senderDID: localDID, topicID, payload })
+      await invokePublish({ senderDID: localDID, topicID, payload })
     },
     subscribe: (topicID, onMessage) =>
       onInbound(topicID, (message, ack) => onMessage(message.payload, ack)),
@@ -799,7 +813,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (publishSuspended) throw new PeerDisposedError('mux: publish after dispose')
       assertSubscribable(publishParams.topicID)
       assertFrameFits(publishParams.payload)
-      return await hub.publish(publishParams)
+      return await invokePublish(publishParams)
     },
     subscribe: (_subscriberDID, topicID) => {
       retain(topicID)
@@ -872,7 +886,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
     const result = await Promise.resolve(
-      hub.publish({
+      invokePublish({
         senderDID: localDID,
         topicID: params.topicID,
         payload: params.payload,
@@ -925,7 +939,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     let underlying: Promise<HubFetchTopicResult> | undefined
     const request = (async () => {
       try {
-        underlying = hub.fetchTopic({
+        underlying = invokeFetch({
           subscriberDID: localDID,
           topicID: params.topicID,
           ...(params.after != null ? { after: params.after } : {}),

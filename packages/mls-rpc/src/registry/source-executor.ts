@@ -1,4 +1,4 @@
-import { PeerRemovedError, publicControlSnapshot } from '@kumiai/rpc'
+import { PeerRemovedError, publicControlSnapshot, type SourceWireGate } from '@kumiai/rpc'
 
 import { observeSourceClosure } from '../closing-preparation.js'
 import {
@@ -74,6 +74,16 @@ type SourceCell = {
   projection: SourceAdmission | null
   accounted: SourceAdmission | null
   reason: Error | null
+  revokeWire: Set<(reason: Error) => void>
+}
+const wireIssuers = new WeakMap<SourceExecutor, (binding: SourceBinding) => SourceWireGate>()
+export function issueSourceWireGate(
+  executor: SourceExecutor,
+  binding: SourceBinding,
+): SourceWireGate {
+  const issue = wireIssuers.get(executor)
+  if (issue === undefined) throw new GroupStateConflictError('Missing source executor')
+  return issue(binding)
 }
 const ownedAdmissions = new WeakMap<
   SourceExecutor,
@@ -159,6 +169,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       projection: null,
       accounted: null,
       reason: null,
+      revokeWire: new Set(),
     }
     cells.set(groupID, cell)
     const observed = cell
@@ -226,6 +237,9 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     cell.projection = null
     cell.accounted = null
     cell.reason = reason
+    const listeners = [...cell.revokeWire]
+    cell.revokeWire.clear()
+    for (const listener of listeners) listener(reason)
   }
   function assertBinding(binding: SourceBinding, crypto = false): SourceCell {
     lifecycle.assertCurrent()
@@ -562,6 +576,48 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       }
     },
   }
+  wireIssuers.set(executor, (requested) => {
+    assertBinding(requested, true)
+    const binding = Object.freeze({
+      key: Object.freeze(copyStoredValue(requested.key)),
+      generation: requested.generation,
+    })
+    const cell = cells.get(binding.key.groupID)
+    if (cell === undefined) throw new DisplacedGroupHandleError('Source binding is superseded')
+    let revoked: Error | null = null
+    const listeners = new Set<(error: Error) => void>()
+    cell.revokeWire.add((reason) => {
+      revoked = reason
+      for (const listener of [...listeners]) {
+        try {
+          listener(reason)
+        } catch {
+          /* Notification cannot interrupt closing admission. */
+        }
+      }
+      listeners.clear()
+    })
+    return Object.freeze({
+      binding,
+      assertInvocation() {
+        if (revoked !== null) throw revoked
+        lifecycle.assertCurrent()
+        if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
+        if (
+          cell.generation !== binding.generation ||
+          cell.key?.incarnation !== binding.key.incarnation
+        )
+          throw new DisplacedGroupHandleError('Source binding is superseded')
+      },
+      onRevoked(listener) {
+        if (revoked !== null) listener(revoked)
+        else listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+    })
+  })
   ownedAdmissions.set(executor, async (key, reads) => {
     const cell = cellFor(key.groupID)
     const projection = await readSourceAdmission(reads, key)
@@ -592,7 +648,10 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
   const source = { executor, control }
   executorDisposals.set(source, () => {
     for (const unsubscribe of observers.splice(0)) unsubscribe()
+    for (const cell of cells.values())
+      close(cell, new DisplacedGroupHandleError('Registry is disposed'))
     cells.clear()
+    wireIssuers.delete(executor)
     releaseSourceCrypto(coordinator)
     releaseSourceControl(coordinator)
     releaseRecoveryCommands(executor)

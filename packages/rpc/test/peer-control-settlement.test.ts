@@ -1,4 +1,5 @@
 import { HeadMismatchError } from '@kumiai/hub-protocol'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { readmissionChanges } from '../src/control/store.js'
@@ -40,6 +41,7 @@ test('a synchronous report dependency failure releases the reporting latch for r
   const load = vi.spyOn(bob.control, 'load')
   // JavaScript hosts can supply control storage without the required MLS ports.
   const peer = createGroupPeer({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(bob.control.key),
     hub,
     crypto: createFakeCrypto({ epoch: 1, localDID: 'bob' }),

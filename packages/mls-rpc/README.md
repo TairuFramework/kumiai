@@ -44,7 +44,7 @@ depend on both.
 - `OpenAppInput`, `OpenAppResult`, `PreOpenAppFrameRef`, `PendingAppFrame`, `PendingAppFrames`,
   `MAX_OPEN_BATCH_FRAMES` (64), `RECEIVE_SAVE_ATTEMPTS` (3), `KeyRetentionRangeError` and
   `InvalidCandidateError` — registry open and restore contracts. `InvalidAppEntryError` re-exports the rpc class.
-- `MLSEncryptor({ access, peerDID, role })`, `MLSEncryptorParams` -- hub-tunnel encryption over registry access.
+- `MLSEncryptor({ access, sourceWire, peerDID, role })`, `MLSEncryptorParams` -- hub-tunnel encryption over registry access. Obtain `sourceWire` from `await registry.sourceWire(access.key)` and keep it with the encryptor.
 - `SealedApp`, `ReceiveInput`, `ReceiveResult`, `ApplicationLeaseUnavailableError` -- byte-level application crypto contracts.
 - `autoRotationRequest`, `isAutoRotation`, `buildKeyRotation`, `createAutoRotationScheduler`,
   `AutoRotationCandidate`, `decodeAutoRotationCandidate` -- automatic rotation and candidate adapters.
@@ -257,7 +257,8 @@ const crypto = createGroupCrypto({
 const peer = createGroupPeer({ ...peerParams, crypto, openedDeliveryContext })
 ```
 
-`peerParams` supplies the remaining ports, including `appPublication` for durable publication.
+`peerParams` supplies the remaining ports, including `appPublication` for durable publication
+and an explicit `sourceWire` gate for this standalone host.
 Any peer whose crypto exposes `pending` requires a valid `openedDeliveryContext`; omission throws
 `TypeError('Durable handlers require openedDeliveryContext')` at construction. Other runtimes
 supply equivalent async token propagation through `run(token, fn)` and `get()`.
@@ -771,6 +772,7 @@ Registry peers wire durable publication with the current access:
 const access = await registry.access(key.groupID)
 const peer = createGroupPeer({
   ...peerParams,
+  sourceWire: await registry.sourceWire(key),
   crypto: createGroupCrypto({ access }),
   appOutbox: device.groups.ports(key).outbox,
   appPublication: createRegistryAppPublication(access),
@@ -965,3 +967,9 @@ Transactional handlers therefore use only supplied transaction stores in either 
 Defaults are 64 frames, 2 ms maximum coalescing delay and 8 ms staging work.
 Idle work starts immediately. Each group releases ownership between ordinary batches and schedules ready control before the next app burst.
 Retained ambiguous proof and certified-finalisation retries preserve ownership until resolution.
+
+A registry peer reports `source-revoked` with the closure error when its captured wire admission
+closes. This stops source workers while keeping saved-plaintext completion available. Revocation
+does not cancel the persistence entry that closed admission. After proven rollback, construct a
+fresh peer with a freshly admitted gate; the previous gate stays revoked. Managed tunnel seals
+must match the encryptor gate's exact incarnation and generation.

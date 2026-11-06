@@ -15,6 +15,7 @@ import {
   protocolTopic,
   type PendingAppFrame as RpcPendingAppFrame,
 } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { createAppLane as CreateAppLane } from '../../rpc/lib/app-lane.js'
@@ -1111,7 +1112,12 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         if (binding === undefined) throw new Error('Missing opened binding')
         const hub = new DurableFakeHub()
         const localDID = env.fixture.identity.id
-        const mux = createHubMux({ hub, localDID, onReceiveEnded() {} })
+        const mux = createHubMux({
+          sourceWire: createMemorySourceWire(),
+          hub,
+          localDID,
+          onReceiveEnded() {},
+        })
         const entered = Promise.withResolvers<void>()
         const releaseHandler = Promise.withResolvers<void>()
         const reading = Promise.withResolvers<void>()

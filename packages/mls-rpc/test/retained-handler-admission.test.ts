@@ -1,4 +1,5 @@
 import { createGroupPeer, type GroupPeer } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
@@ -24,6 +25,7 @@ test.each(['real-mls', 'double'] as const)(
         try {
           expect(() => {
             peer = createGroupPeer({
+              sourceWire: createMemorySourceWire(),
               completion: createTestCompletion(access.key),
               crypto: { ...cryptoPort, pending: undefined },
               hub: {

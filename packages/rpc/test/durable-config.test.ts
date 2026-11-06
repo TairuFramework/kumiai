@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
@@ -19,6 +20,7 @@ describe('durable peer configuration', () => {
     })
     expect(() =>
       createGroupPeer({
+        sourceWire: createMemorySourceWire(),
         completion: createTestCompletion(),
         hub: new DurableFakeHub(),
         crypto,

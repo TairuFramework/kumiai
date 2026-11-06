@@ -328,6 +328,7 @@ async function setup(
       return result
     })
     peer = createGroupPeer({
+      sourceWire: await fixture.registry.sourceWire(key),
       completion: createTestCompletion(key, registryAccess.pending),
       openedDeliveryContext,
       hub,

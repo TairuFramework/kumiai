@@ -1,3 +1,4 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
@@ -12,6 +13,7 @@ describe('the mux refcounts acks across its holders', () => {
     const hub = new DurableFakeHub()
     const upstreamAcks: Array<string> = []
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub: hubWithAckOverride(hub, (subscription, sequenceID) => {
         upstreamAcks.push(sequenceID)
         return subscription.ack?.(sequenceID)
@@ -50,7 +52,7 @@ describe('the mux refcounts acks across its holders', () => {
 
   test('the first listener owns every unmatched frame even when registration re-enters', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
     try {
       mux.retainTopic('topic:early')
       await hub.publish({ senderDID: 'alice', topicID: 'topic:early', payload: payload() })
@@ -76,7 +78,12 @@ describe('the mux refcounts acks across its holders', () => {
   test('a listener registering at the TTL cutoff does not claim an unmatched frame', async () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', ackTTLMs: 60_000 })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      ackTTLMs: 60_000,
+    })
     try {
       mux.retainTopic('topic:early')
       await hub.publish({ senderDID: 'alice', topicID: 'topic:early', payload: payload() })
@@ -101,7 +108,12 @@ describe('the mux refcounts acks across its holders', () => {
 
   test('one holder acking does not ack upstream while another still holds the message', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     let ackFirst: (() => void) | undefined
     let ackSecond: (() => void) | undefined
@@ -131,7 +143,12 @@ describe('the mux refcounts acks across its holders', () => {
 
   test('a holder acking twice does not free a message another holder still holds', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     let ackFirst: (() => void) | undefined
     mux.onInbound('topic:x', (_message, ack) => {
@@ -154,7 +171,12 @@ describe('the mux refcounts acks across its holders', () => {
 
   test('a message no holder is interested in is left pending, not acked', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
     mux.retainTopic('topic:unwatched')
     await flush()
 
@@ -180,7 +202,12 @@ describe('the mux refcounts acks across its holders', () => {
 
     // `createHubMux` runs synchronously in the peer constructor, before any `onInbound` is wired —
     // exactly the window `initControlLanes`'s async setup opens in the real peer.
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
     await flush()
 
     // The hub pushes the backlog the instant the channel opens, landing on a mux with zero
@@ -205,6 +232,7 @@ describe('the mux refcounts acks across its holders', () => {
   test('an expired claim is pruned without acking upstream', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
       hub,
       localDID: 'bob',
       onSubscribeFailed: () => {},
@@ -237,7 +265,12 @@ describe('the mux refcounts acks across its holders', () => {
 
   test('a listener acking synchronously does not free a message a live sink still holds', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
     const sub = mux.mailbox.receive('bob')
     void (async () => {
       for await (const _ of sub) {
@@ -261,7 +294,12 @@ describe('the mux refcounts acks across its holders', () => {
     const hub = hubWithAckOverride(instance, () => {
       throw new Error('ack boom')
     })
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     const received: Array<string> = []
     mux.onInbound('topic:x', (message, ack) => {

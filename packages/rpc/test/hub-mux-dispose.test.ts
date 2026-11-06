@@ -1,4 +1,5 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
@@ -55,7 +56,7 @@ describe('createHubMux dispose', () => {
     // deadlocked here.
     const neverSettles = new Promise<void>(() => {})
     const { hub, returnCalls } = controllableReceiveHub(neverSettles)
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
 
     let settled = false
     const disposal = mux.dispose().then(() => {
@@ -70,7 +71,7 @@ describe('createHubMux dispose', () => {
 
   test('concurrent callers share one disposal', async () => {
     const { hub, returnCalls } = controllableReceiveHub()
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
 
     const first = mux.dispose()
     const second = mux.dispose()
@@ -87,7 +88,7 @@ describe('createHubMux dispose', () => {
     // A synchronously-throwing `return()` — the only close-failure `mux.dispose()` still rejects on.
     // The memoized promise hands that rejection to every caller.
     const { hub } = controllableReceiveHub(Promise.resolve(), error)
-    const mux = createHubMux({ hub, localDID: 'bob' })
+    const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
 
     const first = mux.dispose()
     const second = mux.dispose()

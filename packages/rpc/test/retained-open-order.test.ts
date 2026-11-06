@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -94,6 +95,7 @@ describe('retained pushes precede later group opens', () => {
       onAdvance: crypto.setEpoch,
     })
     const peer = createGroupPeer<{ chat: typeof chat; live: typeof chat }>({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(mls.control().key, crypto.pending),
       openedDeliveryContext,
       ...memoryOperationHost(mls),

@@ -53,6 +53,7 @@ import {
   type Operation,
   PeerRemovedError,
 } from '@kumiai/rpc'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import {
@@ -1834,6 +1835,7 @@ async function expectPolicyPoison(
   const store = createTransactionalStore(f.member.handle)
   const onStrand = vi.fn()
   const peer = createGroupPeer({
+    sourceWire: createMemorySourceWire(),
     completion: createTestCompletion(store.control.key),
     openedDeliveryContext,
     hub,
@@ -2341,6 +2343,7 @@ test.each(['outer', 'inner'] as const)(
     const onRecovery = vi.fn()
     const deliverWelcome = vi.fn(async () => {})
     const peer = createGroupPeer({
+      sourceWire: createMemorySourceWire(),
       completion: createTestCompletion(store.control.key),
       openedDeliveryContext,
       hub,

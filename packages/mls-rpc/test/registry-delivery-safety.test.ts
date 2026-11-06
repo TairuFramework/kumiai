@@ -500,6 +500,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const onRecovery = vi.fn()
           const onSafetyEvent = vi.fn()
           running = createGroupPeerWithControlWalk({
+            sourceWire: await f.registry.sourceWire(key),
             completion: createTestCompletion(key, crypto.pending),
             openedDeliveryContext,
             hub,

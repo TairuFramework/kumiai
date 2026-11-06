@@ -130,6 +130,7 @@ for (const context of ['supplied', 'absent'] as const) {
           throw new Error('No control work expected')
         }
         peer = createGroupPeer({
+          sourceWire: await f.registry.sourceWire(key),
           completion: createTestCompletion(key, reader.pending),
           openedDeliveryContext,
           hub,

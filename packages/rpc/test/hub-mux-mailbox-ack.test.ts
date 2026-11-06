@@ -1,4 +1,5 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createHubMux } from '../src/hub-mux.js'
@@ -24,7 +25,12 @@ function hubCountingAcks(instance: DurableFakeHub): { hub: LogHub; ackCalls: () 
 describe('the mailbox facade relays its ack', () => {
   test('a scoped receive acks the frame it read', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     const subscription = mux.mailbox.receive('bob', { topicID: 'topic:x' })
@@ -50,7 +56,12 @@ describe('the mailbox facade relays its ack', () => {
 
   test('a scoped receive is not a holder for another topic', async () => {
     const hub = new DurableFakeHub()
-    const mux = createHubMux({ hub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     // Held open and never read or acked: if this scoped sink were (wrongly) a holder for every
@@ -83,7 +94,12 @@ describe('the mailbox facade relays its ack', () => {
 
   test('closing after receiving a message abandons the claim rather than acking it', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
-    const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: wrappedHub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     const subscription = mux.mailbox.receive('bob', { topicID: 'topic:x' })
@@ -110,7 +126,12 @@ describe('the mailbox facade relays its ack', () => {
 
   test('closing with a frame still queued and never read produces no upstream ack', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
-    const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: wrappedHub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     const subscription = mux.mailbox.receive('bob', { topicID: 'topic:x' })
@@ -141,7 +162,12 @@ describe('the mailbox facade relays its ack', () => {
 
   test("the consumer's explicit ack still produces exactly one upstream ack", async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
-    const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: wrappedHub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     const subscription = mux.mailbox.receive('bob', { topicID: 'topic:x' })
@@ -168,7 +194,12 @@ describe('the mailbox facade relays its ack', () => {
 
   test('a closed sink does not strand a co-held entry', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
-    const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: wrappedHub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     const a = mux.mailbox.receive('bob', { topicID: 'topic:x' })
@@ -200,7 +231,12 @@ describe('the mailbox facade relays its ack', () => {
 
   test('acking a sequenceID after its sink already closed produces no upstream ack', async () => {
     const { hub: wrappedHub, ackCalls } = hubCountingAcks(new DurableFakeHub())
-    const mux = createHubMux({ hub: wrappedHub, localDID: 'bob', onSubscribeFailed: () => {} })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: wrappedHub,
+      localDID: 'bob',
+      onSubscribeFailed: () => {},
+    })
 
     mux.mailbox.subscribe('bob', 'topic:x')
     const subscription = mux.mailbox.receive('bob', { topicID: 'topic:x' })

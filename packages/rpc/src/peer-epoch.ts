@@ -420,12 +420,15 @@ export function createEpochRuntime<
     tagged: Uint8Array,
   ): Promise<SegmentFrame> => {
     while (true) {
+      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       assertSend()
       const at = anchor()
       const topicID = inboxTopic(at.secret, at.epoch, recipientDID)
       const payload = await crypto.wrap(tagged, {
         aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
       })
+      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
+      assertSend()
       if (anchor() === at) return { topicID, payload }
     }
   }
