@@ -101,6 +101,7 @@ for (const mode of ['real-mls', 'double'] as const)
             run: (budget) => f.capability.finaliseCertifiedAppBatch(f.key, [1, 2, 1, 3], budget),
           })
           expect(result).toEqual({
+            kind: 'settled',
             consumed: 4,
             results: [
               { seq: 1, status: 'published' },
@@ -153,6 +154,7 @@ for (const mode of ['real-mls', 'double'] as const)
               run: (budget) => f.capability.finaliseCertifiedAppBatch(f.key, [3, 3], budget),
             }),
           ).toEqual({
+            kind: 'settled',
             consumed: 2,
             results: [
               { seq: 3, status: 'already-complete' },
@@ -255,6 +257,7 @@ for (const mode of ['real-mls', 'double'] as const)
           }
           const result = await batch
           expect(result).toEqual({
+            kind: 'settled',
             consumed: 2,
             results: [
               { seq: 1, status: 'published' },
@@ -297,7 +300,7 @@ for (const mode of ['real-mls', 'double'] as const)
               kind: 'settlement',
               run: (budget) => f.capability.finaliseCertifiedAppBatch(f.key, [1, 2], budget),
             }),
-          ).toEqual({ consumed: 1, results: [{ seq: 1, status: 'published' }] })
+          ).toEqual({ kind: 'settled', consumed: 1, results: [{ seq: 1, status: 'published' }] })
           expect((await f.groups.ports(f.key).outbox.list()).map((entry) => entry.seq)).toContain(2)
           expect(await f.groups.ports(f.key).outbox.loadSettlement(2)).not.toBeNull()
           expect(spy).toHaveBeenCalledTimes(1)

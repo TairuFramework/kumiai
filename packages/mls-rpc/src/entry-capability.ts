@@ -88,7 +88,10 @@ export type Prepared<T> = {
   value: T
 }
 export type CertifiedFinalisationResult = { seq: number; status: 'published' | 'already-complete' }
-export type FinaliseBatchResult = { consumed: number; results: Array<CertifiedFinalisationResult> }
+export type AppFinalisationResult = { kind: 'terminal' } | { kind: 'settled' }
+export type FinaliseBatchResult =
+  | { kind: 'terminal' }
+  | { kind: 'settled'; consumed: number; results: Array<CertifiedFinalisationResult> }
 
 export type EntryCapability<TTx extends GroupTransaction> = {
   assertRoot(): void

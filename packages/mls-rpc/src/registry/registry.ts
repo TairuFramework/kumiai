@@ -8,7 +8,7 @@ import {
   requireOpenedDeliveryContext,
 } from '@kumiai/rpc'
 
-import { finaliseAppSettlements, isTerminalFinalisationRefusal } from '../app-settlement.js'
+import { finaliseAppSettlementsResult } from '../app-settlement.js'
 import { bindRegistryCheckpoint } from '../checkpoint.js'
 import { retirementDomain } from '../closing-preparation.js'
 import { validateDevicePackages } from '../device-packages.js'
@@ -29,7 +29,6 @@ import {
   joinStoredOpened,
   storedOpenedDeliveryContext,
 } from '../opened-delivery.js'
-import { isStoredOpenFailure } from '../persistence-codec.js'
 import {
   DisplacedGroupHandleError,
   GroupControlUnsettledError,
@@ -322,15 +321,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         retrying = true
         if (lifetime === null) return
         for (let incarnation = 1; incarnation <= lifetime.latestIncarnation; incarnation++) {
-          try {
-            await finaliseAppSettlements({
-              persistence: persistence.groups,
-              key: { groupID, incarnation },
-            })
-          } catch (error) {
-            // Terminal rows belong to the saved-handler drain and its clearing transaction.
-            if (!isTerminalFinalisationRefusal(error) || isStoredOpenFailure(error)) throw error
-          }
+          // Terminal rows belong to the saved-handler drain and its clearing transaction.
+          await finaliseAppSettlementsResult({
+            persistence: persistence.groups,
+            key: { groupID, incarnation },
+          })
         }
         return
       } catch (error) {
@@ -698,10 +693,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       ) {
         const source = { groupID: key.groupID, incarnation }
         await drainOpened(source)
-        try {
-          await finaliseAppSettlements({ persistence: persistence.groups, key: source })
-        } catch (error) {
-          if (!isTerminalFinalisationRefusal(error) || isStoredOpenFailure(error)) throw error
+        const result = await finaliseAppSettlementsResult({
+          persistence: persistence.groups,
+          key: source,
+        })
+        if (result.kind === 'terminal') {
           await drainOpened(source)
           await persistence.groups.ports(source).outbox.clear()
         }

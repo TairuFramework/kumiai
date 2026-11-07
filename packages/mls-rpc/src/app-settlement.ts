@@ -1,6 +1,7 @@
 import { PeerRemovedError } from '@kumiai/rpc'
 
 import {
+  type AppFinalisationResult,
   type CertifiedFinalisationResult,
   coordinatorBinding,
   type EntryCapability,
@@ -15,19 +16,6 @@ import type {
   GroupStores,
   GroupTransaction,
 } from './persistence-types.js'
-
-// Host effects can throw the public class too; only registered refusals delegate clearing.
-const terminalFinalisationRefusals = new WeakSet<PeerRemovedError>()
-
-export function terminalFinalisationRefusal(): PeerRemovedError {
-  const error = new PeerRemovedError()
-  terminalFinalisationRefusals.add(error)
-  return error
-}
-
-export function isTerminalFinalisationRefusal(error: unknown): boolean {
-  return error instanceof PeerRemovedError && terminalFinalisationRefusals.has(error)
-}
 
 export async function finaliseCertifiedAppInTransaction<TTx extends GroupTransaction>(params: {
   stores: GroupStores<TTx>
@@ -72,14 +60,21 @@ export async function finaliseCertifiedAppInTransaction<TTx extends GroupTransac
   return { seq, status: 'published' }
 }
 
-type Request = { seqs: Array<number>; resolve(): void; reject(error: unknown): void }
-const collectors = new WeakMap<object, Map<string, (seqs: Array<number>) => Promise<void>>>()
+type Request = {
+  seqs: Array<number>
+  resolve(result: AppFinalisationResult): void
+  reject(error: unknown): void
+}
+const collectors = new WeakMap<
+  object,
+  Map<string, (seqs: Array<number>) => Promise<AppFinalisationResult>>
+>()
 export function collectCertifiedApps<TTx extends GroupTransaction>(params: {
   capability: EntryCapability<TTx>
   binding: object
   key: GroupKey
   seqs: Array<number>
-}): Promise<void> {
+}): Promise<AppFinalisationResult> {
   const { capability, binding } = params
   capability.assertRoot()
   const key = { ...params.key }
@@ -110,14 +105,18 @@ export function collectCertifiedApps<TTx extends GroupTransaction>(params: {
           },
         })
         .then(
-          ({ consumed }) => {
-            let left = consumed
+          (result) => {
+            if (result.kind === 'terminal') {
+              for (const request of selected) request.resolve(result)
+              return
+            }
+            let left = result.consumed
             const suffix: Array<Request> = []
             for (const request of selected) {
               const count = Math.min(left, request.seqs.length)
               left -= count
               request.seqs = request.seqs.slice(count)
-              if (request.seqs.length === 0) request.resolve()
+              if (request.seqs.length === 0) request.resolve({ kind: 'settled' })
               else suffix.push(request)
             }
             waiting.unshift(...suffix)
@@ -133,9 +132,9 @@ export function collectCertifiedApps<TTx extends GroupTransaction>(params: {
         })
     }
     collect = (seqs) =>
-      new Promise<void>((resolve, reject) => {
+      new Promise<AppFinalisationResult>((resolve, reject) => {
         if (seqs.length === 0) {
-          resolve()
+          resolve({ kind: 'settled' })
           return
         }
         waiting.push({ seqs: [...seqs], resolve, reject })
@@ -150,6 +149,14 @@ export async function finaliseAppSettlements<TTx extends GroupTransaction>(param
   persistence: GroupPersistence<TTx>
   key: GroupKey
 }): Promise<void> {
+  const result = await finaliseAppSettlementsResult(params)
+  if (result.kind === 'terminal') throw new PeerRemovedError()
+}
+
+export async function finaliseAppSettlementsResult<TTx extends GroupTransaction>(params: {
+  persistence: GroupPersistence<TTx>
+  key: GroupKey
+}): Promise<AppFinalisationResult> {
   const capability = entryCapability(params.persistence)
   const binding = coordinatorBinding(params.persistence)
   if (capability === null || binding === null)
@@ -165,7 +172,7 @@ async function readySettlements<TTx extends GroupTransaction>(
   },
   capability: EntryCapability<TTx>,
   binding: object,
-): Promise<void> {
+): Promise<AppFinalisationResult> {
   const key = { ...params.key }
   const entries = await capability.read(key.groupID, async (reads) => {
     const entries = await reads.outbox(key.incarnation)
@@ -180,5 +187,5 @@ async function readySettlements<TTx extends GroupTransaction>(
     }
     return certified
   })
-  await collectCertifiedApps({ capability, binding, key, seqs: entries.map((entry) => entry.seq) })
+  return collectCertifiedApps({ capability, binding, key, seqs: entries.map((entry) => entry.seq) })
 }

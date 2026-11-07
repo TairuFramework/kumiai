@@ -1,13 +1,14 @@
 import { normalizeDID } from '@kokuin/token'
 import { decodeClientState, decodeEpochRosterFact } from '@kumiai/mls'
-import { type CheckpointFactRecord, controlAdoptionAllowed, controlSafetyHeld } from '@kumiai/rpc'
+import {
+  type CheckpointFactRecord,
+  controlAdoptionAllowed,
+  controlSafetyHeld,
+  PeerRemovedError,
+} from '@kumiai/rpc'
 import { fromB64U } from '@sozai/codec'
 
-import {
-  collectCertifiedApps,
-  finaliseCertifiedAppInTransaction,
-  terminalFinalisationRefusal,
-} from './app-settlement.js'
+import { collectCertifiedApps, finaliseCertifiedAppInTransaction } from './app-settlement.js'
 import { prepareCheckpointInstallationFromTrust } from './checkpoint-capture.js'
 import {
   assertCheckpointUpdates,
@@ -30,6 +31,7 @@ import {
   bindEntryReadsAttempt,
   type EntryCapability,
   type EntryReads,
+  type FinaliseBatchResult,
   type StateMetadata,
 } from './entry-capability.js'
 import {
@@ -1566,7 +1568,9 @@ export function createMemoryGroupCoordinator(params: {
     },
     finaliseCertifiedApp(key, seq) {
       capability.assertRoot()
-      return collectCertifiedApps({ capability, binding, key, seqs: [seq] })
+      return collectCertifiedApps({ capability, binding, key, seqs: [seq] }).then((result) => {
+        if (result.kind === 'terminal') throw new PeerRemovedError()
+      })
     },
     finaliseCertifiedAppBatch(requestedKey, inputs, budget) {
       capability.assertRoot()
@@ -1583,7 +1587,7 @@ export function createMemoryGroupCoordinator(params: {
           for (;;) {
             let completed = false
             try {
-              return await transitionOwned(
+              return await transitionOwned<FinaliseBatchResult>(
                 {
                   groupID: key.groupID,
                   key,
@@ -1594,7 +1598,7 @@ export function createMemoryGroupCoordinator(params: {
                     if (metadata === null)
                       throw new GroupStateConflictError('Missing settlement metadata')
                     // A queued live finaliser leaves terminal rows for the drained clearing transaction.
-                    if (metadata.terminal) throw terminalFinalisationRefusal()
+                    if (metadata.terminal) throw new UnchangedGroupResult({ kind: 'terminal' })
                   },
                 },
                 async (stores) => {
@@ -1608,7 +1612,7 @@ export function createMemoryGroupCoordinator(params: {
                     )
                   }
                   prefix ??= selected
-                  const result = { consumed: prefix.length, results }
+                  const result = { kind: 'settled' as const, consumed: prefix.length, results }
                   if (results.every((result) => result.status === 'already-complete'))
                     throw new UnchangedGroupResult(result)
                   return result
