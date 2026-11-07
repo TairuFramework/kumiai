@@ -8,7 +8,7 @@ import {
   requireOpenedDeliveryContext,
 } from '@kumiai/rpc'
 
-import { finaliseAppSettlements } from '../app-settlement.js'
+import { finaliseAppSettlements, isTerminalFinalisationRefusal } from '../app-settlement.js'
 import { bindRegistryCheckpoint } from '../checkpoint.js'
 import { retirementDomain } from '../closing-preparation.js'
 import { validateDevicePackages } from '../device-packages.js'
@@ -329,7 +329,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
             })
           } catch (error) {
             // Terminal rows belong to the saved-handler drain and its clearing transaction.
-            if (!(error instanceof PeerRemovedError) || isStoredOpenFailure(error)) throw error
+            if (!isTerminalFinalisationRefusal(error) || isStoredOpenFailure(error)) throw error
           }
         }
         return
@@ -701,7 +701,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         try {
           await finaliseAppSettlements({ persistence: persistence.groups, key: source })
         } catch (error) {
-          if (!(error instanceof PeerRemovedError) || isStoredOpenFailure(error)) throw error
+          if (!isTerminalFinalisationRefusal(error) || isStoredOpenFailure(error)) throw error
           await drainOpened(source)
           await persistence.groups.ports(source).outbox.clear()
         }

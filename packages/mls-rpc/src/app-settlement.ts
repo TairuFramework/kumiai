@@ -1,3 +1,5 @@
+import { PeerRemovedError } from '@kumiai/rpc'
+
 import {
   type CertifiedFinalisationResult,
   coordinatorBinding,
@@ -13,6 +15,19 @@ import type {
   GroupStores,
   GroupTransaction,
 } from './persistence-types.js'
+
+// Host effects can throw the public class too; only registered refusals delegate clearing.
+const terminalFinalisationRefusals = new WeakSet<PeerRemovedError>()
+
+export function terminalFinalisationRefusal(): PeerRemovedError {
+  const error = new PeerRemovedError()
+  terminalFinalisationRefusals.add(error)
+  return error
+}
+
+export function isTerminalFinalisationRefusal(error: unknown): boolean {
+  return error instanceof PeerRemovedError && terminalFinalisationRefusals.has(error)
+}
 
 export async function finaliseCertifiedAppInTransaction<TTx extends GroupTransaction>(params: {
   stores: GroupStores<TTx>

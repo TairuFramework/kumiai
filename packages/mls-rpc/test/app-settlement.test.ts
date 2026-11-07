@@ -611,6 +611,68 @@ async function certifyRegistry(fixture: RegistryFixture, key: GroupKey) {
 
 for (const mode of ['real-mls', 'double'] as const) {
   test.each(['startup', 'retirement'] as const)(
+    `host-effect terminal-shaped errors retain retry and propagation / ${mode} / %s`,
+    async (phase) => {
+      const hostError = new PeerRemovedError()
+      let attempts = 0
+      let fixture = await createRegistryFixture({
+        mode,
+        setup: 'empty',
+        groupID: 'host-effect-terminal',
+        backgroundMaintenance: 'gated',
+        effects: {
+          async outbox(tx, event) {
+            if (event.kind !== 'published') return
+            attempts++
+            await writeSideRow(tx, 'published', new Uint8Array([42]))
+            if (attempts === 1) throw hostError
+          },
+        },
+      })
+      try {
+        const key = await fixture.registry.seed(await fixture.makeHandle(0), { packageUse: null })
+        await certifyRegistry(fixture, key)
+        if (phase === 'startup') fixture = await fixture.reopen()
+        const outbox = fixture.device.groups.ports(key).outbox
+        if (phase === 'startup') {
+          await fixture.registry.access(key.groupID)
+          expect(attempts, 'startup retries the host effect before releasing admission').toBe(2)
+        } else {
+          await expect(
+            fixture.registry.delete(key),
+            'retirement propagates the original host-effect error',
+          ).rejects.toBe(hostError)
+          expect(attempts, 'retirement does not invoke the clearing fallback').toBe(1)
+          expect(await outbox.loadSettlement(70)).toEqual(obligation)
+          expect((await outbox.list()).map((row) => row.seq)).toEqual([70])
+          expect((await outbox.events()).filter((event) => event.kind === 'published')).toEqual([])
+          expect((await fixture.inspectRows())['host-side']?.size ?? 0).toBe(0)
+          await fixture.registry.delete(key)
+          expect(attempts).toBe(2)
+        }
+        expect(await outbox.loadSettlement(70)).toBeNull()
+        expect(await outbox.list()).toEqual([])
+        expect((await outbox.events()).filter((event) => event.kind === 'published')).toMatchObject(
+          [
+            {
+              entry: { seq: 70 },
+              occurrence: {
+                incarnation: 1,
+                segment: 0,
+                topicID: 'original-topic',
+                position: '00000000000000000042',
+              },
+            },
+          ],
+        )
+        expect((await fixture.inspectRows())['host-side']?.size).toBe(1)
+      } finally {
+        await fixture.close()
+      }
+    },
+  )
+
+  test.each(['startup', 'retirement'] as const)(
     `provider terminal-shaped errors remain storage failures / ${mode} / %s`,
     async (phase) => {
       let fixture = await createRegistryFixture({

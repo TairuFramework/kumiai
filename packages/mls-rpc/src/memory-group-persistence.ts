@@ -1,14 +1,13 @@
 import { normalizeDID } from '@kokuin/token'
 import { decodeClientState, decodeEpochRosterFact } from '@kumiai/mls'
-import {
-  type CheckpointFactRecord,
-  controlAdoptionAllowed,
-  controlSafetyHeld,
-  PeerRemovedError,
-} from '@kumiai/rpc'
+import { type CheckpointFactRecord, controlAdoptionAllowed, controlSafetyHeld } from '@kumiai/rpc'
 import { fromB64U } from '@sozai/codec'
 
-import { collectCertifiedApps, finaliseCertifiedAppInTransaction } from './app-settlement.js'
+import {
+  collectCertifiedApps,
+  finaliseCertifiedAppInTransaction,
+  terminalFinalisationRefusal,
+} from './app-settlement.js'
 import { prepareCheckpointInstallationFromTrust } from './checkpoint-capture.js'
 import {
   assertCheckpointUpdates,
@@ -1595,7 +1594,7 @@ export function createMemoryGroupCoordinator(params: {
                     if (metadata === null)
                       throw new GroupStateConflictError('Missing settlement metadata')
                     // A queued live finaliser leaves terminal rows for the drained clearing transaction.
-                    if (metadata.terminal) throw new PeerRemovedError()
+                    if (metadata.terminal) throw terminalFinalisationRefusal()
                   },
                 },
                 async (stores) => {
