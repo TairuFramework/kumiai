@@ -1,5 +1,6 @@
 import type { ControlChanges } from '@kumiai/rpc'
 
+import { finaliseCertifiedAppInTransaction } from './app-settlement.js'
 import { coordinatorBinding, entryCapability } from './entry-capability.js'
 import { groupBatchFor } from './group-batch-binding.js'
 import {
@@ -217,12 +218,23 @@ export function createMemoryGroupPorts(params: {
       },
       async clear() {
         capability.assertRoot()
-        await access.write(key, (stores) => stores.incarnation(key.incarnation).outbox.clear(), {
-          async check(stores) {
-            if ((await stores.incarnation(key.incarnation).outbox.list()).length === 0)
-              unchangedGroupResult(undefined)
+        await access.write(
+          key,
+          async (stores, mutationID) => {
+            const rows = stores.incarnation(key.incarnation)
+            for (const entry of await rows.outbox.list()) {
+              if ((await rows.meta.loadSettlement(entry.seq)) !== null)
+                await finaliseCertifiedAppInTransaction({ stores, key, seq: entry.seq, mutationID })
+            }
+            await rows.outbox.clear()
           },
-        })
+          {
+            async check(stores) {
+              if ((await stores.incarnation(key.incarnation).outbox.list()).length === 0)
+                unchangedGroupResult(undefined)
+            },
+          },
+        )
       },
       async events() {
         capability.assertRoot()

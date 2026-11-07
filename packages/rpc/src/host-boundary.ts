@@ -120,7 +120,6 @@ export const mlsHostMembers = {
   processCommit: 'host',
   prepareRecovery: 'host',
   createRecoveryRequest: 'host',
-  releaseRecoveryRequest: 'core', // Transaction-free disposal remains available after close.
   sealGroupInfo: 'host',
   applyRecovery: 'host',
   restoreRecovery: 'host',
@@ -132,7 +131,7 @@ export const mlsHostMembers = {
   getRecoveryLedger: 'host',
   exportRecoverySecret: 'host',
   capturedRecovery: 'port',
-} as const satisfies HostMembers<GroupMLS, 'ownCommitDigest'>
+} as const satisfies HostMembers<Omit<GroupMLS, 'releaseRecoveryRequest'>, 'ownCommitDigest'>
 
 type Params = GroupPeerParams<Record<string, GroupProtocolDefinition>>
 type ParamKind =
@@ -433,7 +432,11 @@ export function wrapPeerHost<TParams extends object>(
       selected = selectHostMembers(boundary, value as AnchorStore, anchorStoreHostMembers)
     else if (kind === 'mls') {
       const mls = value as GroupMLS
-      selected = selectHostMembers(boundary, mls, mlsHostMembers)
+      selected = selectHostMembers<Omit<GroupMLS, 'releaseRecoveryRequest'>>(
+        boundary,
+        mls,
+        mlsHostMembers,
+      )
       for (const name of ['onSafetyHold', 'onSafetyChanged'] as const) {
         const subscribe = mls[name]
         if (subscribe === undefined) continue

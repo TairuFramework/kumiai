@@ -1222,3 +1222,50 @@ for (const mode of ['real-mls', 'double'] as const) {
     }
   })
 }
+
+for (const mode of ['real-mls', 'double'] as const)
+  for (const supplied of [false, true])
+    test(`clearing settles original certified occurrences in one transaction / ${mode} / ${supplied}`, async () => {
+      const fixture = await createStorageFixture({
+        id: crypto.randomUUID(),
+        mode,
+        ownershipContext: supplied ? createAsyncLocalOwnershipContext() : undefined,
+      })
+      try {
+        const groups = fixture.ports.device.groups
+        const life = (await groups.list()).find((row) => row.groupID !== 'group-B')
+        if (life === undefined) throw new Error('Missing group')
+        const key = { groupID: life.groupID, incarnation: 1 }
+        await certify(fixture, key)
+        const outbox = groups.ports(key).outbox
+        const revision = (await groups.load(key.groupID))?.revision ?? 0
+        await expect(
+          outbox.clear(),
+          'certified rows settle within clearing',
+        ).resolves.toBeUndefined()
+        expect(await outbox.list()).toEqual([])
+        expect((await groups.load(key.groupID))?.revision, 'one clearing transaction').toBe(
+          revision + 1,
+        )
+        expect(await outbox.events()).toContainEqual(
+          expect.objectContaining({
+            kind: 'published',
+            occurrence: {
+              incarnation: key.incarnation,
+              segment: entry.lastAttempt?.segment,
+              topicID: obligation.topicID,
+              position: obligation.sequenceID,
+            },
+          }),
+        )
+        expect(await outbox.events()).toContainEqual(
+          expect.objectContaining({
+            kind: 'failed',
+            reason: 'removed',
+            entry: expect.objectContaining({ seq: 71 }),
+          }),
+        )
+      } finally {
+        await fixture.close()
+      }
+    })

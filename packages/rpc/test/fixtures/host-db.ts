@@ -298,16 +298,44 @@ export function createMemoryHostDatabase(
         },
         clear: async () =>
           transact(storageID, 'apply', (next) => {
-            if (next.appObligations.size !== 0)
-              throw new Error('Certified entry requires its original occurrence')
-            for (const entry of next.appEntries.values())
-              event(next, {
-                ...key,
-                id: crypto.randomUUID(),
-                kind: 'failed',
-                reason: 'removed',
-                entry,
-              })
+            for (const entry of next.appEntries.values()) {
+              const obligation = next.appObligations.get(entry.seq)
+              const attempt = entry.lastAttempt
+              if (
+                obligation !== undefined &&
+                (entry.status !== 'accepted' ||
+                  obligation.outcome !== 'published' ||
+                  attempt === null ||
+                  attempt.incarnation !== key.incarnation ||
+                  attempt.publishID !== obligation.attemptID ||
+                  attempt.topicID !== obligation.topicID)
+              )
+                throw new Error('Publication occurrence mismatch')
+              event(
+                next,
+                obligation === undefined || attempt === null
+                  ? {
+                      ...key,
+                      id: crypto.randomUUID(),
+                      kind: 'failed',
+                      reason: 'removed',
+                      entry,
+                    }
+                  : {
+                      ...key,
+                      id: crypto.randomUUID(),
+                      kind: 'published',
+                      entry,
+                      occurrence: {
+                        incarnation: attempt.incarnation,
+                        segment: attempt.segment,
+                        topicID: obligation.topicID,
+                        position: obligation.sequenceID,
+                      },
+                    },
+              )
+            }
+            next.appObligations.clear()
             next.appEntries.clear()
           }),
         events: async () =>

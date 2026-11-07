@@ -3,6 +3,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import type { ControlChanges } from '../src/control/types.js'
 import { bindControlBatch, publicControlSnapshot } from '../src/control-batch.js'
+import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { createGroupPeer } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
@@ -650,5 +651,167 @@ test('crypto getter revocation refuses the raw source primitive', async () => {
     expect(result).toBe(error)
   } finally {
     await peer.dispose()
+  }
+})
+
+test.each(['ledger gather', 'captured candidate', 'legacy candidate'] as const)(
+  'revocation retires the outstanding %s request without source admission',
+  async (mode) => {
+    const a = authority()
+    const hub = new FakeHub()
+    const secret = new Uint8Array(32).fill(92)
+    const members = ['alice', 'bob']
+    const mls = createMemoryGroupMLS({
+      epoch: 1,
+      localDID: 'alice',
+      recoverySecret: secret,
+      members,
+    })
+    const bob =
+      mode === 'ledger gather' ? undefined : makeMLSPeer(hub, 'bob', secret, { epoch: 2, members })
+    if (mode === 'legacy candidate') mls.capturedRecovery = undefined
+    const keys: Array<Uint8Array> = []
+    const entered = deferred()
+    const release = deferred()
+    const create = mls.createRecoveryRequest.bind(mls)
+    vi.spyOn(mls, 'createRecoveryRequest').mockImplementation(async (...args) => {
+      const result = await create(...args)
+      keys.push(result.requestKey)
+      return result
+    })
+    const retire = vi.spyOn(mls, 'releaseRecoveryRequest')
+    if (mode === 'ledger gather') {
+      vi.spyOn(mls, 'isLedgerComplete').mockResolvedValue(false)
+      const publish = hub.publish.bind(hub)
+      vi.spyOn(hub, 'publish').mockImplementation(async (input) => {
+        if (decodeHandshakeFrame(input.payload).kind === HANDSHAKE_KIND.ledgerRequest)
+          entered.resolve()
+        return publish(input)
+      })
+    } else {
+      async function pauseCandidate<TResult>(candidate: Promise<TResult>): Promise<TResult> {
+        const result = await candidate
+        entered.resolve()
+        await release.promise
+        return result
+      }
+      const captured = mls.capturedRecovery
+      if (captured === undefined) {
+        const apply = mls.applyRecovery.bind(mls)
+        vi.spyOn(mls, 'applyRecovery').mockImplementation((...args) =>
+          pauseCandidate(apply(...args)),
+        )
+      } else {
+        const apply = captured.applyRecovery.bind(captured)
+        vi.spyOn(captured, 'applyRecovery').mockImplementation((...args) =>
+          pauseCandidate(apply(...args)),
+        )
+      }
+    }
+    const alice = makeMLSPeer(hub, 'alice', secret, {
+      mls,
+      members,
+      sourceWire: a.gate,
+      recovery: { timeoutMs: 1000, deadlineMs: 5000, getDelayMs: () => 0 },
+    })
+    if (bob !== undefined) await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    const work = (mode === 'ledger gather' ? alice.peer.replay() : alice.peer.recover()).catch(
+      (error: unknown) => error,
+    )
+    try {
+      await entered.promise
+      expect(
+        keys[0]?.some((byte) => byte !== 0),
+        'request owns private material',
+      ).toBe(true)
+      const closure = new Error('outstanding request revoked')
+      a.close(closure)
+      release.resolve()
+      const result = await work
+      if (mode !== 'ledger gather')
+        expect(result, 'cleanup preserves the original refusal').toBe(closure)
+      expect(retire, 'retirement bypasses revoked source admission').toHaveBeenCalledOnce()
+      for (const key of keys)
+        expect(key, 'outstanding private request is zeroed').toEqual(new Uint8Array(key.length))
+      expect((await alice.control.load()).rejoin).toBeNull()
+    } finally {
+      release.resolve()
+      await work
+      await Promise.all([alice.peer.dispose(), bob?.peer.dispose()])
+      await Promise.all([alice.peer.drained(), bob?.peer.drained()])
+    }
+  },
+)
+
+test('revoked recovery reconciliation retires its temporary request', async () => {
+  const a = authority()
+  const hub = new FakeHub()
+  const secret = new Uint8Array(32).fill(93)
+  const members = ['alice', 'bob']
+  const bob = makeMLSPeer(hub, 'bob', secret, { epoch: 2, members })
+  const mls = createMemoryGroupMLS({ epoch: 1, localDID: 'alice', recoverySecret: secret, members })
+  const entered = deferred()
+  const release = deferred()
+  const keys: Array<Uint8Array> = []
+  const create = mls.createRecoveryRequest.bind(mls)
+  vi.spyOn(mls, 'createRecoveryRequest').mockImplementation(async (...args) => {
+    const result = await create(...args)
+    keys.push(result.requestKey)
+    if (keys.length === 2) {
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  })
+  const retire = vi.spyOn(mls, 'releaseRecoveryRequest')
+  const alice = makeMLSPeer(hub, 'alice', secret, {
+    mls,
+    members,
+    sourceWire: a.gate,
+    recovery: { timeoutMs: 1000, deadlineMs: 5000, getDelayMs: () => 0 },
+  })
+  const publish = hub.publish.bind(hub)
+  vi.spyOn(hub, 'publish').mockImplementation(async (input) => {
+    if (
+      input.senderDID === 'alice' &&
+      input.topicID === commitTopic(secret) &&
+      input.retain === 'log'
+    )
+      throw new Error('retain built candidate for reconciliation')
+    return publish(input)
+  })
+  let work: Promise<unknown> | undefined
+  try {
+    await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    await alice.peer.recover().catch(() => {})
+    expect((await alice.control.load()).rejoin?.stage).toBe('built')
+    work = alice.peer.recover().catch((error: unknown) => error)
+    await Promise.race([
+      entered.promise,
+      work.then((result) => {
+        throw new Error(
+          `Reconciliation did not start: ${JSON.stringify(result)}; requests=${keys.length}`,
+        )
+      }),
+    ])
+    expect(keys).toHaveLength(2)
+    const closure = new Error('reconciliation revoked')
+    a.close(closure)
+    release.resolve()
+    expect(await work, 'reconciliation interruption retains its established result').toMatchObject({
+      advanced: false,
+    })
+    expect(retire, 'reconciliation retirement bypasses revoked source').toHaveBeenCalledOnce()
+    const temporary = keys[1]
+    expect(temporary, 'temporary reconciliation key is zeroed').toEqual(new Uint8Array(32))
+    expect(
+      keys[0]?.some((byte) => byte !== 0),
+      'saved candidate retains its owned request',
+    ).toBe(true)
+  } finally {
+    release.resolve()
+    await work
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+    await Promise.all([alice.peer.drained(), bob.peer.drained()])
   }
 })

@@ -425,7 +425,11 @@ export function createGroupPeerWithControlWalk<
   // Key disposal belongs to completion, never to the guarded source facade.
   const releaseRequest = input.mls?.releaseRecoveryRequest.bind(input.mls)
   const releaseCompletedRecoveryRequest = (reference: Uint8Array): void => {
-    releaseRequest?.(reference)
+    try {
+      releaseRequest?.(reference)
+    } finally {
+      reference.fill(0)
+    }
   }
   const boundary = createHostBoundary()
   // Certified removal outlives the public host boundary.
@@ -4645,7 +4649,7 @@ export function createGroupPeerWithControlWalk<
           .catch(() => {})
       })
     } finally {
-      port.releaseRecoveryRequest(requestKey)
+      releaseCompletedRecoveryRequest(requestKey)
     }
   }
 
@@ -5032,7 +5036,7 @@ export function createGroupPeerWithControlWalk<
     const rendezvous = rendezvousTopicID
     return {
       control,
-      releaseRecoveryRequest: mls.releaseRecoveryRequest,
+      releaseRecoveryRequest: releaseCompletedRecoveryRequest,
       signal: controlAbort.signal,
       runSerial,
       now: Date.now,
@@ -5256,7 +5260,7 @@ export function createGroupPeerWithControlWalk<
     }
     return {
       control: store,
-      releaseRecoveryRequest: port.releaseRecoveryRequest,
+      releaseRecoveryRequest: releaseCompletedRecoveryRequest,
       manualRecovery: manual,
       signal: controlAbort.signal,
       runSerial,
@@ -5333,7 +5337,7 @@ export function createGroupPeerWithControlWalk<
             ? await params.reconcileAcceptedRecovery(record, reply)
             : await captured.reconcileCapture(record, reply)
         } finally {
-          port.releaseRecoveryRequest(requestKey)
+          releaseCompletedRecoveryRequest(requestKey)
           requestKey.fill(0)
         }
       },
@@ -5687,7 +5691,7 @@ export function createGroupPeerWithControlWalk<
           inFlightEntries = ledgerBefore
           await runSerial(refreshControl)
         } finally {
-          if (!requestKeySaved) port.releaseRecoveryRequest(requestKey)
+          if (!requestKeySaved) releaseCompletedRecoveryRequest(requestKey)
         }
       }
       if (record.stage === 'adopted') {
@@ -5958,7 +5962,7 @@ export function createGroupPeerWithControlWalk<
               await refreshControl()
               return record
             } finally {
-              if (!requestKeySaved) port.releaseRecoveryRequest(requestKey)
+              if (!requestKeySaved) releaseCompletedRecoveryRequest(requestKey)
             }
           })
           if (built == null) continue

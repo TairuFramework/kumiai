@@ -209,50 +209,91 @@ describe('the rotation puts the group on a topic only the post-removal epoch sec
   })
 })
 
-test('terminal commits before saved handlers drain without new source effects', async () => {
-  const hub = new FakeHub()
-  const secret = new Uint8Array(32).fill(91)
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const alice = makeRoomPeer(hub, 'alice', secret, {})
-  const bob = makeRoomPeer(hub, 'bob', secret, {
-    'room/posted': async () => {
-      entered.resolve()
-      await release.promise
-    },
-  })
-  try {
-    await Promise.all([alice.peer.replay(), bob.peer.replay()])
-    await alice.peer.protocol('room').dispatch('room/posted', { data: { saved: true } })
-    await entered.promise
-    const outbox = bob.appOutbox
-    await bob.peer.protocol('room').dispatch('room/posted', { data: { retained: true } })
-    await publishCommit({
-      authenticator: memoryAuthenticator(bob.mls),
-      hub,
-      senderDID: 'admin',
-      recoverySecret: secret,
-      epoch: 1,
-      removes: ['bob'],
+test.each([false, true])(
+  'terminal commits before saved handlers drain without new source effects (certified=%s)',
+  async (certified) => {
+    const hub = new FakeHub()
+    const secret = new Uint8Array(32).fill(91)
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const alice = makeRoomPeer(hub, 'alice', secret, {})
+    const bob = makeRoomPeer(hub, 'bob', secret, {
+      'room/posted': async () => {
+        entered.resolve()
+        await release.promise
+      },
     })
-    await vi.waitFor(async () => expect((await bob.mls.readEvidence()).terminal).toBe(true))
-    expect((await bob.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
-    expect(bob.mls.epoch(), 'removal commits without advancing the source epoch').toBe(1)
-    const starts = bob.crypto.starts
-    const fetch = vi.spyOn(hub, 'fetchTopic')
-    const publish = vi.spyOn(hub, 'publish')
-    await bob.peer.outcomes()
-    expect(await outbox.list(), 'clearing waits for the paused handler').toHaveLength(1)
-    expect(await bob.crypto.pending?.list()).toHaveLength(1)
-    expect(bob.crypto.starts, 'terminal completion starts no source crypto').toEqual(starts)
-    expect(fetch).not.toHaveBeenCalled()
-    expect(publish).not.toHaveBeenCalled()
-    release.resolve()
-    await bob.peer.drainOpened()
-    await vi.waitFor(async () => expect(await outbox.list()).toEqual([]))
-  } finally {
-    release.resolve()
-    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
-    await Promise.all([alice.peer.drained(), bob.peer.drained()])
-  }
-})
+    try {
+      await Promise.all([alice.peer.replay(), bob.peer.replay()])
+      await alice.peer.protocol('room').dispatch('room/posted', { data: { saved: true } })
+      await entered.promise
+      const outbox = bob.appOutbox
+      const remove = outbox.remove.bind(outbox)
+      let refuseFinalisation = certified
+      const removals = vi.spyOn(outbox, 'remove').mockImplementation(async (...args) => {
+        if (refuseFinalisation) throw new Error('initial certified finalisation failed')
+        return remove(...args)
+      })
+      const clearing = vi.spyOn(outbox, 'clear')
+      await bob.peer.protocol('room').dispatch('room/posted', { data: { retained: true } })
+      const certifiedOccurrence: { value: Awaited<ReturnType<typeof outbox.loadSettlement>> } = {
+        value: null,
+      }
+      if (certified) {
+        await vi.waitFor(async () => {
+          certifiedOccurrence.value = await outbox.loadSettlement(0)
+          expect(certifiedOccurrence.value).not.toBeNull()
+          expect(removals).toHaveBeenCalled()
+        })
+      }
+      await publishCommit({
+        authenticator: memoryAuthenticator(bob.mls),
+        hub,
+        senderDID: 'admin',
+        recoverySecret: secret,
+        epoch: 1,
+        removes: ['bob'],
+      })
+      await vi.waitFor(async () => expect((await bob.mls.readEvidence()).terminal).toBe(true))
+      expect((await bob.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
+      expect(bob.mls.epoch(), 'removal commits without advancing the source epoch').toBe(1)
+      refuseFinalisation = false
+      removals.mockClear()
+      const starts = bob.crypto.starts
+      const fetch = vi.spyOn(hub, 'fetchTopic')
+      const publish = vi.spyOn(hub, 'publish')
+      await bob.peer.outcomes()
+      await new Promise((resolve) => setTimeout(resolve, 1200))
+      expect(await outbox.list(), 'clearing waits for the paused handler').toHaveLength(1)
+      expect(removals, 'terminal certified settlement waits for drain').not.toHaveBeenCalled()
+      expect(clearing, 'clearing transaction waits for drain').not.toHaveBeenCalled()
+      expect(await bob.crypto.pending?.list()).toHaveLength(1)
+      expect(bob.crypto.starts, 'terminal completion starts no source crypto').toEqual(starts)
+      expect(fetch).not.toHaveBeenCalled()
+      expect(publish).not.toHaveBeenCalled()
+      release.resolve()
+      await bob.peer.drainOpened()
+      await vi.waitFor(async () => expect(await outbox.list()).toEqual([]))
+      expect(clearing, 'terminal rows share the clearing transaction').toHaveBeenCalledOnce()
+      if (certified) {
+        expect(
+          removals,
+          'certified row settles in clear rather than a separate removal',
+        ).not.toHaveBeenCalled()
+        expect(await outbox.events()).toContainEqual(
+          expect.objectContaining({
+            kind: 'published',
+            occurrence: expect.objectContaining({
+              position: certifiedOccurrence.value?.sequenceID,
+              topicID: certifiedOccurrence.value?.topicID,
+            }),
+          }),
+        )
+      }
+    } finally {
+      release.resolve()
+      await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+      await Promise.all([alice.peer.drained(), bob.peer.drained()])
+    }
+  },
+)

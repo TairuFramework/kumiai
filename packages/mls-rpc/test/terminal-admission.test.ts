@@ -22,6 +22,7 @@ import { restoreCaptured } from '../src/registry/reserve.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { controlAdoptionFixture } from './fixtures/control-adoption.js'
+import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import {
   createRealGroup,
   testGroupMLSDependencies,
@@ -30,6 +31,7 @@ import {
 import { createRegistryFixture, registryFixtureRestore } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import type { createFixtureRegistry } from './fixtures/registry-restoration.js'
+import { MemoryControlHandle } from './fixtures/sealed-memory-mls.js'
 import { flushReady } from './fixtures/source-executor.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
@@ -400,11 +402,33 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
   )
 })
 
-test.each(['real-mls', 'double'] as const)(
-  'delayed terminal proof closes source before observers know removal (%s)',
-  async (mode) => {
+test.each(sourceReplayModes)(
+  'delayed terminal proof closes source before observers know removal ($mode, $context)',
+  async ({ mode, context }) => {
+    const prototype =
+      mode === 'real-mls' ? Mls.GroupHandle.prototype : MemoryControlHandle.prototype
+    const exporter = vi.spyOn(prototype, 'exportSecret')
+    const header = vi.spyOn(prototype, 'readCommitHeader')
+    let keyGenerations = 0
+    const getSuite = Mls.nobleCryptoProvider.getCiphersuiteImpl.bind(Mls.nobleCryptoProvider)
+    const provider = vi
+      .spyOn(Mls.nobleCryptoProvider, 'getCiphersuiteImpl')
+      .mockImplementation(async (id) => {
+        const suite = await getSuite(id)
+        return {
+          ...suite,
+          hpke: {
+            ...suite.hpke,
+            generateKeyPair: async (...args) => {
+              keyGenerations++
+              return suite.hpke.generateKeyPair(...args)
+            },
+          },
+        }
+      })
     const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
       backgroundMaintenance: 'gated',
+      ownershipContext: context === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
     })
     const f = group.fixture()
     const mls = await createRegistryGroupMLS({
@@ -419,8 +443,17 @@ test.each(['real-mls', 'double'] as const)(
     if (binding === undefined) throw new Error('Missing control batch')
     const wire = await f.registry.sourceWire(group.key)
     const cryptoPort = group.receiver()
+    exporter.mockClear()
     await cryptoPort.exportSecret('live-calibration')
+    expect(exporter, 'live exporter reaches its primitive').toHaveBeenCalled()
     const commit = await group.prepareCommit(0)
+    header.mockClear()
+    await mls.readCommitHeader(commit)
+    expect(header, 'live header reaches its primitive').toHaveBeenCalled()
+    keyGenerations = 0
+    const liveRequest = await mls.createRecoveryRequest('live-calibration')
+    expect(keyGenerations, 'live recovery reaches private key generation').toBeGreaterThan(0)
+    mls.releaseRecoveryRequest(liveRequest.requestKey)
     const mutationID = crypto.randomUUID()
     const proof = f.holdProof(mutationID)
     f.armWorkFault(mutationID, 'commit-then-reject')
@@ -466,6 +499,17 @@ test.each(['real-mls', 'double'] as const)(
         PeerRemovedError,
       )
       const before = f.restores()
+      exporter.mockClear()
+      header.mockClear()
+      keyGenerations = 0
+      const assertNoPrimitives = () => {
+        expect(exporter, 'closed references never enter exporter primitive').not.toHaveBeenCalled()
+        expect(
+          header,
+          'closed references never enter commit-header primitive',
+        ).not.toHaveBeenCalled()
+        expect(keyGenerations, 'closed references never enter recovery key generation').toBe(0)
+      }
       const restore = vi.spyOn(Mls, 'restoreGroup')
       try {
         const calls = [
@@ -479,9 +523,20 @@ test.each(['real-mls', 'double'] as const)(
         )
         await flushReady()
         expect(f.restores(), 'owner excludes private work during unknown proof').toBe(before)
+        assertNoPrimitives()
         proof.release()
         for (const result of await Promise.all(calls))
           expect(result).toBeInstanceOf(PeerRemovedError)
+        assertNoPrimitives()
+        for (const work of [
+          () => cryptoPort.exportSecret('after-proof'),
+          () => mls.readCommitHeader(commit),
+          () => mls.createRecoveryRequest('after-proof'),
+        ])
+          await expect(Promise.resolve().then<unknown>(() => work())).rejects.toBeInstanceOf(
+            PeerRemovedError,
+          )
+        assertNoPrimitives()
         expect(f.restores(), 'closed references restore no source').toBe(before)
         expect(restore, 'closed references initiate no MLS restoration').not.toHaveBeenCalled()
       } finally {
@@ -492,6 +547,9 @@ test.each(['real-mls', 'double'] as const)(
       proof.release()
       await removed
       await group.close()
+      exporter.mockRestore()
+      header.mockRestore()
+      provider.mockRestore()
     }
   },
 )

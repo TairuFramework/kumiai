@@ -127,7 +127,7 @@ test('unknown remove and event acknowledgement are harmless', async () => {
   expect(await outbox.events()).toEqual(failed)
 })
 
-test('clear preserves every entry when one has a settlement obligation', async () => {
+test('clear settles certified occurrences and fails other entries exactly once', async () => {
   const outbox = store()
   await outbox.put(entry())
   const attempted = {
@@ -153,10 +153,25 @@ test('clear preserves every entry when one has a settlement obligation', async (
   expect(
     await outbox.recordSettlement(1, obligation, { identity, stateVersion: 3, attemptID: 'owed' }),
   ).toEqual({ recorded: true })
-  const rows = await outbox.list()
   const events = await outbox.events()
-  await expect(outbox.clear()).rejects.toThrow()
-  expect(await outbox.list()).toEqual(rows)
-  expect(await outbox.events()).toEqual(events)
-  expect(await outbox.loadSettlement(1)).toEqual(obligation)
+  await expect(outbox.clear()).resolves.toBeUndefined()
+  expect(await outbox.list()).toEqual([])
+  expect(await outbox.loadSettlement(1)).toBeNull()
+  const cleared = await outbox.events()
+  expect(cleared).toEqual([
+    ...events,
+    expect.objectContaining({ kind: 'failed', reason: 'removed', entry: entry() }),
+    expect.objectContaining({
+      kind: 'published',
+      entry: attempted,
+      occurrence: {
+        incarnation: 1,
+        segment: 2,
+        topicID: obligation.topicID,
+        position: obligation.sequenceID,
+      },
+    }),
+  ])
+  await outbox.clear()
+  expect(await outbox.events()).toEqual(cleared)
 })

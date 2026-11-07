@@ -138,9 +138,35 @@ export function createMemoryAppOutbox(params: {
     },
     clear: () =>
       serial(() => {
-        if (obligations.size !== 0)
-          throw new Error('Certified entry requires its original occurrence')
-        for (const seq of rows.keys()) remove(seq)
+        for (const [seq, entry] of rows) {
+          const obligation = obligations.get(seq)
+          const attempt = entry.lastAttempt
+          if (
+            obligation !== undefined &&
+            (entry.status !== 'accepted' ||
+              obligation.outcome !== 'published' ||
+              attempt === null ||
+              attempt.incarnation !== params.key.incarnation ||
+              attempt.publishID !== obligation.attemptID ||
+              attempt.topicID !== obligation.topicID)
+          )
+            throw new Error('Publication occurrence mismatch')
+        }
+        for (const [seq, entry] of rows) {
+          const obligation = obligations.get(seq)
+          const attempt = entry.lastAttempt
+          remove(
+            seq,
+            obligation === undefined || attempt === null
+              ? undefined
+              : {
+                  incarnation: attempt.incarnation,
+                  segment: attempt.segment,
+                  topicID: obligation.topicID,
+                  position: obligation.sequenceID,
+                },
+          )
+        }
       }),
     events: () => serial(() => [...events.values()].map(copy)),
     ackEvent: (id) =>

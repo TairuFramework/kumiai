@@ -42,6 +42,7 @@ export type AppOutbox = {
   ): Promise<AppSettlementResult>
   loadSettlement(seq: number): Promise<AppSettlementObligation | null>
   remove(seq: number, outcome?: AppPublicationOutcome): Promise<void>
+  /** Atomically settles certified occurrences, fails remaining entries and clears the rows. */
   clear(): Promise<void>
   events(): Promise<Array<AppStatusEvent>>
   ackEvent(id: string): Promise<void>

@@ -1244,3 +1244,105 @@ test.each(['ahead', 'retention-gap', 'incomplete'] as const)(
     expect((await again.control.load()).commitOnce).toEqual(saved.slot)
   },
 )
+
+test('delayed terminal settlement excludes peer exporter, header and recovery primitives', async () => {
+  let revoked: Error | undefined
+  const listeners = new Set<(error: Error) => void>()
+  const gate = {
+    binding: { key: { groupID: 'memory-group', incarnation: 1 }, generation: 1 },
+    assertInvocation() {
+      if (revoked !== undefined) throw revoked
+    },
+    onRevoked(listener: (error: Error) => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+  const hub = new FakeHub()
+  const mls = createMemoryGroupMLS({ localDID: 'bob', epoch: 1, recoverySecret: secret })
+  const crypto = createFakeCrypto({ localDID: 'bob', epoch: 1 })
+  const exporter = vi.spyOn(crypto, 'exportSecret')
+  const header = vi.spyOn(mls, 'readCommitHeader')
+  const recovery = vi.spyOn(mls, 'createRecoveryRequest')
+  const bob = member(hub, {
+    mls,
+    crypto,
+    sourceWire: gate,
+    recovery: { timeoutMs: 20, deadlineMs: 50, getDelayMs: () => 0 },
+  })
+  await bob.peer.replay()
+  await publishCommit({
+    authenticator: memoryAuthenticator(mls),
+    hub,
+    senderDID: 'alice',
+    recoverySecret: secret,
+    epoch: 1,
+  })
+  await bob.controlWalk.walkCommits()
+  const publish = hub.publish.bind(hub)
+  vi.spyOn(hub, 'publish').mockImplementation(async (input) => {
+    if (decodeHandshakeFrame(input.payload).kind === HANDSHAKE_KIND.recoveryRequest)
+      throw new Error('live calibration request has no responder')
+    return publish(input)
+  })
+  await bob.peer.recover().catch(() => {})
+  expect(exporter, 'live peer reaches exporter').toHaveBeenCalled()
+  expect(header, 'live peer reaches commit-header primitive').toHaveBeenCalled()
+  expect(recovery, 'live peer reaches recovery crypto').toHaveBeenCalled()
+  const entered = Promise.withResolvers<void>()
+  const proof = Promise.withResolvers<void>()
+  const process = mls.processCommit.bind(mls)
+  vi.spyOn(mls, 'processCommit').mockImplementation(async (...args) => {
+    const result = await process(...args)
+    revoked = new Error('terminal submitted; proof pending')
+    for (const listener of listeners) listener(revoked)
+    entered.resolve()
+    await proof.promise
+    return result
+  })
+  await publishCommit({
+    authenticator: memoryAuthenticator(mls),
+    hub,
+    senderDID: 'alice',
+    recoverySecret: secret,
+    epoch: mls.epoch(),
+    removes: ['bob'],
+  })
+  const walking = bob.controlWalk.walkCommits().catch(() => {})
+  try {
+    await Promise.race([
+      entered.promise,
+      walking.then(() => {
+        throw new Error('Removal did not reach delayed settlement')
+      }),
+    ])
+    exporter.mockClear()
+    header.mockClear()
+    recovery.mockClear()
+    const assertNoPrimitives = () => {
+      expect(exporter, 'terminal peer never enters exporter').not.toHaveBeenCalled()
+      expect(header, 'terminal peer never enters commit-header primitive').not.toHaveBeenCalled()
+      expect(recovery, 'terminal peer never enters recovery crypto').not.toHaveBeenCalled()
+    }
+    const attempt = async () => {
+      await Promise.allSettled([
+        bob.peer.resync(),
+        bob.peer.recover(),
+        bob.peer.protocol('chat').dispatch('chat/posted', { data: {} }),
+      ])
+      assertNoPrimitives()
+    }
+    const pending = attempt()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assertNoPrimitives()
+    proof.resolve()
+    await pending
+    await walking
+    await attempt()
+  } finally {
+    proof.resolve()
+    await walking
+  }
+})

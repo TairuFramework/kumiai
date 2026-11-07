@@ -186,6 +186,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
 
   const removeProven = async (): Promise<boolean> => {
     for (const seq of proven) {
+      if (removed) return !closed
       const publication = publications.get(seq)
       const attempt = publication?.frame.entry.lastAttempt
       if (publication === undefined || attempt == null) continue
@@ -374,8 +375,6 @@ export function createLogDelivery(params: LogDeliveryParams) {
     await params.ready()
     await params.queue.ready()
     if (closed) return
-    // Certified occurrences precede terminal clearing and every safety exit.
-    if (!(await removeProven())) return
     if (removed) {
       if (params.queue.lowestUnresolvedSeq() != null) return
       const seqs = params.queue.entries().map((entry) => entry.seq)
@@ -388,6 +387,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
       if (!closed) params.cleared({ reason: 'removed', seqs })
       return
     }
+    if (!(await removeProven())) return
     if (safetyHeld()) return
     // Prefer resends in original order; a full queue must drain before admitting them.
     while (resend.length > 0) {
