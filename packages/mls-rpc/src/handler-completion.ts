@@ -73,6 +73,7 @@ export function createHandlerCompletion<TTx extends GroupTransaction>(params: {
   return handlerCompletionForEntry({ capability, binding, key: params.key })
 }
 
+/** Completion uses sealed pending/cursor storage independently of source admission. */
 export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: {
   capability: EntryCapability<TTx>
   binding: object

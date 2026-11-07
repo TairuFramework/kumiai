@@ -6323,11 +6323,6 @@ export function createGroupPeerWithControlWalk<
         }
       }
       if (stopped()) return
-      if (removalCommitted()) {
-        await ensurePendingRestored()
-        appLane.retryDelivery()
-        return
-      }
       mux.start()
       if (hardControlHeld()) return
       let anchorBackoff = 100
@@ -6441,7 +6436,7 @@ export function createGroupPeerWithControlWalk<
       )
         throw error
     } finally {
-      // Owed storage work survives every early safety exit, without control topics or a drain.
+      // Restore owed plaintext after source exits; clearing separately awaits completion.
       if (!disposed && (sourceRevocation !== undefined || removalCommitted())) {
         await ensurePendingRestored()
         appLane.retryDelivery()

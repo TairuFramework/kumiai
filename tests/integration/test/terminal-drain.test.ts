@@ -2,14 +2,25 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import type { HubPublishParams } from '@kumiai/hub-tunnel'
 import {
   appFrameIdempotencyKey,
+  asLogPosition,
   commitTopic,
+  controlBatch,
+  digestAppliedCommit,
   encodeAppAAD,
+  frameID,
   type GroupHandlerMetadata,
+  PeerRemovedError,
   protocolTopic,
 } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
+import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
+import { createLedgerEntrySlot } from '../../../packages/mls-rpc/src/mls.js'
+import { createRegistryGroupMLS } from '../../../packages/mls-rpc/src/registry-group-mls.js'
 import { createRealGroup } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
+import { createRegistryCryptoGroup } from '../../../packages/mls-rpc/test/fixtures/registry-crypto.js'
+import { flushReady } from '../../../packages/mls-rpc/test/fixtures/source-executor.js'
+import { createHubMux } from '../../../packages/rpc/src/hub-mux.js'
 import { buildRemoveCommit, type Member, makeMember, restoreMemberHandle } from './app-lane-e2e.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -183,5 +194,133 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
     await alice.peer.dispose()
     await alice.peer.drained()
     await hub.dispose()
+  }
+})
+
+test('delayed terminal proof excludes source wire and queues saved completion', async () => {
+  const group = await createRegistryCryptoGroup('real-mls', crypto.randomUUID(), 2, {
+    backgroundMaintenance: 'gated',
+  })
+  const f = group.fixture()
+  const wire = createWireHub()
+  const connection = wire.connect(f.identity)
+  const gate = await f.registry.sourceWire(group.key)
+  const mux = createHubMux({ hub: connection, localDID: f.identity.id, sourceWire: gate })
+  const mls = await createRegistryGroupMLS({
+    registry: f.registry,
+    key: group.key,
+    recovery: f.environment,
+    identity: f.identity,
+    entrySlot: createLedgerEntrySlot(),
+    target: { targetID: 'hub', topicID: 'removal' },
+  })
+  const batch = controlBatch(mls)
+  if (batch === undefined) throw new Error('Missing managed batch')
+  const { secret } = await group.receiver().exportSecret('proof-topic')
+  const topicID = protocolTopic(secret, group.access().epoch(), 'chat')
+  const aad = encodeAppAAD({ topicID, intent: 'log' })
+  const ciphertext = await group.sender.handle.encrypt(encodeEventFrame('posted', {}), { aad })
+  const frame = {
+    ...group.key,
+    id: frameID(topicID, ciphertext),
+    topicID,
+    protocol: 'chat',
+    segment: group.access().epoch(),
+    position: '01',
+  }
+  await group.receiver().unwrap(ciphertext, { expectedAAD: aad, frame })
+  mux.start()
+  mux.retainTopic(topicID)
+  await mux.publish({ topicID, payload: new Uint8Array([1]) })
+  await mux.fetchTopic({ topicID })
+  const publish = vi.spyOn(connection, 'publish')
+  const fetch = vi.spyOn(connection, 'fetchTopic')
+  const commit = await group.prepareCommit(0)
+  const mutationID = crypto.randomUUID()
+  const proof = f.holdProof(mutationID)
+  f.armWorkFault(mutationID, 'commit-then-reject')
+  const removal = batch
+    .run({
+      source: 'remove',
+      prepare: async (scope) => {
+        const epoch = await scope.readEpoch()
+        return scope.prepareCommit(commit, {
+          adoption: (staged) => ({
+            mutationID,
+            changes: {
+              commitOnce: null,
+              cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+              putApplied: [
+                {
+                  epoch,
+                  digest: digestAppliedCommit(commit),
+                  payloadDigest: 'remove',
+                  sequenceID: asLogPosition('01'),
+                  opID: null,
+                  removed: staged.removed,
+                },
+              ],
+            },
+          }),
+        })
+      },
+    })
+    .then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+  let completing: Promise<void> | undefined
+  try {
+    await Promise.race([
+      proof.started,
+      removal.then((error) => {
+        throw error ?? new Error('Proof not retained')
+      }),
+    ])
+    expect(group.access().admission().admissible, 'terminal observation is still delayed').toBe(
+      true,
+    )
+    const attempts = await Promise.all(
+      [
+        () => mux.publish({ topicID, payload: new Uint8Array([2]) }),
+        () => mux.fetchTopic({ topicID }),
+      ].map((invoke) =>
+        Promise.resolve()
+          .then<unknown>(() => invoke())
+          .catch((error: unknown) => error),
+      ),
+    )
+    for (const result of attempts) expect(result).toBeInstanceOf(PeerRemovedError)
+    expect(publish, 'actual publish invocation stays zero before proof').not.toHaveBeenCalled()
+    expect(fetch, 'actual fetch invocation stays zero before proof').not.toHaveBeenCalled()
+    const restores = f.restores()
+    const recoveryAttempt = Promise.resolve()
+      .then(() => mls.createRecoveryRequest('closed'))
+      .catch((error: unknown) => error)
+    let completed = false
+    completing = createHandlerCompletion({ persistence: f.device.groups, key: group.key })
+      .complete([frame.id])
+      .then(() => {
+        completed = true
+      })
+    await flushReady()
+    expect(completed, 'unknown terminal outcome retains the owner ahead of completion').toBe(false)
+    expect(f.restores(), 'queued recovery starts no private restoration before proof').toBe(
+      restores,
+    )
+    proof.release()
+    expect(await removal).toBeUndefined()
+    await completing
+    expect(await recoveryAttempt).toBeInstanceOf(PeerRemovedError)
+    expect(completed).toBe(true)
+    expect(await group.access().pending.list()).toEqual([])
+  } finally {
+    proof.release()
+    await removal
+    await completing
+    await mux.dispose()
+    await connection.disconnect()
+    await wire.dispose()
+    await group.close()
   }
 })

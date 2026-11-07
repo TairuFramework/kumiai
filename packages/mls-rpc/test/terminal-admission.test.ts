@@ -30,6 +30,7 @@ import {
 import { createRegistryFixture, registryFixtureRestore } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import type { createFixtureRegistry } from './fixtures/registry-restoration.js'
+import { flushReady } from './fixtures/source-executor.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
 
@@ -398,3 +399,99 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
     },
   )
 })
+
+test.each(['real-mls', 'double'] as const)(
+  'delayed terminal proof closes source before observers know removal (%s)',
+  async (mode) => {
+    const group = await createRegistryCryptoGroup(mode, crypto.randomUUID(), 2, {
+      backgroundMaintenance: 'gated',
+    })
+    const f = group.fixture()
+    const mls = await createRegistryGroupMLS({
+      registry: f.registry,
+      key: group.key,
+      recovery: f.environment,
+      identity: f.identity,
+      entrySlot: createLedgerEntrySlot(),
+      target: { targetID: 'hub', topicID: 'removal' },
+    })
+    const binding = controlBatch(mls)
+    if (binding === undefined) throw new Error('Missing control batch')
+    const wire = await f.registry.sourceWire(group.key)
+    const cryptoPort = group.receiver()
+    await cryptoPort.exportSecret('live-calibration')
+    const commit = await group.prepareCommit(0)
+    const mutationID = crypto.randomUUID()
+    const proof = f.holdProof(mutationID)
+    f.armWorkFault(mutationID, 'commit-then-reject')
+    const removed = binding
+      .run({
+        source: 'removal',
+        prepare: async (scope) => {
+          const epoch = await scope.readEpoch()
+          return scope.prepareCommit(commit, {
+            adoption: (staged) => ({
+              mutationID,
+              changes: {
+                commitOnce: null,
+                cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+                putApplied: [
+                  {
+                    epoch,
+                    digest: digestAppliedCommit(commit),
+                    payloadDigest: 'removal',
+                    sequenceID: asLogPosition('01'),
+                    opID: null,
+                    removed: staged.removed,
+                  },
+                ],
+              },
+            }),
+          })
+        },
+      })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    try {
+      await Promise.race([
+        proof.started,
+        removed.then((error) => {
+          throw error ?? new Error('Proof was not retained')
+        }),
+      ])
+      expect(group.access().admission().admissible, 'observers have not learned removal').toBe(true)
+      expect(() => wire.assertInvocation(), 'wire closes before terminal proof').toThrow(
+        PeerRemovedError,
+      )
+      const before = f.restores()
+      const restore = vi.spyOn(Mls, 'restoreGroup')
+      try {
+        const calls = [
+          () => cryptoPort.exportSecret('closed'),
+          () => mls.readCommitHeader(commit),
+          () => mls.createRecoveryRequest('closed'),
+        ].map((work) =>
+          Promise.resolve()
+            .then<unknown>(() => work())
+            .catch((error: unknown) => error),
+        )
+        await flushReady()
+        expect(f.restores(), 'owner excludes private work during unknown proof').toBe(before)
+        proof.release()
+        for (const result of await Promise.all(calls))
+          expect(result).toBeInstanceOf(PeerRemovedError)
+        expect(f.restores(), 'closed references restore no source').toBe(before)
+        expect(restore, 'closed references initiate no MLS restoration').not.toHaveBeenCalled()
+      } finally {
+        restore.mockRestore()
+      }
+      expect(await removed).toBeUndefined()
+    } finally {
+      proof.release()
+      await removed
+      await group.close()
+    }
+  },
+)

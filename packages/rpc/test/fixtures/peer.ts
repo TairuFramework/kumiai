@@ -51,6 +51,7 @@ import type {
   RecoveryContinuation,
   StoredRejoinRecord,
 } from '../../src/recovery-types.js'
+import type { SourceWireGate } from '../../src/source-wire.js'
 import { commitTopic } from '../../src/topic.js'
 import { createMemoryAnchorStore, type MemoryAnchorStore } from './anchor.js'
 import { createMemoryAppCursorStore, type MemoryAppCursorStore } from './app-cursor.js'
@@ -156,6 +157,7 @@ export type MakeMLSPeerOptions = {
   members?: Array<string>
   /** Restart over the durable database and app stores. */
   restartOf?: TestPeer
+  sourceWire?: SourceWireGate
   /** Reuse an existing group state without a restart — a peer built over a handle made here. */
   mls?: MemoryGroupMLS
   crypto?: FakeCrypto
@@ -293,7 +295,7 @@ export function makeMLSPeer(
   const welcomes = options.welcomes ?? restartOf?.welcomes ?? []
   const ports = memoryControlPorts(mls, crypto, options.build ?? buildOperation, recoverySecret)
   const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
-    sourceWire: createMemorySourceWire(),
+    sourceWire: options.sourceWire ?? createMemorySourceWire(),
     completion: options.completion ?? createTestCompletion(control.key, crypto.pending),
     openedDeliveryContext:
       'openedDeliveryContext' in options ? options.openedDeliveryContext : openedDeliveryContext,

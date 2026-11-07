@@ -1,6 +1,6 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
@@ -68,11 +68,12 @@ function makeRoomPeer(
   })
   const anchorStore = createMemoryAnchorStore({ backing: mls.anchorStore() })
   const appCursorStore = createMemoryAppCursorStore()
+  const application = memoryApplicationPorts(mls, crypto)
   const peer = createGroupPeer<Protocols>({
     sourceWire: createMemorySourceWire(),
     openedDeliveryContext,
     completion: createTestCompletion(mls.control().key, crypto.pending),
-    ...memoryApplicationPorts(mls, crypto),
+    ...application,
     appOutboxLimit: 128,
     hub,
     crypto,
@@ -84,7 +85,15 @@ function makeRoomPeer(
     protocols: { room },
     handlers: { room: handlers } as never,
   })
-  return { peer, crypto, mls, control: mls.control(), anchorStore, appCursorStore }
+  return {
+    peer,
+    crypto,
+    mls,
+    appOutbox: application.appOutbox,
+    control: mls.control(),
+    anchorStore,
+    appCursorStore,
+  }
 }
 
 describe('the rotation puts the group on a topic only the post-removal epoch secret names', () => {
@@ -198,4 +207,52 @@ describe('the rotation puts the group on a topic only the post-removal epoch sec
     await bob.peer.dispose()
     await carol.peer.dispose()
   })
+})
+
+test('terminal commits before saved handlers drain without new source effects', async () => {
+  const hub = new FakeHub()
+  const secret = new Uint8Array(32).fill(91)
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const alice = makeRoomPeer(hub, 'alice', secret, {})
+  const bob = makeRoomPeer(hub, 'bob', secret, {
+    'room/posted': async () => {
+      entered.resolve()
+      await release.promise
+    },
+  })
+  try {
+    await Promise.all([alice.peer.replay(), bob.peer.replay()])
+    await alice.peer.protocol('room').dispatch('room/posted', { data: { saved: true } })
+    await entered.promise
+    const outbox = bob.appOutbox
+    await bob.peer.protocol('room').dispatch('room/posted', { data: { retained: true } })
+    await publishCommit({
+      authenticator: memoryAuthenticator(bob.mls),
+      hub,
+      senderDID: 'admin',
+      recoverySecret: secret,
+      epoch: 1,
+      removes: ['bob'],
+    })
+    await vi.waitFor(async () => expect((await bob.mls.readEvidence()).terminal).toBe(true))
+    expect((await bob.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
+    expect(bob.mls.epoch(), 'removal commits without advancing the source epoch').toBe(1)
+    const starts = bob.crypto.starts
+    const fetch = vi.spyOn(hub, 'fetchTopic')
+    const publish = vi.spyOn(hub, 'publish')
+    await bob.peer.outcomes()
+    expect(await outbox.list(), 'clearing waits for the paused handler').toHaveLength(1)
+    expect(await bob.crypto.pending?.list()).toHaveLength(1)
+    expect(bob.crypto.starts, 'terminal completion starts no source crypto').toEqual(starts)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(publish).not.toHaveBeenCalled()
+    release.resolve()
+    await bob.peer.drainOpened()
+    await vi.waitFor(async () => expect(await outbox.list()).toEqual([]))
+  } finally {
+    release.resolve()
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+    await Promise.all([alice.peer.drained(), bob.peer.drained()])
+  }
 })

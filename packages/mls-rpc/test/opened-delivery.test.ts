@@ -6,6 +6,7 @@ import {
   createOpenedAppHandler,
   encodeAppAAD,
   type GroupCrypto,
+  type GroupHandlerMetadata,
   type LogHub,
   type MailboxHub,
   normaliseOpenedAppHandler,
@@ -33,6 +34,7 @@ import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.j
 import { createRegistryFixture, registryFixtureForceOwnerMarker } from './fixtures/registry.js'
 import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
 import { createFixtureRegistry } from './fixtures/registry-restoration.js'
+import { writeSideRow } from './fixtures/storage-persistence.js'
 
 const protocols = {
   chat: {
@@ -168,6 +170,99 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       expect(await capability.read(env.key.groupID, (reads) => reads.pendingFrames(1))).toEqual([])
       await reconstructed.close()
     })
+
+    test.each(['at-least-once', 'transactional'] as const)(
+      'saved plaintext completion survives terminal and unreadable MLS state (%s)',
+      async (policy) => {
+        const env = await setup(mode, supplied)
+        const record = env.record('terminal-restart')
+        const probe = env.record('terminal-codec-probe')
+        await env.plant([record, probe])
+        await env.capability.run(
+          { groupID: env.key.groupID, mutationID: crypto.randomUUID() },
+          async (reads, closing) => {
+            const previous = await reads.state(1)
+            if (previous === null || previous.deleted) throw new Error('Missing source')
+            const state = { ...previous, terminal: true, version: previous.version + 1 }
+            return closing.freeze({
+              source: env.key,
+              reason: 'terminal',
+              prepared: { expected: await reads.lifetime(), value: state },
+              domain: { states: [state], lifetime: null },
+            })
+          },
+          async (stores, state) => {
+            await stores.incarnation(1).state.save(state)
+          },
+        )
+        await env.fixture.corruptState(env.key, 'unreadable')
+        const reopened = await env.fixture.reopen()
+        try {
+          const completion = createHandlerCompletion({
+            persistence: reopened.device.groups,
+            key: env.key,
+          })
+          expect(
+            createHandlerCompletion({ persistence: reopened.device.groups, key: env.key }),
+          ).toBe(completion)
+          await expect(
+            completion.complete([probe.frame.id]),
+            'saved plaintext codecs and completion need no source admission',
+          ).resolves.toBeUndefined()
+          const complete = vi.spyOn(completion, 'complete')
+          const transact = vi.spyOn(completion, 'transact')
+          const effects: Array<string> = []
+          const handler = createOpenedAppHandler({
+            completion,
+            openedDeliveryContext: env.context,
+            localDID: 'bob',
+            protocols,
+            handlers: {
+              chat: {
+                posted: {
+                  mode: policy,
+                  handle: async (event: GroupHandlerMetadata & { tx?: MemoryTransaction }) => {
+                    expect(event.idempotencyKey).toBe(record.idempotencyKey)
+                    expect(event.epoch).toBe(record.epoch)
+                    if (event.tx !== undefined)
+                      await writeSideRow(event.tx, record.idempotencyKey, new Uint8Array([1]))
+                    if (event.idempotencyKey === undefined) throw new Error('Missing saved key')
+                    effects.push(event.idempotencyKey)
+                  },
+                },
+              },
+            },
+          })
+          const restores = reopened.restores()
+          const access = vi.spyOn(reopened.registry, 'access')
+          const deliver = () =>
+            drainStoredOpened({
+              persistence: reopened.device.groups,
+              key: env.key,
+              openedDeliveryContext: env.context,
+              deliver: handler,
+            })
+          await deliver()
+          expect(effects).toEqual([record.idempotencyKey])
+          expect(complete).toHaveBeenCalledTimes(policy === 'at-least-once' ? 1 : 0)
+          expect(transact).toHaveBeenCalledTimes(policy === 'transactional' ? 1 : 0)
+          await deliver()
+          expect(effects, 'terminal restart drains once through canonical completion').toEqual([
+            record.idempotencyKey,
+          ])
+          const entry = entryCapability(reopened.device.groups)
+          if (entry === null) throw new Error('Missing completion entry')
+          expect(await entry.read(env.key.groupID, (reads) => reads.pendingFrames(1))).toEqual([])
+          expect(await entry.read(env.key.groupID, (reads) => reads.appCursor(1, 'chat-4'))).toBe(
+            'A',
+          )
+          expect(reopened.restores(), 'sealed pending codec needs no MLS restorer').toBe(restores)
+          expect(access).not.toHaveBeenCalled()
+        } finally {
+          await reopened.close()
+        }
+      },
+    )
 
     test('detaching a source removes its handler fallback', async () => {
       const env = await setup(mode, supplied, 'peer factory')

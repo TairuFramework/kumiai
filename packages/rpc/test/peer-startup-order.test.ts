@@ -13,7 +13,11 @@ import {
   publishedCommitBytes,
   publishedCommitDigest,
 } from './fixtures/commits.js'
-import { completeTestRecord, createFakeCrypto } from './fixtures/fake-crypto.js'
+import {
+  completeTestRecord,
+  createFakeCrypto,
+  createTestCompletion,
+} from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { memoryAuthenticator } from './fixtures/memory-group-mls.js'
 import {
@@ -572,5 +576,82 @@ test.each(['published', 'confirmed'] as const)(
       ),
     ).toEqual(['barrier-confirmation-0'])
     expect((await again.control.load()).rejoin).toMatchObject({ stage, position: barrier.position })
+  },
+)
+
+test.each(['handler', 'transaction'] as const)(
+  'failed completion retains plaintext and blocks clearing (%s)',
+  async (failure) => {
+    vi.useFakeTimers()
+    const hub = new FakeHub()
+    const seed = makeMLSPeer(hub, 'bob', secret)
+    peers.push(seed)
+    await seed.peer.replay()
+    await seed.peer.dispose()
+    await seed.peer.drained()
+    seed.mls.adopt(seed.mls.buildCommit([], { removes: ['bob'] }))
+    await seed.database.saveState('bob', seed.mls.serializeState())
+    await seed.appOutbox.put({
+      seq: 1,
+      protocol: 'chat',
+      prc: 'chat/posted',
+      data: new Uint8Array([1]),
+      lastAttempt: null,
+      status: 'accepted',
+    })
+    const record = completeTestRecord(
+      {
+        frame: { id: 'failed', topicID: 'old-topic', protocol: 'chat', segment: 1, position: 'Z' },
+        senderDID: 'alice',
+        payload: encodeEventFrame('chat/posted', {}),
+      },
+      seed.control.key,
+      'chat/posted',
+      1,
+    )
+    const records = new Map([[record.frame.id, record]])
+    const crypto = createFakeCrypto({
+      localDID: 'bob',
+      pending: {
+        persistOpened: async (_state, opened) => {
+          records.set(opened.frame.id, opened)
+        },
+        list: async () => [...records.values()],
+        complete: async (id) => {
+          records.delete(id)
+        },
+      },
+    })
+    const handle = vi.fn(async () => {
+      throw new Error('completion failed')
+    })
+    const completion = createTestCompletion(seed.control.key, crypto.pending)
+    const transact = vi.spyOn(completion, 'transact')
+    const again = makeMLSPeer(hub, 'bob', secret, {
+      restartOf: seed,
+      crypto,
+      completion,
+      handlers: {
+        'chat/posted': failure === 'handler' ? handle : { mode: 'transactional', handle },
+      },
+    })
+    try {
+      await again.peer.outcomes()
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(
+        failure === 'handler' ? handle : transact,
+        'owed completion was attempted',
+      ).toHaveBeenCalled()
+      expect([...records.values()], 'timeouts retain plaintext').toEqual([record])
+      expect(
+        await again.appOutbox.list(),
+        'failed completion blocks terminal clearing',
+      ).toHaveLength(1)
+      await again.peer.dispose()
+      expect([...records.values()], 'disposal retains owed plaintext').toEqual([record])
+      expect(await again.appOutbox.list()).toHaveLength(1)
+    } finally {
+      await again.peer.dispose()
+    }
   },
 )

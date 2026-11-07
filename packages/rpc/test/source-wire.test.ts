@@ -17,7 +17,7 @@ import {
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
-import { memoryOperationHost } from './fixtures/peer.js'
+import { makeMLSPeer, memoryOperationHost } from './fixtures/peer.js'
 
 function deferred() {
   let resolve!: () => void
@@ -552,6 +552,102 @@ test('revoked nonterminal outcome acknowledgement is storage-only', async () => 
     await expect(peer.ack('saved'), 'ack settles after its deletion').resolves.toBeUndefined()
     expect((await host.control.load()).outcomes).toEqual([])
     expect(reads, 'storage acknowledgement never reads source epoch').not.toHaveBeenCalled()
+  } finally {
+    await peer.dispose()
+  }
+})
+
+test('revoked saved recovery acknowledgement releases and zeros the owned key', async () => {
+  const a = authority()
+  const hub = new FakeHub()
+  const secret = new Uint8Array(32).fill(89)
+  const members = ['alice', 'bob']
+  const bob = makeMLSPeer(hub, 'bob', secret, { epoch: 2, members })
+  const mls = createMemoryGroupMLS({ epoch: 1, localDID: 'alice', recoverySecret: secret, members })
+  const keys: Array<Uint8Array> = []
+  const create = mls.createRecoveryRequest.bind(mls)
+  vi.spyOn(mls, 'createRecoveryRequest').mockImplementation(async (...args) => {
+    const result = await create(...args)
+    keys.push(result.requestKey)
+    return result
+  })
+  const retire = vi.spyOn(mls, 'releaseRecoveryRequest')
+  const alice = makeMLSPeer(hub, 'alice', secret, { mls, members, sourceWire: a.gate })
+  const entered = deferred()
+  const release = deferred()
+  const publish = hub.publish.bind(hub)
+  vi.spyOn(hub, 'publish').mockImplementation(async (input) => {
+    if (
+      input.senderDID === 'alice' &&
+      input.topicID === commitTopic(secret) &&
+      input.retain === 'log'
+    ) {
+      entered.resolve()
+      await release.promise
+    }
+    return publish(input)
+  })
+  const recovery = alice.peer.recover().catch((error: unknown) => error)
+  try {
+    await entered.promise
+    const saved = (await alice.control.load()).rejoin
+    if (saved === null) throw new Error('Missing saved recovery')
+    expect(keys).toHaveLength(1)
+    const key = keys[0]
+    if (key === undefined) throw new Error('Missing owned request key')
+    expect(
+      key.some((byte) => byte !== 0),
+      'live recovery owns key material',
+    ).toBe(true)
+    a.close(new Error('publication closure'))
+    await alice.control.apply(
+      { deleteRejoin: true, putOutcomes: [{ id: 'ack', opID: null, at: 1, kind: 'unknown' }] },
+      'delete-recovery',
+    )
+    await expect(
+      alice.peer.ack('ack'),
+      'completion acknowledgement bypasses source gate',
+    ).resolves.toBeUndefined()
+    expect(retire, 'saved request retires after its record disappears').toHaveBeenCalledOnce()
+    expect(key, 'owned key is zeroed after retirement').toEqual(new Uint8Array(key.length))
+    expect((await alice.control.load()).outcomes).toEqual([])
+  } finally {
+    release.resolve()
+    await recovery
+    await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
+    await Promise.all([alice.peer.drained(), bob.peer.drained()])
+  }
+})
+
+test('crypto getter revocation refuses the raw source primitive', async () => {
+  const a = authority()
+  const crypto = createFakeCrypto({ epoch: 1, localDID: 'local' })
+  const peer = createGroupPeer({
+    sourceWire: a.gate,
+    hub: new FakeHub(),
+    crypto,
+    completion: createTestCompletion(),
+    localDID: 'local',
+    protocols: { chat: { posted: { type: 'event', data: { type: 'object' } } } },
+    handlers: { chat: {} as never },
+  })
+  try {
+    await peer.protocol('chat').dispatch('posted', { data: {} })
+    expect(crypto.starts.wrap, 'live primitive calibration').toBe(1)
+    const wrap = crypto.wrap.bind(crypto)
+    const error = new Error('closed by crypto getter')
+    Object.defineProperty(crypto, 'wrap', {
+      get() {
+        a.close(error)
+        return wrap
+      },
+    })
+    const result = await peer
+      .protocol('chat')
+      .dispatch('posted', { data: {} })
+      .catch((error: unknown) => error)
+    expect(crypto.starts.wrap, 'closed getter cannot start raw crypto').toBe(1)
+    expect(result).toBe(error)
   } finally {
     await peer.dispose()
   }
