@@ -216,6 +216,8 @@ test.each([false, true])(
     const secret = new Uint8Array(32).fill(91)
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
+    const finalise = Promise.withResolvers<void>()
+    const finalised = Promise.withResolvers<void>()
     const alice = makeRoomPeer(hub, 'alice', secret, {})
     const bob = makeRoomPeer(hub, 'bob', secret, {
       'room/posted': async () => {
@@ -229,10 +231,13 @@ test.each([false, true])(
       await entered.promise
       const outbox = bob.appOutbox
       const remove = outbox.remove.bind(outbox)
-      let refuseFinalisation = certified
       const removals = vi.spyOn(outbox, 'remove').mockImplementation(async (...args) => {
-        if (refuseFinalisation) throw new Error('initial certified finalisation failed')
-        return remove(...args)
+        if (certified) await finalise.promise
+        try {
+          return await remove(...args)
+        } finally {
+          finalised.resolve()
+        }
       })
       const clearing = vi.spyOn(outbox, 'clear')
       await bob.peer.protocol('room').dispatch('room/posted', { data: { retained: true } })
@@ -257,7 +262,10 @@ test.each([false, true])(
       await vi.waitFor(async () => expect((await bob.mls.readEvidence()).terminal).toBe(true))
       expect((await bob.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
       expect(bob.mls.epoch(), 'removal commits without advancing the source epoch').toBe(1)
-      refuseFinalisation = false
+      if (certified) {
+        finalise.resolve()
+        await finalised.promise
+      }
       removals.mockClear()
       const starts = bob.crypto.starts
       const fetch = vi.spyOn(hub, 'fetchTopic')
@@ -291,6 +299,7 @@ test.each([false, true])(
         )
       }
     } finally {
+      finalise.resolve()
       release.resolve()
       await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
       await Promise.all([alice.peer.drained(), bob.peer.drained()])

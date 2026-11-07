@@ -65,6 +65,7 @@ import { createMemoryHostDatabase, type MemoryHostDatabase, memoryInboundWrite }
 export type MemoryGroupMLS = GroupMLS & {
   publication<T>(fn: () => Promise<T>): Promise<T>
   stateVersion(): number
+  terminal(): boolean
   database(): MemoryHostDatabase
   persistInitialState(): Promise<void>
   acceptsCommitter(did: string): boolean
@@ -2165,6 +2166,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     database: () => hostDB,
     publication: serialise,
     stateVersion: () => hostDB.currentVersion(storageID),
+    terminal: () => hostDB.terminal(storageID),
     persistInitialState: () =>
       serialise(async () => {
         if ((await hostDB.loadState(storageID)) === null)

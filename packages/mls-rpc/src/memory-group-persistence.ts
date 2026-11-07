@@ -1,6 +1,11 @@
 import { normalizeDID } from '@kokuin/token'
 import { decodeClientState, decodeEpochRosterFact } from '@kumiai/mls'
-import { type CheckpointFactRecord, controlAdoptionAllowed, controlSafetyHeld } from '@kumiai/rpc'
+import {
+  type CheckpointFactRecord,
+  controlAdoptionAllowed,
+  controlSafetyHeld,
+  PeerRemovedError,
+} from '@kumiai/rpc'
 import { fromB64U } from '@sozai/codec'
 
 import { collectCertifiedApps, finaliseCertifiedAppInTransaction } from './app-settlement.js'
@@ -1580,7 +1585,19 @@ export function createMemoryGroupCoordinator(params: {
             let completed = false
             try {
               return await transitionOwned(
-                { groupID: key.groupID, key, active: false, mutationID },
+                {
+                  groupID: key.groupID,
+                  key,
+                  active: false,
+                  mutationID,
+                  async check(stores) {
+                    const metadata = await stores.incarnation(key.incarnation).state.loadMetadata()
+                    if (metadata === null)
+                      throw new GroupStateConflictError('Missing settlement metadata')
+                    // A queued live finaliser leaves terminal rows for the drained clearing transaction.
+                    if (metadata.terminal) throw new PeerRemovedError()
+                  },
+                },
                 async (stores) => {
                   const selected: Array<number> = []
                   const results = []
@@ -1749,6 +1766,7 @@ export function createMemoryGroupCoordinator(params: {
                 () => {
                   completed = true
                 },
+                options?.administrative ?? false,
               )
             } catch (error) {
               if (

@@ -41,6 +41,7 @@ export type AppOutbox = {
     expected: AppSettlementExpected,
   ): Promise<AppSettlementResult>
   loadSettlement(seq: number): Promise<AppSettlementObligation | null>
+  /** Check terminal status inside the removal transaction; certified terminal rows require drained clear(). */
   remove(seq: number, outcome?: AppPublicationOutcome): Promise<void>
   /** Atomically settles certified occurrences, fails remaining entries and clears the rows. */
   clear(): Promise<void>

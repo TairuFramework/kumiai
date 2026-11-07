@@ -29,7 +29,11 @@ import type {
   Operation,
 } from '../../src/control/types.js'
 import { executableOperations } from '../../src/control/types.js'
-import { GroupControlUnsettledError, StorageOutcomeUnknownError } from '../../src/errors.js'
+import {
+  GroupControlUnsettledError,
+  PeerRemovedError,
+  StorageOutcomeUnknownError,
+} from '../../src/errors.js'
 
 const inboundStates = new WeakMap<AdoptionWrite, Uint8Array>()
 
@@ -43,6 +47,7 @@ export function memoryInboundWrite(write: AdoptionWrite, state: Uint8Array): Ado
 type GroupRecord = {
   version: number
   state: Uint8Array | null
+  terminal: boolean
   initialState: Uint8Array | null
   anchorSlot: AnchorSlot | null
   control: ControlSnapshot
@@ -90,6 +95,7 @@ export type MemoryHostDatabase = {
   saveState(groupID: string, state: Uint8Array, write?: AdoptionWrite): Promise<void>
   seed(groupID: string, state: Uint8Array, options?: SeedOptions): Promise<void>
   currentVersion(groupID: string): number
+  terminal(groupID: string): boolean
   loadVersion(groupID: string): Promise<number>
   loadState(groupID: string): Promise<Uint8Array | null>
   snapshot(
@@ -108,6 +114,7 @@ function emptyRecord(): GroupRecord {
     appEvents: new Map(),
     version: 0,
     state: null,
+    terminal: false,
     initialState: null,
     anchorSlot: null,
     mutationID: null,
@@ -145,6 +152,17 @@ export function createMemoryHostDatabase(
   const readers = new Map<string, (state: Uint8Array, key: GroupKey) => EpochIdentity | null>()
   const readIdentity = (storageID: string, state: Uint8Array, key: GroupKey) =>
     (readers.get(storageID) ?? options.readIdentity)?.(state, key) ?? null
+  const terminalState = (state: Uint8Array): boolean => {
+    if (options.isTerminal !== undefined) return options.isTerminal(state)
+    try {
+      return (
+        (JSON.parse(new TextDecoder().decode(state)) as { terminal?: boolean }).terminal === true
+      )
+    } catch {
+      return false
+    }
+  }
+
   const groups = new Map<string, GroupRecord>()
   let legacy = options.legacy === undefined ? undefined : structuredClone(options.legacy)
   let migration = options.migration
@@ -270,6 +288,7 @@ export function createMemoryHostDatabase(
           await transact(storageID, 'apply', (next) => {
             const entry = next.appEntries.get(seq)
             if (entry === undefined) return
+            if (next.appObligations.has(seq) && next.terminal) throw new PeerRemovedError()
             if (occurrence !== undefined) {
               if (
                 entry.lastAttempt === null ||
@@ -362,6 +381,7 @@ export function createMemoryHostDatabase(
           )
             throw new Error('Publication source moved')
           next.state = owned.state
+          next.terminal = terminalState(owned.state)
           next.appEntries.set(entry.seq, owned.entry)
         })
       } catch (error) {
@@ -528,6 +548,7 @@ export function createMemoryHostDatabase(
         })
       },
     }),
+    terminal: (groupID) => read(groupID).terminal,
     currentVersion: (groupID) => read(groupID).version,
     loadVersion: async (groupID) => {
       await activate(groupID)
@@ -557,6 +578,7 @@ export function createMemoryHostDatabase(
         if (next.state != null && !replace) throw new Error('Group state already exists')
         next.initialState = ownedState.slice()
         next.state = ownedState
+        next.terminal = terminalState(ownedState)
         if (replace) {
           const key = keys.get(groupID)
           next.control = applyChanges(
@@ -578,17 +600,7 @@ export function createMemoryHostDatabase(
         proof !== undefined &&
         proof.length === state.length &&
         proof.every((byte, index) => byte === state[index])
-      const terminal = (() => {
-        if (options.isTerminal !== undefined) return options.isTerminal(state)
-        try {
-          return (
-            (JSON.parse(new TextDecoder().decode(state)) as { terminal?: boolean }).terminal ===
-            true
-          )
-        } catch {
-          return false
-        }
-      })()
+      const terminal = terminalState(state)
       const ownedWrite = structuredClone(write)
       await transact(groupID, 'save', (next) => {
         const slot = next.control.commitOnce
@@ -621,6 +633,7 @@ export function createMemoryHostDatabase(
         const after = key === null ? null : readIdentity(groupID, ownedState, key)
         if (next.state === null) next.initialState = ownedState.slice()
         next.state = ownedState
+        next.terminal = terminalState(ownedState)
         if (ownedWrite != null) {
           next.control = applyChanges(
             next.control,

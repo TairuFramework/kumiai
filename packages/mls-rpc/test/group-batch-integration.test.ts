@@ -314,6 +314,8 @@ for (const mode of ['real-mls', 'double'] as const)
       const held = Promise.withResolvers<void>()
       const network = Promise.withResolvers<void>()
       const networkEntered = Promise.withResolvers<void>()
+      const bFetchEntered = Promise.withResolvers<void>()
+      const bFetchReleased = Promise.withResolvers<void>()
       let networkStarted = false
       let bProven = false
       try {
@@ -322,7 +324,9 @@ for (const mode of ['real-mls', 'double'] as const)
         const openReady = binding.openReady.bind(binding)
         vi.spyOn(binding, 'openReady').mockImplementation(async (...args) => {
           const result = await openReady(...args)
-          bProven = true
+          bProven ||= result.results.some(
+            (opened) => opened.kind === 'opened' && opened.record.frame.protocol === 'B',
+          )
           return result
         })
         const started = Promise.withResolvers<void>()
@@ -337,6 +341,15 @@ for (const mode of ['real-mls', 'double'] as const)
         await started.promise
         const anchor = requireValue(await s.ports.anchor.load()).anchor
         const topicID = protocolTopic(anchor.secret, anchor.epoch, 'B')
+        const fetch = s.fetch.getMockImplementation()
+        if (fetch === undefined) throw new Error('Missing fetch')
+        s.fetch.mockImplementation(async (input) => {
+          if (input.topicID === topicID) {
+            bFetchEntered.resolve()
+            await bFetchReleased.promise
+          }
+          return fetch(input)
+        })
         s.messages.set(topicID, [
           {
             sequenceID: '01',
@@ -371,13 +384,19 @@ for (const mode of ['real-mls', 'double'] as const)
         held.resolve()
         await turn
         await networkEntered.promise
-        for (let index = 0; index < 100; index++) await Promise.resolve()
+        await bFetchEntered.promise
+        // Reproduce a fetch that becomes ready after the old fixed microtask wait.
+        setTimeout(() => bFetchReleased.resolve(), 0)
+        await vi.waitFor(
+          () => expect(bProven, 'B completes while ledger network is blocked').toBe(true),
+          { timeout: 2000 },
+        )
         expect(networkStarted).toBe(true)
-        expect(bProven).toBe(true)
         expect(await s.ports.control.load()).toEqual(before)
         expect(s.controlReady).toHaveBeenCalledOnce()
       } finally {
         held.resolve()
+        bFetchReleased.resolve()
         network.resolve()
         await s.close()
       }

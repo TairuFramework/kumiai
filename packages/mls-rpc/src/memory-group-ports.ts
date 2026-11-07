@@ -31,6 +31,7 @@ export type MemoryGroupAccess = {
     work: (stores: GroupStores<MemoryTransaction>, mutationID: string) => Promise<TValue>,
     options?: {
       active?: boolean
+      administrative?: boolean
       retryOnRollback?: boolean
       mutationID?: string
       check?(stores: GroupStores<MemoryTransaction>): Promise<void>
@@ -229,6 +230,7 @@ export function createMemoryGroupPorts(params: {
             await rows.outbox.clear()
           },
           {
+            administrative: true,
             async check(stores) {
               if ((await stores.incarnation(key.incarnation).outbox.list()).length === 0)
                 unchangedGroupResult(undefined)

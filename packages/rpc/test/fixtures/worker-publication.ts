@@ -23,7 +23,10 @@ export function createWorkerPublication(params: {
     segment: params.floor().epoch,
     topicID: 'app',
   })
-  Object.assign(key, bindMemoryOutbox(params.outbox, snapshot) ?? key)
+  Object.assign(
+    key,
+    bindMemoryOutbox(params.outbox, () => ({ ...snapshot(), terminal: false })) ?? key,
+  )
   return {
     assertRoot: () => {},
     snapshot: async () => snapshot(),

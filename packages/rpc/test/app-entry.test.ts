@@ -5,11 +5,13 @@ import { expect, test, vi } from 'vitest'
 import { decodeAppEntry } from '../src/app-entry.js'
 import { InvalidAppEntryError } from '../src/app-frame.js'
 import { type AppOutboxEntry, createAppOutboxAcceptance } from '../src/app-outbox.js'
+import { createMemoryHostDatabase } from './fixtures/host-db.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 
 const key = { groupID: 'app-entry', incarnation: 1 }
 const identity = { ...key, epoch: 2, authenticator: new Uint8Array([7]) }
-const store = () => createMemoryAppOutbox({ key, snapshot: () => ({ identity, stateVersion: 3 }) })
+const store = () =>
+  createMemoryAppOutbox({ key, snapshot: () => ({ identity, stateVersion: 3, terminal: false }) })
 const entry = (data = encodeEventFrame('chat/posted', { text: 'hello' })): AppOutboxEntry => ({
   seq: 0,
   protocol: 'chat',
@@ -175,3 +177,73 @@ test('clear settles certified occurrences and fails other entries exactly once',
   await outbox.clear()
   expect(await outbox.events()).toEqual(cleared)
 })
+
+test.each(['conformance', 'host-db'] as const)(
+  'queued certified removal leaves terminal clearing its obligation (%s)',
+  async (mode) => {
+    let terminal = false
+    const database = createMemoryHostDatabase({ readIdentity: () => identity })
+    await database.seed(key.groupID, new TextEncoder().encode(JSON.stringify({ terminal: false })))
+    const outbox =
+      mode === 'conformance'
+        ? createMemoryAppOutbox({ key, snapshot: () => ({ identity, stateVersion: 3, terminal }) })
+        : database.appOutbox(key.groupID, key)
+    const attempted = {
+      ...entry(),
+      lastAttempt: {
+        incarnation: 1,
+        epoch: 2,
+        floor: null,
+        attempts: 1,
+        publishID: 'queued',
+        segment: 2,
+        topicID: 'topic',
+      },
+    }
+    await outbox.put(attempted)
+    const obligation = {
+      sequenceID: 'original',
+      attemptID: 'queued',
+      topicID: 'topic',
+      outcome: 'published' as const,
+    }
+    expect(
+      await outbox.recordSettlement(0, obligation, {
+        identity,
+        stateVersion: mode === 'conformance' ? 3 : database.currentVersion(key.groupID),
+        attemptID: 'queued',
+      }),
+    ).toEqual({ recorded: true })
+    const entered = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    if (mode === 'host-db')
+      database.seam('before-apply', async () => {
+        entered.resolve()
+        await released.promise
+      })
+    const removing = outbox
+      .remove(0, { incarnation: 1, segment: 2, topicID: 'topic', position: 'original' })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+    if (mode === 'host-db') await entered.promise
+    terminal = true
+    await database.saveState(key.groupID, new TextEncoder().encode(JSON.stringify({ terminal })))
+    released.resolve()
+    const refusal = await removing
+    expect(await outbox.list(), 'queued terminal removal retains certified plaintext').toEqual([
+      attempted,
+    ])
+    expect(refusal).toBeInstanceOf(Error)
+    expect(await outbox.loadSettlement(0)).toEqual(obligation)
+    expect((await outbox.events()).filter((event) => event.kind === 'published')).toEqual([])
+    await outbox.clear()
+    await outbox.clear()
+    expect(await outbox.list()).toEqual([])
+    expect(await outbox.loadSettlement(0)).toBeNull()
+    expect((await outbox.events()).filter((event) => event.kind === 'published')).toMatchObject([
+      { occurrence: { position: 'original' } },
+    ])
+  },
+)

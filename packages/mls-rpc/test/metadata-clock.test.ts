@@ -179,8 +179,14 @@ for (const terminal of [false, true]) {
         fixture.observeCodec((kind, namespace) => {
           if (kind === 'open' && namespace === 'state') privateOpens.push(namespace)
         })
-        // Administrative hold changes accounting without loading private state.
-        await fixture.entry().finaliseCertifiedApp(key, 1)
+        // Administrative accounting never loads private state; terminal rows use drained clear.
+        if (terminal) {
+          await expect(fixture.entry().finaliseCertifiedApp(key, 1)).rejects.toMatchObject({
+            name: 'PeerRemovedError',
+          })
+          expect(await groups.ports(key).outbox.loadSettlement(1)).toEqual(obligation)
+          await groups.ports(key).outbox.clear()
+        } else await fixture.entry().finaliseCertifiedApp(key, 1)
         expect(observations.at(-1)?.terminal).toBe(terminal)
         expect(privateOpens, 'administrative accounting must not open private state').toEqual([])
         expect(

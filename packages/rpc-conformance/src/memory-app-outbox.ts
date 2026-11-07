@@ -10,7 +10,7 @@ export type MemoryAppOutbox = ConformanceAppOutbox & { failNextPut(): void }
 
 export function createMemoryAppOutbox(params: {
   key: ConformanceGroupKey
-  snapshot(): { identity: ConformanceEpochIdentity; stateVersion: number } | null
+  snapshot(): { identity: ConformanceEpochIdentity; stateVersion: number; terminal: boolean } | null
 }): MemoryAppOutbox {
   let refusePut = false
   let tail = Promise.resolve()
@@ -36,10 +36,16 @@ export function createMemoryAppOutbox(params: {
     return result
   }
   const event = (value: ConformanceAppStatusEvent) => events.set(value.id, copy(value))
-  const remove = (seq: number, occurrence?: Parameters<ConformanceAppOutbox['remove']>[1]) => {
+  const remove = (
+    seq: number,
+    occurrence?: Parameters<ConformanceAppOutbox['remove']>[1],
+    clearing = false,
+  ) => {
     const entry = rows.get(seq)
     if (entry === undefined) return
     const obligation = obligations.get(seq)
+    if (!clearing && obligation !== undefined && params.snapshot()?.terminal !== false)
+      throw new Error('Terminal settlement requires drained clearing')
     const attempt = entry.lastAttempt
     if (occurrence !== undefined) {
       if (
@@ -165,6 +171,7 @@ export function createMemoryAppOutbox(params: {
                   topicID: obligation.topicID,
                   position: obligation.sequenceID,
                 },
+            true,
           )
         }
       }),

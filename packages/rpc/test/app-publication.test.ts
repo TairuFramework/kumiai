@@ -25,7 +25,7 @@ function fixture(limit = 8) {
   }
   const outbox = createMemoryAppOutbox({
     key: { groupID: 'retry', incarnation: 1 },
-    snapshot: () => snapshot,
+    snapshot: () => (snapshot === null ? null : { ...snapshot, terminal: false }),
   })
   let allowed = true
   let safety = false

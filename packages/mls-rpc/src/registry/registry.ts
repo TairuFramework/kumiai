@@ -29,6 +29,7 @@ import {
   joinStoredOpened,
   storedOpenedDeliveryContext,
 } from '../opened-delivery.js'
+import { isStoredOpenFailure } from '../persistence-codec.js'
 import {
   DisplacedGroupHandleError,
   GroupControlUnsettledError,
@@ -320,11 +321,17 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         const lifetime = retrying ? await persistence.groups.load(groupID) : initial
         retrying = true
         if (lifetime === null) return
-        for (let incarnation = 1; incarnation <= lifetime.latestIncarnation; incarnation++)
-          await finaliseAppSettlements({
-            persistence: persistence.groups,
-            key: { groupID, incarnation },
-          })
+        for (let incarnation = 1; incarnation <= lifetime.latestIncarnation; incarnation++) {
+          try {
+            await finaliseAppSettlements({
+              persistence: persistence.groups,
+              key: { groupID, incarnation },
+            })
+          } catch (error) {
+            // Terminal rows belong to the saved-handler drain and its clearing transaction.
+            if (!(error instanceof PeerRemovedError) || isStoredOpenFailure(error)) throw error
+          }
+        }
         return
       } catch (error) {
         if (capability.failureSignal?.aborted) throw capability.failureSignal.reason
@@ -691,7 +698,13 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       ) {
         const source = { groupID: key.groupID, incarnation }
         await drainOpened(source)
-        await finaliseAppSettlements({ persistence: persistence.groups, key: source })
+        try {
+          await finaliseAppSettlements({ persistence: persistence.groups, key: source })
+        } catch (error) {
+          if (!(error instanceof PeerRemovedError) || isStoredOpenFailure(error)) throw error
+          await drainOpened(source)
+          await persistence.groups.ports(source).outbox.clear()
+        }
       }
       await settleAppPublications(key.groupID)
       update()

@@ -191,8 +191,18 @@ export function testAppPublicationConformance(params: {
           expect(await f.outbox.loadSettlement(0)).not.toBeNull()
           frozen = await f.reopenFrozen(hold)
           const before = await frozen.rows()
-          await frozen.finalise()
-          await frozen.finalise()
+          if (hold === 'terminal') {
+            await expect(frozen.finalise()).rejects.toMatchObject({ name: 'PeerRemovedError' })
+            expect(await frozen.rows(), 'terminal finalisation retains every row').toEqual(before)
+            expect((await frozen.outbox.list()).map((row) => row.seq)).toEqual([0, 1])
+            expect(await frozen.outbox.loadSettlement(0)).not.toBeNull()
+            // This fixture has no pending handlers; terminal clearing owns both rows.
+            await frozen.outbox.clear()
+            await frozen.outbox.clear()
+          } else {
+            await frozen.finalise()
+            await frozen.finalise()
+          }
           const after = await frozen.rows()
           expect(
             after.filter((row) => ['state', 'trust', 'anchor'].includes(row.namespace)),
@@ -203,13 +213,18 @@ export function testAppPublicationConformance(params: {
           expect(published).toHaveLength(1)
           expect(published[0]).toMatchObject({ ...f.key, entry: prepared.entry, occurrence })
           expect(await frozen.outbox.loadSettlement(0)).toBeNull()
-          if (hold !== 'retired')
+          if (hold === 'terminal') {
+            expect(await frozen.outbox.list()).toEqual([])
+            expect(await frozen.outbox.events()).toContainEqual(
+              expect.objectContaining({ kind: 'failed', entry: entry(1) }),
+            )
+          } else if (hold !== 'retired')
             expect((await frozen.outbox.list()).map((row) => row.seq)).toEqual([1])
           expect(frozen.counts()).toMatchObject({
             seals: 0,
             publishes: 0,
             transactions: 0,
-            effects: 1,
+            effects: hold === 'terminal' ? 2 : 1,
           })
         } finally {
           await (frozen ?? f).close()

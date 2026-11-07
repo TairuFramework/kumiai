@@ -21,7 +21,11 @@ export function memoryApplicationPorts(
     suppliedOutbox ??
     createMemoryAppOutbox({
       key,
-      snapshot: () => ({ identity: identity(), stateVersion: mls.stateVersion() }),
+      snapshot: () => ({
+        identity: identity(),
+        stateVersion: mls.stateVersion(),
+        terminal: mls.terminal(),
+      }),
     })
   let sealVersion = 0
   const snapshot = async (protocol: string): Promise<AppPublicationSnapshot | null> => {
@@ -37,7 +41,7 @@ export function memoryApplicationPorts(
   }
   bindMemoryOutbox(
     appOutbox,
-    () => ({ identity: identity(), stateVersion: mls.stateVersion() }),
+    () => ({ identity: identity(), stateVersion: mls.stateVersion(), terminal: mls.terminal() }),
     key,
   )
   return {

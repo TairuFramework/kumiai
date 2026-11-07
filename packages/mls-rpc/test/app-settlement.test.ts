@@ -5,6 +5,7 @@ import {
   type ControlChanges,
   encodeAppAAD,
   forkEventID,
+  PeerRemovedError,
   type ProtocolSurface,
   recoveryUnavailableEventID,
 } from '@kumiai/rpc'
@@ -12,11 +13,13 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { finaliseAppSettlements } from '../src/app-settlement.js'
 import type { AccountedGroupObservation } from '../src/entry-capability.js'
-import { entryCapability } from '../src/entry-capability.js'
+import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
+import { groupBatchFor } from '../src/group-batch-binding.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import {
   decodeStoredValue,
   encodeStoredValue,
+  openRecord,
   physicalRecordKey,
   recordAAD,
 } from '../src/persistence-codec.js'
@@ -216,6 +219,127 @@ async function retire(fixture: RegistryStorageFixture, key: GroupKey) {
 
 for (const mode of ['real-mls', 'double'] as const) {
   describe(`certified app finalisation / ${mode}`, () => {
+    test('queued live finalisation leaves terminal obligations for drained clearing', async () => {
+      const fixture = await createStorageFixture({ id: 'queued-terminal', mode })
+      const key = { groupID: 'queued-terminal', incarnation: 1 }
+      const held = Promise.withResolvers<void>()
+      const started = Promise.withResolvers<void>()
+      try {
+        const groups = fixture.ports.device.groups
+        await certify(fixture, key)
+        const pending = {
+          frame: {
+            ...key,
+            id: 'saved-plaintext',
+            protocol: 'chat',
+            procedure: 'posted',
+            segment: 3,
+            topicID: 'saved-topic',
+            position: '01',
+          },
+          payload: encodeEventFrame('posted', { text: 'saved' }),
+          senderDID: 'sender',
+          epoch: 3,
+          idempotencyKey: 'saved-key',
+        }
+        await groups.transition(
+          await nextChange(groups, key.groupID, crypto.randomUUID()),
+          async (stores) => {
+            await stores.incarnation(1).pending.put([pending])
+          },
+        )
+        const source = await groups.loadState(key)
+        if (source === null || source.deleted) throw new Error('Missing source')
+        const change = await nextChange(groups, key.groupID, crypto.randomUUID())
+        const binding = coordinatorBinding(groups)
+        const capability = entryCapability(groups)
+        if (binding === null || capability === null) throw new Error('Missing coordinator')
+        const scheduler = groupBatchFor(binding, key.groupID)
+        const turn = scheduler.schedule({
+          source: 'held',
+          kind: 'open',
+          run: async () => {
+            started.resolve()
+            await held.promise
+          },
+        })
+        await started.promise
+        const terminal = scheduler.schedule({
+          source: 'terminal',
+          kind: 'control',
+          run: async () => {
+            await preparedTransition(
+              groups,
+              change,
+              {
+                states: [{ ...source, version: source.version + 1, terminal: true }],
+                lifetime: null,
+              },
+              async (stores) => {
+                await stores
+                  .incarnation(1)
+                  .state.save({ ...source, version: source.version + 1, terminal: true })
+              },
+            )
+          },
+        })
+        const submitted = vi.spyOn(capability, 'finaliseCertifiedApp')
+        const outbox = groups.ports(key).outbox
+        const removing = outbox
+          .remove(70, {
+            incarnation: 1,
+            segment: 0,
+            topicID: obligation.topicID,
+            position: obligation.sequenceID,
+          })
+          .then(
+            () => null,
+            (error: unknown) => error,
+          )
+        await vi.waitFor(() => expect(submitted).toHaveBeenCalledOnce())
+        held.resolve()
+        await turn
+        await terminal
+        expect(
+          await fixture
+            .entry()
+            .read(key.groupID, async (reads) => (await reads.metadata(1))?.terminal),
+        ).toBe(true)
+        const refusal = await removing
+        expect(
+          (await outbox.list()).map((row) => row.seq),
+          'queued finalisation retains the terminal row',
+        ).toEqual([70, 71])
+        expect(refusal).toBeInstanceOf(PeerRemovedError)
+        expect(await outbox.loadSettlement(70)).toEqual(obligation)
+        expect((await outbox.events()).filter((event) => event.kind === 'published')).toEqual([])
+        expect(await fixture.entry().read(key.groupID, (reads) => reads.pendingFrames(1))).toEqual([
+          pending,
+        ])
+        await groups.transition(
+          await nextChange(groups, key.groupID, crypto.randomUUID()),
+          async (stores) => {
+            await stores.incarnation(1).pending.complete([pending.frame.id])
+          },
+        )
+        await outbox.clear()
+        await outbox.clear()
+        expect(await outbox.list()).toEqual([])
+        expect(await outbox.loadSettlement(70)).toBeNull()
+        expect((await outbox.events()).filter((event) => event.kind === 'published')).toMatchObject(
+          [
+            {
+              entry: { seq: 70 },
+              occurrence: { position: obligation.sequenceID, topicID: obligation.topicID },
+            },
+          ],
+        )
+      } finally {
+        held.resolve()
+        await fixture.close()
+      }
+    })
+
     for (const stateKind of ['active', 'terminal', 'retired'] as const) {
       test.each(holds)(
         `corrupt source state cannot block certified finalisation / ${stateKind} / %s`,
@@ -272,8 +396,13 @@ for (const mode of ['real-mls', 'double'] as const) {
             fixture.entry().observe(key.groupID, (value) => observations.push(value))
             let failure: unknown
             try {
-              await finaliseAppSettlements({ persistence: fixture.ports.device.groups, key })
-              await finaliseAppSettlements({ persistence: fixture.ports.device.groups, key })
+              if (stateKind === 'terminal') {
+                await fixture.ports.device.groups.ports(key).outbox.clear()
+                await fixture.ports.device.groups.ports(key).outbox.clear()
+              } else {
+                await finaliseAppSettlements({ persistence: fixture.ports.device.groups, key })
+                await finaliseAppSettlements({ persistence: fixture.ports.device.groups, key })
+              }
             } catch (error) {
               failure = error
             }
@@ -299,7 +428,9 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(effects).toEqual(published)
             expect(after['host-side']?.size).toBe(1)
             expect(await outbox.loadSettlement(70)).toBeNull()
-            expect((await outbox.list()).map((value) => value.seq)).toEqual([71])
+            expect((await outbox.list()).map((value) => value.seq)).toEqual(
+              stateKind === 'terminal' ? [] : [71],
+            )
           } finally {
             await fixture.close()
           }
@@ -479,6 +610,114 @@ async function certifyRegistry(fixture: RegistryFixture, key: GroupKey) {
 }
 
 for (const mode of ['real-mls', 'double'] as const) {
+  test.each(['startup', 'retirement'] as const)(
+    `provider terminal-shaped errors remain storage failures / ${mode} / %s`,
+    async (phase) => {
+      let fixture = await createRegistryFixture({
+        mode,
+        setup: 'empty',
+        groupID: 'provider-terminal',
+        backgroundMaintenance: 'gated',
+      })
+      try {
+        const key = await fixture.registry.seed(await fixture.makeHandle(0), { packageUse: null })
+        await certifyRegistry(fixture, key)
+        if (phase === 'startup') fixture = await fixture.reopen()
+        const groups = fixture.device.groups
+        const capability = entryCapability(groups)
+        if (capability === null) throw new Error('Missing coordinator')
+        const providerError = new PeerRemovedError()
+        await expect(
+          openRecord(
+            {
+              seal: async (bytes) => bytes,
+              open: async () => {
+                throw providerError
+              },
+            },
+            { ...key, namespace: 'meta', recordID: 'settlement' },
+            new Uint8Array([1]),
+          ),
+        ).rejects.toBe(providerError)
+        const finalise = capability.finaliseCertifiedAppBatch.bind(capability)
+        const attempts = vi
+          .spyOn(capability, 'finaliseCertifiedAppBatch')
+          .mockImplementation((...args) => finalise(...args))
+          .mockRejectedValueOnce(providerError)
+        const outbox = groups.ports(key).outbox
+        if (phase === 'startup') {
+          await fixture.registry.access(key.groupID)
+          expect(
+            await outbox.loadSettlement(70),
+            'startup retries storage failure before releasing admission',
+          ).toBeNull()
+          expect(attempts).toHaveBeenCalledTimes(2)
+        } else {
+          await expect(fixture.registry.delete(key)).rejects.toBe(providerError)
+          expect(
+            await outbox.loadSettlement(70),
+            'retirement storage failure retains its obligation',
+          ).not.toBeNull()
+          expect((await outbox.events()).filter((event) => event.kind === 'published')).toEqual([])
+          await fixture.registry.delete(key)
+          expect(await outbox.loadSettlement(70)).toBeNull()
+        }
+      } finally {
+        await fixture.close()
+      }
+    },
+  )
+
+  test(`terminal startup delegates certified rows to drained retirement / ${mode}`, async () => {
+    let fixture = await createRegistryFixture({
+      mode,
+      setup: 'empty',
+      groupID: 'terminal-restart',
+      backgroundMaintenance: 'gated',
+    })
+    try {
+      const key = await fixture.registry.seed(await fixture.makeHandle(0), { packageUse: null })
+      await certifyRegistry(fixture, key)
+      const groups = fixture.device.groups
+      const state = await groups.loadState(key)
+      if (state === null || state.deleted) throw new Error('Missing source')
+      await preparedTransition(
+        groups,
+        await nextChange(groups, key.groupID, crypto.randomUUID()),
+        {
+          states: [{ ...state, version: state.version + 1, terminal: true }],
+          lifetime: null,
+        },
+        async (stores) => {
+          await stores
+            .incarnation(1)
+            .state.save({ ...state, version: state.version + 1, terminal: true })
+        },
+      )
+      fixture = await fixture.reopen()
+      let refusal: unknown
+      const accessing = fixture.registry.access(key.groupID).catch((error: unknown) => {
+        refusal = error
+      })
+      await vi.waitFor(
+        () =>
+          expect(refusal, 'terminal startup finaliser does not strand admission').toBeInstanceOf(
+            PeerRemovedError,
+          ),
+        { timeout: 500 },
+      )
+      await accessing
+      const outbox = fixture.device.groups.ports(key).outbox
+      expect(await outbox.loadSettlement(70)).not.toBeNull()
+      await fixture.registry.delete(key)
+      expect(await outbox.list()).toEqual([])
+      expect(await outbox.loadSettlement(70)).toBeNull()
+      expect((await outbox.events()).filter((event) => event.kind === 'published')).toHaveLength(1)
+    } finally {
+      await fixture.close()
+    }
+  })
+
   test(`blocked startup finalisation in group A does not block group B admission / ${mode}`, async () => {
     let fixture = await createRegistryFixture({
       mode,
