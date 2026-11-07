@@ -15,6 +15,7 @@ import { finaliseAppSettlements } from '../src/app-settlement.js'
 import type { AccountedGroupObservation } from '../src/entry-capability.js'
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { groupBatchFor } from '../src/group-batch-binding.js'
+import { UnchangedGroupResult } from '../src/memory-group-ports.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import {
   decodeStoredValue,
@@ -46,6 +47,7 @@ import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { retireStoredSource } from './fixtures/retired-source.js'
 import {
   createStorageFixture as createStorage,
+  observeStorageTransactionErrors,
   type RegistryStorageFixture,
   writeSideRow,
 } from './fixtures/storage-persistence.js'
@@ -609,7 +611,10 @@ async function certifyRegistry(fixture: RegistryFixture, key: GroupKey) {
   ).toEqual({ recorded: true })
 }
 
-async function captureTerminalRefusal(mode: 'real-mls' | 'double'): Promise<unknown> {
+async function captureTerminalRefusal(
+  mode: 'real-mls' | 'double',
+  source: 'public' | 'provider' = 'public',
+): Promise<unknown> {
   const fixture = await createRegistryFixture({
     mode,
     setup: 'empty',
@@ -632,19 +637,36 @@ async function captureTerminalRefusal(mode: 'real-mls' | 'double'): Promise<unkn
       },
     )
     const outbox = groups.ports(key).outbox
-    const error = await outbox
-      .remove(70, {
-        incarnation: 1,
-        segment: 0,
-        topicID: 'original-topic',
-        position: asLogPosition('00000000000000000042'),
-      })
-      .catch((error: unknown) => error)
+    let providerError: unknown
+    const stop = observeStorageTransactionErrors(groups, (error) => {
+      providerError = error
+    })
+    let error: unknown
+    try {
+      error = await outbox
+        .remove(70, {
+          incarnation: 1,
+          segment: 0,
+          topicID: 'original-topic',
+          position: asLogPosition('00000000000000000042'),
+        })
+        .catch((error: unknown) => error)
+    } finally {
+      stop()
+    }
     expect(error, 'public removal exposes a terminal refusal from another group').toBeInstanceOf(
       PeerRemovedError,
     )
     expect(await outbox.loadSettlement(70)).toEqual(obligation)
     expect((await outbox.list()).map((row) => row.seq)).toEqual([70])
+    if (source === 'provider') {
+      expect(
+        providerError,
+        'the provider retains the transaction rollback sentinel',
+      ).toBeInstanceOf(UnchangedGroupResult)
+      expect(providerError).toMatchObject({ value: { kind: 'terminal' } })
+      return providerError
+    }
     return error
   } finally {
     await fixture.close()
@@ -652,12 +674,43 @@ async function captureTerminalRefusal(mode: 'real-mls' | 'double'): Promise<unkn
 }
 
 for (const mode of ['real-mls', 'double'] as const) {
-  for (const errorSource of ['fresh', 'captured'] as const) {
+  test(`foreign unchanged results thrown by transaction work propagate unchanged / ${mode}`, async () => {
+    const fixture = await createStorageFixture({ id: 'foreign-result', mode })
+    try {
+      const groups = fixture.ports.device.groups
+      const before = await fixture.inspectRows()
+      const foreign = new UnchangedGroupResult({ kind: 'terminal' })
+      await expect(
+        groups.transition(
+          await nextChange(groups, 'foreign-result', crypto.randomUUID()),
+          async (stores) => {
+            await stores
+              .incarnation(1)
+              .cursor.save('foreign-topic', asLogPosition('00000000000000000042'))
+            await writeSideRow(stores.tx, 'foreign', new Uint8Array([42]))
+            throw foreign
+          },
+        ),
+      ).rejects.toBe(foreign)
+      expect(await fixture.inspectRows()).toEqual(before)
+    } finally {
+      await fixture.close()
+    }
+  })
+
+  for (const errorSource of ['fresh', 'captured', 'provider-sentinel'] as const) {
+    const errorName = {
+      fresh: 'host-effect terminal-shaped',
+      captured: 'replayed terminal-refusal',
+      'provider-sentinel': 'provider-retained rollback sentinel',
+    }[errorSource]
     test.each(['startup', 'retirement'] as const)(
-      `${errorSource === 'fresh' ? 'host-effect terminal-shaped' : 'replayed terminal-refusal'} errors retain retry and propagation / ${mode} / %s`,
+      `${errorName} errors retain retry and propagation / ${mode} / %s`,
       async (phase) => {
         const hostError =
-          errorSource === 'fresh' ? new PeerRemovedError() : await captureTerminalRefusal(mode)
+          errorSource === 'fresh'
+            ? new PeerRemovedError()
+            : await captureTerminalRefusal(mode, errorSource === 'captured' ? 'public' : 'provider')
         let attempts = 0
         let fixture = await createRegistryFixture({
           mode,

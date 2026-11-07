@@ -21,6 +21,7 @@ import { createControlBuildPort } from '../src/control-build.js'
 import { decodeControlJournal } from '../src/control-journal.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto, deriveEntryKey, sealEntries } from '../src/crypto.js'
+import { entryCapability } from '../src/entry-capability.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import {
   type RegistryControlBatchEntry,
@@ -112,6 +113,44 @@ function providerRestore(f: Awaited<ReturnType<typeof fixture>>['f'], mode: 'rea
     })
   }
 }
+
+test.each(modes)(
+  'replayed read-only control results propagate as foreign errors ($mode, context=$context)',
+  async ({ mode, context }) => {
+    const { group, f, mls } = await fixture(mode, context)
+    const capability = entryCapability(f.device.groups)
+    if (capability === null) throw new Error('Missing entry capability')
+    const run = capability.run
+    try {
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing batch')
+      let foreign: unknown
+      capability.run = (...args) =>
+        run(...args).catch((error: unknown) => {
+          foreign = error
+          throw error
+        })
+      const first = await batch.run({ source: 'read-result-source', prepare: async () => 'first' })
+      expect(first.value).toBe('first')
+      expect(foreign).toBeInstanceOf(Error)
+      expect(foreign).toMatchObject({ message: 'Read-only control result' })
+      capability.run = run
+      const before = await f.inspectRows()
+      await expect(
+        batch.run({
+          source: 'read-result-replay',
+          prepare: async () => {
+            throw foreign
+          },
+        }),
+      ).rejects.toBe(foreign)
+      expect(await f.inspectRows()).toEqual(before)
+    } finally {
+      capability.run = run
+      await group.close()
+    }
+  },
+)
 
 test.each(
   modes.flatMap((item) =>

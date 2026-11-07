@@ -34,7 +34,10 @@ export type MemoryGroupAccess = {
       administrative?: boolean
       retryOnRollback?: boolean
       mutationID?: string
-      check?(stores: GroupStores<MemoryTransaction>): Promise<void>
+      check?(
+        stores: GroupStores<MemoryTransaction>,
+        unchangedGroupResult: (value: unknown) => never,
+      ): Promise<void>
     },
   ): Promise<TValue>
   lastControlMutation(key: GroupKey): Promise<string | null>
@@ -54,10 +57,6 @@ export class UnchangedGroupResult {
   constructor(value: unknown) {
     this.value = value
   }
-}
-
-export function unchangedGroupResult<TValue>(value: TValue): never {
-  throw new UnchangedGroupResult(value)
 }
 
 function owedChanges(changes: ControlChanges): boolean {
@@ -148,11 +147,11 @@ export function createMemoryGroupPorts(params: {
             },
             {
               active: true,
-              async check(stores) {
+              async check(stores, unchangedGroupResult) {
                 const previous = (await stores.incarnation(key.incarnation).outbox.list()).find(
                   (value) => value.seq === owned.seq,
                 )
-                if (sameStoredValue(previous, owned)) unchangedGroupResult(undefined)
+                if (sameStoredValue(previous, owned)) return unchangedGroupResult(undefined)
                 isNew = previous === undefined
               },
             },
@@ -174,13 +173,13 @@ export function createMemoryGroupPorts(params: {
             },
             {
               retryOnRollback: true,
-              async check(stores) {
+              async check(stores, unchangedGroupResult) {
                 const rows = stores.incarnation(key.incarnation)
                 const previous = await rows.meta.loadSettlement(seq)
                 if (previous !== null) {
                   if (!sameStoredValue(previous, owned.obligation))
                     throw new GroupStateConflictError('Conflicting settlement')
-                  unchangedGroupResult({ recorded: true })
+                  return unchangedGroupResult({ recorded: true })
                 }
                 const life = await stores.lifetime.load()
                 const state = await rows.state.load()
@@ -194,12 +193,12 @@ export function createMemoryGroupPorts(params: {
                   state.epoch !== identity.epoch ||
                   !sameStoredValue(state.epochAuthenticator, identity.authenticator)
                 )
-                  unchangedGroupResult({ recorded: false, reason: 'identity-changed' })
+                  return unchangedGroupResult({ recorded: false, reason: 'identity-changed' })
                 if (state.version !== owned.expected.stateVersion)
-                  unchangedGroupResult({ recorded: false, reason: 'state-version-changed' })
+                  return unchangedGroupResult({ recorded: false, reason: 'state-version-changed' })
                 const entry = (await rows.outbox.list()).find((value) => value.seq === seq)
                 if (entry === undefined)
-                  unchangedGroupResult({ recorded: false, reason: 'entry-missing' })
+                  return unchangedGroupResult({ recorded: false, reason: 'entry-missing' })
                 if (
                   entry.lastAttempt?.publishID !== owned.expected.attemptID ||
                   owned.obligation.attemptID !== owned.expected.attemptID ||
@@ -207,7 +206,7 @@ export function createMemoryGroupPorts(params: {
                   entry.lastAttempt.incarnation !== identity.incarnation ||
                   entry.lastAttempt.epoch !== identity.epoch
                 )
-                  unchangedGroupResult({ recorded: false, reason: 'attempt-changed' })
+                  return unchangedGroupResult({ recorded: false, reason: 'attempt-changed' })
               },
             },
           ),
@@ -231,9 +230,9 @@ export function createMemoryGroupPorts(params: {
           },
           {
             administrative: true,
-            async check(stores) {
+            async check(stores, unchangedGroupResult) {
               if ((await stores.incarnation(key.incarnation).outbox.list()).length === 0)
-                unchangedGroupResult(undefined)
+                return unchangedGroupResult(undefined)
             },
           },
         )
@@ -250,11 +249,11 @@ export function createMemoryGroupPorts(params: {
       async ackEvent(id) {
         capability.assertRoot()
         await access.write(key, (stores) => stores.incarnation(key.incarnation).meta.ackEvent(id), {
-          async check(stores) {
+          async check(stores, unchangedGroupResult) {
             const event = (await stores.incarnation(key.incarnation).meta.events()).find(
               (event) => event.id === id,
             )
-            if (event === undefined) unchangedGroupResult(undefined)
+            if (event === undefined) return unchangedGroupResult(undefined)
             if (event.kind === 'group:fork' || event.kind === 'group:recovery-unavailable')
               throw new TypeError('App outbox cannot acknowledge a safety event')
           },
@@ -312,11 +311,11 @@ export function createMemoryGroupPorts(params: {
         await rows.outbox.remove([seq])
       },
       {
-        async check(stores) {
+        async check(stores, unchangedGroupResult) {
           const stored = (await stores.incarnation(key.incarnation).outbox.list()).find(
             (value) => value.seq === seq,
           )
-          if (stored === undefined) unchangedGroupResult(undefined)
+          if (stored === undefined) return unchangedGroupResult(undefined)
           entry = stored
         },
       },

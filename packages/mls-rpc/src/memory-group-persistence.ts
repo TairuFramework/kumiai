@@ -112,7 +112,10 @@ type GroupOperation = {
   key: GroupKey
   active: boolean
   mutationID: string
-  check?(stores: GroupStores<MemoryTransaction>): Promise<void>
+  check?(
+    stores: GroupStores<MemoryTransaction>,
+    unchangedGroupResult: (value: unknown) => never,
+  ): Promise<void>
 }
 
 type Observer = {
@@ -635,7 +638,11 @@ export function createMemoryGroupCoordinator(params: {
 
   async function transitionOwned<TValue>(
     request: GroupTransition | GroupOperation,
-    work: (stores: GroupStores<MemoryTransaction>, mutationID: string) => Promise<TValue>,
+    work: (
+      stores: GroupStores<MemoryTransaction>,
+      mutationID: string,
+      unchangedGroupResult: (value: unknown) => never,
+    ) => Promise<TValue>,
     entry: OwnerEntry,
     participantTx?: MemoryTransaction,
     readyToCommit?: () => void,
@@ -645,6 +652,7 @@ export function createMemoryGroupCoordinator(params: {
     let proof: Proof | undefined
     let id: string | undefined
     let result!: TValue
+    let unchanged: UnchangedGroupResult | undefined
     try {
       const transact: MemoryDatabase['transact'] =
         participantTx === undefined
@@ -653,6 +661,13 @@ export function createMemoryGroupCoordinator(params: {
       return await transact(
         scope(request.groupID),
         async (baseTx) => {
+          // A provider may retain and replay a previous invocation's rejection.
+          unchanged = undefined
+          const unchangedGroupResult = (value: unknown): never => {
+            const error = new UnchangedGroupResult(value)
+            unchanged = error
+            throw error
+          }
           const tx = boundTx(baseTx, entry)
           const attempt = entry.attempt()
           try {
@@ -685,7 +700,9 @@ export function createMemoryGroupCoordinator(params: {
                   request.key.incarnation > previous.latestIncarnation)
               )
                 throw new GroupStateConflictError('Certified finalisation source unavailable')
-              await entry.callback(() => request.check?.(basicStores(baseTx, request.groupID)))
+              await entry.callback(() =>
+                request.check?.(basicStores(baseTx, request.groupID), unchangedGroupResult),
+              )
               change = {
                 groupID: request.groupID,
                 mutationID: request.mutationID,
@@ -962,7 +979,9 @@ export function createMemoryGroupCoordinator(params: {
                 save: memoryOperation(tx, unlockedStores.trust.save, 'domain'),
               },
             }
-            result = await entry.callback(() => work(stores, change.mutationID))
+            result = await entry.callback(() =>
+              work(stores, change.mutationID, unchangedGroupResult),
+            )
             // Host accessors can throw, so capture before starting a phase change.
             const capturedEffects = entry.callback(() => ({
               entry:
@@ -1455,9 +1474,9 @@ export function createMemoryGroupCoordinator(params: {
         },
       )
     } catch (error) {
-      if (error instanceof UnchangedGroupResult) {
+      if (unchanged !== undefined && error === unchanged) {
         if (id !== undefined) proofs.delete(id)
-        return error.value as TValue
+        return unchanged.value as TValue
       }
       if (participantTx !== undefined || !(error instanceof StorageOutcomeUnknownError)) {
         if (proof !== undefined) proof.outcome = 'rolled-back'
@@ -1534,7 +1553,7 @@ export function createMemoryGroupCoordinator(params: {
         { groupID: owned.groupID, ownerDID: null },
         async (entry) => {
           await prepare(entry, owned.groupID)
-          return await transitionOwned(owned, work, entry)
+          return await transitionOwned(owned, (stores) => work(stores), entry)
         },
         { mutationID: owned.mutationID },
       )
@@ -1593,15 +1612,15 @@ export function createMemoryGroupCoordinator(params: {
                   key,
                   active: false,
                   mutationID,
-                  async check(stores) {
+                  async check(stores, unchangedGroupResult) {
                     const metadata = await stores.incarnation(key.incarnation).state.loadMetadata()
                     if (metadata === null)
                       throw new GroupStateConflictError('Missing settlement metadata')
                     // A queued live finaliser leaves terminal rows for the drained clearing transaction.
-                    if (metadata.terminal) throw new UnchangedGroupResult({ kind: 'terminal' })
+                    if (metadata.terminal) unchangedGroupResult({ kind: 'terminal' })
                   },
                 },
-                async (stores) => {
+                async (stores, _mutationID, unchangedGroupResult) => {
                   const selected: Array<number> = []
                   const results = []
                   for (const seq of prefix ?? seqs) {
@@ -1614,7 +1633,7 @@ export function createMemoryGroupCoordinator(params: {
                   prefix ??= selected
                   const result = { kind: 'settled' as const, consumed: prefix.length, results }
                   if (results.every((result) => result.status === 'already-complete'))
-                    throw new UnchangedGroupResult(result)
+                    unchangedGroupResult(result)
                   return result
                 },
                 entry,
@@ -1763,7 +1782,7 @@ export function createMemoryGroupCoordinator(params: {
                   mutationID,
                   check: options?.check,
                 },
-                work,
+                (stores, mutationID) => work(stores, mutationID),
                 entry,
                 undefined,
                 () => {
@@ -1836,7 +1855,7 @@ export function createMemoryGroupCoordinator(params: {
     ): Promise<TValue> {
       const entry = memoryTransactionEntry(tx.rows)
       if (entry === undefined) throw new GroupStateConflictError('Missing group ownership entry')
-      return transitionOwned(copyStoredValue(change), work, entry, tx)
+      return transitionOwned(copyStoredValue(change), (stores) => work(stores), entry, tx)
     },
   }
 }

@@ -112,6 +112,21 @@ import {
 } from './storage-seed.js'
 
 const sideNamespace = 'host-side'
+const transactionErrorObservers = new WeakMap<
+  GroupPersistence<MemoryTransaction>,
+  Set<(error: unknown) => void>
+>()
+
+export function observeStorageTransactionErrors(
+  groups: GroupPersistence<MemoryTransaction>,
+  observe: (error: unknown) => void,
+): () => void {
+  const observers = transactionErrorObservers.get(groups)
+  if (observers === undefined) throw new Error('Unknown storage fixture')
+  observers.add(observe)
+  return () => observers.delete(observe)
+}
+
 const markerNamespaces = new Set(['group-owner', 'device-owner'])
 const payloadNamespaces = new Set([
   'lifetime',
@@ -499,6 +514,7 @@ export async function createStorageFixture(params: {
     }
   }
   let transactionCount = 0
+  const errorObservers = new Set<(error: unknown) => void>()
   const countedDatabases = new WeakSet<object>()
   function ports(effects = params.effects, database = db) {
     if (!countedDatabases.has(database)) {
@@ -506,7 +522,10 @@ export async function createStorageFixture(params: {
       const transact = database.transact.bind(database)
       database.transact = (...args) => {
         transactionCount++
-        return transact(...args)
+        return transact(...args).catch((error: unknown) => {
+          for (const observe of errorObservers) observe(error)
+          throw error
+        })
       }
     }
     // Capture the registered public Read callback without adding a production test API.
@@ -533,6 +552,7 @@ export async function createStorageFixture(params: {
     }
     instrumentOwners(database)
     registeredGroups = device.groups
+    transactionErrorObservers.set(device.groups, errorObservers)
     return {
       prepareInstallationCheckpoint: prepareCheckpointInstallationFromTrust,
       async readConfirmedTranscriptHash(state: Uint8Array | null) {

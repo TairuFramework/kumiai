@@ -701,6 +701,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         signal: input.signal,
         run: async (budget) => {
           let preparedResult: { value: Awaited<ReturnType<typeof input.prepare>> } | undefined
+          let readResult: ControlReadResult<unknown> | undefined
           try {
             return await live.run(
               { groupID: owner.key.groupID, mutationID: null },
@@ -1030,13 +1031,15 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   active = false
                 }
                 preparedResult = { value: result }
-                if (saved === undefined && changes.length === 0 && !anchorChanged)
-                  throw new ControlReadResult({
+                if (saved === undefined && changes.length === 0 && !anchorChanged) {
+                  readResult = new ControlReadResult({
                     value: result,
                     epoch: value.record.epoch,
                     control: publicControlSnapshot(snapshot),
                     anchor: copyStoredValue(anchor),
                   })
+                  throw readResult
+                }
                 return {
                   expected: lifetime,
                   mutationID,
@@ -1119,8 +1122,8 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
               },
             )
           } catch (error) {
-            if (error instanceof ControlReadResult)
-              return error.value as {
+            if (readResult !== undefined && error === readResult)
+              return readResult.value as {
                 value: Awaited<ReturnType<typeof input.prepare>>
                 epoch: number
                 control: PublicControlSnapshot
