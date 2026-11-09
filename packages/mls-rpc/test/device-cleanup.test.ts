@@ -245,6 +245,123 @@ test('concurrent cleanup kicks coalesce per device', async () => {
   expect(await fixture.rows()).toEqual([])
 })
 
+test('live cleanup alias requests survive cancellation of the active worker', async () => {
+  for (const trigger of ['runOnce', 'kick'] as const) {
+    for (const cancellation of ['stop', 'abort'] as const) {
+      for (const order of ['after', 'before'] as const) {
+        const fixture = await setup()
+        const pause = fixture.pause()
+        const workerA = fixture.worker()
+        const workerB = fixture.worker(fixture.alias())
+        const running = workerA.runOnce()
+        const pending: Array<Promise<unknown>> = [running]
+        const scenario = `${trigger}/${cancellation}/${order}`
+        let stopped = false
+        function cancel() {
+          if (cancellation === 'abort') workerA.controller.abort()
+          else
+            pending.push(
+              workerA.stop().then(() => {
+                stopped = true
+              }),
+            )
+        }
+        try {
+          await pause.entered
+          await fixture.write((stores) =>
+            stores.cleanup.put({
+              ...fixture.debt,
+              id: 'live-alias-debt',
+            }),
+          )
+          const oldTransitions = vi.spyOn(fixture.persistence, 'transition')
+          if (order === 'before') cancel()
+          if (trigger === 'runOnce') pending.push(workerB.runOnce())
+          else workerB.kick()
+          if (order === 'after') cancel()
+          await fixture.flushReady()
+          expect(workerB.calls, `${scenario}: alias waits for the active pass`).toHaveLength(0)
+          if (cancellation === 'stop')
+            expect(stopped, `${scenario}: stop joins the started adapter`).toBe(false)
+          pause.release('removed')
+          await Promise.all(pending)
+          await fixture.flushReady()
+          expect(
+            await fixture.rows(),
+            `${scenario}: live alias cleans debt without another trigger`,
+          ).toEqual([])
+          expect(
+            workerA.calls,
+            `${scenario}: cancelled worker makes no further adapter calls`,
+          ).toHaveLength(1)
+          expect(
+            oldTransitions,
+            `${scenario}: cancelled worker initiates no deletion`,
+          ).not.toHaveBeenCalled()
+          expect(workerB.calls.map((row) => row.id)).toEqual(['live-alias-debt', fixture.debt.id])
+          expect(fixture.maxActive, `${scenario}: one active adapter per device`).toBe(1)
+          await vi.advanceTimersByTimeAsync(10_000)
+          await fixture.flushReady()
+          expect(fixture.calls, `${scenario}: no continuing cleanup loop`).toHaveLength(3)
+          expect(vi.getTimerCount(), `${scenario}: no residual timers`).toBe(0)
+        } finally {
+          pause.release('removed')
+          await Promise.all(pending)
+        }
+      }
+    }
+  }
+
+  const fixture = await setup()
+  const first = fixture.pause()
+  const workerA = fixture.worker()
+  const workerB = fixture.worker(fixture.alias())
+  const running = workerA.runOnce()
+  let second: ReturnType<typeof fixture.pause> | undefined
+  let third: ReturnType<typeof fixture.pause> | undefined
+  let stopping: Promise<void> | undefined
+  let stopped = false
+  try {
+    await first.entered
+    await fixture.write((stores) => stores.cleanup.put({ ...fixture.debt, id: 'coalesced-debt' }))
+    workerA.kick()
+    workerB.kick()
+    second = fixture.pause()
+    first.release('removed')
+    await second.entered
+    third = fixture.pause()
+    const oldTransitions = vi.spyOn(fixture.persistence, 'transition')
+    stopping = workerA.stop().then(() => {
+      stopped = true
+    })
+    second.release('removed')
+    await fixture.flushReady()
+    expect(
+      workerB.calls,
+      'live coalesced requester survives cancellation during its selected pass',
+    ).toHaveLength(1)
+    expect(stopped, 'stop joins its own call without waiting for the live alias adapter').toBe(true)
+    expect(third.returned, 'live alias adapter remains paused after the old worker stops').toBe(
+      false,
+    )
+    expect(oldTransitions, 'cancelled selected worker initiates no deletion').not.toHaveBeenCalled()
+    third.release('removed')
+    await running
+    await stopping
+    expect(await fixture.rows(), 'live alias finishes the cancelled coalesced pass').toEqual([])
+    expect(workerA.calls).toHaveLength(2)
+    expect(workerB.calls.map((row) => row.id)).toEqual(['coalesced-debt'])
+    expect(fixture.maxActive).toBe(1)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    first.release('removed')
+    second?.release('removed')
+    third?.release('removed')
+    await running
+    await stopping
+  }
+})
+
 test('cleanup completion cannot delete a replaced row', async () => {
   const fixture = await setup()
   const worker = fixture.worker()

@@ -109,11 +109,13 @@ export async function deviceCleanupFixture() {
   const controllers: Array<AbortController> = []
   function worker(device = persistence) {
     const controller = new AbortController()
+    const workerCalls: Array<HubCleanupRow> = []
     controllers.push(controller)
     const packages = validateDevicePackages(device, {
       ...createDevicePackages(device, [{ sourceID, kind: 'ordinary' }]),
       async cleanup(row) {
         calls.push(structuredClone(row))
+        workerCalls.push(structuredClone(row))
         active++
         maxActive = Math.max(maxActive, active)
         try {
@@ -133,7 +135,7 @@ export async function deviceCleanupFixture() {
       },
     })
     workers.push(service)
-    return { ...service, controller }
+    return { ...service, controller, calls: workerCalls }
   }
   // Drain runnable codecs and continuations, never paused adapters or queued roots.
   async function flushReady(): Promise<void> {

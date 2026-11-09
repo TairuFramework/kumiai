@@ -8,7 +8,8 @@ import type {
   HubCleanupRow,
 } from './persistence-types.js'
 
-type PassSlot = { active: Promise<void> | null; pendingKick: boolean }
+type CleanupRequester = { cancelled(): boolean; run(): Promise<void> }
+type PassSlot = { active: Promise<void> | null; pending: Set<CleanupRequester> }
 type Retry = { row: HubCleanupRow; delay: number; at: number; kind: 'adapter' | 'removal' }
 const devices = new WeakMap<object, Map<string, PassSlot>>()
 
@@ -31,19 +32,19 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
   }
   let slot = slots.get(persistence.ownerDID)
   if (slot === undefined) {
-    slot = { active: null, pendingKick: false }
+    slot = { active: null, pending: new Set() }
     slots.set(persistence.ownerDID, slot)
   }
   const deviceSlot = slot
   const retries = new Map<string, Retry>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let stopped = false
+  let started: Promise<void> | null = null
   const cancelled = () => stopped || signal.aborted
   function clearTimer(): void {
     clearTimeout(timer)
     timer = undefined
   }
-  signal.addEventListener('abort', clearTimer, { once: true })
 
   function retry(row: HubCleanupRow, kind: Retry['kind'], unsupported = false): void {
     const previous = retries.get(row.id)
@@ -132,25 +133,45 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
     }
   }
 
+  const requester: CleanupRequester = {
+    cancelled,
+    async run() {
+      clearTimer()
+      const running = pass()
+      started = running
+      try {
+        await running
+      } finally {
+        if (started === running) started = null
+      }
+    },
+  }
+  function withdraw(): void {
+    clearTimer()
+    deviceSlot.pending.delete(requester)
+  }
+  signal.addEventListener('abort', withdraw, { once: true })
+
   function runOnce(): Promise<void> {
     capability.assertRoot()
     if (cancelled()) return Promise.resolve()
-    if (deviceSlot.active !== null) {
-      deviceSlot.pendingKick = true
-      return deviceSlot.active
-    }
+    deviceSlot.pending.add(requester)
+    if (deviceSlot.active !== null) return deviceSlot.active
     const active = Promise.resolve().then(async () => {
       try {
-        do {
-          deviceSlot.pendingKick = false
-          clearTimer()
-          await pass()
-        } while (deviceSlot.pendingKick && !cancelled())
-      } finally {
-        if (deviceSlot.active === active) {
-          deviceSlot.active = null
-          deviceSlot.pendingKick = false
+        while (deviceSlot.pending.size !== 0) {
+          const batch = [...deviceSlot.pending]
+          deviceSlot.pending.clear()
+          const next = batch.find((request) => !request.cancelled())
+          if (next === undefined) continue
+          await next.run()
+          // A cancelled pass cannot acknowledge another worker's coalesced request.
+          if (next.cancelled()) {
+            for (const request of batch) if (!request.cancelled()) deviceSlot.pending.add(request)
+          }
         }
+      } finally {
+        if (deviceSlot.active === active) deviceSlot.active = null
       }
     })
     deviceSlot.active = active
@@ -164,9 +185,9 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
     kick,
     async stop() {
       stopped = true
-      clearTimer()
-      signal.removeEventListener('abort', clearTimer)
-      await deviceSlot.active
+      withdraw()
+      signal.removeEventListener('abort', withdraw)
+      await started
     },
   }
 }
