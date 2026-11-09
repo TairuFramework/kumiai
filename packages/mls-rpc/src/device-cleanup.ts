@@ -8,8 +8,8 @@ import type {
   HubCleanupRow,
 } from './persistence-types.js'
 
-type PassSlot = { active: Promise<void> | null }
-type Retry = { row: HubCleanupRow; delay: number; at: number; expired: boolean }
+type PassSlot = { active: Promise<void> | null; pendingKick: boolean }
+type Retry = { row: HubCleanupRow; delay: number; at: number; kind: 'adapter' | 'removal' }
 const devices = new WeakMap<object, Map<string, PassSlot>>()
 
 export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
@@ -31,7 +31,7 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
   }
   let slot = slots.get(persistence.ownerDID)
   if (slot === undefined) {
-    slot = { active: null }
+    slot = { active: null, pendingKick: false }
     slots.set(persistence.ownerDID, slot)
   }
   const deviceSlot = slot
@@ -45,29 +45,33 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
   }
   signal.addEventListener('abort', clearTimer, { once: true })
 
-  function retry(row: HubCleanupRow, unsupported = false): void {
+  function retry(row: HubCleanupRow, kind: Retry['kind'], unsupported = false): void {
     const previous = retries.get(row.id)
-    const delay = Math.min((previous?.delay ?? 500) * 2, 60_000)
+    const delay = Math.min((previous?.kind === kind ? previous.delay : 500) * 2, 60_000)
     retries.set(row.id, {
       row,
       delay,
       at: unsupported ? Number.POSITIVE_INFINITY : Date.now() + delay,
-      expired: Date.now() >= row.notAfter * 1000,
+      kind,
     })
   }
 
   async function remove(row: HubCleanupRow): Promise<void> {
-    if (cancelled()) return
-    const before = await persistence.load()
-    if (cancelled()) return
-    await persistence.transition(
-      { mutationID: crypto.randomUUID(), expectedRevision: before.revision, group: null },
-      async (stores) => {
-        const current = (await stores.cleanup.list()).find((value) => value.id === row.id)
-        if (!cancelled() && sameStoredValue(current, row)) await stores.cleanup.remove(row.id)
-      },
-    )
-    retries.delete(row.id)
+    try {
+      if (cancelled()) return
+      const before = await persistence.load()
+      if (cancelled()) return
+      await persistence.transition(
+        { mutationID: crypto.randomUUID(), expectedRevision: before.revision, group: null },
+        async (stores) => {
+          const current = (await stores.cleanup.list()).find((value) => value.id === row.id)
+          if (!cancelled() && sameStoredValue(current, row)) await stores.cleanup.remove(row.id)
+        },
+      )
+      retries.delete(row.id)
+    } catch {
+      if (!cancelled()) retry(row, 'removal')
+    }
   }
 
   async function clean(row: HubCleanupRow): Promise<void> {
@@ -78,7 +82,7 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
       previous = undefined
     }
     if (Date.now() >= row.notAfter * 1000) {
-      if (previous?.expired && Date.now() < previous.at) return
+      if (previous?.kind === 'removal' && Date.now() < previous.at) return
       await remove(row)
       return
     }
@@ -91,8 +95,9 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
     if (cancelled()) return
     const result = await packages.cleanup(input)
     if (cancelled()) return
-    if (result === 'removed' || result === 'expired') await remove(row)
-    else retry(row, result === 'unsupported')
+    if (result === 'removed' || result === 'expired' || Date.now() >= row.notAfter * 1000)
+      await remove(row)
+    else retry(row, 'adapter', result === 'unsupported')
   }
 
   async function pass(): Promise<void> {
@@ -109,12 +114,13 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
           await clean(row)
         } catch {
           // External and storage failures preserve debt; cleanup never changes group admission.
-          if (!cancelled()) retry(row)
+          if (!cancelled()) retry(row, 'adapter')
         }
         const pending = retries.get(row.id)
         if (pending !== undefined) {
           const expiry = row.notAfter * 1000
-          next = Math.min(next, pending.at, expiry > Date.now() ? expiry : pending.at)
+          const expiryRetry = pending.kind === 'removal' ? pending.at : Date.now()
+          next = Math.min(next, pending.at, expiry > Date.now() ? expiry : expiryRetry)
         }
       }
     } catch {
@@ -129,13 +135,24 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
   function runOnce(): Promise<void> {
     capability.assertRoot()
     if (cancelled()) return Promise.resolve()
-    if (deviceSlot.active !== null) return deviceSlot.active
-    clearTimer()
-    const active = Promise.resolve()
-      .then(pass)
-      .finally(() => {
-        if (deviceSlot.active === active) deviceSlot.active = null
-      })
+    if (deviceSlot.active !== null) {
+      deviceSlot.pendingKick = true
+      return deviceSlot.active
+    }
+    const active = Promise.resolve().then(async () => {
+      try {
+        do {
+          deviceSlot.pendingKick = false
+          clearTimer()
+          await pass()
+        } while (deviceSlot.pendingKick && !cancelled())
+      } finally {
+        if (deviceSlot.active === active) {
+          deviceSlot.active = null
+          deviceSlot.pendingKick = false
+        }
+      }
+    })
     deviceSlot.active = active
     return active
   }

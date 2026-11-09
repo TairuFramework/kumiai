@@ -141,6 +141,62 @@ test('unsupported cleanup parks until expiry or reconstruction', async () => {
   if (capability === null) throw new Error('Missing device Read')
   expect(await capability.read((stores) => stores.cleanup.list())).toEqual([])
   expect(fixture.calls).toHaveLength(2)
+
+  for (const response of ['unsupported', 'retry'] as const) {
+    for (const afterBoundary of [0, 1]) {
+      const crossing = await setup()
+      const expiring = { ...crossing.debt, notAfter: Date.now() / 1000 + 1 }
+      await crossing.write((stores) => stores.cleanup.put(expiring))
+      const paused = crossing.pause()
+      const cleaning = crossing.worker().runOnce()
+      try {
+        await paused.entered
+        vi.setSystemTime(expiring.notAfter * 1000 + afterBoundary)
+        paused.release(response)
+        await cleaning
+        expect(
+          await crossing.rows(),
+          `expiry wins over ${response} response at boundary plus ${afterBoundary} ms`,
+        ).toEqual([])
+        expect(crossing.calls, 'crossing expiry needs no second adapter invocation').toHaveLength(1)
+        expect(await crossing.receipt()).toEqual({ groupID: expiring.groupID })
+      } finally {
+        paused.release(response)
+        await cleaning
+      }
+    }
+  }
+
+  const failedRemoval = await setup()
+  const expiring = { ...failedRemoval.debt, notAfter: Date.now() / 1000 + 1 }
+  await failedRemoval.write((stores) => stores.cleanup.put(expiring))
+  const paused = failedRemoval.pause()
+  const retrying = failedRemoval.worker()
+  const cleaning = retrying.runOnce()
+  try {
+    await paused.entered
+    const transition = vi.spyOn(failedRemoval.persistence, 'transition')
+    transition.mockRejectedValueOnce(new Error('expired deletion temporarily unavailable'))
+    vi.setSystemTime(expiring.notAfter * 1000)
+    paused.release('unsupported')
+    await cleaning
+    expect(await failedRemoval.rows(), 'failed expiry deletion retains debt').toEqual([expiring])
+    expect(transition, 'expiry attempts deletion after unsupported response').toHaveBeenCalledTimes(
+      1,
+    )
+    await retrying.runOnce()
+    await vi.advanceTimersByTimeAsync(999)
+    await failedRemoval.flushReady()
+    expect(transition, 'failed deletion has its own initial backoff').toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await failedRemoval.flushReady()
+    expect(await failedRemoval.rows(), 'expiry deletion retries rather than parking').toEqual([])
+    expect(transition).toHaveBeenCalledTimes(2)
+    expect(failedRemoval.calls, 'deletion retry invokes no adapter').toHaveLength(1)
+  } finally {
+    paused.release('unsupported')
+    await cleaning
+  }
 })
 
 test('concurrent cleanup kicks coalesce per device', async () => {
@@ -148,6 +204,9 @@ test('concurrent cleanup kicks coalesce per device', async () => {
   const pause = fixture.pause()
   const worker = fixture.worker()
   const alias = fixture.worker(fixture.alias())
+  const capability = deviceEntryCapability(fixture.persistence)
+  if (capability === null) throw new Error('Missing device Read')
+  const reads = vi.spyOn(capability, 'read')
   const pending: Array<Promise<void>> = [worker.runOnce()]
   try {
     await pause.entered
@@ -159,11 +218,30 @@ test('concurrent cleanup kicks coalesce per device', async () => {
     await fixture.flushReady()
     expect(fixture.calls, 'one invocation for the selected row').toHaveLength(1)
     expect(fixture.maxActive, 'one active pass across coordinator aliases').toBe(1)
+    await fixture.write((stores) =>
+      stores.cleanup.put({ ...fixture.debt, id: 'late-cleanup-debt' }),
+    )
+    alias.kick()
+    pause.release()
+    await Promise.all(pending)
+    expect(
+      reads,
+      'many active triggers coalesce into one fresh follow-up pass',
+    ).toHaveBeenCalledTimes(2)
+    expect(
+      await fixture.rows(),
+      'late kick cleans newly inserted debt without another trigger',
+    ).toEqual([])
+    expect(
+      fixture.calls.map((row) => row.id),
+      'each debt is selected once',
+    ).toEqual([fixture.debt.id, 'late-cleanup-debt'])
+    expect(fixture.maxActive, 'follow-up passes retain maximum concurrency one').toBe(1)
   } finally {
     pause.release()
     await Promise.all(pending)
   }
-  expect(fixture.calls).toHaveLength(1)
+  expect(fixture.calls).toHaveLength(2)
   expect(await fixture.rows()).toEqual([])
 })
 
@@ -222,11 +300,15 @@ test('cleanup stop cancels timers and joins started calls', async () => {
   const worker = fixture.worker()
   const pause = fixture.pause()
   await fixture.write((stores) => stores.cleanup.put({ ...fixture.debt, id: 'second-row' }))
+  const capability = deviceEntryCapability(fixture.persistence)
+  if (capability === null) throw new Error('Missing device Read')
+  const reads = vi.spyOn(capability, 'read')
   const running = worker.runOnce()
   let stopped = false
   let stopping: Promise<void> | undefined
   try {
     await pause.entered
+    worker.kick()
     worker.controller.abort()
     stopping = worker.stop().then(() => {
       stopped = true
@@ -237,6 +319,7 @@ test('cleanup stop cancels timers and joins started calls', async () => {
     await running
     await stopping
     expect(stopped).toBe(true)
+    expect(reads, 'stop cancels the pending follow-up pass').toHaveBeenCalledTimes(1)
     expect(await fixture.rows(), 'aborted completion deletes no debt').toHaveLength(2)
     expect(fixture.calls, 'abort initiates no next adapter').toHaveLength(2)
     await vi.advanceTimersByTimeAsync(120_000)
