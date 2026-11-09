@@ -22,16 +22,16 @@ test('public facts match validated handles before and after lapse and own remova
     peer,
     await timedBinding({ identity: peer, iat: 90, exp: 110 }),
   )
-  const advanced = await renewLeaf(
-    joined.author,
-    await timedBinding({ identity, iat: 150, exp: 250 }),
-  )
-  await joined.joined.processMessage(advanced.commitMessage)
+  const advanced = await renewLeaf({
+    group: joined.author,
+    binding: await timedBinding({ identity, iat: 150, exp: 250 }),
+  })
+  await joined.joined.processMessage({ message: advanced.commitMessage })
   for (const [handle, lapsed] of [
     [group, false],
     [joined.joined, true],
   ] as const) {
-    const facts = publicMembershipFacts({
+    const facts = await publicMembershipFacts({
       tree: handle.state.ratchetTree,
       anchor: handle.anchor,
       registry: handle.registry,
@@ -45,9 +45,9 @@ test('public facts match validated handles before and after lapse and own remova
   const state = structuredClone(advanced.newGroup.state)
   state.ratchetTree[state.privatePath.leafIndex * 2] = undefined
   state.groupActiveState = { kind: 'removedFromGroup' }
-  const removed = deriveGroup(advanced.newGroup, state)
+  const removed = await deriveGroup(advanced.newGroup, state)
   expect(
-    publicMembershipFacts({
+    await publicMembershipFacts({
       tree: removed.state.ratchetTree,
       anchor: removed.anchor,
       registry: removed.registry,

@@ -103,11 +103,16 @@ export function decodeLedgerEntries(bytes: Uint8Array): Array<string> {
   return tokens
 }
 
+export type CreateLedgerEntryResolverParams = {
+  sealedEntries: Uint8Array
+  openEntries: GroupCrypto['openEntries']
+}
+
 // Opening is pure: transport/storage failures must reach the walker without consuming a key.
-export function createLedgerEntryResolver(
-  sealedEntries: Uint8Array,
-  openEntries: GroupCrypto['openEntries'],
-): (ids: Array<string>) => Promise<Array<string>> {
+export function createLedgerEntryResolver({
+  sealedEntries,
+  openEntries,
+}: CreateLedgerEntryResolverParams): (ids: Array<string>) => Promise<Array<string>> {
   return async (ids: Array<string>): Promise<Array<string>> => {
     if (ids.length === 0) return []
     let opened: Uint8Array

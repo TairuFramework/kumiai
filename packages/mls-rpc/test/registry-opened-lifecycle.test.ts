@@ -105,7 +105,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             segment: 0,
             position: '2',
           },
-          payload: encodeEventFrame('posted', { text: id }),
+          payload: encodeEventFrame({ prc: 'posted', data: { text: id } }),
           senderDID: randomIdentity().id,
           epoch: 0,
           idempotencyKey: id,
@@ -647,10 +647,13 @@ for (const mode of ['real-mls', 'double'] as const) {
             const expectedAAD = encodeAppAAD({ topicID: 'chat', intent: 'log' })
             const inputs = []
             for (const position of ['2', '3']) {
-              const ciphertext = await sender.encrypt(
-                encodeEventFrame('posted', { text: `terminal-${position}` }),
-                { aad: expectedAAD },
-              )
+              const ciphertext = await sender.encrypt({
+                plaintext: encodeEventFrame({
+                  prc: 'posted',
+                  data: { text: `terminal-${position}` },
+                }),
+                aad: expectedAAD,
+              })
               inputs.push({
                 frame: {
                   ...key,
@@ -671,10 +674,10 @@ for (const mode of ['real-mls', 'double'] as const) {
             const pending = await openedAccess.pending.list()
             const savedPending = pending[0]
             if (savedPending === undefined) throw new Error('Missing opened record')
-            const newCiphertext = await sender.encrypt(
-              encodeEventFrame('posted', { text: 'must-not-open' }),
-              { aad: expectedAAD },
-            )
+            const newCiphertext = await sender.encrypt({
+              plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'must-not-open' } }),
+              aad: expectedAAD,
+            })
             const mls = await createRegistryGroupMLS({
               registry: fixture.registry,
               key,
@@ -692,13 +695,21 @@ for (const mode of ['real-mls', 'double'] as const) {
             const recoverySecret = await mls.exportRecoverySecret()
             const topicID = commitTopic(recoverySecret)
             const rendezvous = rendezvousTopic(recoverySecret)
-            const liveAnchor = await peerParams?.crypto.exportSecret(APP_TOPIC_LABEL)
+            const liveAnchor = await peerParams?.crypto.exportSecret({ label: APP_TOPIC_LABEL })
             const appCiphertext =
               liveAnchor === undefined
                 ? undefined
-                : await sender.encrypt(encodeEventFrame('posted', { text: 'must-not-open-live' }), {
+                : await sender.encrypt({
+                    plaintext: encodeEventFrame({
+                      prc: 'posted',
+                      data: { text: 'must-not-open-live' },
+                    }),
                     aad: encodeAppAAD({
-                      topicID: protocolTopic(liveAnchor.secret, liveAnchor.epoch, 'chat'),
+                      topicID: protocolTopic({
+                        secret: liveAnchor.secret,
+                        epoch: liveAnchor.epoch,
+                        protocol: 'chat',
+                      }),
                       intent: 'log',
                     }),
                   })
@@ -747,10 +758,13 @@ for (const mode of ['real-mls', 'double'] as const) {
               remotePublish?.({
                 topicID: rendezvous,
                 senderDID: group.committer.identity.id,
-                payload: encodeHandshakeFrame(
-                  HANDSHAKE_KIND.ledgerRequest,
-                  encodeLedgerRequest('terminal-ledger', new Uint8Array([1])),
-                ),
+                payload: encodeHandshakeFrame({
+                  kind: HANDSHAKE_KIND.ledgerRequest,
+                  payload: encodeLedgerRequest({
+                    requestID: 'terminal-ledger',
+                    request: new Uint8Array([1]),
+                  }),
+                }),
               })
             if (running !== undefined && separate) {
               if (!vi.isFakeTimers()) vi.useFakeTimers()
@@ -822,7 +836,8 @@ for (const mode of ['real-mls', 'double'] as const) {
                 })
                 const frames = await Promise.all(
                   [1, 2].map(async (value) => ({
-                    ciphertext: await sender.encrypt(new Uint8Array([value]), {
+                    ciphertext: await sender.encrypt({
+                      plaintext: new Uint8Array([value]),
                       aad: new Uint8Array(),
                     }),
                     expectedAAD: new Uint8Array(),
@@ -1002,10 +1017,10 @@ for (const mode of ['real-mls', 'double'] as const) {
                 await remotePublish?.({
                   topicID,
                   senderDID: group.committer.identity.id,
-                  payload: encodeHandshakeFrame(
-                    HANDSHAKE_KIND.commit,
-                    encodeCommitFrame(ahead, new Uint8Array()),
-                  ),
+                  payload: encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.commit,
+                    payload: encodeCommitFrame({ commit: ahead, sealedEntries: new Uint8Array() }),
+                  }),
                   retain: 'log',
                 })
                 await running.owner.peer()?.replay()
@@ -1084,10 +1099,10 @@ for (const mode of ['real-mls', 'double'] as const) {
               await remotePublish?.({
                 topicID,
                 senderDID: group.committer.identity.id,
-                payload: encodeHandshakeFrame(
-                  HANDSHAKE_KIND.commit,
-                  encodeCommitFrame(commit, new Uint8Array()),
-                ),
+                payload: encodeHandshakeFrame({
+                  kind: HANDSHAKE_KIND.commit,
+                  payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+                }),
                 retain: 'log',
               })
               if (removalReplay !== undefined) {
@@ -1120,31 +1135,34 @@ for (const mode of ['real-mls', 'double'] as const) {
                 source: 'terminal-removal',
                 prepare: async (scope) => {
                   const epoch = await scope.readEpoch()
-                  return scope.prepareCommit(commit, {
-                    adoption: (staged) => ({
-                      mutationID: crypto.randomUUID(),
-                      changes: {
-                        commitOnce: null,
-                        deleteOperations: operations.map((op) => op.id),
-                        putOutcomes: operations.map((op) => ({
-                          id: op.id,
-                          opID: op.id,
-                          at: Date.now(),
-                          kind: 'unknown',
-                        })),
-                        cursor: { position, epoch: staged.epochAfter },
-                        putApplied: [
-                          {
-                            epoch,
-                            digest: digestAppliedCommit(commit),
-                            payloadDigest: 'terminal-removal',
-                            sequenceID: position,
-                            opID: null,
-                            removed: staged.removed,
-                          },
-                        ],
-                      },
-                    }),
+                  return scope.prepareCommit({
+                    commit,
+                    context: {
+                      adoption: (staged) => ({
+                        mutationID: crypto.randomUUID(),
+                        changes: {
+                          commitOnce: null,
+                          deleteOperations: operations.map((op) => op.id),
+                          putOutcomes: operations.map((op) => ({
+                            id: op.id,
+                            opID: op.id,
+                            at: Date.now(),
+                            kind: 'unknown',
+                          })),
+                          cursor: { position, epoch: staged.epochAfter },
+                          putApplied: [
+                            {
+                              epoch,
+                              digest: digestAppliedCommit(commit),
+                              payloadDigest: 'terminal-removal',
+                              sequenceID: position,
+                              opID: null,
+                              removed: staged.removed,
+                            },
+                          ],
+                        },
+                      }),
+                    },
                   })
                 },
               })
@@ -1236,10 +1254,13 @@ for (const mode of ['real-mls', 'double'] as const) {
                 try {
                   deliver(
                     rendezvous,
-                    encodeHandshakeFrame(
-                      HANDSHAKE_KIND.ledgerRequest,
-                      encodeLedgerRequest('terminal-ledger', new Uint8Array([1])),
-                    ),
+                    encodeHandshakeFrame({
+                      kind: HANDSHAKE_KIND.ledgerRequest,
+                      payload: encodeLedgerRequest({
+                        requestID: 'terminal-ledger',
+                        request: new Uint8Array([1]),
+                      }),
+                    }),
                   )
                   for (let turn = 0; turn < 100; turn++) await Promise.resolve()
                   expect(responders).toBe(0)
@@ -1335,9 +1356,9 @@ for (const mode of ['real-mls', 'double'] as const) {
                 )
                 await expect(peerParams.mls?.isLedgerComplete()).resolves.toBe(false)
                 for (const payload of [
-                  encodeHandshakeFrame(
-                    HANDSHAKE_KIND.recoveryConfirmRequest,
-                    encodeRecoveryConfirmRequest({
+                  encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+                    payload: encodeRecoveryConfirmRequest({
                       requestID: 'terminal-confirm',
                       request: new Uint8Array([1]),
                       position,
@@ -1345,37 +1366,53 @@ for (const mode of ['real-mls', 'double'] as const) {
                       commit,
                       signature: new Uint8Array([1]),
                     }),
-                  ),
-                  encodeHandshakeFrame(
-                    HANDSHAKE_KIND.recoveryVerdict,
-                    encodeRecoveryVerdict('terminal-confirm', new Uint8Array([1])),
-                  ),
-                  encodeHandshakeFrame(
-                    HANDSHAKE_KIND.recoveryRequest,
-                    encodeRecoveryRequest('terminal-recovery', new Uint8Array([1])),
-                  ),
-                  encodeHandshakeFrame(
-                    HANDSHAKE_KIND.ledgerReply,
-                    encodeLedgerReply('terminal-ledger', new Uint8Array([1])),
-                  ),
-                  encodeHandshakeFrame(
-                    HANDSHAKE_KIND.recoveryReply,
-                    encodeRecoveryReply('terminal-recovery', new Uint8Array([1])),
-                  ),
+                  }),
+                  encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.recoveryVerdict,
+                    payload: encodeRecoveryVerdict({
+                      requestID: 'terminal-confirm',
+                      sealed: new Uint8Array([1]),
+                    }),
+                  }),
+                  encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.recoveryRequest,
+                    payload: encodeRecoveryRequest({
+                      requestID: 'terminal-recovery',
+                      request: new Uint8Array([1]),
+                    }),
+                  }),
+                  encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.ledgerReply,
+                    payload: encodeLedgerReply({
+                      requestID: 'terminal-ledger',
+                      sealed: new Uint8Array([1]),
+                    }),
+                  }),
+                  encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.recoveryReply,
+                    payload: encodeRecoveryReply({
+                      requestID: 'terminal-recovery',
+                      groupInfo: new Uint8Array([1]),
+                    }),
+                  }),
                 ])
                   deliver(rendezvous, payload)
                 deliver(
                   topicID,
-                  encodeHandshakeFrame(
-                    HANDSHAKE_KIND.commit,
-                    encodeCommitFrame(commit, new Uint8Array()),
-                  ),
+                  encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.commit,
+                    payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+                  }),
                 )
                 const peer = running.owner.peer()
                 if (peer == null || liveAnchor === undefined || appCiphertext === undefined)
                   throw new Error('Missing live peer')
                 await remotePublish?.({
-                  topicID: protocolTopic(liveAnchor.secret, liveAnchor.epoch, 'chat'),
+                  topicID: protocolTopic({
+                    secret: liveAnchor.secret,
+                    epoch: liveAnchor.epoch,
+                    protocol: 'chat',
+                  }),
                   senderDID: group.committer.identity.id,
                   payload: appCiphertext,
                   retain: 'log',
@@ -1810,7 +1847,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             seq: 13,
             protocol: 'chat',
             prc: 'posted',
-            data: encodeEventFrame('posted', { text: 'certified' }),
+            data: encodeEventFrame({ prc: 'posted', data: { text: 'certified' } }),
             status: 'accepted',
             lastAttempt: {
               incarnation: 1,
@@ -1876,7 +1913,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               segment: 2,
               position: '1',
             },
-            payload: encodeEventFrame('posted', { text: 'active' }),
+            payload: encodeEventFrame({ prc: 'posted', data: { text: 'active' } }),
             senderDID: randomIdentity().id,
             epoch: 2,
             idempotencyKey: 'active',

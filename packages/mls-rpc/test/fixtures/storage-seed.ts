@@ -55,7 +55,7 @@ async function storageHandle(record: GroupStateRecord & { deleted: false }): Pro
 
 export async function ownGenerationRegression(record: GroupStateRecord & { deleted: false }) {
   const handle = await storageHandle(record)
-  await handle.encrypt(new Uint8Array([1]))
+  await handle.encrypt({ plaintext: new Uint8Array([1]) })
   const node = handle.state.secretTree.leafNodes[2 * handle.state.privatePath.leafIndex]
   if (node === undefined) throw new Error('Missing own ratchet')
   const advanced = {
@@ -77,7 +77,7 @@ export async function cacheAtCurrentGeneration(
   record: GroupStateRecord & { deleted: false },
 ): Promise<GroupStateRecord & { deleted: false }> {
   const handle = await storageHandle(record)
-  await handle.encrypt(new Uint8Array([1]))
+  await handle.encrypt({ plaintext: new Uint8Array([1]) })
   const node = handle.state.secretTree.leafNodes[2 * handle.state.privatePath.leafIndex]
   if (node === undefined) throw new Error('Missing own ratchet')
   node.application.unusedGenerations[node.application.generation] = node.application.secret.slice()
@@ -117,7 +117,13 @@ export async function makeStorageSeed(params: {
     const real = params.identity === undefined ? await createRealGroup(0, params.id) : null
     let handle =
       real === null
-        ? (await createGroup(params.identity ?? randomIdentity(), params.id, params.options)).group
+        ? (
+            await createGroup({
+              identity: params.identity ?? randomIdentity(),
+              groupID: params.id,
+              ...params.options,
+            })
+          ).group
         : real.committer.handle
     while (handle.epoch < params.epoch) {
       if (real === null) handle = (await commitKeyRotation(handle)).newGroup
@@ -146,7 +152,7 @@ export async function makeStorageSeed(params: {
   } else {
     // Storage values only: this branch never constructs a GroupHandle.
     const identity = params.identity ?? randomIdentity()
-    const bundle = await createKeyPackageBundle(identity)
+    const bundle = await createKeyPackageBundle({ identity })
     const secret = () => crypto.getRandomValues(new Uint8Array(32))
     client = {
       groupContext: {
@@ -179,11 +185,14 @@ export async function makeStorageSeed(params: {
       treeHashCache: [],
     }
     const ledger = [
-      await signLedgerEntry(identity, {
-        type: 'kumiai.role',
-        groupID: params.id,
-        subject: identity.id,
-        value: 'admin',
+      await signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: params.id,
+          subject: identity.id,
+          value: 'admin',
+        },
       }),
     ]
     client = seedMemoryControlState(client, { id: identity.id, groupID: params.id }, ledger)

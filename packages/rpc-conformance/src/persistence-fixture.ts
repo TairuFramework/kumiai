@@ -118,9 +118,10 @@ export type ConformancePublicTree = Array<
     }
   | undefined
 >
+export type ConformanceAppCursorStoreSaveParams = { topicID: string; position: string }
 export type ConformanceAppCursorStore = {
   load(topicID: string): Promise<string | null>
-  save(topicID: string, position: string): Promise<void>
+  save(params: ConformanceAppCursorStoreSaveParams): Promise<void>
 }
 export type ConformanceKeyPackageRecord = {
   kind: 'ordinary'
@@ -133,10 +134,19 @@ export type ConformanceLastResortRecord = Omit<ConformanceKeyPackageRecord, 'kin
   kind: 'last-resort'
   uploadedAt: number | null
 }
+export type ConformanceKeyPackagePoolStorePutParams = {
+  ownerDID: string
+  record: ConformanceKeyPackageRecord
+}
+export type ConformanceLastResortStorePutParams = {
+  ownerDID: string
+  record: ConformanceLastResortRecord
+}
+export type ConformancePackageStoreDeleteParams = { ownerDID: string; ref: string }
 export type ConformanceKeyPackagePoolStore = {
   list(ownerDID: string): Promise<Array<ConformanceKeyPackageRecord>>
-  put(ownerDID: string, record: ConformanceKeyPackageRecord): Promise<void>
-  delete(ownerDID: string, ref: string): Promise<void>
+  put(params: ConformanceKeyPackagePoolStorePutParams): Promise<void>
+  delete(params: ConformancePackageStoreDeleteParams): Promise<void>
   consume(ref: string, groupID: string): Promise<void>
   receipt(ref: string): Promise<{ groupID: string } | null>
 }
@@ -165,7 +175,7 @@ export type ConformanceDevicePackageAdapters<TBundle = unknown> = {
 
 export type ConformanceLastResortStore = Omit<ConformanceKeyPackagePoolStore, 'list' | 'put'> & {
   list(ownerDID: string): Promise<Array<ConformanceLastResortRecord>>
-  put(ownerDID: string, record: ConformanceLastResortRecord): Promise<void>
+  put(params: ConformanceLastResortStorePutParams): Promise<void>
 }
 
 export type ConformanceCheckpointFactRecord = {
@@ -402,6 +412,7 @@ export type ConformanceEntryCapability<TTx extends ConformanceGroupTransaction> 
     groupID: string,
     onProof: (observation: ConformanceAccountedGroupObservation) => void,
     afterRelease?: (observation: ConformanceAccountedGroupObservation) => void,
+    prepare?: (observation: ConformanceAccountedGroupObservation) => Promise<void>,
   ): () => void
 
   read<T>(groupID: string, fn: (reads: ConformanceEntryReads) => Promise<T>): Promise<T>
@@ -795,10 +806,11 @@ export type RegistryCryptoFixture = {
   }>
   crypto(): Promise<
     ConformanceGroupCrypto & {
-      unwrap(
-        bytes: Uint8Array,
-        opts?: { frame?: ConformancePreOpenAppFrameRef; expectedAAD?: Uint8Array },
-      ): ConformanceUnwrapResult | Promise<ConformanceUnwrapResult>
+      unwrap(params: {
+        bytes: Uint8Array
+        frame?: ConformancePreOpenAppFrameRef
+        expectedAAD?: Uint8Array
+      }): ConformanceUnwrapResult | Promise<ConformanceUnwrapResult>
       unwrapBatch(frames: Array<ConformanceOpenAppInput>): Promise<Array<ConformanceOpenAppResult>>
       pending: ConformancePendingAppFrames
     }

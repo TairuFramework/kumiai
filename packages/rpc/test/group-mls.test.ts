@@ -13,7 +13,7 @@ describe('GroupMLS port', () => {
       const token = 'signed-buffer-token'
       const commit = Buffer.from(author.buildCommit([token]))
       const sealedEntries = Buffer.from(await sealDeliveredEntries(1, [token]))
-      const pending = reader.processCommit(commit, { sealedEntries })
+      const pending = reader.processCommit({ commit, context: { sealedEntries } })
       const admitted = { commit, sealedEntries }
       admitted[field].fill(0)
       await expect(pending, 'admitted Buffer bytes survive caller mutation').resolves.toMatchObject(
@@ -24,7 +24,9 @@ describe('GroupMLS port', () => {
   )
   test('processCommit advances the epoch and reports it', async () => {
     const mls = createMemoryGroupMLS({ recoverySecret: new Uint8Array(32).fill(1) })
-    expect(await mls.processCommit(mls.buildCommit(), { senderDID: 'did:key:zA' })).toMatchObject({
+    expect(
+      await mls.processCommit({ commit: mls.buildCommit(), context: { senderDID: 'did:key:zA' } }),
+    ).toMatchObject({
       advanced: true,
     })
     expect(mls.epoch()).toBe(1)
@@ -33,7 +35,9 @@ describe('GroupMLS port', () => {
 
   test('a no-op commit does not advance', async () => {
     const mls = createMemoryGroupMLS({ recoverySecret: new Uint8Array(32).fill(1) })
-    expect(await mls.processCommit(new Uint8Array(), {})).toMatchObject({ advanced: false })
+    expect(await mls.processCommit({ commit: new Uint8Array(), context: {} })).toMatchObject({
+      advanced: false,
+    })
     expect(mls.epoch()).toBe(0)
   })
 
@@ -42,7 +46,9 @@ describe('GroupMLS port', () => {
     const older = createMemoryGroupMLS({ recoverySecret: new Uint8Array(32).fill(1), epoch: 1 })
     // A commit framed at an epoch this member is not at is not one it can apply — real MLS
     // cannot even decrypt it. It is history, not a failure.
-    expect(await mls.processCommit(older.buildCommit(), { senderDID: 'alice' })).toMatchObject({
+    expect(
+      await mls.processCommit({ commit: older.buildCommit(), context: { senderDID: 'alice' } }),
+    ).toMatchObject({
       applied: false,
       advanced: false,
     })
@@ -83,7 +89,9 @@ describe('GroupMLS port', () => {
     // MLS merges a pending commit; it does not process one. The state that could have
     // carried it is the pending state, and a member meeting its own commit in the log has
     // lost it. It is refused, and not with a throw: there is nothing here to retry.
-    expect(await mls.processCommit(mls.buildCommit(), { senderDID: 'self' })).toMatchObject({
+    expect(
+      await mls.processCommit({ commit: mls.buildCommit(), context: { senderDID: 'self' } }),
+    ).toMatchObject({
       advanced: false,
     })
     expect(mls.epoch()).toBe(1)
@@ -106,7 +114,9 @@ describe('GroupMLS port', () => {
     // A refusal is a `{ advanced: false }`, never a throw: the lane's rule is that a throw
     // leaves the cursor put and the frame is read again, and a commit deliberately refused
     // is a commit that will be refused every time.
-    expect(await bob.processCommit(removed.buildCommit(), { senderDID: 'mallory' })).toMatchObject({
+    expect(
+      await bob.processCommit({ commit: removed.buildCommit(), context: { senderDID: 'mallory' } }),
+    ).toMatchObject({
       advanced: false,
       refusal: 'policy',
     })
@@ -120,8 +130,11 @@ describe('GroupMLS port', () => {
     const token = 'signed-role-token'
     const commit = admin.buildCommit([token]) // the admin holds the body; this member never saw it
 
-    const result = await mls.processCommit(commit, {
-      sealedEntries: await sealDeliveredEntries(1, [token]),
+    const result = await mls.processCommit({
+      commit,
+      context: {
+        sealedEntries: await sealDeliveredEntries(1, [token]),
+      },
     })
     expect(result).toMatchObject({ advanced: true })
     expect(mls.ledgerIDs()).toEqual([memoryEntryID(token)])
@@ -134,8 +147,11 @@ describe('GroupMLS port', () => {
 
     // A responder can fail to answer, never inject: the body is bound to the id by its digest.
     await expect(
-      mls.processCommit(commit, {
-        sealedEntries: await sealDeliveredEntries(1, ['a different token']),
+      mls.processCommit({
+        commit,
+        context: {
+          sealedEntries: await sealDeliveredEntries(1, ['a different token']),
+        },
       }),
     ).rejects.toThrow(/missing ledger entries/)
     expect(mls.epoch()).toBe(1)
@@ -157,9 +173,9 @@ describe('GroupMLS port', () => {
       localDID: 'stranded',
     })
 
-    const { request, requestKey } = await stranded.createRecoveryRequest('req-1')
+    const { request, requestKey } = await stranded.createRecoveryRequest({ requestID: 'req-1' })
     const sealed = await live.sealGroupInfo(request)
-    const pending = await stranded.applyRecovery(sealed, 'req-1', requestKey)
+    const pending = await stranded.applyRecovery({ sealed, requestID: 'req-1', requestKey })
 
     // BUILT, not adopted: the commit still has to win a compare-and-set at the head, and a
     // peer that adopted first would be alone on a branch the moment it lost.
@@ -214,12 +230,12 @@ describe('GroupMLS port', () => {
       recoverySecret: new Uint8Array(32).fill(1),
       localDID: 'stranded',
     })
-    const { request, requestKey } = await stranded.createRecoveryRequest('req-1')
-    const pending = await stranded.applyRecovery(
-      await live.sealGroupInfo(request),
-      'req-1',
+    const { request, requestKey } = await stranded.createRecoveryRequest({ requestID: 'req-1' })
+    const pending = await stranded.applyRecovery({
+      sealed: await live.sealGroupInfo(request),
+      requestID: 'req-1',
       requestKey,
-    )
+    })
     if (pending == null || 'renewalRequired' in pending)
       throw new Error('Expected pending recovery')
     await pending.onAccepted(() => ({
@@ -256,14 +272,18 @@ describe('GroupMLS port', () => {
       recoverySecret: new Uint8Array(32).fill(1),
       localDID: 'stranded',
     })
-    const sealed = await live.sealGroupInfo((await stranded.createRecoveryRequest('req-1')).request)
+    const sealed = await live.sealGroupInfo(
+      (await stranded.createRecoveryRequest({ requestID: 'req-1' })).request,
+    )
 
     // Eve has a leaf and could have asked for herself; this reply is not hers to open.
-    const { requestKey: eveKey } = await eve.createRecoveryRequest('req-1')
-    expect(await eve.applyRecovery(sealed, 'req-1', eveKey)).toBeNull()
+    const { requestKey: eveKey } = await eve.createRecoveryRequest({ requestID: 'req-1' })
+    expect(await eve.applyRecovery({ sealed, requestID: 'req-1', requestKey: eveKey })).toBeNull()
     // And the requester cannot open it under another request id: the key is minted per request.
-    const { requestKey: secondKey } = await stranded.createRecoveryRequest('req-2')
-    expect(await stranded.applyRecovery(sealed, 'req-2', secondKey)).toBeNull()
+    const { requestKey: secondKey } = await stranded.createRecoveryRequest({ requestID: 'req-2' })
+    expect(
+      await stranded.applyRecovery({ sealed, requestID: 'req-2', requestKey: secondKey }),
+    ).toBeNull()
   })
 
   test('a sealed ledger answers one question, and the key survives a reply that is dropped', async () => {
@@ -281,17 +301,21 @@ describe('GroupMLS port', () => {
     // ONE request, so the two replies differ in nothing but the question they answer: same
     // member, same request id, same ephemeral key. A GroupInfo is not a ledger and a ledger is
     // not a GroupInfo, and neither opens as the other.
-    const { request, requestKey } = await stranded.createRecoveryRequest('req-1')
+    const { request, requestKey } = await stranded.createRecoveryRequest({ requestID: 'req-1' })
     const sealedGroupInfo = await live.sealGroupInfo(request)
     const sealedLedger = await live.sealLedger(request)
-    expect(await stranded.openSealedLedger(sealedGroupInfo, 'req-1', requestKey)).toBeNull()
-    expect(await stranded.applyRecovery(sealedLedger, 'req-1', requestKey)).toBeNull()
+    expect(
+      await stranded.openSealedLedger({ sealed: sealedGroupInfo, requestID: 'req-1', requestKey }),
+    ).toBeNull()
+    expect(
+      await stranded.applyRecovery({ sealed: sealedLedger, requestID: 'req-1', requestKey }),
+    ).toBeNull()
 
     // And a reply the requester drops does not cost it the key: every responder answers a
     // gather, and the next one's reply is sealed to the same ephemeral key.
-    expect(await stranded.openSealedLedger(sealedLedger, 'req-1', requestKey)).toEqual([
-      'role:live=admin',
-    ])
+    expect(
+      await stranded.openSealedLedger({ sealed: sealedLedger, requestID: 'req-1', requestKey }),
+    ).toEqual(['role:live=admin'])
   })
 
   test('a member with no leaf in the responder tree is refused the ledger, as well as the group', async () => {
@@ -309,7 +333,7 @@ describe('GroupMLS port', () => {
     // public. Sealing without authorizing would answer this — and encrypt every role neatly to
     // the stranger's own key.
     await expect(
-      live.sealLedger((await mallory.createRecoveryRequest('req-1')).request),
+      live.sealLedger((await mallory.createRecoveryRequest({ requestID: 'req-1' })).request),
     ).rejects.toThrow(/no leaf/)
   })
 
@@ -326,7 +350,7 @@ describe('GroupMLS port', () => {
     // Authorization is roster-intrinsic: the responder can only answer DIDs its own tree still
     // carries a leaf for, so a removed member gets nothing from anyone who applied its removal.
     await expect(
-      live.sealGroupInfo((await removed.createRecoveryRequest('req-1')).request),
+      live.sealGroupInfo((await removed.createRecoveryRequest({ requestID: 'req-1' })).request),
     ).rejects.toThrow(/no leaf/)
   })
 
@@ -334,7 +358,7 @@ describe('GroupMLS port', () => {
     const secret = new Uint8Array(32).fill(7)
     const mls = createMemoryGroupMLS({ recoverySecret: secret })
     const before = await mls.exportRecoverySecret()
-    await mls.processCommit(mls.buildCommit(), {})
+    await mls.processCommit({ commit: mls.buildCommit(), context: {} })
     const after = await mls.exportRecoverySecret()
     expect(Array.from(after)).toEqual(Array.from(before))
     expect(Array.from(after)).toEqual(Array.from(secret))

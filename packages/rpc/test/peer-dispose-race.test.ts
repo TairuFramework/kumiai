@@ -97,10 +97,10 @@ describe('dispose against an in-flight subscribe', { concurrent: false }, () => 
 
     const hub: LogHub = {
       publish: (params) => fake.publish(params),
-      subscribe: (subscriberDID, topicID, options) => {
+      subscribe: ({ subscriberDID, topicID, ...options }) => {
         if (capturingInitial) {
           initialTopics.add(topicID)
-          return fake.subscribe(subscriberDID, topicID, options)
+          return fake.subscribe({ subscriberDID, topicID, ...options })
         }
         if (subscriberDID === 'bob' && !initialTopics.has(topicID)) {
           return new Promise<void>((_resolve, reject) => {
@@ -109,10 +109,10 @@ describe('dispose against an in-flight subscribe', { concurrent: false }, () => 
             )
           })
         }
-        return fake.subscribe(subscriberDID, topicID, options)
+        return fake.subscribe({ subscriberDID, topicID, ...options })
       },
-      unsubscribe: (subscriberDID, topicID) => fake.unsubscribe(subscriberDID, topicID),
-      receive: (subscriberDID) => fake.receive(subscriberDID),
+      unsubscribe: ({ subscriberDID, topicID }) => fake.unsubscribe({ subscriberDID, topicID }),
+      receive: ({ subscriberDID }) => fake.receive({ subscriberDID }),
       fetchTopic: (params) => fake.fetchTopic(params),
     }
 
@@ -177,17 +177,17 @@ describe('dispose against a commit made afterwards', { concurrent: false }, () =
         record(`publish:${params.topicID}`)
         return fake.publish(params)
       },
-      subscribe: (subscriberDID, topicID, options) => {
+      subscribe: ({ subscriberDID, topicID, ...options }) => {
         record(`subscribe:${topicID}`)
-        return fake.subscribe(subscriberDID, topicID, options)
+        return fake.subscribe({ subscriberDID, topicID, ...options })
       },
-      unsubscribe: (subscriberDID, topicID) => {
+      unsubscribe: ({ subscriberDID, topicID }) => {
         record(`unsubscribe:${topicID}`)
-        return fake.unsubscribe(subscriberDID, topicID)
+        return fake.unsubscribe({ subscriberDID, topicID })
       },
-      receive: (subscriberDID) => {
+      receive: ({ subscriberDID }) => {
         record('receive')
-        return fake.receive(subscriberDID)
+        return fake.receive({ subscriberDID })
       },
       fetchTopic: (params) => {
         record(`fetchTopic:${params.topicID}`)
@@ -582,11 +582,11 @@ describe('dispose against a requester ledger reply already in its IIFE', {
     })
     const aliceMLS: MemoryGroupMLS = {
       ...aliceInner,
-      async openSealedLedger(sealed: Uint8Array, requestID: string, requestKey: Uint8Array) {
+      async openSealedLedger({ sealed, requestID, requestKey }) {
         openEntered = true
         await gate
         openResumed = true
-        return await aliceInner.openSealedLedger(sealed, requestID, requestKey)
+        return await aliceInner.openSealedLedger({ sealed, requestID, requestKey })
       },
       async bootstrapLedger(tokens: Array<string>) {
         bootstrapCalls++
@@ -752,10 +752,11 @@ const hubHoldingLedgerReply = (fake: FakeHub, holderDID: string): HeldReceive =>
 
   const hub: LogHub = {
     publish: (params) => fake.publish(params),
-    subscribe: (subscriberDID, topicID, options) => fake.subscribe(subscriberDID, topicID, options),
-    unsubscribe: (subscriberDID, topicID) => fake.unsubscribe(subscriberDID, topicID),
-    receive: (subscriberDID) => {
-      const inner = fake.receive(subscriberDID)
+    subscribe: ({ subscriberDID, topicID, ...options }) =>
+      fake.subscribe({ subscriberDID, topicID, ...options }),
+    unsubscribe: ({ subscriberDID, topicID }) => fake.unsubscribe({ subscriberDID, topicID }),
+    receive: ({ subscriberDID }) => {
+      const inner = fake.receive({ subscriberDID })
       return subscriberDID === holderDID ? wrap(inner) : inner
     },
     fetchTopic: (params) => fake.fetchTopic(params),
@@ -794,11 +795,11 @@ describe('dispose against a ledger reply delivered inside the dispose window', {
     })
     const aliceMLS: MemoryGroupMLS = {
       ...aliceInner,
-      async openSealedLedger(sealed: Uint8Array, requestID: string, requestKey: Uint8Array) {
+      async openSealedLedger({ sealed, requestID, requestKey }) {
         // Flipped BEFORE the first await: if the early guard returns, this is never reached and the
         // flag stays false. Removing the early `disposed` term flips it true — the mutation bite.
         openEntered = true
-        return await aliceInner.openSealedLedger(sealed, requestID, requestKey)
+        return await aliceInner.openSealedLedger({ sealed, requestID, requestKey })
       },
     }
 
@@ -919,13 +920,13 @@ describe('dispose against a lane op parked before the mux bus-publish route', {
     const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const gatedCrypto: FakeCrypto = {
       ...aliceCrypto,
-      wrap: async (bytes) => {
+      wrap: async ({ bytes }) => {
         if (gateArmed) {
           gateArmed = false
           wrapEntered = true
           await wrapGate // park the op AFTER the seal starts, BEFORE bus.publish
         }
-        return aliceCrypto.wrap(bytes)
+        return aliceCrypto.wrap({ bytes })
       },
     }
 
@@ -978,13 +979,13 @@ describe('dispose against a lane op parked before the mux mailbox-publish route'
     const aliceCrypto = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const gatedCrypto: FakeCrypto = {
       ...aliceCrypto,
-      wrap: async (bytes) => {
+      wrap: async ({ bytes }) => {
         if (gateArmed) {
           gateArmed = false
           wrapEntered = true
           await wrapGate // park the op AFTER the seal starts, BEFORE mailbox.publish
         }
-        return aliceCrypto.wrap(bytes)
+        return aliceCrypto.wrap({ bytes })
       },
     }
 
@@ -1030,12 +1031,13 @@ function controllableReceiveHub(
   const fake = new FakeHub()
   let returnCalls = 0
   const hub: LogHub = {
-    subscribe: (subscriberDID, topicID, options) => fake.subscribe(subscriberDID, topicID, options),
-    unsubscribe: (subscriberDID, topicID) => fake.unsubscribe(subscriberDID, topicID),
+    subscribe: ({ subscriberDID, topicID, ...options }) =>
+      fake.subscribe({ subscriberDID, topicID, ...options }),
+    unsubscribe: ({ subscriberDID, topicID }) => fake.unsubscribe({ subscriberDID, topicID }),
     publish: (params) => fake.publish(params),
     fetchTopic: (params) => fake.fetchTopic(params),
-    receive: (subscriberDID) => {
-      const inner = fake.receive(subscriberDID)
+    receive: ({ subscriberDID }) => {
+      const inner = fake.receive({ subscriberDID })
       const iterator = inner[Symbol.asyncIterator]()
       return {
         [Symbol.asyncIterator]: () => ({

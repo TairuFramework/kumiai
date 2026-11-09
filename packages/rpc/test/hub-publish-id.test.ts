@@ -17,7 +17,7 @@ describe.each([
 ])('$name publish IDs', ({ Hub }) => {
   test('expired double publish ID cannot bypass stale-head CAS', async () => {
     const hub = new Hub()
-    hub.subscribe(BOB, TOPIC)
+    hub.subscribe({ subscriberDID: BOB, topicID: TOPIC })
     const start = 100_000
     const cutoff = start + 365 * 24 * 60 * 60 * 1000
     const publish = {
@@ -46,8 +46,8 @@ describe.each([
 
   test('accepted retry precedes CAS and preserves fanout', async () => {
     const hub = new Hub()
-    hub.subscribe(BOB, TOPIC)
-    const subscription = hub.receive(BOB)
+    hub.subscribe({ subscriberDID: BOB, topicID: TOPIC })
+    const subscription = hub.receive({ subscriberDID: BOB })
     const iterator = subscription[Symbol.asyncIterator]()
     try {
       const publish = {

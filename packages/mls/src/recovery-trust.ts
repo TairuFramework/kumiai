@@ -45,6 +45,7 @@ export type CreateRecoveryRequestFromTrustParams = {
   requestID: string
   deadlineMs?: number
   comparisonEpoch?: number
+  options?: GroupOptions
 }
 
 export type AuthenticateRecoveryReplyParams = {
@@ -61,7 +62,10 @@ export async function publicRecoveryGroup(
 ): Promise<PublicRecoveryGroup> {
   const anchor = decodeGroupAnchor(trust.genesisAnchor)
   if (anchor == null || trust.credential.groupID !== trust.groupID)
-    throw new SealedGroupInfoError('group-mismatch', 'Invalid retained recovery group binding')
+    throw new SealedGroupInfoError({
+      reason: 'group-mismatch',
+      message: 'Invalid retained recovery group binding',
+    })
   const context = await resolveMlsContext(
     { ...options, ciphersuiteName: trust.ciphersuiteName },
     anchor,
@@ -70,6 +74,7 @@ export async function publicRecoveryGroup(
     groupID: trust.groupID,
     credential: trust.credential,
     context,
+    crypto: options.crypto,
     anchor,
     genesisAnchor: trust.genesisAnchor,
     signerTree: trust.signerTree,
@@ -83,19 +88,20 @@ async function assertTrustedMember(
 ): Promise<void> {
   const member = recoveryLeafForDID(group.signerTree, did)
   if (member == null || !('identity' in member.credential))
-    throw new SealedGroupInfoError(
-      'unauthenticated',
-      'Recovery identity is absent from retained signer tree',
-    )
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Recovery identity is absent from retained signer tree',
+    })
   const parsed = parseMLSCredentialIdentity(member.credential.identity)
   if (group.anchor.controller != null && parsed.controller?.id !== group.anchor.controller)
-    throw new SealedGroupInfoError(
-      'unauthenticated',
-      'Retained signer has the wrong controller binding',
-    )
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Retained signer has the wrong controller binding',
+    })
   // Keep reader exceptions outside the credential verifier's rejection boundary.
   const denied = denySetOf(trust.registry)
   await verifyLeafCredential(member.credential, member.signaturePublicKey, {
+    crypto: group.crypto,
     deviceDenySet: () => denied,
     judging: () => ({ registry: trust.registry, stage: 'full', mode: 'rejudge' }),
     leafLifetime: () => group.anchor.leafLifetime,
@@ -108,16 +114,22 @@ export async function assertTrustedRecoveryOwner(
   trust: RecoveryTrustInputs,
 ): Promise<void> {
   if (trust.registry.devices.get(normalizeDID(trust.credential.id))?.status === 'revoked')
-    throw new SealedGroupInfoError('unauthenticated', 'Retained recovery owner is denied')
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Retained recovery owner is denied',
+    })
   const owner = recoveryLeafForDID(group.signerTree, trust.credential.id)
   if (owner == null || !('identity' in owner.credential))
-    throw new SealedGroupInfoError('unauthenticated', 'Retained recovery owner is absent')
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Retained recovery owner is absent',
+    })
   const held = parseMLSCredentialIdentity(owner.credential.identity).controller ?? null
   if (canonicalStringify(held) !== canonicalStringify(trust.binding))
-    throw new SealedGroupInfoError(
-      'unauthenticated',
-      'Retained recovery owner binding does not match',
-    )
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Retained recovery owner binding does not match',
+    })
   await assertTrustedMember(group, trust, trust.credential.id)
 }
 
@@ -139,10 +151,10 @@ export async function assertTrustedRecoverySigner(
         publicKey.every((byte, index) => byte === node.leaf.signaturePublicKey[index]),
     )
     if (first < 0 || selected < 0)
-      throw new SealedGroupInfoError(
-        'unauthenticated',
-        'Recovery signing key is absent from retained tree',
-      )
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'Recovery signing key is absent from retained tree',
+      })
     if (first !== selected) {
       // DID-based authority checks must select this key while retaining every member's time floor.
       const signerTree = group.signerTree.slice()
@@ -153,21 +165,25 @@ export async function assertTrustedRecoverySigner(
   await assertTrustedMember(signerGroup, trust, signer)
   if (
     signerGroup.anchor.controller != null &&
-    !recoverySignerEligibleFromPublic({
+    !(await recoverySignerEligibleFromPublic({
+      crypto: signerGroup.crypto,
       tree: signerGroup.signerTree,
       anchor: signerGroup.anchor,
       known: trust.registry,
       signer,
-    })
+    }))
   )
-    throw new SealedGroupInfoError('unauthenticated', 'Ineligible retained recovery signer')
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Ineligible retained recovery signer',
+    })
 }
 
 export async function createRecoveryRequestFromTrust(
   params: CreateRecoveryRequestFromTrustParams,
 ): Promise<{ request: string; requestKey: Uint8Array }> {
   const { trust, identity, requestID } = params
-  const group = await publicRecoveryGroup(trust, {})
+  const group = await publicRecoveryGroup(trust, params.options ?? {})
   const held = await createRecoveryRequest({
     group,
     identity,

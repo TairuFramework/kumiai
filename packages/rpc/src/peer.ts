@@ -875,15 +875,19 @@ export function createGroupPeerWithControlWalk<
     const captured =
       anchorCapture != null && anchorCapture.advance === advance
         ? anchorCapture.anchor
-        : await crypto.exportSecret(APP_TOPIC_LABEL)
+        : await crypto.exportSecret({ label: APP_TOPIC_LABEL })
     const { secret, epoch } = captured
     if (disposed || safetyHold() !== null) return
     anchorCapture = { advance, anchor: { secret, epoch } }
     // Retain before the save can wait, so frames at the new anchor are buffered meanwhile.
     for (const name of Object.keys(protocols)) {
-      mux.retainTopic(protocolTopic(secret, epoch, name), { retention: appLogRetentionSeconds })
+      mux.retainTopic(protocolTopic({ secret, epoch, protocol: name }), {
+        retention: appLogRetentionSeconds,
+      })
     }
-    mux.retainTopic(inboxTopic(secret, epoch, localDID), { retention: appLogRetentionSeconds })
+    mux.retainTopic(inboxTopic({ secret, epoch, memberDID: localDID }), {
+      retention: appLogRetentionSeconds,
+    })
     const next =
       anchor.secret.length === 0
         ? departing
@@ -944,8 +948,12 @@ export function createGroupPeerWithControlWalk<
     if (safetyHold() !== null) return
     const admitted =
       record.admissionsBefore != null &&
-      detectLeafAdmission(record.admissionsBefore, admissionsOf(entries))
-    if (record.forced || admitted || detectRosterChange(record.rosterBefore, roster)) {
+      detectLeafAdmission({ before: record.admissionsBefore, after: admissionsOf(entries) })
+    if (
+      record.forced ||
+      admitted ||
+      detectRosterChange({ before: record.rosterBefore, after: roster })
+    ) {
       await captureAnchor(record.advance)
     } else {
       await keepAnchor()
@@ -1081,7 +1089,7 @@ export function createGroupPeerWithControlWalk<
     mux,
     crypto: {
       epoch: () => crypto.epoch(),
-      exportSecret: (label) => crypto.exportSecret(label),
+      exportSecret: ({ label: params }) => crypto.exportSecret({ label: params }),
       frameEpoch: (bytes) => crypto.frameEpoch(bytes),
       frameAAD: (bytes) => crypto.frameAAD(bytes),
       sealEntries: (...args) => crypto.sealEntries(...args),
@@ -1103,8 +1111,11 @@ export function createGroupPeerWithControlWalk<
       },
       unwrap: async (...args) => {
         try {
-          const aad = crypto.frameAAD(args[0])
-          if (crypto.frameEpoch(args[0]) == null || (aad != null && decodeAppAAD(aad) == null)) {
+          const aad = crypto.frameAAD(args[0].bytes)
+          if (
+            crypto.frameEpoch(args[0].bytes) == null ||
+            (aad != null && decodeAppAAD(aad) == null)
+          ) {
             throw new Error('unreadable app frame')
           }
           return await crypto.unwrap(...args)
@@ -1872,7 +1883,7 @@ export function createGroupPeerWithControlWalk<
           outcome,
         )
         const sealed = port
-          .sealRecoveryVerdict(request.request, verdict)
+          .sealRecoveryVerdict({ request: request.request, verdict })
           .catch((error: unknown) => {
             if (verdictCache.get(cacheKey)?.value === sealed) verdictCache.delete(cacheKey)
             throw error
@@ -1928,10 +1939,10 @@ export function createGroupPeerWithControlWalk<
               return
             await mux.publish({
               topicID,
-              payload: encodeHandshakeFrame(
-                HANDSHAKE_KIND.recoveryVerdict,
-                encodeRecoveryVerdict(request.requestID, sealed),
-              ),
+              payload: encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.recoveryVerdict,
+                payload: encodeRecoveryVerdict({ requestID: request.requestID, sealed }),
+              }),
             })
           })()
             .catch(safetyRefusal)
@@ -2009,10 +2020,10 @@ export function createGroupPeerWithControlWalk<
           // head, and its reader — the requester — subscribed before it asked.
           await mux.publish({
             topicID,
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.recoveryReply,
-              encodeRecoveryReply(requestID, groupInfo),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.recoveryReply,
+              payload: encodeRecoveryReply({ requestID, groupInfo }),
+            }),
           })
         } catch (error) {
           safetyRefusal(error)
@@ -2104,10 +2115,10 @@ export function createGroupPeerWithControlWalk<
           if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
           await mux.publish({
             topicID,
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.ledgerReply,
-              encodeLedgerReply(request.requestID, sealed),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.ledgerReply,
+              payload: encodeLedgerReply({ requestID: request.requestID, sealed }),
+            }),
           })
         } catch (error) {
           safetyRefusal(error)
@@ -2713,10 +2724,13 @@ export function createGroupPeerWithControlWalk<
                   }
                 }
                 assertSafetyOpen()
-                const result = await port.processCommit(commitFrame.commit, {
-                  senderDID: message.senderDID,
-                  ...(adoption == null ? {} : { adoption }),
-                  sealedEntries: commitFrame.sealedEntries,
+                const result = await port.processCommit({
+                  commit: commitFrame.commit,
+                  context: {
+                    senderDID: message.senderDID,
+                    ...(adoption == null ? {} : { adoption }),
+                    sealedEntries: commitFrame.sealedEntries,
+                  },
                 })
                 return result
               },
@@ -3012,10 +3026,10 @@ export function createGroupPeerWithControlWalk<
           return
         return await mux.publish({
           topicID,
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryReply,
-            encodeRecoveryReply(request.requestID, groupInfo),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryReply,
+            payload: encodeRecoveryReply({ requestID: request.requestID, groupInfo }),
+          }),
         })
       },
     })
@@ -3434,10 +3448,10 @@ export function createGroupPeerWithControlWalk<
     seal: GroupCrypto['sealEntries'] = crypto.sealEntries,
   ): Promise<{ payload: Uint8Array; epoch: number }> => {
     if (bodies.length === 0 && framedAt === null) {
-      const payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(commit, new Uint8Array()),
-      )
+      const payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+      })
       assertFrameFits(payload)
       return { payload, epoch: currentEpoch() }
     }
@@ -3447,10 +3461,10 @@ export function createGroupPeerWithControlWalk<
         'commit: the local group has already advanced past the epoch this commit was framed at. Build must leave the current handle unchanged until host adoption.',
       )
     }
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(commit, sealedEntries),
-    )
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries }),
+    })
     assertFrameFits(payload)
     return { payload, epoch }
   }
@@ -4135,10 +4149,10 @@ export function createGroupPeerWithControlWalk<
         assertLive()
         if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
         if (entries.epoch !== built.epoch) throw new Error('Control entries name a different epoch')
-        const payload = encodeHandshakeFrame(
-          HANDSHAKE_KIND.commit,
-          encodeCommitFrame(built.commit, entries.sealed),
-        )
+        const payload = encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit: built.commit, sealedEntries: entries.sealed }),
+        })
         assertFrameFits(payload)
         return { payload, publishID: newPublishID(), expectedHead: commitLogHead }
       },
@@ -4574,11 +4588,11 @@ export function createGroupPeerWithControlWalk<
     // responder seals to) — without the first any stranger gets the group's whole authority state
     // for one publish; without the second, so does the hub.
     const requestID = newPublishID()
-    const { request, requestKey } = await port.createRecoveryRequest(
+    const { request, requestKey } = await port.createRecoveryRequest({
       requestID,
-      Math.max(recoveryTimeoutMs, recoveryDeadlineMs),
-      await comparisonEpoch(),
-    )
+      deadlineMs: Math.max(recoveryTimeoutMs, recoveryDeadlineMs),
+      comparisonEpoch: await comparisonEpoch(),
+    })
     try {
       if (sourceStopped() || removalCommitted() || safetyHold() !== null) return false
       return await new Promise<boolean>((resolve) => {
@@ -4614,7 +4628,7 @@ export function createGroupPeerWithControlWalk<
               // Bytes this peer cannot open: another member's reply to another request, or a
               // hub-injected forgery. Dropped, gather waits — the per-request key is NOT consumed
               // here, since the next responder's reply is sealed to the same key.
-              const tokens = await port.openSealedLedger(sealed, requestID, requestKey)
+              const tokens = await port.openSealedLedger({ sealed, requestID, requestKey })
               if (tokens == null) return
               // Timeout or disposal can settle the gather while opening the reply.
               if (settled || sourceStopped() || removalCommitted() || safetyHold() !== null) {
@@ -4641,10 +4655,10 @@ export function createGroupPeerWithControlWalk<
         void mux
           .publish({
             topicID,
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.ledgerRequest,
-              encodeLedgerRequest(requestID, request),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.ledgerRequest,
+              payload: encodeLedgerRequest({ requestID, request }),
+            }),
           })
           .catch(() => {})
       })
@@ -4907,10 +4921,10 @@ export function createGroupPeerWithControlWalk<
       void Promise.resolve(
         mux.publish({
           topicID,
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryRequest,
-            encodeRecoveryRequest(requestID, request),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryRequest,
+            payload: encodeRecoveryRequest({ requestID, request }),
+          }),
         }),
       ).catch((error: unknown) => {
         if (!recoveryWaiters.delete(requestID)) return
@@ -5104,7 +5118,7 @@ export function createGroupPeerWithControlWalk<
         const pending = await recoveryCandidate(record)
         assertSafetyOpen()
         pendingRecovery = { position, commitDigest: record.digest, pending }
-        const key = await pending.confirmationKey(position, record.digest)
+        const key = await pending.confirmationKey({ position, commitDigest: record.digest })
         assertSafetyOpen()
         const verified = await port.verifyRecoveryRequest(record.request)
         assertSafetyOpen()
@@ -5126,9 +5140,9 @@ export function createGroupPeerWithControlWalk<
             assertSafetyOpen()
             return mux.publish({
               topicID: rendezvous,
-              payload: encodeHandshakeFrame(
-                HANDSHAKE_KIND.recoveryConfirmRequest,
-                encodeRecoveryConfirmRequest({
+              payload: encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+                payload: encodeRecoveryConfirmRequest({
                   requestID: record.requestID,
                   request: record.request,
                   signature: await port.signRecoveryConfirmation({
@@ -5141,7 +5155,7 @@ export function createGroupPeerWithControlWalk<
                   commitDigest: record.digest,
                   commit: decodeCommitFrame(decodeHandshakeFrame(record.payload).payload).commit,
                 }),
-              ),
+              }),
             })
           },
         })
@@ -5304,11 +5318,11 @@ export function createGroupPeerWithControlWalk<
         ),
       reconcileCapture: async (record) => {
         const requestID = newPublishID()
-        const { request, requestKey } = await port.createRecoveryRequest(
+        const { request, requestKey } = await port.createRecoveryRequest({
           requestID,
-          Math.max(0, deadline - Date.now()),
-          await comparisonEpoch(),
-        )
+          deadlineMs: Math.max(0, deadline - Date.now()),
+          comparisonEpoch: await comparisonEpoch(),
+        })
         try {
           const outcome = await requestGroupInfo(
             request,
@@ -5345,7 +5359,7 @@ export function createGroupPeerWithControlWalk<
         if (record.position === undefined) throw new Error('Published recovery has no position')
         const pending = await candidate(record)
         const position = record.position
-        const key = await pending.confirmationKey(position, record.digest)
+        const key = await pending.confirmationKey({ position, commitDigest: record.digest })
         // The source group is portable metadata; recovery-only peers never inspect private state.
         const verdict = await waitForRecoveryConfirmation({
           port,
@@ -5370,9 +5384,9 @@ export function createGroupPeerWithControlWalk<
             await assertRecoveryOpen()
             return mux.publish({
               topicID: rendezvous,
-              payload: encodeHandshakeFrame(
-                HANDSHAKE_KIND.recoveryConfirmRequest,
-                encodeRecoveryConfirmRequest({
+              payload: encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+                payload: encodeRecoveryConfirmRequest({
                   requestID: record.requestID,
                   request: record.request,
                   signature,
@@ -5380,7 +5394,7 @@ export function createGroupPeerWithControlWalk<
                   commitDigest: record.digest,
                   commit: decodeCommitFrame(decodeHandshakeFrame(record.payload).payload).commit,
                 }),
-              ),
+              }),
             })
           },
         })
@@ -5529,11 +5543,11 @@ export function createGroupPeerWithControlWalk<
           }
         }
         const requestID = newPublishID()
-        const { request, requestKey } = await port.createRecoveryRequest(
+        const { request, requestKey } = await port.createRecoveryRequest({
           requestID,
-          Math.max(0, deadline - Date.now()),
-          await comparisonEpoch(),
-        )
+          deadlineMs: Math.max(0, deadline - Date.now()),
+          comparisonEpoch: await comparisonEpoch(),
+        })
         let requestKeySaved = false
         try {
           const outcome = await requestGroupInfo(request, requestID, rendezvous, deadline)
@@ -5890,11 +5904,11 @@ export function createGroupPeerWithControlWalk<
             }
             assertSafetyOpen()
             const requestID = newPublishID()
-            const { request, requestKey } = await port.createRecoveryRequest(
+            const { request, requestKey } = await port.createRecoveryRequest({
               requestID,
-              Math.max(0, deadline - Date.now()),
-              await comparisonEpoch(),
-            )
+              deadlineMs: Math.max(0, deadline - Date.now()),
+              comparisonEpoch: await comparisonEpoch(),
+            })
             let requestKeySaved = false
             try {
               assertSafetyOpen()
@@ -5909,7 +5923,11 @@ export function createGroupPeerWithControlWalk<
               assertSafetyOpen()
               let pending: AppliedRecovery
               try {
-                pending = await port.applyRecovery(outcome.sealed, requestID, requestKey)
+                pending = await port.applyRecovery({
+                  sealed: outcome.sealed,
+                  requestID,
+                  requestKey,
+                })
               } catch (error) {
                 if (safetyRefusal(error)) throw error
                 pending = null
@@ -6552,11 +6570,14 @@ export function createGroupPeerWithControlWalk<
         assertLive()
         const protocol = protocols[key]
         if (protocol == null) throw new Error(`Unknown protocol: ${key}`)
-        if (appOutboxAcceptance != null && retentionOf(protocol, prc) === 'log') {
+        if (
+          appOutboxAcceptance != null &&
+          retentionOf({ protocol, procedureName: prc }) === 'log'
+        ) {
           await appOutboxAcceptance.accept({
             protocol: key,
             prc,
-            data: encodeEventFrame(prc, config?.data ?? {}),
+            data: encodeEventFrame({ prc, data: config?.data ?? {} }),
           })
           logDelivery?.trigger()
           return
@@ -6589,22 +6610,24 @@ export function createGroupPeerWithControlWalk<
       appLane.retryDelivery(topicID)
       continueSource(retryAppPull)
     }, true),
-    dropAppFrame: rootEntry(async (topicID: string, position: string) => {
-      await ready
-      assertLive()
-      if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
-      await appLane.dropFrame(topicID, position)
-      assertLive()
-      await runSerial(async () => {
+    dropAppFrame: rootEntry(
+      async ({ topicID, position }: { topicID: string; position: string }) => {
+        await ready
         assertLive()
-        if (safetyHold() !== null) return
-        await settleOperations()
-        await ensureLedger(Date.now() + recoveryTimeoutMs)
-        await reconcileCommits()
-      })
-      if (safetyHold() === null) await healIfRequested()
-      assertLive()
-    }),
+        if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
+        await appLane.dropFrame(topicID, position)
+        assertLive()
+        await runSerial(async () => {
+          assertLive()
+          if (safetyHold() !== null) return
+          await settleOperations()
+          await ensureLedger(Date.now() + recoveryTimeoutMs)
+          await reconcileCommits()
+        })
+        if (safetyHold() === null) await healIfRequested()
+        assertLive()
+      },
+    ),
     enqueue: rootEntry(enqueue),
     outcomes: rootEntry(outcomes, true),
     ack: rootEntry(ack, true),

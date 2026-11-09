@@ -52,7 +52,11 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       try {
         let handle = (
-          await createGroup(fixture.identity, `retention-restore-${mode}`, registryOptions({}))
+          await createGroup({
+            identity: fixture.identity,
+            groupID: `retention-restore-${mode}`,
+            ...registryOptions({}),
+          })
         ).group
         for (let index = 0; index < 3; index++) handle = (await commitKeyRotation(handle)).newGroup
         fixture.overrideRestore(async (record) => {
@@ -109,7 +113,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         const sender = () => group.sender.handle
         const seal = async (handle: GroupHandle, position: string) => {
           const topicID = `app-${handle.epoch}`
-          const ciphertext = await handle.encrypt(encodeEventFrame('posted', { position }))
+          const ciphertext = await handle.encrypt({
+            plaintext: encodeEventFrame({ prc: 'posted', data: { position } }),
+          })
           return {
             frame: {
               ...access.key,

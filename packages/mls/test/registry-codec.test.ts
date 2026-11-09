@@ -22,9 +22,9 @@ import {
   trustedGrant,
 } from './fixtures/lifecycle-ledger.js'
 
-function populatedRegistry(): DeviceRegistry {
-  const reset = createReset(controllerSeed, 0, 1)
-  const other = createInception(new Uint8Array(32).fill(44), 0)
+async function populatedRegistry(): Promise<DeviceRegistry> {
+  const reset = await createReset({ seed: controllerSeed, profile: 0, gen: 1 })
+  const other = await createInception({ seed: new Uint8Array(32).fill(44), profile: 0 })
   return {
     devices: new Map([
       [agent(41).id, { controller: controllerID, status: 'active', label: 'Laptop 組合' }],
@@ -79,8 +79,8 @@ describe('device registry codec', () => {
     expect(decodeDeviceRegistry(bytes)).toEqual(registry)
   })
 
-  test('round-trips every device and controller field', () => {
-    const registry = populatedRegistry()
+  test('round-trips every device and controller field', async () => {
+    const registry = await populatedRegistry()
     const decoded = decodeDeviceRegistry(encodeDeviceRegistry(registry))
 
     expect(decoded).toEqual(registry)
@@ -93,9 +93,7 @@ describe('device registry codec', () => {
     (field) => {
       const body = new TextEncoder().encode(
         JSON.stringify({
-          devices: [
-            ['device', { controller: controllerID, status: 'active', [field]: 'secret' }],
-          ],
+          devices: [['device', { controller: controllerID, status: 'active', [field]: 'secret' }]],
           controllers: [],
         }),
       )
@@ -119,8 +117,8 @@ describe('device registry codec', () => {
     },
   )
 
-  test('encodes deterministically and re-encodes decoded bytes exactly', () => {
-    const registry = populatedRegistry()
+  test('encodes deterministically and re-encodes decoded bytes exactly', async () => {
+    const registry = await populatedRegistry()
     const bytes = encodeDeviceRegistry(registry)
 
     expect(encodeDeviceRegistry(registry)).toEqual(bytes)
@@ -141,11 +139,13 @@ describe('device registry codec', () => {
       parent: await trustedGrant(holder),
     })
     expect(controller.holderGrant).toBeDefined()
-    const { group } = await createGroup(device, 'registry-holder-evidence', {
+    const { group } = await createGroup({
+      identity: device,
+      groupID: 'registry-holder-evidence',
       controller,
       controllerLog: { chain: controller.prefix, events: [] },
     })
-    const registry = populatedRegistry()
+    const registry = await populatedRegistry()
     const decoded = decodeClientState(encodeClientState(group.state))
     const leaf = decoded?.ratchetTree.find((node) => node != null && 'leaf' in node)
     if (leaf == null || !('leaf' in leaf) || !('identity' in leaf.leaf.credential)) {
@@ -156,8 +156,8 @@ describe('device registry codec', () => {
     expect(decodeDeviceRegistry(encodeDeviceRegistry(registry))).toEqual(registry)
   })
 
-  test('rejects every truncated prefix with a typed codec error', () => {
-    const bytes = encodeDeviceRegistry(populatedRegistry())
+  test('rejects every truncated prefix with a typed codec error', async () => {
+    const bytes = encodeDeviceRegistry(await populatedRegistry())
 
     for (let length = 0; length < bytes.length; length++) {
       expect(() => decodeDeviceRegistry(bytes.subarray(0, length))).toThrow(
@@ -166,16 +166,16 @@ describe('device registry codec', () => {
     }
   })
 
-  test('rejects an unknown version before decoding the body', () => {
-    const bytes = encodeDeviceRegistry(populatedRegistry())
+  test('rejects an unknown version before decoding the body', async () => {
+    const bytes = encodeDeviceRegistry(await populatedRegistry())
     bytes[0] = 2
 
     expect(() => decodeDeviceRegistry(bytes)).toThrow(DeviceRegistryCodecError)
     expect(() => decodeDeviceRegistry(bytes)).toThrow('unsupported device-registry version 2')
   })
 
-  test.each(['devices', 'controllers'] as const)('rejects duplicate %s keys', (field) => {
-    const registry = populatedRegistry()
+  test.each(['devices', 'controllers'] as const)('rejects duplicate %s keys', async (field) => {
+    const registry = await populatedRegistry()
     const devices = [...registry.devices]
     const controllers = [...registry.controllers]
     const body = {

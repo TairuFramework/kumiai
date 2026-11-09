@@ -715,7 +715,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                       credential: handle.credential,
                       ledger: handle.ledgerTokens,
                     })
-                    await stores.trust.save(recoveryTrustFor(handle, nextKey, trust))
+                    await stores.trust.save(await recoveryTrustFor(handle, nextKey, trust))
                     await writeInstallationCheckpoint(stores, {
                       key: nextKey,
                       handle,
@@ -992,7 +992,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const before = await fixture.inspectRows()
           const trust = await fixture.device.groups.loadTrust(groupID)
           const keyBytes = new Uint8Array(32).fill(17)
-          const sealed = sealEntries(keyBytes, new Uint8Array([1, 0, 0, 0, 0]))
+          const sealed = sealEntries({ key: keyBytes, entries: new Uint8Array([1, 0, 0, 0, 0]) })
           if (kind === 'version') sealed[0] = 99
           if (kind === 'authentication')
             sealed[sealed.length - 1] = (sealed[sealed.length - 1] ?? 0) ^ 1

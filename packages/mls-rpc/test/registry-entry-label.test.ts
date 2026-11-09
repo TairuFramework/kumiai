@@ -54,16 +54,19 @@ test.each(modes.flatMap((mode) => ['ordinary', 'batched'].map((path) => ({ ...mo
     const { group, f, key, params } = await fixture(mode, context)
     try {
       const author = group.committer
-      const token = await signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: key.groupID,
-        subject: author.identity.id,
-        value: 'explicit registry MLS label',
+      const token = await signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: key.groupID,
+          subject: author.identity.id,
+          value: 'explicit registry MLS label',
+        },
       })
       const commit =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token])
-          : (await commitLedgerEntries(author.handle, [token])).commitMessage
+          : (await commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
       const sender = createGroupCrypto({
         access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
         entryLabel,
@@ -83,13 +86,13 @@ test.each(modes.flatMap((mode) => ['ordinary', 'batched'].map((path) => ({ ...mo
         }),
       }
       const apply = async () => {
-        if (path === 'ordinary') return mls.processCommit(commit, input)
+        if (path === 'ordinary') return mls.processCommit({ commit, context: input })
         const batch = controlBatch(mls)
         if (batch === undefined) throw new Error('Missing control batch')
         return (
           await batch.run({
             source: 'registry-entry-label',
-            prepare: (scope) => scope.prepareCommit(commit, input),
+            prepare: (scope) => scope.prepareCommit({ commit, context: input }),
           })
         ).value
       }

@@ -1,4 +1,4 @@
-import { normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { type CryptoOptions, normalizeDID, type OwnIdentity } from '@kokuin/token'
 import {
   assertRecoveryBinding,
   assertRetainsKnownEffects,
@@ -102,6 +102,7 @@ export async function createRecoveryRequestFromTrust(params: {
   requestID: string
   deadlineMs?: number
   comparisonEpoch?: number
+  options?: GroupOptions
 }): Promise<{ request: Uint8Array; requestKey: Uint8Array }> {
   const result = await createTrustedRequest({ ...params, trust: recoveryTrustInputs(params.trust) })
   return { ...result, request: new TextEncoder().encode(result.request) }
@@ -230,10 +231,11 @@ export type RecoveryCandidate = PendingRecovery & {
   signer: string
 }
 
-export function knownRecoveryRegistry(
+export async function knownRecoveryRegistry(
   known: DeviceRegistry,
   reply: DeviceRegistry,
-): DeviceRegistry {
+  options?: CryptoOptions,
+): Promise<DeviceRegistry> {
   const devices = new Map(reply.devices)
   for (const [did, record] of known.devices) {
     if (record.status === 'revoked' || !devices.has(did)) devices.set(did, record)
@@ -243,7 +245,7 @@ export function knownRecoveryRegistry(
     const offered = controllers.get(id)
     // Unlogged offer metadata cannot displace retained controller evidence.
     if (offered?.recordedLog == null) controllers.set(id, projection)
-    else assertRetainsKnownEffects(id, known, reply)
+    else await assertRetainsKnownEffects({ ...options, controller: id, known, candidate: reply })
   }
   return { devices, controllers }
 }
@@ -368,15 +370,20 @@ export function createRecoveryBindingState(
           credential: group.credential,
           resync: true,
           controller,
-          beforeBinding: async (pending, source) => {
+          beforeBinding: async ({ pending, source }) => {
             if (group.anchor.controller == null) return
-            assertRetainsKnownEffects(group.anchor.controller, group.registry, source.registry)
+            await assertRetainsKnownEffects({
+              controller: group.anchor.controller,
+              known: group.registry,
+              candidate: source.registry,
+              crypto: group.crypto,
+            })
             if (
-              !recoverySignerEligible({
+              !(await recoverySignerEligible({
                 group: pending,
                 registry: source.registry,
                 signer: reply.signer,
-              })
+              }))
             )
               throw new Error('Ineligible recovery attestation signer')
             signerEligible = true
@@ -441,7 +448,9 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
   const { group, sourceTree, known, requestID } = params
   let tuple: BoundRecoveryCommit | undefined =
     params.boundCommit == null ? undefined : { ...params.boundCommit }
-  function verdictRefusal(opened: OpenedRecoveryVerdict): 'tuple' | 'ineligible' | null {
+  async function verdictRefusal(
+    opened: OpenedRecoveryVerdict,
+  ): Promise<'tuple' | 'ineligible' | null> {
     const { signer, verdict } = opened
     if (
       normalizeDID(signer) === normalizeDID(group.credential.id) ||
@@ -458,7 +467,9 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
     )
       return 'tuple'
     if (group.anchor.controller != null)
-      return recoverySignerEligible({ group, registry: known, signer }) ? null : 'ineligible'
+      return (await recoverySignerEligible({ group, registry: known, signer }))
+        ? null
+        : 'ineligible'
     if (verdict.verdict === 'confirmed') return null
     for (const node of sourceTree) {
       if (node == null || !('leaf' in node)) continue
@@ -475,15 +486,15 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
   }
   return {
     boundCommit: () => (tuple == null ? undefined : { ...tuple }),
-    async confirmationKey(position: string, commitDigest: string) {
+    async confirmationKey({ position, commitDigest }: { position: string; commitDigest: string }) {
       if (tuple != null && (tuple.position !== position || tuple.commitDigest !== commitDigest))
         throw new RecoveryCandidateError('Pending recovery already bound to another commit')
       tuple ??= { position, commitDigest }
       params.assertNotTerminal?.()
-      const key = await confirmationKey(group, position, commitDigest)
+      const key = await confirmationKey({ group, position, commitDigest })
       try {
         params.assertNotTerminal?.()
-        tuple.tag = confirmationTag(key, requestID)
+        tuple.tag = confirmationTag({ key, requestID })
         return key
       } catch (error) {
         key.fill(0)
@@ -491,14 +502,14 @@ export function createVerdictJudge(params: VerdictJudgeParams) {
       }
     },
     verdictRefusal,
-    judgeVerdict(opened: OpenedRecoveryVerdict): 'authoritative' | 'advisory' {
+    async judgeVerdict(opened: OpenedRecoveryVerdict): Promise<'authoritative' | 'advisory'> {
       const { verdict } = opened
       if (
         verdict.verdict === 'superseded' ||
         (verdict.verdict === 'refused' && verdict.refusalAuthority !== 'authenticated-commit')
       )
         return 'advisory'
-      return verdictRefusal(opened) === null ? 'authoritative' : 'advisory'
+      return (await verdictRefusal(opened)) === null ? 'authoritative' : 'advisory'
     },
   }
 }
@@ -648,7 +659,10 @@ async function capturedPending(
   }
   if (snapshot.boundCommit?.tag !== undefined) {
     try {
-      await judge.confirmationKey(snapshot.boundCommit.position, snapshot.boundCommit.commitDigest)
+      await judge.confirmationKey({
+        position: snapshot.boundCommit.position,
+        commitDigest: snapshot.boundCommit.commitDigest,
+      })
     } catch (cause) {
       if (candidateRefused(cause))
         throw new RecoveryCandidateError('Saved recovery confirmation refused', { cause })
@@ -740,10 +754,15 @@ export async function buildRecoveryCandidate(params: {
         ? {}
         : { ledgerEntries: reply.ledger }),
       options: { ...environment.options, ciphersuiteName: source.trust.ciphersuiteName },
-      beforeBinding: async (_pending, before) => {
+      beforeBinding: async ({ source: before }) => {
         const controllerID = before.anchor.controller
         if (controllerID != null)
-          assertRetainsKnownEffects(controllerID, source.trust.registry, before.registry)
+          await assertRetainsKnownEffects({
+            controller: controllerID,
+            known: source.trust.registry,
+            candidate: before.registry,
+            crypto: before.crypto,
+          })
         if (controller !== undefined) {
           if (capturedBindingState(environment).isBindingUnusable(controller))
             throw new LeafBindingError('floating-refused')

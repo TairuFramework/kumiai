@@ -324,7 +324,7 @@ test('an unsupported version fetched after a host halt preserves the safety latc
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const position = asLogPosition('000001')
-  const payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array())
+  const payload = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: new Uint8Array() })
   payload[HANDSHAKE_MAGIC.length] = HANDSHAKE_VERSION + 1
   vi.spyOn(hub, 'fetchTopic').mockImplementationOnce(async () => {
     entered.resolve()
@@ -388,9 +388,12 @@ test.each(['handshake', 'commit-frame', 'sealed-entries'] as const)(
         entries: ['role:carol=admin'],
       })
     } else {
-      const inner = encodeCommitFrame(new Uint8Array([1]), new Uint8Array())
+      const inner = encodeCommitFrame({
+        commit: new Uint8Array([1]),
+        sealedEntries: new Uint8Array(),
+      })
       if (layer === 'commit-frame') inner[0] = COMMIT_FRAME_VERSION + 1
-      const payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, inner)
+      const payload = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: inner })
       if (layer === 'handshake') payload[HANDSHAKE_MAGIC.length] = HANDSHAKE_VERSION + 1
       await hub.publish({ senderDID: 'bob', topicID: commitTopic(secret), payload, retain: 'log' })
     }
@@ -598,7 +601,7 @@ async function observedFork(branch: 'losing' | 'winning') {
   })
   const applied = branch === 'losing' ? second : first
   const remote = branch === 'losing' ? first : second
-  await author.processCommit(publishedCommitBytes(hub, applied.sequenceID), {})
+  await author.processCommit({ commit: publishedCommitBytes(hub, applied.sequenceID), context: {} })
   const next = await publishCommit({
     authenticator: memoryAuthenticator(author),
     hub,

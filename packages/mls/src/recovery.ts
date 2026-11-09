@@ -1,4 +1,5 @@
 import {
+  type CryptoOptions,
   decodeMultibase,
   encodeMultibase,
   isVerifiedToken,
@@ -93,28 +94,28 @@ const GROUP_INFO_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery/v1'),
   aadDomain: utf8.encode('kumiai/mls/recovery-aad/v1'),
   version: SEALED_GROUP_INFO_VERSION,
-  fail: (reason, message, options) => new SealedGroupInfoError(reason, message, options),
+  fail: (reason, message, options) => new SealedGroupInfoError({ reason, message, ...options }),
 }
 
 const CAPTURED_GROUP_INFO_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery/v2'),
   aadDomain: utf8.encode('kumiai/mls/recovery-aad/v2'),
   version: SEALED_CAPTURED_GROUP_INFO_VERSION,
-  fail: (reason, message, options) => new SealedGroupInfoError(reason, message, options),
+  fail: (reason, message, options) => new SealedGroupInfoError({ reason, message, ...options }),
 }
 
 const LINEAGE_GROUP_INFO_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery/v3'),
   aadDomain: utf8.encode('kumiai/mls/recovery-aad/v3'),
   version: SEALED_LINEAGE_GROUP_INFO_VERSION,
-  fail: (reason, message, options) => new SealedGroupInfoError(reason, message, options),
+  fail: (reason, message, options) => new SealedGroupInfoError({ reason, message, ...options }),
 }
 
 const LEDGER_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery-ledger/v1'),
   aadDomain: utf8.encode('kumiai/mls/recovery-ledger-aad/v1'),
   version: SEALED_LEDGER_VERSION,
-  fail: (reason, message, options) => new SealedLedgerError(reason, message, options),
+  fail: (reason, message, options) => new SealedLedgerError({ reason, message, ...options }),
 }
 
 /**
@@ -165,12 +166,17 @@ export type RecoveryRequestRejection =
   | 'group-mismatch'
   | 'not-a-member'
 
+export type RecoveryRequestErrorParams = {
+  reason: RecoveryRequestRejection
+  message: string
+} & ErrorOptions
+
 /** Thrown by {@link sealGroupInfo}. The primitive refuses loudly rather than
  *  returning an empty reply; a responder that wants to stay silent catches this. */
 export class RecoveryRequestError extends Error {
   #reason: RecoveryRequestRejection
 
-  constructor(reason: RecoveryRequestRejection, message: string, options?: ErrorOptions) {
+  constructor({ reason, message, ...options }: RecoveryRequestErrorParams) {
     super(message, options)
     this.name = 'RecoveryRequestError'
     this.#reason = reason
@@ -212,12 +218,17 @@ export type SealedGroupInfoRejection = SealedReplyRejection | 'unauthenticated' 
  *  differ, so the AEAD refuses before anything is parsed. */
 export type SealedLedgerRejection = SealedReplyRejection
 
+export type SealedGroupInfoErrorParams = {
+  reason: SealedGroupInfoRejection
+  message: string
+} & ErrorOptions
+
 /** Thrown by {@link openSealedGroupInfo}. Distinguishes "not addressed to me" from
  *  "corrupt", so a peer sifting a shared lane drops the former quietly. */
 export class SealedGroupInfoError extends Error {
   #reason: SealedGroupInfoRejection
 
-  constructor(reason: SealedGroupInfoRejection, message: string, options?: ErrorOptions) {
+  constructor({ reason, message, ...options }: SealedGroupInfoErrorParams) {
     super(message, options)
     this.name = 'SealedGroupInfoError'
     this.#reason = reason
@@ -228,13 +239,18 @@ export class SealedGroupInfoError extends Error {
   }
 }
 
+export type SealedLedgerErrorParams = {
+  reason: SealedReplyRejection
+  message: string
+} & ErrorOptions
+
 /** Thrown by {@link openSealedLedger}, read like its GroupInfo sibling: a requester
  *  sifting a shared lane drops `not-for-me` quietly (every other member's reply to
  *  every other request looks like this) and shouts about `malformed`. */
 export class SealedLedgerError extends Error {
   #reason: SealedReplyRejection
 
-  constructor(reason: SealedReplyRejection, message: string, options?: ErrorOptions) {
+  constructor({ reason, message, ...options }: SealedLedgerErrorParams) {
     super(message, options)
     this.name = 'SealedLedgerError'
     this.#reason = reason
@@ -361,6 +377,11 @@ function recoveryAAD(
   ])
 }
 
+export type VerifyRecoveryRequestParams = {
+  requestKey?: Uint8Array
+  token: string
+} & CryptoOptions
+
 /**
  * Verify a request token's signature and parse its payload. The requester DID is
  * the verified issuer, never a payload field. Unsigned (`alg: 'none'`) tokens are
@@ -369,21 +390,27 @@ function recoveryAAD(
  * DID resolver to answer.
  * When supplied, requestKey also binds the token to the retained X25519 private key.
  */
-export async function verifyRecoveryRequest(
-  token: string,
-  requestKey?: Uint8Array,
-): Promise<VerifiedRecoveryRequest> {
+export async function verifyRecoveryRequest({
+  token,
+  requestKey,
+  ...options
+}: VerifyRecoveryRequestParams): Promise<VerifiedRecoveryRequest> {
   let verified: Awaited<ReturnType<typeof verifyToken<RecoveryRequest>>>
   try {
-    verified = await verifyToken<RecoveryRequest>(token)
+    verified = await verifyToken<RecoveryRequest>({ ...options, token: token })
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
-    throw new RecoveryRequestError('unverified', 'recovery request signature did not verify', {
+    throw new RecoveryRequestError({
+      reason: 'unverified',
+      message: 'recovery request signature did not verify',
       cause,
     })
   }
   if (!isVerifiedToken<SignedPayload & RecoveryRequest>(verified)) {
-    throw new RecoveryRequestError('unverified', 'recovery request is not signed')
+    throw new RecoveryRequestError({
+      reason: 'unverified',
+      message: 'recovery request is not signed',
+    })
   }
 
   const { iss, type, groupID, requestID, ephemeralKey, comparisonEpoch } = verified.payload
@@ -395,7 +422,10 @@ export async function verifyRecoveryRequest(
     (comparisonEpoch !== undefined &&
       (!Number.isSafeInteger(comparisonEpoch) || comparisonEpoch < 0))
   ) {
-    throw new RecoveryRequestError('malformed', 'recovery request payload is malformed')
+    throw new RecoveryRequestError({
+      reason: 'malformed',
+      message: 'recovery request payload is malformed',
+    })
   }
 
   let ephemeralPublicKey: Uint8Array
@@ -403,27 +433,32 @@ export async function verifyRecoveryRequest(
     ephemeralPublicKey = decodeMultibase(ephemeralKey)
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
-    throw new RecoveryRequestError('malformed', 'recovery request ephemeral key is not multibase', {
+    throw new RecoveryRequestError({
+      reason: 'malformed',
+      message: 'recovery request ephemeral key is not multibase',
       cause,
     })
   }
   if (ephemeralPublicKey.length !== KEM_OUTPUT_LENGTH) {
-    throw new RecoveryRequestError(
-      'malformed',
-      `recovery request ephemeral key must be ${KEM_OUTPUT_LENGTH} bytes`,
-    )
+    throw new RecoveryRequestError({
+      reason: 'malformed',
+      message: `recovery request ephemeral key must be ${KEM_OUTPUT_LENGTH} bytes`,
+    })
   }
 
   // Recovery supports only the X25519 KEM; this is the saved private key, not derivation material.
   if (requestKey !== undefined) {
     if (requestKey.length !== KEM_OUTPUT_LENGTH)
-      throw new RecoveryRequestError(
-        'malformed',
-        `saved recovery request key must be ${KEM_OUTPUT_LENGTH} bytes`,
-      )
+      throw new RecoveryRequestError({
+        reason: 'malformed',
+        message: `saved recovery request key must be ${KEM_OUTPUT_LENGTH} bytes`,
+      })
     const expected = x25519.getPublicKey(requestKey)
     if (!expected.every((byte, index) => byte === ephemeralPublicKey[index]))
-      throw new RecoveryRequestError('malformed', 'recovery request does not match the saved key')
+      throw new RecoveryRequestError({
+        reason: 'malformed',
+        message: 'recovery request does not match the saved key',
+      })
   }
 
   return {
@@ -439,7 +474,7 @@ export async function verifyRecoveryRequest(
 export type CreateRecoveryRequestParams = {
   /** The requester's own (possibly stale) handle: it names the group, and its
    *  ciphersuite is the HPKE the ephemeral keypair must be minted under. */
-  group: Pick<GroupHandle, 'groupID' | 'credential' | 'context'>
+  group: Pick<GroupHandle, 'groupID' | 'credential' | 'context'> & CryptoOptions
   identity: SigningIdentity
   /** Correlation id, minted per recover() call. Not authorization — the signature
    *  and the responder's roster check carry that. */
@@ -483,18 +518,16 @@ export async function createRecoveryRequest(
   const ephemeralPublicKey = await hpke.exportPublicKey(keyPair.publicKey)
   const ephemeralPrivateKey = await hpke.exportPrivateKey(keyPair.privateKey)
 
-  const signed = await identity.signToken<RecoveryRequest>(
-    {
+  const signed = await identity.signToken<RecoveryRequest>({
+    payload: {
       type: RECOVERY_REQUEST_TYPE,
       groupID: group.groupID,
       requestID,
       ephemeralKey: encodeMultibase(ephemeralPublicKey),
       ...(params.comparisonEpoch === undefined ? {} : { comparisonEpoch: params.comparisonEpoch }),
     },
-    // Self-verifying offline: a responder must not need a DID resolver to check
-    // the signature of a peer it has never resolved.
-    { embedLongForm: true },
-  )
+    embedLongForm: true,
+  })
 
   return { request: stringifyToken(signed), ephemeralPublicKey, ephemeralPrivateKey }
 }
@@ -523,19 +556,19 @@ export type SealToRequestParams = {
 
 export async function sealToRequest(params: SealToRequestParams): Promise<Uint8Array> {
   const { kind, group, request, plaintext, requireMember = true } = params
-  const verified = await verifyRecoveryRequest(request)
+  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
 
   if (verified.groupID !== group.groupID) {
-    throw new RecoveryRequestError(
-      'group-mismatch',
-      `recovery request names group ${verified.groupID}, not ${group.groupID}`,
-    )
+    throw new RecoveryRequestError({
+      reason: 'group-mismatch',
+      message: `recovery request names group ${verified.groupID}, not ${group.groupID}`,
+    })
   }
   if (requireMember && group.findMemberLeafIndex(verified.requesterDID) === undefined) {
-    throw new RecoveryRequestError(
-      'not-a-member',
-      `recovery requester ${verified.requesterDID} has no leaf in the current ratchet tree`,
-    )
+    throw new RecoveryRequestError({
+      reason: 'not-a-member',
+      message: `recovery requester ${verified.requesterDID} has no leaf in the current ratchet tree`,
+    })
   }
 
   const { hpke } = group.context.cipherSuite
@@ -648,7 +681,7 @@ async function sealGroupInfoReply(
     )
   }
 
-  const verified = await verifyRecoveryRequest(request)
+  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
   let lineage: Uint8Array | undefined
   if (suppliedLineage !== undefined) {
     const frames = suppliedLineage.map((frame) => ({
@@ -659,7 +692,10 @@ async function sealGroupInfoReply(
       frames.length > 256 ||
       suppliedLineage.reduce((n, frame) => n + frame.length + 4, 4) > MAX_RECOVERY_REPLY
     )
-      throw new SealedGroupInfoError('malformed', 'Recovery lineage exceeds reply bound')
+      throw new SealedGroupInfoError({
+        reason: 'malformed',
+        message: 'Recovery lineage exceeds reply bound',
+      })
     const selected = frames.filter(
       ({ body }) =>
         verified.comparisonEpoch !== undefined &&
@@ -698,8 +734,8 @@ async function sealGroupInfoReply(
         : new Uint8Array()
       : encodeLedgerTokens(ledgerTokens ?? (await group.getLedger()))
 
-  const signed = await identity.signToken<ResponderAttestation>(
-    {
+  const signed = await identity.signToken<ResponderAttestation>({
+    payload: {
       type: RECOVERY_GROUPINFO_TYPE,
       ...capture,
       ...(lineage === undefined ? {} : { lineageDigest: encodeMultibase(sha256(lineage)) }),
@@ -708,10 +744,8 @@ async function sealGroupInfoReply(
       groupInfoDigest: encodeMultibase(sha256(groupInfo)),
       ...(ledger == null ? {} : { ledgerDigest: encodeMultibase(sha256(ledger)) }),
     },
-    // Self-verifying offline: the healing peer must check the signature without
-    // resolving the responder.
-    { embedLongForm: true },
-  )
+    embedLongForm: true,
+  })
 
   const plaintext =
     lineage === undefined
@@ -723,7 +757,10 @@ async function sealGroupInfoReply(
           lineage,
         )
   if (plaintext.length + 49 > MAX_RECOVERY_REPLY)
-    throw new SealedGroupInfoError('malformed', 'Recovery reply exceeds size bound')
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'Recovery reply exceeds size bound',
+    })
   return await sealToRequest({
     kind:
       capture == null
@@ -749,16 +786,17 @@ export type OpenSealedGroupInfoParams = {
 }
 
 export type OpenSealedReplyParams = Omit<OpenSealedGroupInfoParams, 'group'> & {
-  group: Pick<GroupHandle, 'groupID' | 'credential' | 'context'>
+  group: Pick<GroupHandle, 'groupID' | 'credential' | 'context'> & CryptoOptions
   kind: SealedReplyKind
 }
 
 /** @internal Public authentication inputs, independent of receiver secrets. */
-export type PublicRecoveryGroup = Pick<GroupHandle, 'groupID' | 'credential' | 'context'> & {
-  anchor: GroupAnchor
-  genesisAnchor: Uint8Array
-  signerTree: ClientState['ratchetTree']
-}
+export type PublicRecoveryGroup = Pick<GroupHandle, 'groupID' | 'credential' | 'context'> &
+  CryptoOptions & {
+    anchor: GroupAnchor
+    genesisAnchor: Uint8Array
+    signerTree: ClientState['ratchetTree']
+  }
 
 type AssertResponderIsMemberParams = {
   attestation: string
@@ -792,20 +830,26 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
   const { attestation, group, requestID, groupInfo, ledger } = params
   let verified: Awaited<ReturnType<typeof verifyToken<ResponderAttestation>>>
   if (params.captured) {
-    verified = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context)
+    verified = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context, group)
   } else
     try {
-      verified = await verifyToken<ResponderAttestation>(attestation)
+      verified = await verifyToken<ResponderAttestation>({
+        token: attestation,
+        crypto: group.crypto,
+      })
     } catch (cause) {
       // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
-      throw new SealedGroupInfoError(
-        'unauthenticated',
-        'responder attestation signature did not verify',
-        { cause },
-      )
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'responder attestation signature did not verify',
+        cause,
+      })
     }
   if (!isVerifiedToken<SignedPayload & ResponderAttestation>(verified)) {
-    throw new SealedGroupInfoError('unauthenticated', 'responder attestation is not signed')
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'responder attestation is not signed',
+    })
   }
 
   const {
@@ -824,10 +868,10 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
     groupInfoDigest !== encodeMultibase(sha256(groupInfo)) ||
     (ledger != null && ledgerDigest !== encodeMultibase(sha256(ledger)))
   ) {
-    throw new SealedGroupInfoError(
-      'unauthenticated',
-      'responder attestation does not bind this group, request, and GroupInfo',
-    )
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'responder attestation does not bind this group, request, and GroupInfo',
+    })
   }
   let capture: { captureHead: string | null; groupInfoAuthenticator: Uint8Array } | undefined
   if (params.captured) {
@@ -837,19 +881,29 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
       typeof groupInfoAuthenticator !== 'string' ||
       !/^[A-Za-z0-9_-]+$/.test(groupInfoAuthenticator)
     )
-      throw new SealedGroupInfoError('unauthenticated', 'Invalid capture metadata')
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'Invalid capture metadata',
+      })
     let authenticator: Uint8Array
     try {
       authenticator = fromB64U(groupInfoAuthenticator)
     } catch (cause) {
       // biome-ignore lint/style/useErrorCause: cause is passed in the third argument.
-      throw new SealedGroupInfoError('unauthenticated', 'Invalid capture authenticator', { cause })
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'Invalid capture authenticator',
+        cause,
+      })
     }
     if (
       authenticator.length !== group.context.cipherSuite.kdf.size ||
       toB64U(authenticator) !== groupInfoAuthenticator
     )
-      throw new SealedGroupInfoError('unauthenticated', 'Invalid capture authenticator')
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'Invalid capture authenticator',
+      })
     capture = { captureHead, groupInfoAuthenticator: authenticator }
   }
   // Legacy lifecycle callers judge authority after their candidate join.
@@ -863,10 +917,10 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
             didFromCredential(node.leaf.credential) === normalizeDID(iss),
         ))
   ) {
-    throw new SealedGroupInfoError(
-      'unauthenticated',
-      "responder holds no leaf in the requester's last-known ratchet tree",
-    )
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: "responder holds no leaf in the requester's last-known ratchet tree",
+    })
   }
   if (params.captured) {
     const eligibleKey = group.signerTree.some(
@@ -876,7 +930,10 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
         bytesEqual(node.leaf.signaturePublicKey, verified.verifiedPublicKey),
     )
     if (!eligibleKey)
-      throw new SealedGroupInfoError('unauthenticated', 'Recovery key differs from retained signer')
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'Recovery key differs from retained signer',
+      })
   }
   return {
     signer: normalizeDID(iss),
@@ -894,10 +951,10 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
 function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: PublicRecoveryGroup): void {
   const binding = readGroupInfoBinding(groupInfo)
   if (binding.groupID !== group.groupID) {
-    throw new SealedGroupInfoError(
-      'group-mismatch',
-      `sealed GroupInfo names group ${binding.groupID}, not ${group.groupID}`,
-    )
+    throw new SealedGroupInfoError({
+      reason: 'group-mismatch',
+      message: `sealed GroupInfo names group ${binding.groupID}, not ${group.groupID}`,
+    })
   }
   const ownData = group.genesisAnchor
   if (
@@ -905,10 +962,10 @@ function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: PublicRecover
     binding.anchorExtensionData == null ||
     !bytesEqual(ownData, binding.anchorExtensionData)
   ) {
-    throw new SealedGroupInfoError(
-      'group-mismatch',
-      'sealed GroupInfo carries a different genesis anchor than the group being healed',
-    )
+    throw new SealedGroupInfoError({
+      reason: 'group-mismatch',
+      message: 'sealed GroupInfo carries a different genesis anchor than the group being healed',
+    })
   }
 }
 
@@ -956,13 +1013,17 @@ export async function openRecoveryGroupInfo(
   const { group } = params
   const extension = readGroupAnchorExtension(group)
   if (!(extension?.extensionData instanceof Uint8Array))
-    throw new SealedGroupInfoError('group-mismatch', 'Recovery group has no anchor')
+    throw new SealedGroupInfoError({
+      reason: 'group-mismatch',
+      message: 'Recovery group has no anchor',
+    })
   return openRecoveryGroupInfoFromPublic({
     ...params,
     group: {
       groupID: group.groupID,
       credential: group.credential,
       context: group.context,
+      crypto: group.crypto,
       anchor: group.anchor,
       genesisAnchor: extension.extensionData,
       signerTree: group.state.ratchetTree,
@@ -989,7 +1050,10 @@ export async function openRecoveryGroupInfoFromPublic(
 ): Promise<RecoveryGroupInfo> {
   const { group, sealed, requestID, ephemeralPrivateKey, captured } = params
   if (sealed.length > MAX_RECOVERY_REPLY)
-    throw new SealedGroupInfoError('malformed', 'Recovery reply exceeds size bound')
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'Recovery reply exceeds size bound',
+    })
   const v3 = captured && sealed[0] === SEALED_LINEAGE_GROUP_INFO_VERSION
   const plaintext = await openSealedReply({
     kind: captured ? (v3 ? LINEAGE_GROUP_INFO_REPLY : CAPTURED_GROUP_INFO_REPLY) : GROUP_INFO_REPLY,
@@ -1012,11 +1076,11 @@ export async function openRecoveryGroupInfoFromPublic(
       ))
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
-    throw new SealedGroupInfoError(
-      'malformed',
-      'sealed plaintext is not a framed, attested GroupInfo',
-      { cause },
-    )
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'sealed plaintext is not a framed, attested GroupInfo',
+      cause,
+    })
   }
 
   // Parse as a GroupInfo before anything trusts its fields.
@@ -1024,11 +1088,11 @@ export async function openRecoveryGroupInfoFromPublic(
     inspectGroupInfo(groupInfo)
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
-    throw new SealedGroupInfoError(
-      'malformed',
-      'sealed plaintext is not a framed MLSMessage(GroupInfo)',
-      { cause },
-    )
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'sealed plaintext is not a framed MLSMessage(GroupInfo)',
+      cause,
+    })
   }
 
   // Authenticate the responder, then bind the GroupInfo to this group.
@@ -1044,12 +1108,15 @@ export async function openRecoveryGroupInfoFromPublic(
   assertGroupInfoBoundToGroup(groupInfo, group)
   let lineage: Array<Uint8Array> | undefined
   if (lineageBytes !== undefined) {
-    const token = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context)
+    const token = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context, group)
     if (
       !isVerifiedToken(token) ||
       token.payload.lineageDigest !== encodeMultibase(sha256(lineageBytes))
     )
-      throw new SealedGroupInfoError('unauthenticated', 'Recovery lineage digest mismatch')
+      throw new SealedGroupInfoError({
+        reason: 'unauthenticated',
+        message: 'Recovery lineage digest mismatch',
+      })
     lineage = decodeRecoveryCheckpoints(lineageBytes)
   }
   const extra = captured
@@ -1076,15 +1143,22 @@ export async function openRecoveryGroupInfoFromPublic(
       extension?.extensionData instanceof Uint8Array
         ? decodeLedgerHead(extension.extensionData)
         : null
-    if (head == null) throw new SealedGroupInfoError('malformed', 'GroupInfo has no ledger head')
-    assertHeadMatches(head.head, computeHead(group.groupID, tokens.map(ledgerEntryDigest)))
+    if (head == null)
+      throw new SealedGroupInfoError({
+        reason: 'malformed',
+        message: 'GroupInfo has no ledger head',
+      })
+    assertHeadMatches({
+      expected: head.head,
+      actual: computeHead({ groupID: group.groupID, entryIDs: tokens.map(ledgerEntryDigest) }),
+    })
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause is passed in the third argument.
-    throw new SealedGroupInfoError(
-      'malformed',
-      'recovery ledger does not reproduce the GroupInfo head',
-      { cause },
-    )
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'recovery ledger does not reproduce the GroupInfo head',
+      cause,
+    })
   }
   return capture == null
     ? { groupInfo, ledger: tokens, signer }
@@ -1215,7 +1289,9 @@ export async function openSealedLedger(params: OpenSealedLedgerParams): Promise<
     return decodeLedgerTokens(plaintext)
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
-    throw new SealedLedgerError('malformed', 'sealed plaintext is not a framed ledger', {
+    throw new SealedLedgerError({
+      reason: 'malformed',
+      message: 'sealed plaintext is not a framed ledger',
       cause,
     })
   }
@@ -1225,13 +1301,15 @@ export async function openSealedLedger(params: OpenSealedLedgerParams): Promise<
 export async function verifyRecoveryToken<Payload extends Record<string, unknown>>(
   token: string,
   context: MlsContext,
+  options?: CryptoOptions,
 ): Promise<VerifiedToken<Payload>> {
   let providerFailed = false
   let providerFailure: unknown
   try {
-    return await verifyToken<Payload>(token, {
+    return await verifyToken<Payload>({
+      token,
       verifiers: {
-        EdDSA: async (signature, message, publicKey) => {
+        EdDSA: async ({ signature, message, publicKey }) => {
           const suite = Object.entries(ciphersuites).find(
             ([, id]) => id === context.cipherSuite.id,
           )?.[0]
@@ -1241,9 +1319,14 @@ export async function verifyRecoveryToken<Payload extends Record<string, unknown
               ? [114, 57]
               : undefined
           if (shape == null || signature.length !== shape[0] || publicKey.length !== shape[1])
-            throw new SealedGroupInfoError('unauthenticated', 'Invalid recovery signature shape')
+            throw new SealedGroupInfoError({
+              reason: 'unauthenticated',
+              message: 'Invalid recovery signature shape',
+            })
           try {
-            return await context.cipherSuite.signature.verify(publicKey, message, signature)
+            return options?.crypto === undefined
+              ? await context.cipherSuite.signature.verify(publicKey, message, signature)
+              : await options.crypto.verify({ alg: 'EdDSA', signature, message, publicKey })
           } catch (error) {
             providerFailed = true
             providerFailure = error
@@ -1255,7 +1338,11 @@ export async function verifyRecoveryToken<Payload extends Record<string, unknown
   } catch (cause) {
     if (providerFailed) throw providerFailure
     // biome-ignore lint/style/useErrorCause: cause is passed in the third argument.
-    throw new SealedGroupInfoError('unauthenticated', 'Recovery token did not verify', { cause })
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Recovery token did not verify',
+      cause,
+    })
   }
 }
 
@@ -1299,10 +1386,14 @@ function readRecoveryField(bytes: Uint8Array, offset: number): { bytes: Uint8Arr
   return { bytes: bytes.slice(offset + 4, end), end }
 }
 function decodeRecoveryCheckpoints(bytes: Uint8Array): Array<Uint8Array> {
-  if (bytes.length < 4) throw new SealedGroupInfoError('malformed', 'Truncated recovery lineage')
+  if (bytes.length < 4)
+    throw new SealedGroupInfoError({ reason: 'malformed', message: 'Truncated recovery lineage' })
   const count = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0)
   if (count < 1 || count > 256)
-    throw new SealedGroupInfoError('malformed', 'Invalid recovery lineage count')
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'Invalid recovery lineage count',
+    })
   let offset = 4
   const frames: Array<Uint8Array> = []
   for (let i = 0; i < count; i++) {
@@ -1312,7 +1403,7 @@ function decodeRecoveryCheckpoints(bytes: Uint8Array): Array<Uint8Array> {
     offset = field.end
   }
   if (offset !== bytes.length)
-    throw new SealedGroupInfoError('malformed', 'Trailing recovery lineage')
+    throw new SealedGroupInfoError({ reason: 'malformed', message: 'Trailing recovery lineage' })
   return frames
 }
 function frameLineageGroupInfo(

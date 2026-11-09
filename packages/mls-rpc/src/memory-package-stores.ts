@@ -179,7 +179,7 @@ export function createTransactionPackageStores(params: {
         }
         return records
       },
-      async put(owner: string, record: TRecord): Promise<void> {
+      async put({ ownerDID: owner, record }: { ownerDID: string; record: TRecord }): Promise<void> {
         table.ids()
         if (owner !== ownerDID) throw new GroupStateConflictError('Package owner mismatch')
         const owned = copyStoredValue(record)
@@ -195,7 +195,7 @@ export function createTransactionPackageStores(params: {
         if (kind === 'ordinary') assertRefOwner(owned.ref)
         await table.save(id(owned.ref), { sourceID, ref: owned.ref, record: owned })
       },
-      async delete(owner: string, ref: string): Promise<void> {
+      async delete({ ownerDID: owner, ref }: { ownerDID: string; ref: string }): Promise<void> {
         table.ids()
         if (owner !== ownerDID) return
         const row = await load(ref)
@@ -292,15 +292,19 @@ export function createMemoryPackageStores(params: {
   return {
     ordinary: {
       list: (owner) => readPackages((stores) => stores.ordinary.list(owner)),
-      put: (owner, record) => run((stores) => stores.ordinary.put(owner, record)),
-      delete: (owner, ref) => run((stores) => stores.ordinary.delete(owner, ref)),
+      put: ({ ownerDID: owner, record }) =>
+        run((stores) => stores.ordinary.put({ ownerDID: owner, record })),
+      delete: ({ ownerDID: owner, ref }) =>
+        run((stores) => stores.ordinary.delete({ ownerDID: owner, ref })),
       consume: (ref, groupID) => run((stores) => stores.ordinary.consume(ref, groupID)),
       receipt: (ref) => readPackages((stores) => stores.ordinary.receipt(ref)),
     },
     lastResort: {
       list: (owner) => readPackages((stores) => stores.lastResort.list(owner)),
-      put: (owner, record) => run((stores) => stores.lastResort.put(owner, record)),
-      delete: (owner, ref) => run((stores) => stores.lastResort.delete(owner, ref)),
+      put: ({ ownerDID: owner, record }) =>
+        run((stores) => stores.lastResort.put({ ownerDID: owner, record })),
+      delete: ({ ownerDID: owner, ref }) =>
+        run((stores) => stores.lastResort.delete({ ownerDID: owner, ref })),
       consume: (ref, groupID) => run((stores) => stores.lastResort.consume(ref, groupID)),
       receipt: (ref) => readPackages((stores) => stores.lastResort.receipt(ref)),
     },

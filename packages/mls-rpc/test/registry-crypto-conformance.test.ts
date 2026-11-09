@@ -27,12 +27,12 @@ for (const mode of ['real-mls', 'double'] as const) {
         'execute',
       )
       const crypto = group.receiver()
-      const sealed = await crypto.wrap(new Uint8Array([1]))
+      const sealed = await crypto.wrap({ bytes: new Uint8Array([1]) })
       expect(sourceResultBinding(sealed)?.key).toEqual(group.key)
       const entries = await crypto.sealEntries(new Uint8Array([2]))
       expect(sourceResultBinding(entries.sealed)?.key).toEqual(group.key)
       expect(await crypto.openEntries(entries.sealed)).toEqual(new Uint8Array([2]))
-      await crypto.exportSecret('host-owned')
+      await crypto.exportSecret({ label: 'host-owned' })
       expect(commands.mock.calls.map(([request]) => request.command)).toEqual([
         'app.seal',
         'crypto.sealEntries',
@@ -62,7 +62,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       )
       const payload = fixture.encode?.('retry')
       if (payload === undefined) throw new Error('Missing event encoder')
-      const sealed = await fixture.sender.wrap(payload)
+      const sealed = await fixture.sender.wrap({ bytes: payload })
       const frame = fixture.frame?.(sealed, {
         groupID: 'pending-group',
         incarnation: 1,
@@ -75,19 +75,23 @@ for (const mode of ['real-mls', 'double'] as const) {
       if (frame === undefined || arm === undefined) throw new Error('Missing fault instrumentation')
       const calls = fixture.persistCalls()
       fixture.failPersist(true)
-      await expect(fixture.receiver.unwrap(sealed, { frame })).rejects.toThrow('invalid-position')
+      await expect(fixture.receiver.unwrap({ bytes: sealed, frame })).rejects.toThrow(
+        'invalid-position',
+      )
       expect(arm.mock.calls).toHaveLength(0)
       expect(fixture.persistCalls()).toBe(calls)
       expect(await fixture.receiver.pending.list()).toEqual([])
       const valid = { ...frame, position: '000000000001' }
-      await expect(fixture.receiver.unwrap(sealed, { frame: valid })).rejects.toBeInstanceOf(
+      await expect(fixture.receiver.unwrap({ bytes: sealed, frame: valid })).rejects.toBeInstanceOf(
         AppFrameStorageError,
       )
       expect(arm.mock.calls).toHaveLength(1)
       expect(fixture.persistCalls()).toBe(calls)
       expect(await fixture.receiver.pending.list()).toEqual([])
       fixture.failPersist(false)
-      expect(await fixture.receiver.unwrap(sealed, { frame: valid })).toMatchObject({ payload })
+      expect(await fixture.receiver.unwrap({ bytes: sealed, frame: valid })).toMatchObject({
+        payload,
+      })
       expect(fixture.persistCalls()).toBe(calls + 1)
     } finally {
       factory.mockRestore()
@@ -101,7 +105,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
   testGroupCryptoConformance({
     label: `registry / ${mode}`,
-    createGroup: async (size, id) => {
+    createGroup: async ({ size, id }) => {
       const group = await createRegistryCryptoGroup(mode, id, size, {
         backgroundMaintenance: 'gated',
       })

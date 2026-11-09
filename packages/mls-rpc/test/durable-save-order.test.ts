@@ -80,7 +80,10 @@ describe('real MLS durable host save ordering', () => {
       pending,
     })
     const aad = utf8.encode('topic')
-    const sealed = await sender.wrap(encodeEventFrame('posted', { text: 'hello' }), { aad })
+    const sealed = await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'posted', data: { text: 'hello' } }),
+      aad,
+    })
     const frame = {
       groupID: receiver.handle.groupID,
       incarnation: 1,
@@ -93,13 +96,13 @@ describe('real MLS durable host save ordering', () => {
 
     const earlierSave = saveHandle(before, 1, gate.promise)
     await entered.promise
-    const opening = receiverPort.unwrap(sealed, { expectedAAD: aad, frame })
+    const opening = receiverPort.unwrap({ bytes: sealed, expectedAAD: aad, frame })
     await persistEntered.promise
     expect(records.size).toBe(0)
     gate.resolve()
     await earlierSave
     await expect(opening).resolves.toMatchObject({
-      payload: encodeEventFrame('posted', { text: 'hello' }),
+      payload: encodeEventFrame({ prc: 'posted', data: { text: 'hello' } }),
       senderDID: group.committer.identity.id,
     })
     expect(order).toEqual(['earlier', 'opened'])
@@ -118,7 +121,7 @@ describe('real MLS durable host save ordering', () => {
       state: restoredState,
       credential: receiver.handle.credential,
     })
-    await expect(restored.decrypt(sealed, { expectedAAD: aad })).rejects.toThrow()
+    await expect(restored.decrypt({ message: sealed, expectedAAD: aad })).rejects.toThrow()
     expect(await pending.list()).toHaveLength(1)
   })
 })

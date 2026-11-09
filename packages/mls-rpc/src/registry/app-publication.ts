@@ -84,7 +84,7 @@ export function createPublicationPreparation<TTx extends GroupTransaction>(param
       stateVersion: record.version,
       sealVersion: live.frontier(),
       segment: slot.anchor.epoch,
-      topicID: protocolTopic(slot.anchor.secret, slot.anchor.epoch, protocol),
+      topicID: protocolTopic({ secret: slot.anchor.secret, epoch: slot.anchor.epoch, protocol }),
     }
   }
   async function publicationSnapshot(
@@ -198,8 +198,11 @@ export function createPublicationPreparation<TTx extends GroupTransaction>(param
               !sameStoredValue(record.epochAuthenticator, prepared.source.identity.authenticator) ||
               anchor === null ||
               anchor.pending !== undefined ||
-              protocolTopic(anchor.anchor.secret, anchor.anchor.epoch, entry.protocol) !==
-                prepared.source.topicID ||
+              protocolTopic({
+                secret: anchor.anchor.secret,
+                epoch: anchor.anchor.epoch,
+                protocol: entry.protocol,
+              }) !== prepared.source.topicID ||
               !sameStoredValue(current, entry) ||
               (await rows.meta.loadSettlement(entry.seq)) !== null
             )

@@ -109,18 +109,18 @@ async function setup(
           },
   })
   const options = fixture.environment.options
-  const initial = (await createGroup(identity, groupID, options)).group
-  const bundle = await createKeyPackageBundle(
-    signer,
-    advanced === 'controller-less' ? {} : { controller: await lifecycle.bindingFor(signer) },
-  )
+  const initial = (await createGroup({ identity, groupID, ...options })).group
+  const bundle = await createKeyPackageBundle({
+    identity: signer,
+    ...(advanced === 'controller-less' ? {} : { controller: await lifecycle.bindingFor(signer) }),
+  })
   const { invite } = await createInvite({
     group: initial,
     identity,
     recipientDID: signer.id,
     ...(advanced === 'controller-less' ? { permission: 'member' as const } : {}),
   })
-  const added = await commitInvite(initial, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: initial, keyPackage: bundle.publicPackage, invite })
   const source = added.newGroup
   let remote = (
     await processWelcome({
@@ -134,7 +134,8 @@ async function setup(
   let responder = signer
   if (advanced === 'remove-signer') {
     const survivor = randomIdentity()
-    const packageBundle = await createKeyPackageBundle(survivor, {
+    const packageBundle = await createKeyPackageBundle({
+      identity: survivor,
       controller: await lifecycle.bindingFor(survivor),
     })
     const offered = await createInvite({
@@ -142,8 +143,12 @@ async function setup(
       identity: signer,
       recipientDID: survivor.id,
     })
-    const joined = await commitInvite(remote, packageBundle.publicPackage, offered.invite)
-    await source.processMessage(joined.commitMessage)
+    const joined = await commitInvite({
+      group: remote,
+      keyPackage: packageBundle.publicPackage,
+      invite: offered.invite,
+    })
+    await source.processMessage({ message: joined.commitMessage })
     remote = (
       await processWelcome({
         identity: survivor,
@@ -163,17 +168,18 @@ async function setup(
       extraProposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed } }],
     })
     const ledger = remote.ledgerTokens
-    remote = new GroupHandle({
+    remote = await GroupHandle.create({
       state: result.newState,
       context: remote.context,
       credential: remote.credential,
       ...options,
     })
-    await remote.bootstrapLedger(ledger)
+    await remote.bootstrapLedger({ tokens: ledger })
     responder = survivor
   } else if (advanced === true) {
     const outsider = randomIdentity()
-    const packageBundle = await createKeyPackageBundle(outsider, {
+    const packageBundle = await createKeyPackageBundle({
+      identity: outsider,
       controller: await lifecycle.bindingFor(outsider),
     })
     const offered = await createInvite({
@@ -181,7 +187,13 @@ async function setup(
       identity: signer,
       recipientDID: outsider.id,
     })
-    remote = (await commitInvite(remote, packageBundle.publicPackage, offered.invite)).newGroup
+    remote = (
+      await commitInvite({
+        group: remote,
+        keyPackage: packageBundle.publicPackage,
+        invite: offered.invite,
+      })
+    ).newGroup
     remote = (await commitKeyRotation(remote)).newGroup
   }
   const trust = recoveryTrustFor(source, key, null)
@@ -354,11 +366,14 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('managed switch restores its recorded ledger independently of a fixture handle', async () => {
       const s = await setup(mode, 'controller-less')
       try {
-        const token = await signLedgerEntry(s.fixture.identity, {
-          type: 'kumiai.role',
-          groupID,
-          subject: s.responder.id,
-          value: 'admin',
+        const token = await signLedgerEntry({
+          identity: s.fixture.identity,
+          entry: {
+            type: 'kumiai.role',
+            groupID,
+            subject: s.responder.id,
+            value: 'admin',
+          },
         })
         await s.candidate.applyLedgerEntries([token])
         const before = await s.fixture.inspectRows()
@@ -438,13 +453,15 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('valid signed replacement request with another ephemeral key performs zero writes', async () => {
       const s = await setup(mode)
       try {
-        const original = await verifyRecoveryRequest(new TextDecoder().decode(s.record.request))
+        const original = await verifyRecoveryRequest({
+          token: new TextDecoder().decode(s.record.request),
+        })
         const replacement = await createRecoveryRequest({
           group: s.sourceGroup,
           identity: s.fixture.identity,
           requestID: s.record.requestID,
         })
-        const verified = await verifyRecoveryRequest(replacement.request)
+        const verified = await verifyRecoveryRequest({ token: replacement.request })
         expect(verified).toMatchObject({
           requesterDID: original.requesterDID,
           groupID: original.groupID,
@@ -555,11 +572,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           snapshot.groupInfo = alternate.groupInfo
         }
         if (field === 'ledger') {
-          const token = await signLedgerEntry(s.fixture.identity, {
-            type: 'kumiai.role',
-            groupID,
-            subject: s.responder.id,
-            value: 'member',
+          const token = await signLedgerEntry({
+            identity: s.fixture.identity,
+            entry: {
+              type: 'kumiai.role',
+              groupID,
+              subject: s.responder.id,
+              value: 'member',
+            },
           })
           await s.candidate.applyLedgerEntries([token])
           snapshot.replyLedger = s.candidate.ledgerTokens

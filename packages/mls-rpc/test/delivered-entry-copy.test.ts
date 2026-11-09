@@ -62,15 +62,18 @@ async function foreignHarness(mode: 'double' | 'real-mls', context = false, regi
     if (seed.state.state === null) throw new Error('Missing source')
     const state = decodeClientState(seed.state.state)
     if (state === undefined) throw new Error('Invalid source')
-    const bundle = await createKeyPackageBundle(foreign)
+    const bundle = await createKeyPackageBundle({ identity: foreign })
     state.ratchetTree.push(undefined, { nodeType: 1, leaf: bundle.publicPackage.leafNode })
     const ledger = [
       ...seed.state.ledger,
-      await signLedgerEntry(identity, {
-        type: 'kumiai.role',
-        groupID: seed.key.groupID,
-        subject: foreign.id,
-        value: 'admin',
+      await signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: seed.key.groupID,
+          subject: foreign.id,
+          value: 'admin',
+        },
       }),
     ]
     const source = await restoreMemoryControlHandle({
@@ -93,17 +96,20 @@ async function foreignHarness(mode: 'double' | 'real-mls', context = false, regi
   const real = await createRealGroup(3, 'control-crash')
   const competitor = real.members[0]
   if (competitor === undefined) throw new Error('Missing competitor')
-  const role = await signLedgerEntry(real.committer.identity, {
-    type: ROLE_ENTRY_TYPE,
-    groupID: 'control-crash',
-    subject: competitor.identity.id,
-    value: 'admin',
+  const role = await signLedgerEntry({
+    identity: real.committer.identity,
+    entry: {
+      type: ROLE_ENTRY_TYPE,
+      groupID: 'control-crash',
+      subject: competitor.identity.id,
+      value: 'admin',
+    },
   })
-  const granted = await commitLedgerEntries(real.committer.handle, [role])
+  const granted = await commitLedgerEntries({ group: real.committer.handle, tokens: [role] })
   real.committer.handle = granted.newGroup
   for (const member of real.members) {
     member.slot.install(async () => [role])
-    await member.handle.processMessage(granted.commitMessage)
+    await member.handle.processMessage({ message: granted.commitMessage })
   }
   const handle = real.committer.handle
   const epoch = Number(handle.epoch)
@@ -161,11 +167,14 @@ for (const mode of ['double', 'real-mls'] as const) {
       let blob: Uint8Array
       if (mode === 'double') {
         if (foreignDID === undefined) throw new Error('Missing foreign member')
-        const token = await signLedgerEntry(createFullIdentity(source.state.signaturePrivateKey), {
-          type: 'note',
-          groupID: h.key.groupID,
-          subject: foreignDID,
-          value: 'foreign entry',
+        const token = await signLedgerEntry({
+          identity: createFullIdentity({ privateKey: source.state.signaturePrivateKey }),
+          entry: {
+            type: 'note',
+            groupID: h.key.groupID,
+            subject: foreignDID,
+            value: 'foreign entry',
+          },
         })
         const parsed = decodeMemoryCommit(memoryModel(source).buildCommit([token]))
         if (parsed === null) throw new Error('Missing foreign commit')
@@ -175,20 +184,24 @@ for (const mode of ['double', 'real-mls'] as const) {
           ),
           source.state.keySchedule.epochAuthenticator,
         )
-        const key = await deriveEntryKey(source)
-        blob = sealEntries(key, encodeLedgerEntries([token]))
+        const key = await deriveEntryKey({ handle: source })
+        blob = sealEntries({ key, entries: encodeLedgerEntries([token]) })
         key.fill(0)
       } else {
         if (competitor === undefined) throw new Error('Missing competitor')
-        const token = await signLedgerEntry(competitor.identity, {
-          type: 'note',
-          groupID: h.key.groupID,
-          subject: competitor.identity.id,
-          value: 'valid competitor',
+        const token = await signLedgerEntry({
+          identity: competitor.identity,
+          entry: {
+            type: 'note',
+            groupID: h.key.groupID,
+            subject: competitor.identity.id,
+            value: 'valid competitor',
+          },
         })
-        commit = (await commitLedgerEntries(competitor.handle, [token])).commitMessage
-        const key = await deriveEntryKey(source)
-        blob = sealEntries(key, encodeLedgerEntries([token]))
+        commit = (await commitLedgerEntries({ group: competitor.handle, tokens: [token] }))
+          .commitMessage
+        const key = await deriveEntryKey({ handle: source })
+        blob = sealEntries({ key, entries: encodeLedgerEntries([token]) })
         key.fill(0)
       }
       const binding = requireValue(controlBatch(h.mls))
@@ -198,7 +211,10 @@ for (const mode of ['double', 'real-mls'] as const) {
         if (control !== null) checkpoints.push(control)
       })
       h.setControlGap(true)
-      const payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, blob))
+      const payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit, sealedEntries: blob }),
+      })
       const winner = await h.hub.publish({
         topicID: await h.topic(),
         payload,
@@ -262,16 +278,21 @@ for (const mode of ['double', 'real-mls'] as const) {
         const row = await h.groups.loadState(h.key)
         if (row === null || row.deleted || row.state === null) throw new Error('Missing source')
         const handle = await h.restoreHostSender()
-        const key = await deriveEntryKey(handle)
+        const key = await deriveEntryKey({ handle })
         const saved = decodeCommitFrame(decodeHandshakeFrame(built.slot.payload).payload)
         let commit: Uint8Array
         let validBlob: Uint8Array = saved.sealedEntries
         if (mode === 'double') {
           if (foreignDID === undefined) throw new Error('Missing foreign member')
-          const token = await signLedgerEntry(
-            createFullIdentity(handle.state.signaturePrivateKey),
-            { type: 'note', groupID: h.key.groupID, subject: foreignDID, value: 'foreign entry' },
-          )
+          const token = await signLedgerEntry({
+            identity: createFullIdentity({ privateKey: handle.state.signaturePrivateKey }),
+            entry: {
+              type: 'note',
+              groupID: h.key.groupID,
+              subject: foreignDID,
+              value: 'foreign entry',
+            },
+          })
           const parsed = decodeMemoryCommit(memoryModel(handle).buildCommit([token]))
           if (parsed === null) throw new Error('Missing foreign commit')
           commit = tagMemoryCommit(
@@ -280,21 +301,25 @@ for (const mode of ['double', 'real-mls'] as const) {
             ),
             row.epochAuthenticator,
           )
-          validBlob = sealEntries(key, encodeLedgerEntries([token]))
+          validBlob = sealEntries({ key, entries: encodeLedgerEntries([token]) })
         } else {
           if (competitor === undefined) throw new Error('Missing foreign member')
-          const token = await signLedgerEntry(competitor.identity, {
-            type: 'note',
-            groupID: h.key.groupID,
-            subject: competitor.identity.id,
-            value: 'foreign entry',
+          const token = await signLedgerEntry({
+            identity: competitor.identity,
+            entry: {
+              type: 'note',
+              groupID: h.key.groupID,
+              subject: competitor.identity.id,
+              value: 'foreign entry',
+            },
           })
-          commit = (await commitLedgerEntries(competitor.handle, [token])).commitMessage
-          validBlob = sealEntries(key, encodeLedgerEntries([token]))
+          commit = (await commitLedgerEntries({ group: competitor.handle, tokens: [token] }))
+            .commitMessage
+          validBlob = sealEntries({ key, entries: encodeLedgerEntries([token]) })
         }
         let blob: Uint8Array = validBlob.slice()
         if (fault === 'outer') blob[0] = 255
-        if (fault === 'inner') blob = sealEntries(key, new Uint8Array([255, 0, 0]))
+        if (fault === 'inner') blob = sealEntries({ key, entries: new Uint8Array([255, 0, 0]) })
         if (fault === 'tamper') blob[blob.length - 1] = requireValue(blob[blob.length - 1]) ^ 1
         if (fault === 'withheld') blob = new Uint8Array()
         key.fill(0)
@@ -331,7 +356,10 @@ for (const mode of ['double', 'real-mls'] as const) {
           h.hub.publish({
             topicID,
             senderDID: randomIdentity().id,
-            payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, sealed)),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({ commit, sealedEntries: sealed }),
+            }),
             retain: 'log',
           })
         const bad = await publish(blob)
@@ -393,10 +421,13 @@ for (const mode of ['double', 'real-mls'] as const) {
           topicID: await h.topic(),
           senderDID: h.localDID,
           retain: 'log',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(frame.commit, new Uint8Array([99])),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({
+              commit: frame.commit,
+              sealedEntries: new Uint8Array([99]),
+            }),
+          }),
         })
         await h.controlWalk.walkCommits()
         expect((await h.control.load()).welcomes).toEqual([owed])
@@ -478,14 +509,15 @@ for (const mode of ['double', 'real-mls'] as const) {
           credential: row.credential,
           ledgerEntries: row.ledger,
         })
-        const key = await deriveEntryKey(handle)
+        const key = await deriveEntryKey({ handle })
         const frame = decodeCommitFrame(decodeHandshakeFrame(saved.payload).payload)
         let blob: Uint8Array = frame.sealedEntries.slice()
         if (failure === 'corrupt') blob[blob.length - 1] = (blob[blob.length - 1] ?? 0) ^ 1
         else if (failure === 'withheld') blob = new Uint8Array()
-        else if (failure === 'malformed') blob = sealEntries(key, new Uint8Array([1, 1]))
+        else if (failure === 'malformed')
+          blob = sealEntries({ key, entries: new Uint8Array([1, 1]) })
         else if (failure === 'version') blob = new Uint8Array([99])
-        else blob = sealEntries(key, encodeLedgerEntries([]))
+        else blob = sealEntries({ key, entries: encodeLedgerEntries([]) })
         key.fill(0)
         let delivered = frame.commit
         if (owner === 'foreign') {
@@ -503,20 +535,27 @@ for (const mode of ['double', 'real-mls'] as const) {
               row.epochAuthenticator,
             )
           } else {
-            const token = await signLedgerEntry(competitor.identity, {
-              type: 'note',
-              groupID: h.key.groupID,
-              subject: competitor.identity.id,
-              value: 'foreign entry',
+            const token = await signLedgerEntry({
+              identity: competitor.identity,
+              entry: {
+                type: 'note',
+                groupID: h.key.groupID,
+                subject: competitor.identity.id,
+                value: 'foreign entry',
+              },
             })
-            delivered = (await commitLedgerEntries(competitor.handle, [token])).commitMessage
+            delivered = (await commitLedgerEntries({ group: competitor.handle, tokens: [token] }))
+              .commitMessage
           }
         }
         const occurrence = await submit({
           senderDID: randomIdentity().id,
           topicID: await h.topic(),
           retain: 'log',
-          payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(delivered, blob)),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit: delivered, sealedEntries: blob }),
+          }),
         })
         await h.controlWalk.walkCommits()
         const skipped = await h.control.load()
@@ -678,10 +717,13 @@ for (const mode of ['double', 'real-mls'] as const) {
           topicID: await h.topic(),
           senderDID: h.localDID,
           retain: 'log',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(frame.commit, new Uint8Array([99])),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({
+              commit: frame.commit,
+              sealedEntries: new Uint8Array([99]),
+            }),
+          }),
         })
         const before = await h.control.load()
         h.fixture.onPhase('work', () => {

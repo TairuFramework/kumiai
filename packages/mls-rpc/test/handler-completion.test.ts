@@ -635,7 +635,7 @@ for (const mode of ['real-mls', 'double'] as const)
           try {
             const record = f.record('A', '100')
             await f.plant([record])
-            await f.groups.ports(f.key).cursor.save('chat', '000')
+            await f.groups.ports(f.key).cursor.save({ topicID: 'chat', position: '000' })
             const coverage = orderedCoverage([record])
             const capture = coverage.source.capture
             coverage.source.capture = (ids) =>
@@ -1366,9 +1366,9 @@ for (const mode of ['real-mls', 'double'] as const)
               await stores.incarnation(2).pending.put([next])
             },
           )
-          await expect(f.groups.ports(f.key).cursor.save('chat', '2')).rejects.toThrow(
-            'Inactive group incarnation',
-          )
+          await expect(
+            f.groups.ports(f.key).cursor.save({ topicID: 'chat', position: '2' }),
+          ).rejects.toThrow('Inactive group incarnation')
           const nextBefore = (await f.fixture.inspectRawBytes()).filter(
             (row) => row.incarnation === 2,
           )
@@ -1451,7 +1451,7 @@ for (const mode of ['real-mls', 'double'] as const)
           await advance
           expect(await f.cursor()).toBeNull()
           const next = bind(f.completion, orderedCoverage(records, ['dead']))
-          await f.groups.ports(f.key).cursor.save('chat', '2')
+          await f.groups.ports(f.key).cursor.save({ topicID: 'chat', position: '2' })
           const before = await f.fixture.inspectRows()
           await expect(next.advance()).rejects.toThrow('cursor moved')
           expect(await f.fixture.inspectRows()).toEqual(before)

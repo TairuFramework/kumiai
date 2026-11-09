@@ -129,7 +129,7 @@ test.each([
       mux.resume()
       mux.resume()
       await flush()
-      expect(subscribe.mock.calls.map((call) => call[2]?.retention)).toEqual([123, 456])
+      expect(subscribe.mock.calls.map((call) => call[0]?.retention)).toEqual([123, 456])
       expect(hub.requestedRetention('replacement')).toBe(456)
       releaseReplacement()
       mux.rearmRefusedTopics()
@@ -164,7 +164,7 @@ test('replacement demand keeps its options across an existing retry backoff', as
     allowed = true
     mux.resume()
     await vi.advanceTimersByTimeAsync(0)
-    expect(subscribe.mock.calls.map((call) => call[2]?.retention)).toEqual([123, 456])
+    expect(subscribe.mock.calls.map((call) => call[0]?.retention)).toEqual([123, 456])
     expect(hub.requestedRetention('backoff')).toBe(456)
     releaseReplacement()
   } finally {

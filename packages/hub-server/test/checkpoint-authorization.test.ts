@@ -56,7 +56,8 @@ async function createFixture() {
     try {
       return await call
     } catch (error) {
-      if (error instanceof RequestError) throw hubErrorFromCode(error.code, error.message) ?? error
+      if (error instanceof RequestError)
+        throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
       throw error
     }
   }
@@ -72,7 +73,7 @@ async function createFixture() {
       return value
     }
     return {
-      subscribe: async (did, topicID, options) => {
+      subscribe: async ({ subscriberDID: did, topicID, ...options }) => {
         await request(client(did).request('hub/v1/subscribe', { param: { topicID, ...options } }))
       },
       publish: (params) => {
@@ -96,7 +97,7 @@ async function createFixture() {
           })),
         }
       },
-      receive: (did) => {
+      receive: ({ subscriberDID: did }) => {
         let channel: ReturnType<Client<HubProtocol>['createChannel']> | undefined
         let stopped = false
         return {

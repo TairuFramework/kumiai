@@ -35,12 +35,12 @@ test('a refused bound candidate is not reused by the memory port', async () => {
   }
   const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
   const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
-  const { request, requestKey } = await bob.createRecoveryRequest('refused-binding')
-  const pending = await bob.applyRecovery(
-    await alice.sealGroupInfo(request),
-    'refused-binding',
+  const { request, requestKey } = await bob.createRecoveryRequest({ requestID: 'refused-binding' })
+  const pending = await bob.applyRecovery({
+    sealed: await alice.sealGroupInfo(request),
+    requestID: 'refused-binding',
     requestKey,
-  )
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
   pending.markBindingUnusable()
   expect(await bob.prepareRecovery()).toBe('renewal-required')
@@ -50,19 +50,19 @@ test('fresh recovery requests build distinct external commits while candidate re
   const options = { members: ['alice', 'bob'] }
   const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
   const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
-  const first = await bob.createRecoveryRequest('first-attempt')
-  const pending = await bob.applyRecovery(
-    await alice.sealGroupInfo(first.request),
-    'first-attempt',
-    first.requestKey,
-  )
+  const first = await bob.createRecoveryRequest({ requestID: 'first-attempt' })
+  const pending = await bob.applyRecovery({
+    sealed: await alice.sealGroupInfo(first.request),
+    requestID: 'first-attempt',
+    requestKey: first.requestKey,
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No first candidate')
-  const second = await bob.createRecoveryRequest('fresh-attempt')
-  const fresh = await bob.applyRecovery(
-    await alice.sealGroupInfo(second.request),
-    'fresh-attempt',
-    second.requestKey,
-  )
+  const second = await bob.createRecoveryRequest({ requestID: 'fresh-attempt' })
+  const fresh = await bob.applyRecovery({
+    sealed: await alice.sealGroupInfo(second.request),
+    requestID: 'fresh-attempt',
+    requestKey: second.requestKey,
+  })
   if (fresh == null || 'renewalRequired' in fresh) throw new Error('No fresh candidate')
   expect(fresh.commit).not.toEqual(pending.commit)
   const restored = await bob.restoreRecovery(await pending.serialize(), first.requestKey)
@@ -72,9 +72,9 @@ test('fresh recovery requests build distinct external commits while candidate re
 test('ineligible retained recovery signer is refused', async () => {
   const alice = createMemoryGroupMLS({ members: ['alice'], localDID: 'alice' })
   const removed = createMemoryGroupMLS({ members: ['alice'], localDID: 'bob' })
-  const { request, requestKey } = await alice.createRecoveryRequest('removed-signer')
+  const { request, requestKey } = await alice.createRecoveryRequest({ requestID: 'removed-signer' })
   const sealed = await removed.sealGroupInfo(request)
-  expect(await alice.applyRecovery(sealed, 'removed-signer', requestKey)).toBeNull()
+  expect(await alice.applyRecovery({ sealed, requestID: 'removed-signer', requestKey })).toBeNull()
 })
 
 test('recovery signer from another controller is refused', async () => {
@@ -85,9 +85,15 @@ test('recovery signer from another controller is refused', async () => {
     localDID: 'bob',
     binding: { ...binding, id: 'other-controller' },
   })
-  const { request, requestKey } = await alice.createRecoveryRequest('foreign-controller')
+  const { request, requestKey } = await alice.createRecoveryRequest({
+    requestID: 'foreign-controller',
+  })
   expect(
-    await alice.applyRecovery(await bob.sealGroupInfo(request), 'foreign-controller', requestKey),
+    await alice.applyRecovery({
+      sealed: await bob.sealGroupInfo(request),
+      requestID: 'foreign-controller',
+      requestKey,
+    }),
   ).toBeNull()
 })
 

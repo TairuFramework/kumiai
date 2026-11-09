@@ -58,7 +58,7 @@ async function installNext(fixture: RegistryFixtureBase, key: GroupKey) {
       epochAuthenticator: handle.state.keySchedule.epochAuthenticator,
       state: encodeClientState(handle.state),
     },
-    trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+    trust: await recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
   })
   return handle
 }
@@ -257,7 +257,13 @@ for (const mode of ['real-mls', 'double'] as const) {
         const good = await recordFor(fixture, key)
         fixture.overrideRestore(
           async () =>
-            (await createGroup(randomIdentity(), groupID, fixture.environment.options)).group,
+            (
+              await createGroup({
+                identity: randomIdentity(),
+                groupID,
+                ...fixture.environment.options,
+              })
+            ).group,
         )
         const owner = registry(fixture)
         await expect(owner.access(groupID)).rejects.toMatchObject({ reason: 'invalid' })
@@ -362,12 +368,16 @@ for (const mode of ['real-mls', 'double'] as const) {
           const record = await recordFor(fixture, key)
           const original = await registryFixtureRestore(fixture)(record)
           const foreign = (
-            await createGroup(randomIdentity(), groupID, fixture.environment.options)
+            await createGroup({
+              identity: randomIdentity(),
+              groupID,
+              ...fixture.environment.options,
+            })
           ).group
           const state = structuredClone(original.state)
           if (kind === 'anchor')
             state.groupContext.extensions = foreign.state.groupContext.extensions
-          const handle = new GroupHandle({
+          const handle = await GroupHandle.create({
             state,
             credential: kind === 'owner' ? foreign.credential : original.credential,
             context:
@@ -478,7 +488,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const record = await recordFor(fixture, key)
         const original = await registryFixtureRestore(fixture)(record)
         fixture.overrideRestore(async () => {
-          const handle = new GroupHandle({
+          const handle = await GroupHandle.create({
             state: structuredClone(original.state),
             credential: original.credential,
             context: original.context,
@@ -749,7 +759,9 @@ for (const mode of ['real-mls', 'double'] as const) {
                 credential: handle.credential,
                 ledger: handle.ledgerTokens,
               })
-              await stores.trust.save(recoveryTrustFor(handle, nextKey, await stores.trust.load()))
+              await stores.trust.save(
+                await recoveryTrustFor(handle, nextKey, await stores.trust.load()),
+              )
               await writeInstallationCheckpoint(stores, {
                 key: nextKey,
                 handle,

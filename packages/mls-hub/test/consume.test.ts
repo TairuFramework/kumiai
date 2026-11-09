@@ -54,7 +54,7 @@ function ambiguousCommit() {
 describe('consume', () => {
   test('consume atomic (pool store)', async () => {
     const store = createMemoryKeyPackagePoolStore()
-    await store.put(ownerDID, record)
+    await store.put({ ownerDID, record })
     const fault = failReceiptWrite()
     await expect(store.consume(record.ref, 'group:consumed')).rejects.toThrow(
       'receipt write failed',
@@ -68,7 +68,7 @@ describe('consume', () => {
     const hub = createTestHub()
     try {
       const store = createMemoryKeyPackagePoolStore()
-      await store.put(hub.identity.id, record)
+      await store.put({ ownerDID: hub.identity.id, record })
       const pool = createKeyPackagePool({
         sourceID: 'ordinary',
         identity: hub.identity,
@@ -89,7 +89,7 @@ describe('consume', () => {
 
   test('consume ambiguous reads back', async () => {
     const store = createMemoryKeyPackagePoolStore()
-    await store.put(ownerDID, record)
+    await store.put({ ownerDID, record })
     const fault = ambiguousCommit()
     await expect(store.consume(record.ref, 'group:consumed')).resolves.toBeUndefined()
     fault.mockRestore()
@@ -101,7 +101,7 @@ describe('consume', () => {
     const hub = createTestHub()
     try {
       const inner = createMemoryKeyPackagePoolStore()
-      await inner.put(hub.identity.id, record)
+      await inner.put({ ownerDID: hub.identity.id, record })
       const pool = createKeyPackagePool({
         sourceID: 'ordinary',
         identity: hub.identity,
@@ -130,7 +130,7 @@ describe('consume', () => {
       const hub = createTestHub()
       try {
         const inner = createMemoryKeyPackagePoolStore()
-        await inner.put(hub.identity.id, record)
+        await inner.put({ ownerDID: hub.identity.id, record })
         if (receipt != null) await inner.consume(record.ref, receipt.groupID)
         const error = new Error('commit acknowledgement lost')
         error.name = 'StorageOutcomeUnknownError'
@@ -170,7 +170,7 @@ describe('consume', () => {
       await pool.ensureStocked().value
       const [bundle] = await pool.bundles()
       if (bundle == null) throw new Error('Missing bundle')
-      const ref = await mls.keyPackageRef(bundle.publicPackage)
+      const ref = await mls.keyPackageRef({ keyPackage: bundle.publicPackage })
       await pool.consume(ref, 'group:joined')
       const decrypt = vi.mocked(mls.processWelcome)
       decrypt.mockClear()
@@ -241,13 +241,16 @@ test('holder evidence is required before a package can be consumed', async () =>
   const hub = createTestHub(identity)
   try {
     const store = createMemoryKeyPackagePoolStore()
-    const ref = await mls.keyPackageRef(bundle.publicPackage)
-    await store.put(identity.id, {
-      kind: 'ordinary',
-      ref,
-      keyPackage: mls.encodeKeyPackage(bundle.publicPackage),
-      privatePackage: mls.encodePrivateKeyPackage(bundle.privatePackage),
-      notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
+    const ref = await mls.keyPackageRef({ keyPackage: bundle.publicPackage })
+    await store.put({
+      ownerDID: identity.id,
+      record: {
+        kind: 'ordinary',
+        ref,
+        keyPackage: mls.encodeKeyPackage(bundle.publicPackage),
+        privatePackage: mls.encodePrivateKeyPackage(bundle.privatePackage),
+        notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
+      },
     })
     const pool = createKeyPackagePool({ sourceID: 'ordinary', identity, client: hub.client, store })
     await expect(openWelcome([pool], { identity, welcome, invite })).rejects.toMatchObject({

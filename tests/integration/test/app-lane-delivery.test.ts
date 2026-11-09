@@ -61,29 +61,36 @@ test('a restarted member preserves newly adopted ledger bodies when opening dura
       restartOf: member,
     })
     await restarted.peer.replay()
-    const token = await signLedgerEntry(group.committer.identity, {
-      type: 'note',
-      groupID: local.handle.groupID,
-      subject: local.identity.id,
-      value: 'after restart',
+    const token = await signLedgerEntry({
+      identity: group.committer.identity,
+      entry: {
+        type: 'note',
+        groupID: local.handle.groupID,
+        subject: local.identity.id,
+        value: 'after restart',
+      },
     })
-    const committed = await commitLedgerEntries(group.committer.handle, [token])
+    const committed = await commitLedgerEntries({ group: group.committer.handle, tokens: [token] })
     const ledger = [...local.handle.ledgerTokens, token]
     await expect(
-      restarted.mls.processCommit(committed.commitMessage, {
-        sealedEntries: await sealDeliveredEntries(local.handle, [token]),
+      restarted.mls.processCommit({
+        commit: committed.commitMessage,
+        context: {
+          sealedEntries: await sealDeliveredEntries(local.handle, [token]),
+        },
       }),
     ).resolves.toMatchObject({ applied: true })
     const saved = await restarted.stateStore.saved()
     expect(saved?.ledger).toEqual(ledger)
     const anchor = restarted.anchorStore.stored()
     if (anchor === null) throw new Error('Missing anchor')
-    const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+    const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
     const aad = encodeAppAAD({ topicID, intent: 'log' })
-    const plaintext = encodeEventFrame('chat/posted', { afterRestart: true })
-    const sealed = await committed.newGroup.encrypt(plaintext, { aad })
+    const plaintext = encodeEventFrame({ prc: 'chat/posted', data: { afterRestart: true } })
+    const sealed = await committed.newGroup.encrypt({ plaintext, aad })
     await expect(
-      restarted.crypto.unwrap(sealed, {
+      restarted.crypto.unwrap({
+        bytes: sealed,
         expectedAAD: aad,
         frame: {
           ...restarted.control.key,
@@ -120,12 +127,12 @@ test('an ambiguous open save retains plaintext with the consumed MLS key across 
     await member.peer.replay()
     const anchor = member.anchorStore.stored()
     if (anchor === null) throw new Error('Missing anchor')
-    const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+    const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
     const aad = encodeAppAAD({ topicID, intent: 'log' })
-    const sealed = await group.committer.handle.encrypt(
-      encodeEventFrame('chat/posted', { saved: true }),
-      { aad },
-    )
+    const sealed = await group.committer.handle.encrypt({
+      plaintext: encodeEventFrame({ prc: 'chat/posted', data: { saved: true } }),
+      aad,
+    })
     const frame = {
       ...member.control.key,
       id: 'ambiguous-open',
@@ -135,7 +142,9 @@ test('an ambiguous open save retains plaintext with the consumed MLS key across 
       position: '000000000001',
     }
     member.stateStore.database.commitThenRejectNext('save')
-    await Promise.resolve(member.crypto.unwrap(sealed, { expectedAAD: aad, frame })).catch(() => {})
+    await Promise.resolve(member.crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame })).catch(
+      () => {},
+    )
     expect(await member.crypto.pending?.list()).toHaveLength(1)
     await member.peer.dispose()
     await member.disconnect()
@@ -191,17 +200,25 @@ test('the app-lane invite build publishes its preservation clock and delivers th
   const aliceSlot = createLedgerEntrySlot()
   const carolSlot = createLedgerEntrySlot()
   const bobSlot = createLedgerEntrySlot()
-  const { group } = await createGroup(aliceID, 'app-lane-preservation-clock', {
+  const { group } = await createGroup({
+    identity: aliceID,
+    groupID: 'app-lane-preservation-clock',
     controller: creatorBinding,
     controllerLog: { chain: creatorBinding.prefix, events: [] },
     resolveLedgerEntries: aliceSlot.resolve,
   })
-  const staleBundle = await createKeyPackageBundle(bobID, {
+  const staleBundle = await createKeyPackageBundle({
+    identity: bobID,
     controller: await lifecycle.timedBinding({ identity: bobID, iat: now - 10, exp: now + 1000 }),
   })
   const stale = await createInvite({ group, identity: aliceID, recipientDID: bobID.id })
-  const withBob = await commitInvite(group, staleBundle.publicPackage, stale.invite)
-  const carolBundle = await createKeyPackageBundle(carolID, {
+  const withBob = await commitInvite({
+    group,
+    keyPackage: staleBundle.publicPackage,
+    invite: stale.invite,
+  })
+  const carolBundle = await createKeyPackageBundle({
+    identity: carolID,
     controller: await lifecycle.timedBinding({ identity: carolID, iat: now - 20, exp: now + 1000 }),
   })
   const carolInvite = await createInvite({
@@ -209,11 +226,11 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     identity: aliceID,
     recipientDID: carolID.id,
   })
-  const withCarol = await commitInvite(
-    withBob.newGroup,
-    carolBundle.publicPackage,
-    carolInvite.invite,
-  )
+  const withCarol = await commitInvite({
+    group: withBob.newGroup,
+    keyPackage: carolBundle.publicPackage,
+    invite: carolInvite.invite,
+  })
   const { group: carolGroup } = await processWelcome({
     identity: carolID,
     invite: carolInvite.invite,
@@ -240,7 +257,8 @@ test('the app-lane invite build publishes its preservation clock and delivers th
       identity: aliceID,
       recipientDID: bobID.id,
     })
-    const bundle = await createKeyPackageBundle(bobID, {
+    const bundle = await createKeyPackageBundle({
+      identity: bobID,
       controller: await lifecycle.timedBinding({
         identity: bobID,
         iat: now - 5,
@@ -258,7 +276,10 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     await alice.peer.commit(request)
     const clock = alice.handle().ledgerTokens.at(-1)
     if (clock == null) throw new Error('Missing preservation clock')
-    expect((await verifyLedgerEntry(clock))?.entry.value).toEqual({ op: 'clock', time: now - 10 })
+    expect((await verifyLedgerEntry({ token: clock }))?.entry.value).toEqual({
+      op: 'clock',
+      time: now - 10,
+    })
     await vi.waitFor(() => expect(carol.handle().epoch).toBe(alice.handle().epoch))
     expect(carol.handle().ledgerTokens).toEqual(alice.handle().ledgerTokens)
     expect(deliveredInvite?.ledgerEntries).toEqual(alice.handle().ledgerTokens)
@@ -274,7 +295,9 @@ test('the app-lane invite build publishes its preservation clock and delivers th
     expect(joined.ledgerTokens).toEqual(alice.handle().ledgerTokens)
     expect(joined.registry.controllers.get(creatorBinding.id)?.timeFloor).toBe(now - 10)
     const payload = new TextEncoder().encode('app-lane preserved time')
-    await expect(carol.handle().decrypt(await joined.encrypt(payload))).resolves.toMatchObject({
+    await expect(
+      carol.handle().decrypt({ message: await joined.encrypt({ plaintext: payload }) }),
+    ).resolves.toMatchObject({
       payload,
       senderDID: bobID.id,
     })
@@ -320,7 +343,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: bobID,
       bodies,
     })
-    const added = await commitInvite(founding, invite.bundle.publicPackage, invite.invite)
+    const added = await commitInvite({
+      group: founding,
+      keyPackage: invite.bundle.publicPackage,
+      invite: invite.invite,
+    })
     const bobHandle = await joinFromWelcome({
       identity: bobID,
       invite: invite.invite,
@@ -345,8 +372,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     const observer = hub.connect(observerID)
     const anchor = (await alice.anchorStore.load())?.anchor
     if (anchor == null) throw new Error('missing saved anchor')
-    const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
-    await observer.subscribe(observerID.id, topicID)
+    const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
+    await observer.subscribe({ subscriberDID: observerID.id, topicID })
     await vi.waitFor(async () => {
       const result = await observer.fetchTopic({ subscriberDID: observerID.id, topicID })
       expect(result.messages).toHaveLength(2)
@@ -395,8 +422,13 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       await member.peer.replay()
       const anchor = (await member.anchorStore.load())?.anchor
       if (anchor == null) throw new Error('missing saved anchor')
-      const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
-      const sealed = await member.crypto.wrap(encodeEventFrame('chat/posted', {}), {
+      const topicID = protocolTopic({
+        secret: anchor.secret,
+        epoch: anchor.epoch,
+        protocol: 'chat',
+      })
+      const sealed = await member.crypto.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       })
       expect(readMessageEpoch(sealed)).toBe(0n)
@@ -406,7 +438,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       const opens = vi.spyOn(member.crypto, 'unwrap')
       const observerID = newIdentity()
       const observer = hub.connect(observerID)
-      await observer.subscribe(observerID.id, topicID)
+      await observer.subscribe({ subscriberDID: observerID.id, topicID })
       const sent = await observer.publish({
         senderDID: observerID.id,
         topicID,
@@ -475,11 +507,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       bodies,
     })
     const { commitInvite } = await import('@kumiai/mls')
-    const addBob = await commitInvite(
-      aliceHandle,
-      bobMaterial.bundle.publicPackage,
-      bobMaterial.invite,
-    )
+    const addBob = await commitInvite({
+      group: aliceHandle,
+      keyPackage: bobMaterial.bundle.publicPackage,
+      invite: bobMaterial.invite,
+    })
     aliceHandle = addBob.newGroup
     const bobHandle = await joinFromWelcome({
       identity: bobID,
@@ -496,11 +528,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: carolID,
       bodies,
     })
-    const addCarol = await commitInvite(
-      aliceHandle,
-      carolMaterial.bundle.publicPackage,
-      carolMaterial.invite,
-    )
+    const addCarol = await commitInvite({
+      group: aliceHandle,
+      keyPackage: carolMaterial.bundle.publicPackage,
+      invite: carolMaterial.invite,
+    })
     aliceHandle = addCarol.newGroup
     const carolHandle = await joinFromWelcome({
       identity: carolID,
@@ -510,7 +542,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: carolSlot,
     })
-    await bobHandle.processMessage(addCarol.commitMessage)
+    await bobHandle.processMessage({ message: addCarol.commitMessage })
 
     expect(aliceHandle.epoch).toBe(2n)
     expect(bobHandle.epoch).toBe(2n)
@@ -648,7 +680,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: bobID,
       bodies,
     })
-    const added = await commitInvite(aliceHandle, material.bundle.publicPackage, material.invite)
+    const added = await commitInvite({
+      group: aliceHandle,
+      keyPackage: material.bundle.publicPackage,
+      invite: material.invite,
+    })
     aliceHandle = added.newGroup
     const bobHandle = await joinFromWelcome({
       identity: bobID,
@@ -665,8 +701,14 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
 
     // Everything Bob holds while he is still a member — including the exact topic the group
     // is on, which he can name because he is on it.
-    const bobSecretAsMember = await bob.handle().exportSecret(APP_TOPIC_LABEL, new Uint8Array())
-    const topicAsMember = protocolTopic(bobSecretAsMember, Number(bob.handle().epoch), 'chat')
+    const bobSecretAsMember = await bob
+      .handle()
+      .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
+    const topicAsMember = protocolTopic({
+      secret: bobSecretAsMember,
+      epoch: Number(bob.handle().epoch),
+      protocol: 'chat',
+    })
 
     const removal = await alice.peer.commit(buildRemoveCommit(alice, bobID.id))
     expect(removal.position).toBeTypeOf('string')
@@ -674,8 +716,14 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     expect(alice.handle().epoch).toBe(2n)
 
     // The group's topic after the rotation.
-    const groupSecret = await alice.handle().exportSecret(APP_TOPIC_LABEL, new Uint8Array())
-    const groupTopic = protocolTopic(groupSecret, Number(alice.handle().epoch), 'chat')
+    const groupSecret = await alice
+      .handle()
+      .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
+    const groupTopic = protocolTopic({
+      secret: groupSecret,
+      epoch: Number(alice.handle().epoch),
+      protocol: 'chat',
+    })
     expect(groupTopic).not.toBe(topicAsMember)
 
     // Bob's handle never advanced — the remove commit's UpdatePath excludes his leaf, so
@@ -685,15 +733,17 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     // Nothing Bob holds names the group's new topic. Not his own secret, at any epoch number
     // he cares to try — and enumerating them is free.
     const bobsGuesses = new Set<string>()
-    const bobSecret = await bob.handle().exportSecret(APP_TOPIC_LABEL, new Uint8Array())
+    const bobSecret = await bob
+      .handle()
+      .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
     for (let epoch = 0; epoch <= 8; epoch++) {
-      bobsGuesses.add(protocolTopic(bobSecret, epoch, 'chat'))
-      bobsGuesses.add(protocolTopic(bobSecretAsMember, epoch, 'chat'))
+      bobsGuesses.add(protocolTopic({ secret: bobSecret, epoch, protocol: 'chat' }))
+      bobsGuesses.add(protocolTopic({ secret: bobSecretAsMember, epoch, protocol: 'chat' }))
     }
     // ...nor the lifelong recovery secret, which really is his for life.
     const recovery = await bob.mls.exportRecoverySecret()
     for (let epoch = 0; epoch <= 8; epoch++) {
-      bobsGuesses.add(protocolTopic(recovery, epoch, 'chat'))
+      bobsGuesses.add(protocolTopic({ secret: recovery, epoch, protocol: 'chat' }))
     }
 
     expect(bobsGuesses.has(topicAsMember)).toBe(true) // the enumeration is real: it finds the old one
@@ -738,7 +788,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: bobID,
       bodies,
     })
-    const added = await commitInvite(aliceHandle, material.bundle.publicPackage, material.invite)
+    const added = await commitInvite({
+      group: aliceHandle,
+      keyPackage: material.bundle.publicPackage,
+      invite: material.invite,
+    })
     aliceHandle = added.newGroup
     const bobHandle = await joinFromWelcome({
       identity: bobID,
@@ -848,7 +902,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: bobID,
       bodies,
     })
-    const added = await commitInvite(aliceHandle, material.bundle.publicPackage, material.invite)
+    const added = await commitInvite({
+      group: aliceHandle,
+      keyPackage: material.bundle.publicPackage,
+      invite: material.invite,
+    })
     aliceHandle = added.newGroup
     const bobHandle = await joinFromWelcome({
       identity: bobID,
@@ -938,7 +996,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: bobID,
       bodies,
     })
-    const added = await commitInvite(aliceHandle, material.bundle.publicPackage, material.invite)
+    const added = await commitInvite({
+      group: aliceHandle,
+      keyPackage: material.bundle.publicPackage,
+      invite: material.invite,
+    })
     aliceHandle = added.newGroup
     const bobHandle = await joinFromWelcome({
       identity: bobID,
@@ -953,7 +1015,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
-
     const seen: Array<unknown> = []
     const firstDelivery = Promise.withResolvers<void>()
     const walkSuspended = Promise.withResolvers<void>()
@@ -1105,7 +1166,11 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invitee: bobID,
       bodies,
     })
-    const added = await commitInvite(aliceHandle, material.bundle.publicPackage, material.invite)
+    const added = await commitInvite({
+      group: aliceHandle,
+      keyPackage: material.bundle.publicPackage,
+      invite: material.invite,
+    })
     aliceHandle = added.newGroup
     const bobHandle = await joinFromWelcome({
       identity: bobID,
@@ -1161,8 +1226,14 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
 
     // Captured BEFORE the commit — a ledger commit does not rotate the anchor, but it does
     // rotate the live exporter secret, so this must be read at epoch 1.
-    const anchorSecret = await alice.handle().exportSecret(APP_TOPIC_LABEL, new Uint8Array())
-    const appTopic = protocolTopic(anchorSecret, alice.peer.anchorEpoch(), 'chat')
+    const anchorSecret = await alice
+      .handle()
+      .exportSecret({ label: APP_TOPIC_LABEL, context: new Uint8Array() })
+    const appTopic = protocolTopic({
+      secret: anchorSecret,
+      epoch: alice.peer.anchorEpoch(),
+      protocol: 'chat',
+    })
 
     // The second process's FIRST act is to author, not to catch up.
     const result = await alice.peer.commit(
@@ -1190,7 +1261,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     // observer joins first. It still reads the frame published before it joined: `fetchTopic`
     // serves the topic's retained LOG (`chat/posted` is `retain: 'log'`, see the `chat` protocol
     // definition in `app-lane-e2e.ts`), which subscribing does not gate.
-    await observer.subscribe(observerID.id, appTopic)
+    await observer.subscribe({ subscriberDID: observerID.id, topicID: appTopic })
     const observed = await vi.waitFor(
       async () => {
         const result = await observer.fetchTopic({

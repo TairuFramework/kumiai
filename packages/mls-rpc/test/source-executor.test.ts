@@ -183,7 +183,7 @@ describe('owned source commands', () => {
     const f = await sourceExecutorFixture()
     const observe = f.entry.observe.bind(f.entry)
     let observations = 0
-    vi.spyOn(f.entry, 'observe').mockImplementation((groupID, onProof, afterRelease) =>
+    vi.spyOn(f.entry, 'observe').mockImplementation((groupID, onProof, afterRelease, prepare) =>
       observe(
         groupID,
         (value) => {
@@ -191,6 +191,7 @@ describe('owned source commands', () => {
           onProof(value)
         },
         afterRelease,
+        prepare,
       ),
     )
     const registry = createGroupHandleRegistry({

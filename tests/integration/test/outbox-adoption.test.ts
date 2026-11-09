@@ -20,7 +20,7 @@ testAppOutboxConformance({
 test('real MLS accepts pre-init dispatches in order and retains them across peer restart', async () => {
   const hub = createWireHub()
   const identity = randomIdentity()
-  const group = (await createGroup(identity, 'outbox-restart')).group
+  const group = (await createGroup({ identity, groupID: 'outbox-restart' })).group
   const entrySlot = createLedgerEntrySlot()
   const member = makeMember({ hub, identity, group, entrySlot })
   try {
@@ -58,7 +58,7 @@ test('real MLS accepts pre-init dispatches in order and retains them across peer
 test('ambiguous application preparation returns only a committed attempt', async () => {
   const hub = createWireHub()
   const identity = randomIdentity()
-  const group = (await createGroup(identity, 'outbox-ambiguous-preparation')).group
+  const group = (await createGroup({ identity, groupID: 'outbox-ambiguous-preparation' })).group
   const member = makeMember({ hub, identity, group, entrySlot: createLedgerEntrySlot() })
   try {
     await member.peer.replay()

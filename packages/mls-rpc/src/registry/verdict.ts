@@ -272,10 +272,13 @@ export async function verifyRegistryResync(params: {
       requireMatch(head !== null, 'candidate')
       // Empty candidates bootstrap through the destination against this authenticated head.
       if (candidate.ledgerTokens.length > 0)
-        assertHeadMatches(
-          head.head,
-          computeHead(candidate.groupID, candidate.ledgerTokens.map(ledgerEntryDigest)),
-        )
+        assertHeadMatches({
+          expected: head.head,
+          actual: computeHead({
+            groupID: candidate.groupID,
+            entryIDs: candidate.ledgerTokens.map(ledgerEntryDigest),
+          }),
+        })
     }
 
     reason = 'source'
@@ -308,10 +311,11 @@ export async function verifyRegistryResync(params: {
     )
 
     reason = 'candidate'
-    const request = await verifyRecoveryRequest(
-      new TextDecoder('utf-8', { fatal: true }).decode(record.request),
-      captured === null ? undefined : requestKey,
-    )
+    const request = await verifyRecoveryRequest({
+      crypto: candidate.crypto,
+      token: new TextDecoder('utf-8', { fatal: true }).decode(record.request),
+      requestKey: captured === null ? undefined : requestKey,
+    })
     requireMatch(
       request.groupID === candidate.groupID &&
         request.requestID === record.requestID &&
@@ -328,7 +332,9 @@ export async function verifyRegistryResync(params: {
     // The judge reads the mutable cached anchor, not the authenticated extension bytes.
     requireMatch(sameValue(candidate.anchor, decodeGroupAnchor(anchor)), 'candidate')
     reason = 'ineligible'
-    const known = knownRecoveryRegistry(source.trust.registry, snapshot.knownRegistry)
+    const known = await knownRecoveryRegistry(source.trust.registry, snapshot.knownRegistry, {
+      crypto: candidate.crypto,
+    })
     reason = 'tuple'
     const judge = createVerdictJudge({
       group: candidate,
@@ -337,7 +343,7 @@ export async function verifyRegistryResync(params: {
       requestID: record.requestID,
       boundCommit: tuple,
     })
-    await judge.confirmationKey(proof.position, record.digest)
+    await judge.confirmationKey({ position: proof.position, commitDigest: record.digest })
     requireMatch(tuple.tag === judge.boundCommit()?.tag, 'tuple')
 
     reason = 'malformed'
@@ -369,8 +375,10 @@ export async function verifyRegistryResync(params: {
           opened.verdict.tag === judge.boundCommit()?.tag,
         'tuple',
       )
-    else if (judge.judgeVerdict(opened) !== 'authoritative')
-      throw new RegistryResyncRefusedError({ reason: judge.verdictRefusal(opened) ?? 'tuple' })
+    else if ((await judge.judgeVerdict(opened)) !== 'authoritative')
+      throw new RegistryResyncRefusedError({
+        reason: (await judge.verdictRefusal(opened)) ?? 'tuple',
+      })
   } catch (cause) {
     if (cause instanceof RegistryResyncRefusedError) throw cause
     // biome-ignore lint/style/useErrorCause: The constructor forwards params.cause to Error.

@@ -12,7 +12,7 @@ import {
   type GroupOptions,
   type GroupPermission,
   openSealedLedger,
-  type RevokeWithProofParams,
+  type RevokeProofInput,
   removeMember,
   restoreGroup,
   SealedLedgerError,
@@ -90,13 +90,13 @@ export type ManagedInviteParams = Pick<CreateInviteParams, 'recipientDID' | 'con
 export type ManagedBuildInput =
   | {
       kind: 'invite'
-      keyPackage: Parameters<typeof commitInvite>[1]
-      invite: Parameters<typeof commitInvite>[2]
+      keyPackage: Parameters<typeof commitInvite>[0]['keyPackage']
+      invite: Parameters<typeof commitInvite>[0]['invite']
     }
   | { kind: 'remove'; leafIndex: number; ledgerEntries?: Array<string> }
   | { kind: 'ledger'; tokens: Array<string> }
   | { kind: 'rotation' }
-  | { kind: 'revoke'; input: RevokeWithProofParams }
+  | { kind: 'revoke'; input: RevokeProofInput }
 type CommandFor<T extends (...args: never) => unknown> = SourceCommand<
   Parameters<T>,
   Awaited<ReturnType<T>>
@@ -128,10 +128,7 @@ export type ControlCommands = CommitCommands & {
   'control.build': SourceCommand<{ op: Operation; input: ManagedBuildInput }, ManagedBuiltFrame>
   'control.save': SourceCommand<{ id: string; frame: ControlFrameResult }, PrepareControlResult>
   'control.rotate': SourceCommand<undefined, OperationRequest | null>
-  'control.revoke': SourceCommand<
-    { op: Operation; input: RevokeWithProofParams },
-    ManagedBuiltFrame
-  >
+  'control.revoke': SourceCommand<{ op: Operation; input: RevokeProofInput }, ManagedBuiltFrame>
   'control.restoreValidation': CommandFor<ControlValidationPort['restoreValidation']>
   'control.adopt': CommandFor<ControlAdoptionPort['adopt']>
   'control.adoptRef': SourceCommand<
@@ -434,11 +431,15 @@ async function buildNative(
   const before = group.state.keySchedule.epochAuthenticator.slice()
   const result =
     input.kind === 'invite'
-      ? await commitInvite(group, input.keyPackage, input.invite)
+      ? await commitInvite({ group, keyPackage: input.keyPackage, invite: input.invite })
       : input.kind === 'remove'
-        ? await removeMember(group, input.leafIndex, input.ledgerEntries)
+        ? await removeMember({
+            group,
+            leafIndex: input.leafIndex,
+            ledgerEntries: input.ledgerEntries,
+          })
         : input.kind === 'ledger'
-          ? await commitLedgerEntries(group, input.tokens)
+          ? await commitLedgerEntries({ group, tokens: input.tokens })
           : await commitKeyRotation(group)
   const bodies = result.newGroup.ledgerTokens.filter((token) => !group.ledgerTokens.includes(token))
   return {
@@ -498,9 +499,14 @@ export async function runSourceControlRead<TName extends keyof ControlCommands>(
   const input = copyControlInput(params.command, params.input)
   if (params.command === 'ledger.open') {
     const args = input as ControlCommands['ledger.open']['input']
-    args[2] = await recoveryRequestKey(params.reads, params.binding, args[2], {
-      requestID: args[1],
-    })
+    args[0].requestKey = await recoveryRequestKey(
+      params.reads,
+      params.binding,
+      args[0].requestKey,
+      {
+        requestID: args[0].requestID,
+      },
+    )
   }
   const value = await runOwned(
     registration,
@@ -653,7 +659,7 @@ async function runOwned<TName extends keyof ControlCommands>(
         )
         if (native !== undefined) return context.scope.protect(restored)
         return context.scope.protect(
-          new GroupHandle({
+          await GroupHandle.create({
             state: restored.state,
             credential: restored.credential,
             context: restored.context,
@@ -708,10 +714,10 @@ async function runOwned<TName extends keyof ControlCommands>(
     const outcome = await builder.prepareBuild(op, async (built, entries) => {
       framed = { built: copyStoredValue(built), entries: copyStoredValue(entries) }
       return {
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.commit,
-          encodeCommitFrame(built.commit, entries.sealed),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit: built.commit, sealedEntries: entries.sealed }),
+        }),
         publishID: crypto.randomUUID(),
         expectedHead: null,
       }
@@ -871,7 +877,7 @@ async function runOwned<TName extends keyof ControlCommands>(
       sealLedger({ group, request: new TextDecoder().decode(request) }),
     )
   } else if (command === 'ledger.open') {
-    const [sealed, requestID, ephemeralPrivateKey] =
+    const [{ sealed, requestID, requestKey: ephemeralPrivateKey }] =
       input as ControlCommands['ledger.open']['input']
     try {
       result = await access.read((group) =>
@@ -886,7 +892,8 @@ async function runOwned<TName extends keyof ControlCommands>(
     result = await access.mutate(async (group, persist) => {
       let persisted = false
       try {
-        await group.bootstrapLedger(tokens, {
+        await group.bootstrapLedger({
+          tokens,
           persist: async (current, context) => {
             await persist(current, context)
             persisted = true

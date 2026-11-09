@@ -9,7 +9,7 @@ import { commitKeyRotation } from '../src/group-rotation.js'
 import { ownCommitDigest } from '../src/index.js'
 
 test('recognition hashes the complete re-encoded MLS commit without changing its bytes', async () => {
-  const { group } = await createGroup(randomIdentity(), 'own-digest')
+  const { group } = await createGroup({ identity: randomIdentity(), groupID: 'own-digest' })
   const first = (await commitKeyRotation(group)).commitMessage
   const second = (await commitKeyRotation(group)).commitMessage
   const decoded = decode(mlsMessageDecoder, first)
@@ -31,8 +31,11 @@ test('recognition hashes the complete re-encoded MLS commit without changing its
 })
 
 test('malformed and non-commit messages have no recognition digest', async () => {
-  const { group } = await createGroup(randomIdentity(), 'own-digest-malformed')
+  const { group } = await createGroup({
+    identity: randomIdentity(),
+    groupID: 'own-digest-malformed',
+  })
   for (const bytes of [new Uint8Array(), new Uint8Array([1, 2, 3]), new Uint8Array(64).fill(255)])
     expect(ownCommitDigest(bytes)).toBeNull()
-  expect(ownCommitDigest(await group.encrypt(new Uint8Array([42])))).toBeNull()
+  expect(ownCommitDigest(await group.encrypt({ plaintext: new Uint8Array([42]) }))).toBeNull()
 })

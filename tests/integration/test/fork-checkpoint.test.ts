@@ -198,7 +198,7 @@ test('refused CAS loser never creates checkpoint installation', async () => {
       (row) => row.kind === 'fact' || row.kind === 'coverage',
     )
     const branch = required(f.branches[1 - index])
-    const result = await device.mls.processCommit(branch.commitMessage, {})
+    const result = await device.mls.processCommit({ commit: branch.commitMessage, context: {} })
     expect(result.advanced).toBe(false)
     expect(
       (await device.service.readRecords()).filter(

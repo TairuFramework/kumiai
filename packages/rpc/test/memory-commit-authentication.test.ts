@@ -10,7 +10,7 @@ import {
 } from './fixtures/memory-group-mls.js'
 
 test('current-epoch sibling headers expose no committer in real MLS and the double', async () => {
-  const { group } = await createGroup(randomIdentity(), 'sibling-header')
+  const { group } = await createGroup({ identity: randomIdentity(), groupID: 'sibling-header' })
   const left = await commitKeyRotation(group)
   const right = await commitKeyRotation(group)
   const next = await commitKeyRotation(left.newGroup)
@@ -56,7 +56,7 @@ for (const port of ['processCommit', 'validateRecoveryCommit'] as const) {
         )
         const advance = source.buildCommit([])
         await source.adopt(advance)
-        await receiver.processCommit(advance, { senderDID: 'alice' })
+        await receiver.processCommit({ commit: advance, context: { senderDID: 'alice' } })
         const encoded = encodeMemoryCommit(source.epoch(), 'alice', [], {
           external: true,
           adds: ['carol'],
@@ -75,7 +75,10 @@ for (const port of ['processCommit', 'validateRecoveryCommit'] as const) {
         const sealedEntries = new Uint8Array([1])
         const result =
           port === 'processCommit'
-            ? await receiver.processCommit(commit, { senderDID: 'carol', sealedEntries })
+            ? await receiver.processCommit({
+                commit,
+                context: { senderDID: 'carol', sealedEntries },
+              })
             : await receiver.validateRecoveryCommit(commit)
         if (kind === 'tagged') {
           expect(result).toMatchObject(

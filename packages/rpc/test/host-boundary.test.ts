@@ -74,16 +74,24 @@ test('manual recovery authority crosses the host boundary as data', () => {
 })
 
 test('recovery comparison epoch crosses the host boundary as data', async () => {
-  expect(recoveryRequestHostParameters).toEqual(['data', 'data', 'data'])
+  expect(recoveryRequestHostParameters).toEqual(['data'])
   const createRecoveryRequest = vi.fn(
-    async (_id: string, _deadline?: number, _comparison?: number) => ({
+    async (_params: { requestID: string; deadlineMs?: number; comparisonEpoch?: number }) => ({
       request: new Uint8Array([1]),
       requestKey: new Uint8Array(32),
     }),
   )
   const host = wrapPeerHost(createHostBoundary(), { mls: { createRecoveryRequest } })
-  await host.mls.createRecoveryRequest('comparison', 30000, 12)
-  expect(createRecoveryRequest).toHaveBeenCalledWith('comparison', 30000, 12)
+  await host.mls.createRecoveryRequest({
+    requestID: 'comparison',
+    deadlineMs: 30000,
+    comparisonEpoch: 12,
+  })
+  expect(createRecoveryRequest).toHaveBeenCalledWith({
+    requestID: 'comparison',
+    deadlineMs: 30000,
+    comparisonEpoch: 12,
+  })
 })
 
 test.each([
@@ -286,7 +294,7 @@ describe('host invocation boundary', () => {
       markBindingUnusable: () => {},
       serialize: () => bytes,
       confirmationKey: async () => new Uint8Array(32),
-      judgeVerdict: () => 'authoritative' as const,
+      judgeVerdict: async () => 'authoritative' as const,
       commit: bytes,
       bodies: [],
       kind: 'ledger' as const,
@@ -469,8 +477,8 @@ describe('host invocation boundary', () => {
   test('never inspects or wraps ordinary byte, token, schema or callable-bearing data', async () => {
     const boundary = createHostBoundary()
     const bytes = new Uint8Array([1, 2])
-    const identity = createSigningIdentity(new Uint8Array(32).fill(0x75))
-    const token = await identity.signToken({ sub: identity.id })
+    const identity = createSigningIdentity({ privateKey: new Uint8Array(32).fill(0x75) })
+    const token = await identity.signToken({ payload: { sub: identity.id } })
     const schema = { 'chat/echo': { type: 'request', param: { type: 'object' } } }
     let inspections = 0
     const values = [bytes, token, schema, { validate: () => true }].map(

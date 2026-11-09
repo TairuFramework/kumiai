@@ -299,7 +299,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       ? null
       : await reserveFromBytes(restoreEnvironment, { ...base, senderHWM: 0 }, 0)
     const handle = reserved?.handle ?? privateHandle ?? (await restoreCaptured(environment, base))
-    validateRegistryHandle({
+    await validateRegistryHandle({
       handle,
       key: value.key,
       trust: value.trust,
@@ -394,7 +394,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
       throw moved()
     try {
       for (const handle of [next, destination]) {
-        validateRegistryHandle({
+        await validateRegistryHandle({
           handle,
           key: owner.key,
           trust: owner.value.trust,
@@ -804,7 +804,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   saved = await recordFor(await relinquishSend(destination), value, destination)
                   assertActive()
                   handle = sourceScope.protect(saved.handle)
-                  trust = recoveryTrustFor(handle, value.key, value.trust)
+                  trust = await recoveryTrustFor(handle, value.key, value.trust)
                   mutationID = proposed?.mutationID ?? mutationID
                   write = proposed
                   if (source.identity !== null)

@@ -26,14 +26,20 @@ const members = ['alice', 'bob', 'carol']
  * mean either, which is the whole reason the peer must decide what to do WITHOUT reading them.
  */
 function futureCommitFrame(): Uint8Array {
-  const payload = encodeCommitFrame(Uint8Array.from([1, 2, 3]), Uint8Array.from([4, 5]))
+  const payload = encodeCommitFrame({
+    commit: Uint8Array.from([1, 2, 3]),
+    sealedEntries: Uint8Array.from([4, 5]),
+  })
   payload[0] = COMMIT_FRAME_VERSION + 1
-  return encodeHandshakeFrame(HANDSHAKE_KIND.commit, payload)
+  return encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload })
 }
 
 /** Bytes that are not a commit frame at all: shorter than its five-byte header. */
 function shortCommitFrame(): Uint8Array {
-  return encodeHandshakeFrame(HANDSHAKE_KIND.commit, Uint8Array.from([COMMIT_FRAME_VERSION, 0]))
+  return encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: Uint8Array.from([COMMIT_FRAME_VERSION, 0]),
+  })
 }
 
 function publish(

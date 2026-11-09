@@ -98,7 +98,7 @@ test('unsupported delivery never attempts a hold write even when that write woul
     },
   })
   await bob.peer.replay()
-  const frame = encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array([1]))
+  const frame = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: new Uint8Array([1]) })
   frame[HANDSHAKE_MAGIC.length] = HANDSHAKE_VERSION + 1
   const { sequenceID } = await hub.publish({
     senderDID: 'alice',
@@ -1061,10 +1061,10 @@ test.each([0, 1, 2])(
           topicID: rendezvousTopic(secret),
           senderDID: 'alice',
           retain: 'mailbox',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryReply,
-            encodeRecoveryReply(request.requestID, sealed),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryReply,
+            payload: encodeRecoveryReply({ requestID: request.requestID, groupInfo: sealed }),
+          }),
         })
       }
       return accepted
@@ -1186,13 +1186,13 @@ test.each(['ahead', 'retention-gap', 'incomplete'] as const)(
           topicID: rendezvousTopic(secret),
           senderDID: 'alice',
           retain: 'mailbox',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryReply,
-            encodeRecoveryReply(
-              request.requestID,
-              await remote.sealGroupInfo(request.request, null),
-            ),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryReply,
+            payload: encodeRecoveryReply({
+              requestID: request.requestID,
+              groupInfo: await remote.sealGroupInfo(request.request, null),
+            }),
+          }),
         })
       }
       return accepted

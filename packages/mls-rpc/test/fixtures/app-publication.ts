@@ -50,8 +50,9 @@ export async function createAppPublicationFixture(
   await fixture.device.groups.ports(key).anchor.save({
     anchor: {
       epoch: 0,
-      secret: (await createGroupCrypto({ access: initialAccess }).exportSecret(APP_TOPIC_LABEL))
-        .secret,
+      secret: (
+        await createGroupCrypto({ access: initialAccess }).exportSecret({ label: APP_TOPIC_LABEL })
+      ).secret,
     },
   })
   async function adapt(source: RegistryFixture): Promise<AppPublicationFixture> {
@@ -220,8 +221,9 @@ export async function createAppPublicationFixture(
           await fixture.device.groups.ports(key).anchor.save({
             anchor: {
               epoch: access.epoch(),
-              secret: (await createGroupCrypto({ access: access }).exportSecret(APP_TOPIC_LABEL))
-                .secret,
+              secret: (
+                await createGroupCrypto({ access: access }).exportSecret({ label: APP_TOPIC_LABEL })
+              ).secret,
             },
           })
         } else if (kind === 'version') await advanceStoredVersion(fixture, key)

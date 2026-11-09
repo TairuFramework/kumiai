@@ -45,7 +45,7 @@ function pendingStore() {
 
 function retainedLane() {
   const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-  const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+  const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
   const store = pendingStore()
   const reader = createFakeCrypto({ epoch: 1, localDID: 'bob', pending: store.port })
   const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
@@ -78,7 +78,8 @@ function retainedLane() {
   const append = async (position: string, intent: 'log' | 'ephemeral') => {
     messages.push({
       sequenceID: position,
-      payload: await sender.wrap(encodeEventFrame('chat/posted', {}), {
+      payload: await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
         aad: encodeAppAAD({ topicID, intent }),
       }),
     })
@@ -125,11 +126,12 @@ describe('durable retained drain', () => {
 
   test('retained singleton without pending projects authenticated metadata', async () => {
     const anchor = { epoch: 7, secret: fakeEpochSecret(7, APP_TOPIC_LABEL) }
-    const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+    const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
     const reader = createFakeCrypto({ epoch: 7, localDID: 'bob' })
     reader.setEpoch(8)
     const sender = createFakeCrypto({ epoch: 7, localDID: 'alice' })
-    const payload = await sender.wrap(encodeEventFrame('chat/posted', {}), {
+    const payload = await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const emit = vi.fn()
@@ -224,14 +226,19 @@ describe('durable retained drain', () => {
     expect(construction.mock.calls.at(-1)?.[0].openedHandler?.completion).toBe(completion)
     // The next peer uses the same portable port with the transactional policy.
     const sender = createFakeCrypto({ epoch: 7, localDID: 'alice' })
-    const topicID = protocolTopic(fakeEpochSecret(7, APP_TOPIC_LABEL), 7, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(7, APP_TOPIC_LABEL),
+      epoch: 7,
+      protocol: 'chat',
+    })
     try {
       await bob.peer.replay()
       await hub.publish({
         topicID,
         senderDID: 'alice',
         retain: 'log',
-        payload: await sender.wrap(encodeEventFrame('chat/posted', {}), {
+        payload: await sender.wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })
@@ -267,7 +274,8 @@ describe('durable retained drain', () => {
           topicID,
           senderDID: 'alice',
           retain: 'log',
-          payload: await sender.wrap(encodeEventFrame('chat/posted', {}), {
+          payload: await sender.wrap({
+            bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           }),
         })
@@ -395,11 +403,12 @@ describe('durable retained drain', () => {
         logPosition: '000000000001',
         senderDID: 'alice',
         topicID,
-        payload: await ahead.wrap(fromUTF('untrusted push'), {
+        payload: await ahead.wrap({
+          bytes: fromUTF('untrusted push'),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       },
-      new FrameEpochError(2, 1),
+      new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
     )
     await new Promise((resolve) => setTimeout(resolve, 0))
     await append('000000000001', 'log')
@@ -410,7 +419,7 @@ describe('durable retained drain', () => {
 
   test('a rejected pull waits for its other protocol without reserving the app lane', async () => {
     const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-    const chatTopic = protocolTopic(anchor.secret, 1, 'chat')
+    const chatTopic = protocolTopic({ secret: anchor.secret, epoch: 1, protocol: 'chat' })
     let releaseDelayed: (() => void) | undefined
     const delayed = new Promise<void>((resolve) => {
       releaseDelayed = resolve
@@ -487,7 +496,11 @@ describe('durable retained drain', () => {
     await bob.peer.enqueue(buildLedgerCommit(bob, []))
     await vi.waitFor(() => expect(stalled).toHaveBeenCalledTimes(1))
     await vi.waitFor(() => expect(bob.mls.epoch()).toBe(3))
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     expect(bob.appCursorStore.stored(topicID)).toBeNull()
     expect(store.records.size).toBe(0)
     store.setFail(false)

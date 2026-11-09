@@ -21,11 +21,9 @@ export type HostBoundary = {
 
 type MemberKind = 'host' | 'data' | 'port' | 'core'
 type HostDataArguments<TArgs extends Array<unknown>> = { [TKey in keyof TArgs]-?: 'data' }
-export const recoveryRequestHostParameters = [
-  'data',
-  'data',
-  'data',
-] as const satisfies HostDataArguments<Parameters<GroupMLS['createRecoveryRequest']>>
+export const recoveryRequestHostParameters = ['data'] as const satisfies HostDataArguments<
+  Parameters<GroupMLS['createRecoveryRequest']>
+>
 type HostMembers<TValue extends object, TCore extends keyof TValue = never> = {
   [TKey in keyof TValue]-?: TKey extends TCore
     ? 'data'

@@ -99,7 +99,10 @@ export async function publishCommit(params: PublishCommitParams): Promise<{ sequ
   return hub.publish({
     senderDID,
     topicID: commitTopic(recoverySecret),
-    payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, sealed)),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries: sealed }),
+    }),
     retain: 'log',
     ...(params.expectedHead !== undefined ? { expectedHead: params.expectedHead } : {}),
   })
@@ -113,8 +116,11 @@ export async function publishNextCommit(
   const authored = { ...params, authenticator: memoryAuthenticator(source) }
   const commit = encodePublishedCommit(authored)
   const result = await publishCommit({ ...authored, commit })
-  const applied = await source.processCommit(commit, {
-    sealedEntries: await sealDeliveredEntries(source.epoch(), params.entries ?? []),
+  const applied = await source.processCommit({
+    commit,
+    context: {
+      sealedEntries: await sealDeliveredEntries(source.epoch(), params.entries ?? []),
+    },
   })
   if (!applied.applied) throw new Error('Offline source refused its authored commit')
   return result

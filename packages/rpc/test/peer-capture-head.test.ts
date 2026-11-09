@@ -35,7 +35,7 @@ async function fixture() {
     recoverySecret: secret,
   })
   const requestID = crypto.randomUUID()
-  const held = await requester.createRecoveryRequest(requestID)
+  const held = await requester.createRecoveryRequest({ requestID })
   return {
     hub,
     member,
@@ -52,10 +52,10 @@ async function fixture() {
       await hub.publish({
         senderDID: 'alice',
         topicID: rendezvousTopic(secret),
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryRequest,
-          encodeRecoveryRequest(requestID, held.request),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryRequest,
+          payload: encodeRecoveryRequest({ requestID, request: held.request }),
+        }),
       })
     },
     replies() {
@@ -98,7 +98,11 @@ test('a responder applies queued commits before handing off its reply', async ()
     await vi.waitFor(() => expect(f.replies()).toHaveLength(1))
     const reply = f.replies()[0]
     if (reply === undefined) throw new Error('Missing recovery reply')
-    const pending = await f.requester.applyRecovery(reply.groupInfo, f.requestID, f.requestKey)
+    const pending = await f.requester.applyRecovery({
+      sealed: reply.groupInfo,
+      requestID: f.requestID,
+      requestKey: f.requestKey,
+    })
     expect(pending).toMatchObject({ epoch: 3 })
   } finally {
     release.resolve()
@@ -147,16 +151,20 @@ test('a proven empty prefix still serves the legacy reply', async () => {
   expect(f.replies()).toHaveLength(1)
   const reply = f.replies()[0]
   if (reply === undefined) throw new Error('Missing recovery reply')
-  expect(await f.requester.applyRecovery(reply.groupInfo, f.requestID, f.requestKey)).toMatchObject(
-    {
-      epoch: 2,
-    },
-  )
+  expect(
+    await f.requester.applyRecovery({
+      sealed: reply.groupInfo,
+      requestID: f.requestID,
+      requestKey: f.requestKey,
+    }),
+  ).toMatchObject({
+    epoch: 2,
+  })
 })
 
 test('unknown-version poison completes the prefix and permits captured sealing', async () => {
   const f = await fixture()
-  const poison = encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array())
+  const poison = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: new Uint8Array() })
   poison[0] = 99
   const { sequenceID } = await f.hub.publish({
     senderDID: 'alice',
@@ -248,7 +256,7 @@ async function retainedGap() {
   const f = await fixture()
   vi.useFakeTimers()
   const topicID = commitTopic(secret)
-  const poison = encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array())
+  const poison = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: new Uint8Array() })
   await f.hub.publish({ senderDID: 'bob', topicID, payload: poison, retain: 'log' })
   const { sequenceID } = await f.hub.publish({
     senderDID: 'bob',

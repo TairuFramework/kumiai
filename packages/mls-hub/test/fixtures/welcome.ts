@@ -7,8 +7,8 @@ import { createCommit, defaultProposalTypes, generateKeyPackageWithKey, nodeType
 /** Create real Welcome ciphertext below the holder-evidence admission gate. */
 export async function holderlessWelcome() {
   const seed = new Uint8Array(32).fill(43)
-  const inception = createInception(seed, 0)
-  const controller = createControllerIdentity({
+  const inception = await createInception({ seed, profile: 0 })
+  const controller = await createControllerIdentity({
     seed,
     profile: 0,
     log: { chain: [inception], events: [] },
@@ -26,16 +26,20 @@ export async function holderlessWelcome() {
     iat: now,
     exp: now + 3600,
   })
-  const { group } = await createGroup(inviter, 'group:holder-evidence', {
+  const { group } = await createGroup({
+    identity: inviter,
+    groupID: 'group:holder-evidence',
     controllerLog: { chain: [inception], events: [] },
     controller: {
       id: controller.id,
       prefix: [inception],
-      capability: stringifyToken(await controller.signToken(claims(inviter))),
+      capability: stringifyToken(await controller.signToken({ payload: claims(inviter) })),
     },
   })
-  const parent = stringifyToken(await controller.signToken(claims(trusted)))
-  const capability = stringifyToken(await trusted.signToken({ ...claims(identity), cap: parent }))
+  const parent = stringifyToken(await controller.signToken({ payload: claims(trusted) }))
+  const capability = stringifyToken(
+    await trusted.signToken({ payload: { ...claims(identity), cap: parent } }),
+  )
   const leaf = group.state.ratchetTree[0]
   if (leaf?.nodeType !== nodeTypes.leaf) throw new Error('Missing creator leaf')
   const bundle = await generateKeyPackageWithKey({

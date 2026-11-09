@@ -95,7 +95,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const state = decodeClientState(record.state)
         if (state === undefined) throw new Error('Invalid seed')
         const handle = await registryFixtureRestore(cold)({ ...record, state: record.state })
-        validateRegistryHandle({
+        await validateRegistryHandle({
           handle,
           key,
           record,
@@ -105,7 +105,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         for (const candidate of [await cold.makeHandle(0), await cold.makeHandle(3)]) {
           expect(candidate.credential.id).toBe(cold.identity.id)
-          validateRegistryHandle({
+          await validateRegistryHandle({
             handle: candidate,
             key,
             trust: null,
@@ -559,7 +559,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(next.state.keySchedule.epochAuthenticator).not.toEqual(
           first.state.keySchedule.epochAuthenticator,
         )
-        validateRegistryHandle({
+        await validateRegistryHandle({
           handle: next,
           key,
           trust: null,
@@ -605,7 +605,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             publicHistory.newer,
             publicHistory.unusedOlder,
           ]) {
-            validateRegistryHandle({
+            await validateRegistryHandle({
               handle,
               key,
               trust: null,
@@ -642,10 +642,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           requestID: record.requestID,
           boundCommit: snapshot.boundCommit,
         })
-        expect(judge.judgeVerdict(opened)).toBe('authoritative')
+        expect(await judge.judgeVerdict(opened)).toBe('authoritative')
         if (opened.verdict.verdict !== 'confirmed') throw new Error('Missing confirmation')
         expect(
-          judge.judgeVerdict({ ...opened, verdict: { ...opened.verdict, tag: 'tampered' } }),
+          await judge.judgeVerdict({ ...opened, verdict: { ...opened.verdict, tag: 'tampered' } }),
         ).toBe('advisory')
         expect(record.stage).toBe('confirmed')
         expect(record.source.key).toEqual(key)

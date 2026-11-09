@@ -28,7 +28,7 @@ test.each(['commit', 'entries-outer', 'entries-inner', 'malformed'] as const)(
       prepareOwn: async () => {
         throw new Error('No own commit')
       },
-      prepareCommit: async (_commit, options) => {
+      prepareCommit: async ({ commit: _commit, context: options }) => {
         expect(options.sealedEntries).toEqual(new Uint8Array([255]))
         throw new UnsupportedLedgerEntriesVersionError()
       },
@@ -42,12 +42,15 @@ test.each(['commit', 'entries-outer', 'entries-inner', 'malformed'] as const)(
         throw new Error('No anchor')
       },
     }
-    const inner = encodeCommitFrame(new Uint8Array([1]), new Uint8Array([255]))
+    const inner = encodeCommitFrame({
+      commit: new Uint8Array([1]),
+      sealedEntries: new Uint8Array([255]),
+    })
     if (kind === 'commit') inner[0] = 255
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      kind === 'malformed' ? new Uint8Array() : inner,
-    )
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: kind === 'malformed' ? new Uint8Array() : inner,
+    })
     const result = await prepareControlOccurrence({
       scope,
       page: {

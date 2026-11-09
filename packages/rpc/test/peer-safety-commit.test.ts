@@ -81,7 +81,10 @@ test.each(
       senderDID: 'alice',
       topicID: commitTopic(secret),
       retain: 'log',
-      payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array([255, 0, 0, 0, 0])),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: new Uint8Array([255, 0, 0, 0, 0]),
+      }),
     })
   await entered.promise
   const calls = observe(member)
@@ -130,15 +133,19 @@ test.each(['fork-halted', 'recovery-unavailable'] as const)(
     // Settle the startup kick before arming the continuation gate.
     await lane?.deliver()
     hub.detach('bob')
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     await hub.publish({
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(
-        encodeEventFrame('chat/posted', { text: 'held' }),
-        { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-      ),
+      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'held' } }),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
     })
     const fetch = hub.fetchTopic.bind(hub)
     vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
@@ -244,11 +251,11 @@ test.each([false, true])(
     const release = Promise.withResolvers<void>()
     // Observe persistence preparation without provider safety gates or changing the atomic save.
     const process = member.mls.processCommit.bind(member.mls)
-    vi.spyOn(member.mls, 'processCommit').mockImplementation(async (commit, context) => {
+    vi.spyOn(member.mls, 'processCommit').mockImplementation(async ({ commit, context }) => {
       expect(context.sealedEntries).toBeInstanceOf(Uint8Array)
       entered.resolve()
       await release.promise
-      return process(commit, context)
+      return process({ commit, context })
     })
     await append(hub)
     await entered.promise

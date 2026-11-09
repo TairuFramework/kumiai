@@ -98,7 +98,7 @@ describe('createBroadcastTransport', () => {
     const receiver = createBroadcastTransport({ topicID: 'topic-x', bus })
 
     // Inject raw bytes that cannot be decoded as JSON.
-    bus.publish('topic-x', fromUTF('this-is-not-valid-json{{{{'))
+    bus.publish({ topicID: 'topic-x', payload: fromUTF('this-is-not-valid-json{{{{') })
 
     // Let the microtask queue settle so the failing decode runs and is discarded.
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -167,9 +167,9 @@ test('wire metadata cannot override authenticated transit facts', async () => {
   try {
     for (const expected of [7, undefined]) {
       epoch = expected
-      await bus.publish(
-        'metadata',
-        fromUTF(
+      await bus.publish({
+        topicID: 'metadata',
+        payload: fromUTF(
           JSON.stringify({
             v: 2,
             payload: { typ: 'event', prc: 'posted', data: {} },
@@ -177,7 +177,7 @@ test('wire metadata cannot override authenticated transit facts', async () => {
             epoch: 99,
           }),
         ),
-      )
+      })
       const message = (await receiver.read()).value
       expect(message).toMatchObject({ senderDID: 'alice' })
       expect((message as { epoch?: number }).epoch).toBe(expected)

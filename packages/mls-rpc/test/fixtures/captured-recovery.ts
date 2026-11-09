@@ -72,10 +72,10 @@ export function capturedRecord(
   requestKey: Uint8Array,
   requestID: string,
 ): CapturedRejoinRecord {
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(pending.commit, new Uint8Array()),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+  })
   return {
     format: 2,
     id: requestID,
@@ -248,8 +248,9 @@ async function boundCapturedGroup(identity = randomIdentity()) {
   const responder = randomIdentity()
   const controller = await lifecycle.bindingFor(identity)
   const source = (
-    await createGroup(identity, `captured-contract-${crypto.randomUUID()}`, {
-      // Imported-history witnesses install from genesis across two authenticated epochs.
+    await createGroup({
+      identity,
+      groupID: `captured-contract-${crypto.randomUUID()}`,
       keyRetention: { retainKeysForEpochs: 4 },
       controllerLog: { chain: controller.prefix, events: [] },
       controller,
@@ -259,9 +260,9 @@ async function boundCapturedGroup(identity = randomIdentity()) {
     identity,
     parent: await lifecycle.trustedGrant(identity),
   })
-  const bundle = await createKeyPackageBundle(responder, { controller: binding })
+  const bundle = await createKeyPackageBundle({ identity: responder, controller: binding })
   const { invite } = await createInvite({ group: source, identity, recipientDID: responder.id })
-  const added = await commitInvite(source, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
   const joined = await processWelcome({
     identity: responder,
     invite,
@@ -303,10 +304,10 @@ export async function createCapturedFormerMember(present = false, identity?: Own
       credential: responder.handle.credential,
       ledgerEntries: responder.handle.ledgerTokens,
     })
-    await responder.handle.processMessage(rotation.commitMessage)
+    await responder.handle.processMessage({ message: rotation.commitMessage })
   } else {
     const removal = await proposeSelfRemoval(requester.handle)
-    await responder.handle.processMessage(removal.frame)
+    await responder.handle.processMessage({ message: removal.frame })
     const removed = await commitSelfRemovals(responder.handle)
     if (removed === null) throw new Error('Missing authenticated self-removal')
     responder.handle = removed.newGroup
@@ -392,7 +393,7 @@ export async function createRosterAbsenceRealFixture(
       const previous = await fixture.device.groups.loadState(key)
       if (previous === null || previous.deleted) throw new Error('Missing installed source')
       await (await fixture.restoreHostSender(groupID)).carryReceiveProgress(handle)
-      const trust = recoveryTrustFor(
+      const trust = await recoveryTrustFor(
         handle,
         key,
         (await fixture.registry.recoverySource(groupID)).trust,
@@ -497,7 +498,7 @@ export async function createRosterAbsenceRealFixture(
         },
       },
     })
-    const saved = await requester.createRecoveryRequest('saved-rejoin')
+    const saved = await requester.createRecoveryRequest({ requestID: 'saved-rejoin' })
     const captured = requester.capturedRecovery
     if (captured === undefined) throw new Error('Missing captured requester')
     const pending = await captured.applyRecovery(
@@ -549,7 +550,7 @@ export async function createRosterAbsenceRealFixture(
         })
       },
       comparisonEpoch: async (request) =>
-        (await verifyRecoveryRequest(new TextDecoder().decode(request))).comparisonEpoch,
+        (await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })).comparisonEpoch,
       invalidateSigner() {
         s.trust.signerTree = s.trust.signerTree.map((node) =>
           node?.nodeType === 1 &&
@@ -600,7 +601,7 @@ export async function createForkRecoveryRealFixture(
   while (Number(peer.handle.epoch) < 9) {
     const rotation = await commitKeyRotation(await bareTestHandle(peer.handle))
     peer.handle = rotation.newGroup
-    await own.handle.processMessage(rotation.commitMessage)
+    await own.handle.processMessage({ message: rotation.commitMessage })
   }
   const groupID = own.handle.groupID
   const ownerDID = own.identity.id
@@ -659,7 +660,7 @@ export async function createForkRecoveryRealFixture(
         epoch: Number(next.epoch),
         epochAuthenticator: new Uint8Array(next.state.keySchedule.epochAuthenticator),
       },
-      trust: recoveryTrustFor(next, key, await fixture.device.groups.loadTrust(key.groupID)),
+      trust: await recoveryTrustFor(next, key, await fixture.device.groups.loadTrust(key.groupID)),
     })
   }
   const ownResponder = await clone(peer.handle)
@@ -668,7 +669,7 @@ export async function createForkRecoveryRealFixture(
   while (Number(own.handle.epoch) < 20) {
     const rotation = await commitKeyRotation(await bareTestHandle(own.handle))
     own.handle = rotation.newGroup
-    await ownResponder.processMessage(rotation.commitMessage)
+    await ownResponder.processMessage({ message: rotation.commitMessage })
     ownHeads.set(Number(ownResponder.epoch), await clone(ownResponder))
     if (!params.holes?.includes(Number(own.handle.epoch))) await install(local, key, own.handle)
     await install(original, originalKey, ownResponder)
@@ -723,7 +724,11 @@ export async function createForkRecoveryRealFixture(
   if (notice === undefined) throw new Error('Missing open branch notice')
   async function reply(epoch = 12, branch: 'own' | 'other' = 'other', legacy = false) {
     const requestID = crypto.randomUUID()
-    const held = await requester.createRecoveryRequest(requestID, undefined, 10)
+    const held = await requester.createRecoveryRequest({
+      requestID,
+      deadlineMs: undefined,
+      comparisonEpoch: 10,
+    })
     const fixture = branch === 'other' ? remote : original
     const installedKey = branch === 'other' ? remoteKey : originalKey
     const handle = (branch === 'other' ? otherHeads : ownHeads).get(epoch)
@@ -1032,12 +1037,15 @@ export async function createForkRecoveryRealFixture(
         record.position = '001' as typeof record.position
       }
       if (stage === 'confirmed' || stage === 'adopted') {
-        await pending.confirmationKey('001', record.digest)
+        await pending.confirmationKey({ position: '001', commitDigest: record.digest })
         const ownHead = ownHeads.get(20)
         if (ownHead === undefined) throw new Error('Missing own head')
         const confirming = await clone(ownHead)
-        await confirming.processMessage(pending.commit)
-        const confirmation = await pending.confirmationKey('001', record.digest)
+        await confirming.processMessage({ message: pending.commit })
+        const confirmation = await pending.confirmationKey({
+          position: '001',
+          commitDigest: record.digest,
+        })
         record.candidate = pending.serialize()
         record.verdict = await sealRecoveryVerdict({
           group: confirming,
@@ -1050,7 +1058,7 @@ export async function createForkRecoveryRealFixture(
             commitDigest: record.digest,
             verdict: 'confirmed',
             epoch: pending.epoch,
-            tag: confirmationTag(confirmation, capture.requestID),
+            tag: confirmationTag({ key: confirmation, requestID: capture.requestID }),
           },
         })
         record.switchMutationID = crypto.randomUUID()
@@ -1092,17 +1100,23 @@ export async function createForkRecoveryRealFixture(
         recovery: remote.environment,
         target,
       })
-      const applied = await responder.processCommit(pending.commit, { senderDID: ownerDID })
+      const applied = await responder.processCommit({
+        commit: pending.commit,
+        context: { senderDID: ownerDID },
+      })
       if (!applied.advanced) throw new Error('Repaired hub refused external commit')
-      const confirmation = await pending.confirmationKey(position, record.digest)
-      const verdict = await responder.sealRecoveryVerdict(record.request, {
-        groupID,
-        requestID: record.requestID,
-        position,
-        commitDigest: record.digest,
-        verdict: 'confirmed',
-        epoch: pending.epoch,
-        tag: confirmationTag(confirmation, record.requestID),
+      const confirmation = await pending.confirmationKey({ position, commitDigest: record.digest })
+      const verdict = await responder.sealRecoveryVerdict({
+        request: record.request,
+        verdict: {
+          groupID,
+          requestID: record.requestID,
+          position,
+          commitDigest: record.digest,
+          verdict: 'confirmed',
+          epoch: pending.epoch,
+          tag: confirmationTag({ key: confirmation, requestID: record.requestID }),
+        },
       })
       const confirmed: CapturedRejoinRecord = {
         ...record,

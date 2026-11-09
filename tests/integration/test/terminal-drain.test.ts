@@ -119,11 +119,14 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
     await Promise.all([alice.peer.replay(), bob.peer.replay()])
     const anchor = bob.anchorStore.stored()
     if (anchor === null) throw new Error('Missing anchor')
-    const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+    const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
     const aad = encodeAppAAD({ topicID, intent: 'log' })
     const openedEpoch = Number(alice.handle().epoch)
-    const plaintext = encodeEventFrame('chat/posted', { text: 'opened before removal' })
-    const sealed = await alice.crypto.wrap(plaintext, { aad })
+    const plaintext = encodeEventFrame({
+      prc: 'chat/posted',
+      data: { text: 'opened before removal' },
+    })
+    const sealed = await alice.crypto.wrap({ bytes: plaintext, aad })
     const frame = {
       ...bob.control.key,
       id: 'opened-before-removal',
@@ -132,7 +135,7 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
       segment: anchor.epoch,
       position: '000000000001',
     }
-    await bob.crypto.unwrap(sealed, { expectedAAD: aad, frame })
+    await bob.crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame })
     expect((await bob.crypto.pending?.list())?.length).toBe(1)
     bob.stateStore.database.seam('after-save', () => {
       void bob.peer.dispose()
@@ -146,7 +149,7 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
       seq: 1,
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', { text: 'retained' }),
+      data: encodeEventFrame({ prc: 'chat/posted', data: { text: 'retained' } }),
       lastAttempt: null,
       status: 'accepted',
     })
@@ -216,10 +219,13 @@ test('delayed terminal proof excludes source wire and queues saved completion', 
   })
   const batch = controlBatch(mls)
   if (batch === undefined) throw new Error('Missing managed batch')
-  const { secret } = await group.receiver().exportSecret('proof-topic')
-  const topicID = protocolTopic(secret, group.access().epoch(), 'chat')
+  const { secret } = await group.receiver().exportSecret({ label: 'proof-topic' })
+  const topicID = protocolTopic({ secret, epoch: group.access().epoch(), protocol: 'chat' })
   const aad = encodeAppAAD({ topicID, intent: 'log' })
-  const ciphertext = await group.sender.handle.encrypt(encodeEventFrame('posted', {}), { aad })
+  const ciphertext = await group.sender.handle.encrypt({
+    plaintext: encodeEventFrame({ prc: 'posted', data: {} }),
+    aad,
+  })
   const frame = {
     ...group.key,
     id: frameID(topicID, ciphertext),
@@ -228,7 +234,7 @@ test('delayed terminal proof excludes source wire and queues saved completion', 
     segment: group.access().epoch(),
     position: '01',
   }
-  await group.receiver().unwrap(ciphertext, { expectedAAD: aad, frame })
+  await group.receiver().unwrap({ bytes: ciphertext, expectedAAD: aad, frame })
   mux.start()
   mux.retainTopic(topicID)
   await mux.publish({ topicID, payload: new Uint8Array([1]) })
@@ -244,24 +250,27 @@ test('delayed terminal proof excludes source wire and queues saved completion', 
       source: 'remove',
       prepare: async (scope) => {
         const epoch = await scope.readEpoch()
-        return scope.prepareCommit(commit, {
-          adoption: (staged) => ({
-            mutationID,
-            changes: {
-              commitOnce: null,
-              cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
-              putApplied: [
-                {
-                  epoch,
-                  digest: digestAppliedCommit(commit),
-                  payloadDigest: 'remove',
-                  sequenceID: asLogPosition('01'),
-                  opID: null,
-                  removed: staged.removed,
-                },
-              ],
-            },
-          }),
+        return scope.prepareCommit({
+          commit,
+          context: {
+            adoption: (staged) => ({
+              mutationID,
+              changes: {
+                commitOnce: null,
+                cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+                putApplied: [
+                  {
+                    epoch,
+                    digest: digestAppliedCommit(commit),
+                    payloadDigest: 'remove',
+                    sequenceID: asLogPosition('01'),
+                    opID: null,
+                    removed: staged.removed,
+                  },
+                ],
+              },
+            }),
+          },
         })
       },
     })
@@ -295,7 +304,7 @@ test('delayed terminal proof excludes source wire and queues saved completion', 
     expect(fetch, 'actual fetch invocation stays zero before proof').not.toHaveBeenCalled()
     const restores = f.restores()
     const recoveryAttempt = Promise.resolve()
-      .then(() => mls.createRecoveryRequest('closed'))
+      .then(() => mls.createRecoveryRequest({ requestID: 'closed' }))
       .catch((error: unknown) => error)
     let completed = false
     completing = createHandlerCompletion({ persistence: f.device.groups, key: group.key })

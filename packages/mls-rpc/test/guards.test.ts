@@ -49,9 +49,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               credential: seed.state.credential,
               ledgerEntries: seed.state.ledger,
             })
-            await handle.encrypt(new Uint8Array([1]))
+            await handle.encrypt({ plaintext: new Uint8Array([1]) })
             handle = (await commitKeyRotation(handle)).newGroup
-            await handle.encrypt(new Uint8Array([2]))
+            await handle.encrypt({ plaintext: new Uint8Array([2]) })
             const previous = installation === 'first installation' ? null : seed.state
             const candidate = () => {
               return {
@@ -104,7 +104,7 @@ test('senderHWM reads the own node index', async () => {
     })
     const _access = await fixture.registry.access(key.groupID)
     const sender = await fixture.restoreHostSender(key.groupID)
-    await sender.encrypt(new Uint8Array([1]))
+    await sender.encrypt({ plaintext: new Uint8Array([1]) })
     await persistHostProgress(fixture, key, sender)
     expect(await fixture.device.groups.loadState(key)).toMatchObject({ senderHWM: 17 })
   } finally {
@@ -129,9 +129,9 @@ describe('retained epoch guards', () => {
         credential: seed.state.credential,
         ledgerEntries: seed.state.ledger,
       })
-      await handle.encrypt(new Uint8Array([1]))
+      await handle.encrypt({ plaintext: new Uint8Array([1]) })
       handle = (await commitKeyRotation(handle)).newGroup
-      await handle.encrypt(new Uint8Array([1]))
+      await handle.encrypt({ plaintext: new Uint8Array([1]) })
       const previous = {
         ...seed.state,
         epoch: Number(handle.epoch),
@@ -139,7 +139,7 @@ describe('retained epoch guards', () => {
         state: encodeClientState(handle.state),
       }
       const next = location === 'new-epoch' ? (await commitKeyRotation(handle)).newGroup : handle
-      if (location === 'new-epoch') await next.encrypt(new Uint8Array([2]))
+      if (location === 'new-epoch') await next.encrypt({ plaintext: new Uint8Array([2]) })
       const tree =
         location === 'retained'
           ? next.state.historicalReceiverData.get(1n)?.secretTree
@@ -225,7 +225,7 @@ describe('retained epoch guards', () => {
         ledgerEntries: real.committer.handle.ledgerTokens,
         options: registryOptions({}),
       })
-      await handle.encrypt(new Uint8Array([1]))
+      await handle.encrypt({ plaintext: new Uint8Array([1]) })
       if (location === 'retained') handle = (await commitKeyRotation(handle)).newGroup
       const tree =
         location === 'current'
@@ -243,9 +243,11 @@ describe('retained epoch guards', () => {
         ownerDID: real.committer.identity.id,
         environment: { identity: real.committer.identity, options: registryOptions({}) },
       }
-      expect(() => validateRegistryHandle(params)).not.toThrow()
+      await expect(validateRegistryHandle(params)).resolves.not.toThrow()
       ratchet.unusedGenerations[1000] = ratchet.secret.slice()
-      expect(() => validateRegistryHandle(params)).toThrow('Registry skipped-key limit exceeded')
+      await expect(validateRegistryHandle(params)).rejects.toThrow(
+        'Registry skipped-key limit exceeded',
+      )
     },
   )
 })

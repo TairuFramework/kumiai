@@ -40,7 +40,7 @@ test('peer captures original coordination before host wrapping', async () => {
         protocol: 'chat',
         segment: 1,
       },
-      payload: encodeEventFrame('chat/posted', { text: 'saved' }),
+      payload: encodeEventFrame({ prc: 'chat/posted', data: { text: 'saved' } }),
       senderDID: 'alice',
     },
     { groupID: 'memory-group', incarnation: 1 },
@@ -155,8 +155,9 @@ test('retained frame metadata survives runtime advance', async () => {
   receiver.setEpoch(9)
   const sender = createFakeCrypto({ epoch: 4, localDID: 'alice' })
   const anchor = { epoch: 4, secret: fakeEpochSecret(4, APP_TOPIC_LABEL) }
-  const topicID = protocolTopic(anchor.secret, 4, 'chat')
-  const sealed = await sender.wrap(encodeEventFrame('posted', { text: 'retained' }), {
+  const topicID = protocolTopic({ secret: anchor.secret, epoch: 4, protocol: 'chat' })
+  const sealed = await sender.wrap({
+    bytes: encodeEventFrame({ prc: 'posted', data: { text: 'retained' } }),
     aad: encodeAppAAD({ topicID, intent: 'log' }),
   })
   const handle = vi.fn(async () => {})
@@ -246,23 +247,23 @@ test('wire and header metadata cannot override authenticated transit facts', asy
     handlers: { chat: { changed: handle } },
   })
   onTestFinished(() => peer.dispose())
-  const { secret } = await receiver.exportSecret(APP_TOPIC_LABEL)
-  const topicID = protocolTopic(secret, 9, 'chat')
+  const { secret } = await receiver.exportSecret({ label: APP_TOPIC_LABEL })
+  const topicID = protocolTopic({ secret, epoch: 9, protocol: 'chat' })
   await vi.waitFor(() => expect(hub.subscribeAttempts(topicID)).toBeGreaterThan(0))
   for (const valid of [true, false]) {
     authenticated = valid
     await hub.publish({
       senderDID: 'forged-hub',
       topicID,
-      payload: await sender.wrap(
-        encodeFrame({
+      payload: await sender.wrap({
+        bytes: encodeFrame({
           senderDID: 'forged-wire',
           epoch: 99,
           ...{ incarnation: 99 },
           payload: { typ: 'event', prc: 'changed', data: {} },
         }),
-        { aad: encodeAppAAD({ topicID, intent: 'ephemeral' }) },
-      ),
+        aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
+      }),
     })
     if (valid) await vi.waitFor(() => expect(handle).toHaveBeenCalledOnce())
     else await new Promise((resolve) => setTimeout(resolve, 30))
@@ -309,12 +310,12 @@ test('anycast metadata survives suppression delay', async () => {
     },
   })
   try {
-    await bus.publish(
-      'anycast-metadata',
-      encodeFrame({
+    await bus.publish({
+      topicID: 'anycast-metadata',
+      payload: encodeFrame({
         payload: { typ: 'ctrl', prc: 'ping', data: { kind: 'req', rid: 'invocation', prm: {} } },
       }),
-    )
+    })
     await sleeping.promise
     epoch = 9
     release.resolve()

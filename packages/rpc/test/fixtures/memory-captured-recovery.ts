@@ -32,10 +32,10 @@ export function memoryCapturedRecord(
   requestKey: Uint8Array,
   requestID: string,
 ): CapturedRejoinRecord {
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(pending.commit, new Uint8Array()),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+  })
   return {
     format: 2,
     id: requestID,
@@ -141,7 +141,7 @@ export async function createCapturedMemoryRecovery(
       return restarted
     },
     record: memoryCapturedRecord,
-    confirmationTag: (key: Uint8Array, requestID: string) =>
+    confirmationTag: ({ key, requestID }: { key: Uint8Array; requestID: string }) =>
       encodeMultibase(hmac(sha256, key, fromUTF(requestID))),
     accepted: () => accepted,
   }
@@ -192,7 +192,7 @@ export async function createRosterAbsenceMemoryFixture(
   })
   await requester.persistInitialState()
   await responder.persistInitialState()
-  const saved = await requester.createRecoveryRequest('saved-rejoin')
+  const saved = await requester.createRecoveryRequest({ requestID: 'saved-rejoin' })
   const captured = requester.capturedRecovery
   if (captured === undefined) throw new Error('Missing captured requester')
   const pending = await captured.applyRecovery(
@@ -207,15 +207,15 @@ export async function createRosterAbsenceMemoryFixture(
       { putRejoin: memoryCapturedRecord(pending, saved.request, saved.requestKey, 'saved-rejoin') },
       'save-rejoin',
     )
-  await responder.processCommit(
-    encodeMemoryCommit(1, 'alice', [], {
+  await responder.processCommit({
+    commit: encodeMemoryCommit(1, 'alice', [], {
       ...(scenario === 'present'
         ? { external: true, branch: 'fresh-leaf' }
         : { removes: ['alice'] }),
       authenticator: memoryAuthenticator(responder),
     }),
-    {},
-  )
+    context: {},
+  })
   if (scenario === 'wrong-key' || scenario === 'expired' || scenario === 'imported') {
     const state = JSON.parse(toUTF(responder.serializeState())) as {
       rosterHistory: Array<{
@@ -298,7 +298,7 @@ export async function createForkRecoveryMemoryFixture(): Promise<ForkRecoveryFix
       authenticator: memoryAuthenticator(other),
       branch: `common-${epoch}`,
     })
-    const result = await own.processCommit(commit, {})
+    const result = await own.processCommit({ commit, context: {} })
     if (!result.advanced) throw new Error(`Model common commit refused: ${JSON.stringify(result)}`)
     other.adopt(commit)
   }
@@ -312,17 +312,17 @@ export async function createForkRecoveryMemoryFixture(): Promise<ForkRecoveryFix
       branch: `own-${epoch}`,
     })
     own.adopt(commit)
-    await original.processCommit(commit, {})
+    await original.processCommit({ commit, context: {} })
     ownHeads.set(epoch + 1, original.serializeState())
   }
   for (let epoch = 9; epoch < 21; epoch++) {
-    await other.processCommit(
-      encodeMemoryCommit(epoch, 'alice', [], {
+    await other.processCommit({
+      commit: encodeMemoryCommit(epoch, 'alice', [], {
         authenticator: memoryAuthenticator(other),
         branch: `other-${epoch}`,
       }),
-      {},
-    )
+      context: {},
+    })
     otherHeads.set(epoch + 1, other.serializeState())
   }
   const { createMemoryControlStore } = await import(
@@ -524,11 +524,11 @@ export async function createForkRecoveryMemoryFixture(): Promise<ForkRecoveryFix
         responder.restoreState(fromUTF(JSON.stringify(body)))
       } else responder.restoreState(state)
       const requestID = crypto.randomUUID()
-      const held = await requester.createRecoveryRequest(
+      const held = await requester.createRecoveryRequest({
         requestID,
-        undefined,
-        legacy ? undefined : 10,
-      )
+        deadlineMs: undefined,
+        comparisonEpoch: legacy ? undefined : 10,
+      })
       const sealed = await responder.sealGroupInfo(held.request, null)
       return { ...held, sealed, requestID, epochFloor: 20 }
     },
@@ -550,21 +550,27 @@ export async function createForkRecoveryMemoryFixture(): Promise<ForkRecoveryFix
       record.ledgerBefore = ['owed-X', 'shared']
       if (stage !== 'built') record.position = asLogPosition('001')
       if (stage === 'confirmed' || stage === 'adopted') {
-        const confirmation = await pending.confirmationKey('001', record.digest)
+        const confirmation = await pending.confirmationKey({
+          position: '001',
+          commitDigest: record.digest,
+        })
         record.candidate = pending.serialize()
         const state = ownHeads.get(20)
         if (state === undefined) throw new Error('Missing confirming state')
         const confirming = createMemoryGroupMLS({ ...options, localDID: 'bob' })
         confirming.restoreState(state)
-        await confirming.processCommit(pending.commit, {})
-        record.verdict = await confirming.sealRecoveryVerdict(capture.request, {
-          groupID,
-          requestID: capture.requestID,
-          position: '001',
-          commitDigest: record.digest,
-          verdict: 'confirmed',
-          epoch: pending.epoch,
-          tag: encodeMultibase(hmac(sha256, confirmation, fromUTF(capture.requestID))),
+        await confirming.processCommit({ commit: pending.commit, context: {} })
+        record.verdict = await confirming.sealRecoveryVerdict({
+          request: capture.request,
+          verdict: {
+            groupID,
+            requestID: capture.requestID,
+            position: '001',
+            commitDigest: record.digest,
+            verdict: 'confirmed',
+            epoch: pending.epoch,
+            tag: encodeMultibase(hmac(sha256, confirmation, fromUTF(capture.requestID))),
+          },
         })
         record.switchMutationID = crypto.randomUUID()
       }

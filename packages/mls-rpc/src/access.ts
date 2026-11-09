@@ -37,6 +37,11 @@ export type UnmanagedControlHandleAccess = Pick<
   'epoch' | 'admission' | 'read' | 'readControl' | 'mutate' | 'replace'
 >
 
+type UnmanagedHandleAccessOpenParams<TValue> = {
+  fn: (handle: GroupHandle, persistOpened: PersistOpened) => Promise<TValue>
+  persistOpened: PersistOpened
+}
+
 export type UnmanagedHandleAccess = {
   readControl<TValue>(fn: (scope: UnmanagedControlReadScope) => Promise<TValue>): Promise<TValue>
   /** Published with admission after mutation/open and after replacement adoption resolves. */
@@ -57,30 +62,38 @@ export type UnmanagedHandleAccess = {
     adoption?: AdoptionWriteFactory,
     prepare?: (current: GroupHandle, source: AdoptionExpected) => Promise<boolean>,
   ): Promise<void>
-  open<TValue>(
-    fn: (handle: GroupHandle, persistOpened: PersistOpened) => Promise<TValue>,
-    persistOpened: PersistOpened,
-  ): Promise<TValue>
+  open<TValue>(params: UnmanagedHandleAccessOpenParams<TValue>): Promise<TValue>
 }
 
 /** Refuses a replacement that drops lifecycle effects the live handle knows. */
-export function retainsKnownEffects(next: GroupHandle): (live: GroupHandle) => void {
-  return (live) => {
+export function retainsKnownEffects(next: GroupHandle): (live: GroupHandle) => Promise<void> {
+  return async (live) => {
     const controller = live.anchor.controller
-    if (controller != null) assertRetainsKnownEffects(controller, live.registry, next.registry)
+    if (controller != null)
+      await assertRetainsKnownEffects({
+        controller,
+        known: live.registry,
+        candidate: next.registry,
+        crypto: live.crypto,
+      })
   }
 }
 
 /** Run the effect guard inside the existing replacement gate. */
-export async function guardedReplace(
-  access: UnmanagedControlHandleAccess,
-  next: GroupHandle,
-  adoption?: AdoptionWriteFactory,
-): Promise<void> {
+export type GuardedReplaceParams = {
+  access: UnmanagedControlHandleAccess
+  next: GroupHandle
+  adoption?: AdoptionWriteFactory
+}
+export async function guardedReplace({
+  access,
+  next,
+  adoption,
+}: GuardedReplaceParams): Promise<void> {
   const guard = retainsKnownEffects(next)
   let ran = false
   await access.replace(next, adoption, async (live) => {
-    guard(live)
+    await guard(live)
     ran = true
     return true
   })
@@ -201,13 +214,13 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         if (adoption != null && params.persist == null) {
           throw new ControlWriteNotCommittedError('adoption requires a persist callback')
         }
-        retainsKnownEffects(next)(current.handle)
+        await retainsKnownEffects(next)(current.handle)
         await save(next, adoption, current.handle)
         await params.adopt(next)
         publishedAdmission = next.sendAdmission()
         next.confirmAdopted()
       }),
-    open: (fn, persistOpened) =>
+    open: ({ fn, persistOpened }) =>
       serialise(async () => {
         const handle = restrictCommitAuthoring(params.handle())
         const result = await fn(handle, persistOpened)

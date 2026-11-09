@@ -163,10 +163,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           const frame = decodeCommitFrame(decodeHandshakeFrame(built.slot.payload).payload)
           const commit = frame.commit.slice()
           commit[commit.length - 1] = requireValue(commit[commit.length - 1]) ^ 1
-          const payload = encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(commit, frame.sealedEntries),
-          )
+          const payload = encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit, sealedEntries: frame.sealedEntries }),
+          })
           const damaged = {
             ...built.slot,
             payload,
@@ -203,7 +203,7 @@ vi.mock('@kokuin/token', async (importOriginal) => {
   return {
     ...actual,
     verifyToken: (...args: Parameters<typeof actual.verifyToken>) => {
-      if (args[0] === verifierFault.token) throw verifierFault.error
+      if (args[0].token === verifierFault.token) throw verifierFault.error
       return actual.verifyToken(...args)
     },
   }
@@ -228,8 +228,12 @@ async function fixture(
       permission: 'member',
     })
     for (const token of invite.ledgerEntries) group.bodies.set(ledgerEntryDigest(token), token)
-    const bundle = await createKeyPackageBundle(identity)
-    const added = await commitInvite(group.committer.handle, bundle.publicPackage, invite)
+    const bundle = await createKeyPackageBundle({ identity })
+    const added = await commitInvite({
+      group: group.committer.handle,
+      keyPackage: bundle.publicPackage,
+      invite,
+    })
     group.committer.handle = added.newGroup
     const slot = createLedgerEntrySlot()
     slot.install(group.resolveLedgerEntries)
@@ -247,18 +251,18 @@ async function fixture(
   if (blankLeaf) {
     const removed = group.members[1]
     if (removed === undefined) throw new Error('missing removed member')
-    const removal = await removeMember(
-      group.committer.handle,
-      removed.handle.state.privatePath.leafIndex,
-    )
+    const removal = await removeMember({
+      group: group.committer.handle,
+      leafIndex: removed.handle.state.privatePath.leafIndex,
+    })
     group.committer.handle = removal.newGroup
-    await member.handle.processMessage(removal.commitMessage)
+    await member.handle.processMessage({ message: removal.commitMessage })
     group.members.splice(1, 1)
   }
   for (let index = 0; index < afterJoin; index++) {
     const rotation = await commitKeyRotation(group.committer.handle)
     group.committer.handle = rotation.newGroup
-    await member.handle.processMessage(rotation.commitMessage)
+    await member.handle.processMessage({ message: rotation.commitMessage })
   }
   const state = encodeClientState(member.handle.state)
   const source: AdoptionExpected & { identity: NonNullable<AdoptionExpected['identity']> } = {
@@ -273,25 +277,31 @@ async function fixture(
   }
   const bodies = ownLedger
     ? [
-        await signLedgerEntry(member.identity, {
-          type: 'note',
-          groupID: member.handle.groupID,
-          subject: member.identity.id,
-          value: 'own body',
+        await signLedgerEntry({
+          identity: member.identity,
+          entry: {
+            type: 'note',
+            groupID: member.handle.groupID,
+            subject: member.identity.id,
+            value: 'own body',
+          },
         }),
       ]
     : []
   const rotation = ownLedger
-    ? await commitLedgerEntries(member.handle, bodies)
+    ? await commitLedgerEntries({ group: member.handle, tokens: bodies })
     : await commitKeyRotation(member.handle)
-  const entryKey = ownLedger ? await deriveEntryKey(member.handle) : null
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(
-      rotation.commitMessage,
-      entryKey === null ? new Uint8Array() : sealEntries(entryKey, encodeLedgerEntries(bodies)),
-    ),
-  )
+  const entryKey = ownLedger ? await deriveEntryKey({ handle: member.handle }) : null
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({
+      commit: rotation.commitMessage,
+      sealedEntries:
+        entryKey === null
+          ? new Uint8Array()
+          : sealEntries({ key: entryKey, entries: encodeLedgerEntries(bodies) }),
+    }),
+  })
   entryKey?.fill(0)
   const built: BuiltCommit = {
     opID: 'own',
@@ -337,10 +347,10 @@ async function fixture(
   const frame = (commit: Uint8Array) => ({
     position: asLogPosition('000101'),
     senderDID: group.committer.identity.id,
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(commit, new Uint8Array()),
-    ),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+    }),
   })
   return { group, member, built, source, state, port, frame }
 }
@@ -412,10 +422,10 @@ async function commitAuthenticationFixture(mode: 'double' | 'real-mls') {
     sourceLedger: source.ledgerTokens,
     candidate: own.candidate,
   }
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(own.commit, new Uint8Array()),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: own.commit, sealedEntries: new Uint8Array() }),
+  })
   const built: BuiltCommit = {
     opID: 'own',
     kind: 'rotation',
@@ -478,10 +488,10 @@ for (const mode of ['double', 'real-mls'] as const) {
           commit = encode(mlsMessageEncoder, message)
         }
       }
-      const payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(commit, new Uint8Array()),
-      )
+      const payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+      })
       let sourceState = f.journal.sourceState
       if (mode === 'double' && kind === 'sibling') {
         const state = decodeClientState(encodeClientState(f.sibling.state))
@@ -563,9 +573,9 @@ test('wrong-epoch recovery bytes are rejected before copying state', async () =>
     entrySlot: f.member.slot,
   })
   const commit = (await commitKeyRotation(f.member.handle)).commitMessage
-  await f.member.handle.processMessage(
-    (await commitKeyRotation(f.group.committer.handle)).commitMessage,
-  )
+  await f.member.handle.processMessage({
+    message: (await commitKeyRotation(f.group.committer.handle)).commitMessage,
+  })
   const state = vi.spyOn(f.member.handle, 'state', 'get')
   expect(await live.validateRecoveryCommit(commit)).toEqual({
     epoch: Number(f.member.handle.epoch),
@@ -625,7 +635,7 @@ test.each(['accept', 'reject', 'throw'] as const)(
           },
     )
     expect(encodeClientState(f.member.handle.state)).toEqual(before)
-    const applied = await live.processCommit(commit, {})
+    const applied = await live.processCommit({ commit, context: {} })
     expect(applied.applied).toBe(decision === 'accept')
     if (decision === 'accept') expect(applied.advanced).toBe(true)
   },
@@ -665,13 +675,16 @@ test('request dry-run carries refusal authority and ordinary intake remains advi
     refusal: 'policy',
     refusalAuthority: 'authenticated-commit',
   })
-  const intake = await live.processCommit(commit, {})
+  const intake = await live.processCommit({ commit, context: {} })
   expect(intake).toMatchObject({ applied: false, refusal: 'policy' })
   expect(intake).not.toHaveProperty('refusalAuthority')
   const decoded = decode(mlsMessageDecoder, commit)
   if (decoded?.wireformat !== wireformats.mls_public_message) throw new Error('Expected public')
   decoded.publicMessage.auth.signature[0] = (decoded.publicMessage.auth.signature[0] ?? 0) ^ 1
-  const invalid = await live.processCommit(encode(mlsMessageEncoder, decoded), {})
+  const invalid = await live.processCommit({
+    commit: encode(mlsMessageEncoder, decoded),
+    context: {},
+  })
   expect(invalid).toMatchObject({ applied: false })
   expect(invalid).not.toHaveProperty('refusalAuthority')
   expect(encodeClientState(f.member.handle.state)).toEqual(f.state)
@@ -716,7 +729,7 @@ test.each(['host-policy', 'local-fault'] as const)(
     expect(await live.readCommitHeader(commit)).toMatchObject({ external: true })
     if (kind === 'local-fault')
       vi.spyOn(f.member.handle, 'processMessage').mockRejectedValueOnce(fault)
-    const result = await live.processCommit(commit, {})
+    const result = await live.processCommit({ commit, context: {} })
     expect(policy).toHaveBeenCalledTimes(kind === 'host-policy' ? 1 : 0)
     expect(result).toMatchObject({ applied: false })
     expect(result).not.toHaveProperty('refusalAuthority')
@@ -803,29 +816,32 @@ async function validateInOrder(
   const hold = vi.fn(async (_value: ControlHold) => {})
   const followWinner = vi.fn(async (frame: ControlLogFrame) => {
     if (competitor === undefined) throw new Error('missing competitor')
-    const result = await mls.processCommit(competitor, {
-      sealedEntries: await sealDeliveredEntries(f.member.handle, [...f.group.bodies.values()]),
-      adoption: (staged) => ({
-        mutationID: 'winner',
-        changes: {
-          commitOnce: null,
-          putApplied: [
-            {
-              epoch: f.built.epoch,
-              digest: digestAppliedCommit(competitor),
-              payloadDigest: toB64U(sha256(frame.payload)),
-              sequenceID: frame.position,
-              opID: null,
-              removed: staged.removed,
+    const result = await mls.processCommit({
+      commit: competitor,
+      context: {
+        sealedEntries: await sealDeliveredEntries(f.member.handle, [...f.group.bodies.values()]),
+        adoption: (staged) => ({
+          mutationID: 'winner',
+          changes: {
+            commitOnce: null,
+            putApplied: [
+              {
+                epoch: f.built.epoch,
+                digest: digestAppliedCommit(competitor),
+                payloadDigest: toB64U(sha256(frame.payload)),
+                sequenceID: frame.position,
+                opID: null,
+                removed: staged.removed,
+              },
+            ],
+            cursor: {
+              position: frame.position,
+              epoch: staged.epochAfter,
+              ...(staged.removed ? { stranded: true as const } : {}),
             },
-          ],
-          cursor: {
-            position: frame.position,
-            epoch: staged.epochAfter,
-            ...(staged.removed ? { stranded: true as const } : {}),
           },
-        },
-      }),
+        }),
+      },
     })
     return result.applied
       ? { kind: 'applied' as const, position: frame.position }
@@ -904,10 +920,10 @@ test.each(['private', 'public', 'external'] as const)(
 
 test('first-valid self-removal wins without epoch advance', async () => {
   const f = await fixture()
-  const removal = await removeMember(
-    f.group.committer.handle,
-    f.member.handle.state.privatePath.leafIndex,
-  )
+  const removal = await removeMember({
+    group: f.group.committer.handle,
+    leafIndex: f.member.handle.state.privatePath.leafIndex,
+  })
   const result = await validateInOrder(f, removal.commitMessage)
   expect(result.result).toEqual({ kind: 'superseded', winner: asLogPosition('000101') })
   const evidence = await result.store.readEvidence()
@@ -1001,14 +1017,17 @@ test('validator owns resolver callbacks and buffers on refused resolution', asyn
 })
 
 async function publicLedger(f: Awaited<ReturnType<typeof fixture>>) {
-  const token = await signLedgerEntry(f.group.committer.identity, {
-    type: 'note',
-    groupID: f.member.handle.groupID,
-    subject: f.member.identity.id,
-    value: 'isolated body',
+  const token = await signLedgerEntry({
+    identity: f.group.committer.identity,
+    entry: {
+      type: 'note',
+      groupID: f.member.handle.groupID,
+      subject: f.member.identity.id,
+      value: 'isolated body',
+    },
   })
   f.group.bodies.set(ledgerEntryDigest(token), token)
-  const prepared = await commitLedgerEntries(f.group.committer.handle, [token])
+  const prepared = await commitLedgerEntries({ group: f.group.committer.handle, tokens: [token] })
   const result = await createCommit({
     context: f.group.committer.handle.context,
     state: f.group.committer.handle.state,
@@ -1022,11 +1041,14 @@ async function publicLedger(f: Awaited<ReturnType<typeof fixture>>) {
     ],
   })
   const commit = encode(mlsMessageEncoder, result.commit)
-  const key = await deriveEntryKey(f.member.handle)
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(commit, sealEntries(key, encodeLedgerEntries([token]))),
-  )
+  const key = await deriveEntryKey({ handle: f.member.handle })
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({
+      commit,
+      sealedEntries: sealEntries({ key, entries: encodeLedgerEntries([token]) }),
+    }),
+  })
   key.fill(0)
   return {
     commit,
@@ -1220,16 +1242,18 @@ test.each(['malformed-list', 'not-sealed'] as const)(
   async (kind) => {
     const f = await fixture()
     const ledger = await publicLedger(f)
-    const key = await deriveEntryKey(f.member.handle)
+    const key = await deriveEntryKey({ handle: f.member.handle })
     const sealed =
-      kind === 'malformed-list' ? sealEntries(key, new Uint8Array([1])) : new Uint8Array([1])
+      kind === 'malformed-list'
+        ? sealEntries({ key, entries: new Uint8Array([1]) })
+        : new Uint8Array([1])
     key.fill(0)
     const frame = {
       ...ledger.frame,
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(ledger.commit, sealed),
-      ),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: ledger.commit, sealedEntries: sealed }),
+      }),
     }
     const validation = await f.port.restoreValidation(f.built)
     expect(await validation?.validateFrame(frame, f.built)).toEqual({
@@ -1330,8 +1354,11 @@ test('validator owns its resolver callbacks and buffers', async () => {
   })
   const [validated, applied] = await Promise.all([
     validation.validateFrame(ledger.frame, f.built),
-    live.processCommit(ledger.commit, {
-      sealedEntries: await sealDeliveredEntries(f.member.handle, [...f.group.bodies.values()]),
+    live.processCommit({
+      commit: ledger.commit,
+      context: {
+        sealedEntries: await sealDeliveredEntries(f.member.handle, [...f.group.bodies.values()]),
+      },
     }),
   ])
   expect(validated.kind).toBe('valid')
@@ -1384,7 +1411,7 @@ test.each(['Desired gen in the past', 'transient member AEAD'] as const)(
       credential: f.member.handle.credential,
       ledgerEntries: f.member.handle.ledgerTokens,
     })
-    await capable.processMessage(competitor)
+    await capable.processMessage({ message: competitor })
     expect(capable.epoch).toBe(BigInt(f.built.epoch + 1))
   },
 )
@@ -1520,7 +1547,7 @@ test('live unavailable validation refuses without moving or saving', async () =>
     entrySlot: createLedgerEntrySlot(),
   })
   const competitor = (await commitKeyRotation(f.group.committer.handle)).commitMessage
-  expect(await live.processCommit(competitor, {})).toEqual({
+  expect(await live.processCommit({ commit: competitor, context: {} })).toEqual({
     applied: false,
     advanced: false,
     epochBefore: f.built.epoch,
@@ -1641,7 +1668,7 @@ test.each(['blank', 'unknown'] as const)(
       identity: f.member.identity,
       entrySlot: f.member.slot,
     })
-    const refused = await live.processCommit(commit, {})
+    const refused = await live.processCommit({ commit, context: {} })
     expect(refused.validation).toBeUndefined()
     expect(refused).toMatchObject({
       applied: false,
@@ -1802,7 +1829,7 @@ async function expectPolicyPoison(
     identity: f.member.identity,
     entrySlot: f.member.slot,
   })
-  expect.soft(await live.processCommit(commit, {})).toEqual({
+  expect.soft(await live.processCommit({ commit, context: {} })).toEqual({
     applied: false,
     advanced: false,
     epochBefore: f.built.epoch,
@@ -2002,20 +2029,27 @@ test.each(['credential', 'holder'] as const)(
       exp: now + 500,
       ...(path === 'holder' ? { issuer: holder, parent: parent.capability } : {}),
     })
-    const bundle = await createKeyPackageBundle(newcomer, { controller: binding })
+    const bundle = await createKeyPackageBundle({ identity: newcomer, controller: binding })
     const { invite } = await createInvite({
       group: f.group.committer.handle,
       identity: f.group.committer.identity,
       recipientDID: newcomer.id,
       permission: 'member',
     })
-    const added = await commitInvite(f.group.committer.handle, bundle.publicPackage, invite)
+    const added = await commitInvite({
+      group: f.group.committer.handle,
+      keyPackage: bundle.publicPackage,
+      invite,
+    })
     const commit = added.commitMessage
-    const key = await deriveEntryKey(f.member.handle)
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(commit, sealEntries(key, encodeLedgerEntries(invite.ledgerEntries))),
-    )
+    const key = await deriveEntryKey({ handle: f.member.handle })
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit,
+        sealedEntries: sealEntries({ key, entries: encodeLedgerEntries(invite.ledgerEntries) }),
+      }),
+    })
     key.fill(0)
     const validation = await f.port.restoreValidation(f.built)
     expect(await validation?.validateFrame({ ...f.frame(commit), payload }, f.built)).toMatchObject(
@@ -2052,8 +2086,11 @@ test.each(['credential', 'holder'] as const)(
         entrySlot: f.member.slot,
       })
       expect(
-        await live.processCommit(commit, {
-          sealedEntries: await sealDeliveredEntries(f.member.handle, invite.ledgerEntries),
+        await live.processCommit({
+          commit,
+          context: {
+            sealedEntries: await sealDeliveredEntries(f.member.handle, invite.ledgerEntries),
+          },
         }),
       ).toMatchObject({
         validation: 'unavailable',
@@ -2124,7 +2161,7 @@ test('dependency diagnostics survive binding-error replacement', async () => {
   }
   const causeOf = async (group: GroupHandle, bytes: Uint8Array) => {
     try {
-      await group.processMessage(bytes)
+      await group.processMessage({ message: bytes })
     } catch (error) {
       if (error instanceof Error && error.cause instanceof Error) return error.cause
       throw error
@@ -2158,7 +2195,7 @@ test('dependency diagnostics survive binding-error replacement', async () => {
   const futureGeneration = await causeOf(await receiver(), futureBytes)
   expect(futureGeneration.message).toBe('Desired generation too far in the future')
   const consumed = await receiver()
-  await consumed.processMessage(encode(mlsMessageEncoder, proposed.message))
+  await consumed.processMessage({ message: encode(mlsMessageEncoder, proposed.message) })
   const past = (await commitKeyRotation(committer)).commitMessage
   const consumedGeneration = await causeOf(consumed, past)
   expect(consumedGeneration.message).toBe('Desired gen in the past')
@@ -2261,16 +2298,16 @@ test.each(['outer', 'inner'] as const)(
   async (layer) => {
     const f = await fixture()
     const ledger = await publicLedger(f)
-    const key = await deriveEntryKey(f.member.handle)
+    const key = await deriveEntryKey({ handle: f.member.handle })
     const entries = encodeLedgerEntries([ledger.token])
     if (layer === 'inner') entries[0] = 2
-    const sealed = sealEntries(key, entries)
+    const sealed = sealEntries({ key, entries })
     key.fill(0)
     if (layer === 'outer') sealed[0] = 2
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(ledger.commit, sealed),
-    )
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit: ledger.commit, sealedEntries: sealed }),
+    })
     const validation = await f.port.restoreValidation(f.built)
     expect(await validation?.validateFrame({ ...ledger.frame, payload }, f.built)).toEqual({
       kind: 'unavailable',
@@ -2511,32 +2548,35 @@ test.each([
     if (kind === 'malformed') payload = new Uint8Array()
     else if (kind === 'handshake-version') payload[2] = 99
     else if (kind === 'commit-version') {
-      const commitFrame = encodeCommitFrame(ledger.commit, new Uint8Array())
+      const commitFrame = encodeCommitFrame({
+        commit: ledger.commit,
+        sealedEntries: new Uint8Array(),
+      })
       commitFrame[0] = 99
-      payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, commitFrame)
+      payload = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: commitFrame })
     } else if (kind === 'own-blob-version') {
       const commit = decodeCommitFrame(decodeHandshakeFrame(f.built.payload).payload).commit
-      payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(commit, new Uint8Array([99])),
-      )
+      payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array([99]) }),
+      })
     } else if (kind === 'own-copy') {
       const own = (await commitKeyRotation(f.member.handle)).commitMessage
       payload = f.frame(own).payload
     } else {
-      const key = await deriveEntryKey(f.member.handle)
+      const key = await deriveEntryKey({ handle: f.member.handle })
       const entries =
         kind === 'resolver-malformed'
           ? new Uint8Array([1])
           : encodeLedgerEntries(kind === 'resolver-missing' ? [] : [ledger.token])
-      const sealed = sealEntries(key, entries)
+      const sealed = sealEntries({ key, entries })
       key.fill(0)
       if (kind === 'resolver-authentication')
         sealed[sealed.length - 1] = (sealed[sealed.length - 1] ?? 0) ^ 1
-      payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(ledger.commit, sealed),
-      )
+      payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: ledger.commit, sealedEntries: sealed }),
+      })
     }
     const validation = await f.port.restoreValidation(f.built)
     expect(await validation?.validateFrame({ ...ledger.frame, payload }, f.built)).toMatchObject(

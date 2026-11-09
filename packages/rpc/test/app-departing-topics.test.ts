@@ -44,7 +44,8 @@ afterEach(() => {
   captured.length = 0
 })
 const at = (epoch: number): Anchor => ({ epoch, secret: fakeEpochSecret(epoch, APP_TOPIC_LABEL) })
-const topic = (epoch: number) => protocolTopic(at(epoch).secret, epoch, 'chat')
+const topic = (epoch: number) =>
+  protocolTopic({ secret: at(epoch).secret, epoch, protocol: 'chat' })
 const pos = (n: number) => String(n).padStart(12, '0')
 const empty = () => ({ messages: [], head: null, oldest: null, gap: false })
 const recoverySecret = new Uint8Array(32).fill(0xb4)
@@ -148,7 +149,8 @@ function fixture(
   const send = async (anchorEpoch: number, epoch: number, text: string, senderDID = text) => {
     const topicID = topic(anchorEpoch)
     const sender = createFakeCrypto({ epoch, localDID: senderDID })
-    const payload = await sender.wrap(encodeEventFrame('chat/posted', { text }), {
+    const payload = await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     await hub.publish({ senderDID, topicID, retain: 'log', payload })
@@ -199,7 +201,8 @@ const publishOld = async (hub: DurableFakeHub, text: string) => {
     senderDID: 'alice',
     topicID: topic(1),
     retain: 'log',
-    payload: await sender.wrap(encodeEventFrame('chat/posted', { text }), {
+    payload: await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
       aad: encodeAppAAD({ topicID: topic(1), intent: 'log' }),
     }),
   })
@@ -517,7 +520,7 @@ describe('departing app topics', () => {
         sequenceID: pos(5),
         logPosition: pos(5),
       },
-      new FrameEpochError(2, 1),
+      new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
     )
     const staged = topicMaps.find(
       (map) => (map.get(oldTopic) as Array<{ frame?: unknown }> | undefined)?.[0]?.frame != null,
@@ -583,7 +586,7 @@ describe('departing app topics', () => {
     for (let cycle = 0; cycle < 40; cycle++) {
       const epoch = 1 + cycle * 34
       if (cycle > 0) f.rotate(epoch)
-      await f.cursor.save(topic(epoch), pos(1))
+      await f.cursor.save({ topicID: topic(epoch), position: pos(1) })
       const payload = await f.send(epoch, epoch + 1, `future-${cycle}`)
       vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async ({ topicID }) =>
         topicID === topic(epoch)
@@ -759,9 +762,9 @@ describe('departing app topics', () => {
     newPayload = await f.send(2, 2, 'new')
     // Keep the old frame held while the newer segment opens at the same handle epoch.
     const unwrap = f.reader.unwrap
-    vi.spyOn(f.reader, 'unwrap').mockImplementation((bytes, options) => {
-      if (bytes === payload) throw new FrameEpochError(3, 2)
-      return unwrap(bytes, options)
+    vi.spyOn(f.reader, 'unwrap').mockImplementation(({ bytes, ...options }) => {
+      if (bytes === payload) throw new FrameEpochError({ frameEpoch: 3, handleEpoch: 2 })
+      return unwrap({ bytes, ...options })
     })
     await f.lane.deliver()
     await new Promise((resolve) => setTimeout(resolve, 20))

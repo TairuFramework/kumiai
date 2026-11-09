@@ -20,7 +20,7 @@ import { createGapHub } from './gap-hub.js'
 
 test('real MLS publishes paired snapshots only after an awaited adoption callback', async () => {
   const identity = randomIdentity()
-  const created = await createGroup(identity, 'admission-integration')
+  const created = await createGroup({ identity, groupID: 'admission-integration' })
   let handle: GroupHandle = created.group
   const epochBefore = Number(handle.epoch)
   const access = await createDurableHandleAccess({
@@ -38,13 +38,16 @@ test('real MLS publishes paired snapshots only after an awaited adoption callbac
     identity,
     entrySlot: createLedgerEntrySlot(),
   })
-  const token = await signLedgerEntry(identity, {
-    groupID: handle.groupID,
-    type: 'note',
-    subject: identity.id,
-    value: 'admission',
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      groupID: handle.groupID,
+      type: 'note',
+      subject: identity.id,
+      value: 'admission',
+    },
   })
-  const result = await commitLedgerEntries(handle, [token])
+  const result = await commitLedgerEntries({ group: handle, tokens: [token] })
   await access.replace(result.newGroup)
   expect(mls.sendAdmission()).toEqual({ epoch: Number(handle.epoch), admissible: true })
   expect(crypto.epoch()).toBe(mls.sendAdmission().epoch)
@@ -62,7 +65,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
   const putEntered = new Promise<void>((resolve) => {
     enteredPut = resolve
   })
-  let handle = (await createGroup(identity, 'admission-dispatch-integration')).group
+  let handle = (await createGroup({ identity, groupID: 'admission-dispatch-integration' })).group
   const epochBefore = Number(handle.epoch)
   const access = await createDurableHandleAccess({
     handle: () => handle,
@@ -89,8 +92,8 @@ test('accepted adoption entries seal at the matching admission epoch once the de
   })
   const seals: Array<number> = []
   const wrap = crypto.wrap.bind(crypto)
-  vi.spyOn(crypto, 'wrap').mockImplementation(async (bytes, opts) => {
-    const sealed = await wrap(bytes, opts)
+  vi.spyOn(crypto, 'wrap').mockImplementation(async ({ bytes, ...opts }) => {
+    const sealed = await wrap({ bytes, ...opts })
     const admission = mls.sendAdmission()
     expect(admission.admissible).toBe(true)
     expect(crypto.frameEpoch(sealed)).toBe(admission.epoch)
@@ -139,16 +142,19 @@ test('accepted adoption entries seal at the matching admission epoch once the de
   })
   try {
     await peer.resync()
-    const token = await signLedgerEntry(identity, {
-      groupID: handle.groupID,
-      type: 'note',
-      subject: identity.id,
-      value: 'adoption',
+    const token = await signLedgerEntry({
+      identity,
+      entry: {
+        groupID: handle.groupID,
+        type: 'note',
+        subject: identity.id,
+        value: 'adoption',
+      },
     })
     let adopted = false
     const request = operationRequest('ledger', { tokens: [token] })
     host.builders.set(request.id, async (_op, supplied) => {
-      const result = await commitLedgerEntries(supplied, [token])
+      const result = await commitLedgerEntries({ group: supplied, tokens: [token] })
       return {
         commit: result.commitMessage,
         bodies: [token],

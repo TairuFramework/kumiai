@@ -25,7 +25,6 @@ import type {
   GroupKey,
 } from '../../src/control/types.js'
 import type {
-  CommitContext,
   CommitHeader,
   GroupCrypto,
   GroupMLS,
@@ -1265,14 +1264,14 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           if (oldest != null) unusable.delete(oldest)
         }
       },
-      confirmationKey: async (position, commitDigest) => {
+      confirmationKey: async ({ position, commitDigest }) => {
         if (tuple != null && (tuple.position !== position || tuple.commitDigest !== commitDigest))
           throw new Error('Pending recovery already bound to another commit')
         const key = confirmationKeyAt(info.epoch + 1, position, commitDigest)
         tuple = { position, commitDigest, tag: tagFor(key, requestID) }
         return key
       },
-      judgeVerdict: ({ signer, verdict }) => {
+      judgeVerdict: async ({ signer, verdict }) => {
         if (
           (localDID != null && normalizeDID(signer) === normalizeDID(localDID)) ||
           tuple == null ||
@@ -1617,10 +1616,13 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           toB64U(proof.groupInfoAuthenticator) !== toB64U(snapshot.target.groupInfoAuthenticator) ||
           proof.payloadDigest !==
             digestAppliedCommit(
-              encodeHandshakeFrame(
-                HANDSHAKE_KIND.commit,
-                encodeCommitFrame(pending.commit, new Uint8Array()),
-              ),
+              encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.commit,
+                payload: encodeCommitFrame({
+                  commit: pending.commit,
+                  sealedEntries: new Uint8Array(),
+                }),
+              }),
             )
         )
           throw new TypeError('Invalid memory captured acceptance')
@@ -1632,7 +1634,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           verdict.verdict.verdict !== 'confirmed' ||
           verdict.verdict.position !== proof.position ||
           verdict.verdict.commitDigest !== digestAppliedCommit(pending.commit) ||
-          pending.judgeVerdict(verdict) !== 'authoritative'
+          (await pending.judgeVerdict(verdict)) !== 'authoritative'
         )
           throw new TypeError('Unconfirmed memory captured acceptance')
         await capturedDependencies.accept(pending, copyRecoverySource(expected), proof, write)
@@ -1823,10 +1825,10 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
                           : { [localDID]: options.signatureKey },
                     }),
               })
-              const payload = encodeHandshakeFrame(
-                HANDSHAKE_KIND.commit,
-                encodeCommitFrame(commit, new Uint8Array()),
-              )
+              const payload = encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.commit,
+                payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+              })
               const text = (value: unknown): value is string =>
                 typeof value === 'string' && value.length > 0
               validateCaptureHead(record.expectedHead)
@@ -2551,7 +2553,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         }
         return { epoch, valid: true }
       }),
-    processCommit: (input: Uint8Array, inputContext: CommitContext) => {
+    processCommit: ({ commit: input, context: inputContext }) => {
       const commit = copyBytes(input)
       const context = {
         ...inputContext,
@@ -2631,10 +2633,10 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           const tokens =
             context.sealedEntries === undefined
               ? []
-              : await createLedgerEntryResolver(
-                  context.sealedEntries,
-                  options.openEntries ?? createFakeCrypto({ epoch }).openEntries,
-                )(missing)
+              : await createLedgerEntryResolver({
+                  sealedEntries: context.sealedEntries,
+                  openEntries: options.openEntries ?? createFakeCrypto({ epoch }).openEntries,
+                })(missing)
           for (const token of tokens) {
             const id = entryDigest(token)
             // Content-addressed: a body binds to the id it hashes to, or it is ignored.
@@ -2794,7 +2796,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     releaseRecoveryRequest(requestKey) {
       requestKey.fill(0)
     },
-    async createRecoveryRequest(requestID: string, _deadlineMs?: number, comparisonEpoch?: number) {
+    async createRecoveryRequest({ requestID, deadlineMs: _deadlineMs, comparisonEpoch }) {
       const requesterDID = localDID ?? ''
       const privateKey = x25519.utils.randomSecretKey()
       if (
@@ -2817,10 +2819,10 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         ),
       }
     },
-    async confirmationKey(position, commitDigest) {
+    async confirmationKey({ position, commitDigest }) {
       return { epoch, key: confirmationKeyAt(epoch, position, commitDigest) }
     },
-    async sealRecoveryVerdict(request, verdict: RecoveryVerdict) {
+    async sealRecoveryVerdict({ request, verdict }) {
       const to = authorize(request, 'sealRecoveryVerdict', false)
       if (
         !isRecoveryVerdict(verdict) ||
@@ -2834,7 +2836,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         fromUTF(JSON.stringify({ signer: localDID, verdict })),
       )
     },
-    async openRecoveryVerdict(sealed, requestID, requestKey) {
+    async openRecoveryVerdict({ sealed, requestID, requestKey }) {
       const opened = openReply(SEAL_DOMAIN.verdict, sealed, requestID, requestKey)
       if (opened == null) return null
       try {
@@ -2862,7 +2864,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       // is a peer left stranded with an empty ledger, reporting itself healthy.
       return sealReply(SEAL_DOMAIN.ledger, to, fromUTF(JSON.stringify(serveLedger(ledgerTokens()))))
     },
-    async openSealedLedger(sealed: Uint8Array, requestID: string, requestKey: Uint8Array) {
+    async openSealedLedger({ sealed, requestID, requestKey }) {
       // The key is NOT consumed: every responder answers a gather, and a requester that drops
       // a lying responder's reply must still be able to open the next honest one.
       const opened = openReply(SEAL_DOMAIN.ledger, sealed, requestID, requestKey)
@@ -2875,11 +2877,11 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         return null
       }
     },
-    async applyRecovery(
-      sealed: Uint8Array,
-      requestID: string,
-      requestKey: Uint8Array,
-    ): Promise<PendingRecovery | { renewalRequired: true } | null> {
+    async applyRecovery({
+      sealed,
+      requestID,
+      requestKey,
+    }): Promise<PendingRecovery | { renewalRequired: true } | null> {
       const info = open(sealed, requestID, requestKey)
       if (info == null) return null
       if (controllerLog != null) {

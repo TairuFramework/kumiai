@@ -161,7 +161,7 @@ async function setup(
       ? undefined
       : await (async () => {
           const invitee = randomIdentity()
-          const bundle = await createKeyPackageBundle(invitee)
+          const bundle = await createKeyPackageBundle({ identity: invitee })
           const { invite } = await rawAccess.createInvite({
             recipientDID: invitee.id,
             permission: 'member',
@@ -216,14 +216,18 @@ async function setup(
             }
           }
           const invitee = randomIdentity()
-          const bundle = await createKeyPackageBundle(invitee)
+          const bundle = await createKeyPackageBundle({ identity: invitee })
           const { invite } = await createInvite({
             group: handle,
             identity: local.identity,
             recipientDID: invitee.id,
             permission: 'member',
           })
-          const result = await commitInvite(handle, bundle.publicPackage, invite)
+          const result = await commitInvite({
+            group: handle,
+            keyPackage: bundle.publicPackage,
+            invite,
+          })
           return {
             commit: result.commitMessage,
             digest: digestAppliedCommit(result.commitMessage),
@@ -267,10 +271,10 @@ async function setup(
       await build.prepareBuild(op, async (built, seal) => {
         const { sealed } = seal
         return {
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(built.commit, sealed),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit: built.commit, sealedEntries: sealed }),
+          }),
           publishID: crypto.randomUUID(),
           expectedHead: null,
         }
@@ -290,11 +294,14 @@ async function setup(
     let commit: Uint8Array
     if (mode === 'double') commit = memoryModel(remote.handle).buildCommit()
     else commit = (await commitKeyRotation(remote.handle)).commitMessage
-    const entryKey = await deriveEntryKey(remote.handle)
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(commit, sealEntries(entryKey, encodeLedgerEntries([]))),
-    )
+    const entryKey = await deriveEntryKey({ handle: remote.handle })
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit,
+        sealedEntries: sealEntries({ key: entryKey, entries: encodeLedgerEntries([]) }),
+      }),
+    })
     entryKey.fill(0)
     return { commit, payload }
   })()
@@ -432,13 +439,20 @@ async function setup(
       const commit =
         mode === 'double'
           ? memoryModel(remote.handle).buildCommit([], { removes: [local.identity.id] })
-          : (await removeMember(remote.handle, local.handle.state.privatePath.leafIndex))
-              .commitMessage
-      const entryKey = await deriveEntryKey(remote.handle)
-      const payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(commit, sealEntries(entryKey, encodeLedgerEntries([]))),
-      )
+          : (
+              await removeMember({
+                group: remote.handle,
+                leafIndex: local.handle.state.privatePath.leafIndex,
+              })
+            ).commitMessage
+      const entryKey = await deriveEntryKey({ handle: remote.handle })
+      const payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({
+          commit,
+          sealedEntries: sealEntries({ key: entryKey, entries: encodeLedgerEntries([]) }),
+        }),
+      })
       entryKey.fill(0)
       await publish({
         senderDID: remote.identity.id,
@@ -475,10 +489,10 @@ async function setup(
       await publish({
         senderDID: remote.identity.id,
         topicID: target.topicID,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.commit,
-          encodeCommitFrame(commit, new Uint8Array()),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+        }),
         retain: 'log',
         publishID: crypto.randomUUID(),
       })
@@ -502,28 +516,31 @@ async function setup(
       afterApply = fn
     },
     applyInbound: async (overrides: ControlChanges = {}) =>
-      (await makeMLS()).processCommit(inbound.commit, {
-        senderDID: remote.identity.id,
-        adoption: (staged) => ({
-          mutationID: crypto.randomUUID(),
-          changes: {
-            commitOnce: null,
-            deleteOperations: [op.id],
-            putOutcomes: [{ id: op.id, opID: op.id, at: Date.now(), kind: 'lost' }],
-            putApplied: [
-              {
-                epoch: sourceEpoch,
-                digest: inboundDigest,
-                payloadDigest: digestAppliedCommit(inbound.payload),
-                sequenceID: asLogPosition('000000000001'),
-                opID: null,
-                removed: staged.removed,
-              },
-            ],
-            cursor: { epoch: staged.epochAfter, position: asLogPosition('000000000001') },
-            ...overrides,
-          },
-        }),
+      (await makeMLS()).processCommit({
+        commit: inbound.commit,
+        context: {
+          senderDID: remote.identity.id,
+          adoption: (staged) => ({
+            mutationID: crypto.randomUUID(),
+            changes: {
+              commitOnce: null,
+              deleteOperations: [op.id],
+              putOutcomes: [{ id: op.id, opID: op.id, at: Date.now(), kind: 'lost' }],
+              putApplied: [
+                {
+                  epoch: sourceEpoch,
+                  digest: inboundDigest,
+                  payloadDigest: digestAppliedCommit(inbound.payload),
+                  sequenceID: asLogPosition('000000000001'),
+                  opID: null,
+                  removed: staged.removed,
+                },
+              ],
+              cursor: { epoch: staged.epochAfter, position: asLogPosition('000000000001') },
+              ...overrides,
+            },
+          }),
+        },
       }),
     control: () => fixture.device.groups.ports(key).control.load(),
     async restart() {
@@ -676,37 +693,40 @@ for (const mode of ['real-mls', 'double'] as const) {
           .device.groups.ports(h.key)
           .control.apply({ putRejoin: record }, crypto.randomUUID())
         const removal = await h.appendRemoval()
-        const result = await (await h.makeInbound(h.access)).processCommit(removal.commit, {
-          senderDID: h.remote.identity.id,
-          adoption: (staged) => ({
-            mutationID: crypto.randomUUID(),
-            changes: {
-              commitOnce: null,
-              deleteOperations: ['local-work'],
-              deleteRejoin: true,
-              putOutcomes: [
-                {
-                  id: 'removed-intent',
-                  opID: 'local-work',
-                  at: 1,
-                  kind: 'rejected',
-                  reason: 'removed',
-                },
-                { id: 'removed-rejoin', opID: null, at: 1, kind: 'unknown' },
-              ],
-              putApplied: [
-                {
-                  epoch: h.sourceEpoch,
-                  digest: digestAppliedCommit(removal.commit),
-                  payloadDigest: digestAppliedCommit(removal.payload),
-                  sequenceID: asLogPosition('000000000001'),
-                  opID: null,
-                  removed: staged.removed,
-                },
-              ],
-              cursor: { epoch: staged.epochAfter, position: asLogPosition('000000000001') },
-            },
-          }),
+        const result = await (await h.makeInbound(h.access)).processCommit({
+          commit: removal.commit,
+          context: {
+            senderDID: h.remote.identity.id,
+            adoption: (staged) => ({
+              mutationID: crypto.randomUUID(),
+              changes: {
+                commitOnce: null,
+                deleteOperations: ['local-work'],
+                deleteRejoin: true,
+                putOutcomes: [
+                  {
+                    id: 'removed-intent',
+                    opID: 'local-work',
+                    at: 1,
+                    kind: 'rejected',
+                    reason: 'removed',
+                  },
+                  { id: 'removed-rejoin', opID: null, at: 1, kind: 'unknown' },
+                ],
+                putApplied: [
+                  {
+                    epoch: h.sourceEpoch,
+                    digest: digestAppliedCommit(removal.commit),
+                    payloadDigest: digestAppliedCommit(removal.payload),
+                    sequenceID: asLogPosition('000000000001'),
+                    opID: null,
+                    removed: staged.removed,
+                  },
+                ],
+                cursor: { epoch: staged.epochAfter, position: asLogPosition('000000000001') },
+              },
+            }),
+          },
         })
         expect(result).toMatchObject({ applied: true, advanced: false })
         const control = await h.control()
@@ -853,10 +873,11 @@ for (const mode of ['real-mls', 'double'] as const) {
             options: fixture.environment.options,
           })
           const process = handle.processMessage.bind(handle)
-          handle.processMessage = (message, opts) => {
+          handle.processMessage = ({ message, ...opts }) => {
             const persist = opts?.persist
-            if (persist === undefined) return process(message, opts)
-            return process(message, {
+            if (persist === undefined) return process({ message, ...opts })
+            return process({
+              message,
               ...opts,
               persist: async (candidate, context) => {
                 changed = true
@@ -889,9 +910,10 @@ for (const mode of ['real-mls', 'double'] as const) {
       const removal =
         mode === 'double'
           ? memoryModel(remote).buildCommit([], { removes: [member.identity.id] })
-          : (await removeMember(remote, local.state.privatePath.leafIndex)).commitMessage
+          : (await removeMember({ group: remote, leafIndex: local.state.privatePath.leafIndex }))
+              .commitMessage
       const epoch = local.epoch
-      await local.processMessage(removal)
+      await local.processMessage({ message: removal })
       expect(local.epoch).toBe(epoch)
       expect(local.listMembers().some((member) => member.id === local.credential.id)).toBe(false)
       expect(await local.verifyCommitSignature(own)).toBe(false)

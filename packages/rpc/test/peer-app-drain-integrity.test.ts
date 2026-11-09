@@ -25,7 +25,11 @@ describe('the drain retains unread frames and advances only completed positions'
     const seen: Array<unknown> = []
     const pruned: Array<AppWindowPruned> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -47,7 +51,9 @@ describe('the drain retains unread frames and advances only completed positions'
       senderDID: 'mallory',
       topicID,
       retain: 'log',
-      payload: await forged.wrap(encodeEventFrame('chat/posted', { text: 'from nowhere' })),
+      payload: await forged.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'from nowhere' } }),
+      }),
     })
 
     const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -80,7 +86,11 @@ describe('the drain retains unread frames and advances only completed positions'
     const recoverySecret = new Uint8Array(32).fill(0x92)
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -110,10 +120,12 @@ describe('the drain retains unread frames and advances only completed positions'
 
     const cursorWrites: Array<{ position: string; delivered: Array<unknown> }> = []
     const save = bob.appCursorStore.save.bind(bob.appCursorStore)
-    vi.spyOn(bob.appCursorStore, 'save').mockImplementation(async (topic, position) => {
-      if (topic === topicID) cursorWrites.push({ position, delivered: [...seen] })
-      await save(topic, position)
-    })
+    vi.spyOn(bob.appCursorStore, 'save').mockImplementation(
+      async ({ topicID: topic, position }) => {
+        if (topic === topicID) cursorWrites.push({ position, delivered: [...seen] })
+        await save({ topicID: topic, position })
+      },
+    )
     const restarted = makeMLSPeer(hub, 'bob', recoverySecret, {
       members: ['alice', 'bob'],
       restartOf: bob,
@@ -155,7 +167,11 @@ describe('the drain retains unread frames and advances only completed positions'
     const recoverySecret = new Uint8Array(32).fill(0x97)
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -211,7 +227,11 @@ describe('the drain retains unread frames and advances only completed positions'
     const recoverySecret = new Uint8Array(32).fill(0x93)
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -283,7 +303,11 @@ describe('the drain retains unread frames and advances only completed positions'
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x94)
     const seen: Array<unknown> = []
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
@@ -303,7 +327,7 @@ describe('the drain retains unread frames and advances only completed positions'
     const unwrap = receiver.unwrap
     receiver.unwrap = async (...args) => {
       const opened = await unwrap(...args)
-      if (!injected && args[1]?.frame !== undefined) {
+      if (!injected && args[0]?.frame !== undefined) {
         injected = true
         const atTwo = createFakeCrypto({ epoch: 2, localDID: 'alice' })
         hub.detach('bob')
@@ -311,7 +335,8 @@ describe('the drain retains unread frames and advances only completed positions'
           senderDID: 'alice',
           topicID,
           retain: 'log',
-          payload: await atTwo.wrap(encodeEventFrame('chat/posted', { text: 'mid-walk, at two' }), {
+          payload: await atTwo.wrap({
+            bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'mid-walk, at two' } }),
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           }),
         })
@@ -367,7 +392,11 @@ describe('the drain delivers only what the live lane would', () => {
       'chat/posted': (ctx: { data: unknown }) => void posted.push(ctx.data),
       'chat/changed': (ctx: { data: unknown }) => void changed.push(ctx.data),
     }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -389,12 +418,13 @@ describe('the drain delivers only what the live lane would', () => {
     // generation is refused by `unwrap` as a spent key, so the frame dies as unopenable and the
     // retention check below is never reached: the assertion holds for the wrong reason and the
     // guard it is written about can be deleted with this test still green.
-    await atOne.wrap(new Uint8Array())
+    await atOne.wrap({ bytes: new Uint8Array() })
     await hub.publish({
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await atOne.wrap(encodeEventFrame('chat/changed', { text: 'alice is typing' }), {
+      payload: await atOne.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/changed', data: { text: 'alice is typing' } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -435,7 +465,11 @@ describe('the drain delivers only what the live lane would', () => {
     const recoverySecret = new Uint8Array(32).fill(0x98)
     const posted: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void posted.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -454,7 +488,8 @@ describe('the drain delivers only what the live lane would', () => {
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await atOne.wrap(encodeEventFrame('chat/posted', { kind: 'req', rid: 'x' }), {
+      payload: await atOne.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { kind: 'req', rid: 'x' } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -493,7 +528,11 @@ describe('the drain delivers only what the live lane would', () => {
     const recoverySecret = new Uint8Array(32).fill(0x96)
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {

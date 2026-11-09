@@ -534,14 +534,14 @@ test('all devices legacy halted exit through successor', async () => {
         expect(kinds(device.identity.id, HANDSHAKE_KIND.recoveryRequest)).toBeGreaterThan(0),
       )
       const requestID = crypto.randomUUID()
-      const request = await requester.createRecoveryRequest(requestID)
+      const request = await requester.createRecoveryRequest({ requestID })
       await hub.publish({
         senderDID: other.device.identity.id,
         topicID: rendezvousTopic(await requester.exportRecoverySecret()),
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryRequest,
-          encodeRecoveryRequest(requestID, request.request),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryRequest,
+          payload: encodeRecoveryRequest({ requestID, request: request.request }),
+        }),
       })
     }
     for (const { device } of devices) {

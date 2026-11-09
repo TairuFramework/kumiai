@@ -45,7 +45,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
           }),
         ).rejects.toMatchObject({ reason: 'invalid-genesis' })
-        await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+        await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
           ApplicationSendRefusedError,
         )
         expect(() => bindSendCeiling(input, () => 16)).toThrow(TypeError)
@@ -73,7 +73,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         )
         expect(restored).toHaveLength(1)
         for (const handle of restored) {
-          await expect(handle.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+          await expect(handle.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
             ApplicationSendRefusedError,
           )
           expect(() => bindSendCeiling(handle, () => 16)).toThrow(TypeError)
@@ -92,9 +92,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           packageUse: history.packageUse,
         })
         await fixture.registry.seed(history.unusedOlder, { packageUse: history.packageUse })
-        await expect(history.unusedOlder.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
-          ApplicationSendRefusedError,
-        )
+        await expect(
+          history.unusedOlder.encrypt({ plaintext: new Uint8Array([1]) }),
+        ).rejects.toBeInstanceOf(ApplicationSendRefusedError)
         expect(() => bindSendCeiling(history.unusedOlder, () => 16)).toThrow(TypeError)
       } finally {
         await fixture.close()
@@ -111,7 +111,7 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
       let checked = false
       const result = await f
         .port(async (operation, source) => {
-          await expect(source.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+          await expect(source.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
             ApplicationSendRefusedError,
           )
           expect(() => bindSendCeiling(source, () => 16)).toThrow(TypeError)
@@ -135,15 +135,21 @@ test('simple access keeps read, mutate and replacement handles send-capable', as
   const f = await authoringAccessFixture('simple')
   try {
     await f.access.read(async (handle) => {
-      await expect(handle.encrypt(new Uint8Array([1]))).resolves.toBeInstanceOf(Uint8Array)
+      await expect(handle.encrypt({ plaintext: new Uint8Array([1]) })).resolves.toBeInstanceOf(
+        Uint8Array,
+      )
     })
     await f.access.mutate(async (handle, persist) => {
       await persist(handle)
-      await expect(handle.encrypt(new Uint8Array([2]))).resolves.toBeInstanceOf(Uint8Array)
+      await expect(handle.encrypt({ plaintext: new Uint8Array([2]) })).resolves.toBeInstanceOf(
+        Uint8Array,
+      )
     })
     const next = await f.access.read((handle) => f.restoreStored(encodeClientState(handle.state)))
     await f.access.replace(next)
-    await expect(next.encrypt(new Uint8Array([3]))).resolves.toBeInstanceOf(Uint8Array)
+    await expect(next.encrypt({ plaintext: new Uint8Array([3]) })).resolves.toBeInstanceOf(
+      Uint8Array,
+    )
   } finally {
     await f.close()
   }
@@ -205,7 +211,9 @@ for (const restored of [false, true]) {
         }),
       ).toBe('installed')
       await f.access.read(async (handle) => {
-        await expect(handle.encrypt(new Uint8Array([1]))).resolves.toBeInstanceOf(Uint8Array)
+        await expect(handle.encrypt({ plaintext: new Uint8Array([1]) })).resolves.toBeInstanceOf(
+          Uint8Array,
+        )
       })
     } finally {
       await f.close()
@@ -230,7 +238,7 @@ for (const registryBacked of [false, true]) {
       } else {
         if (simple === null || requester === undefined) throw new Error('Missing simple host')
         const requestID = 'simple-denial'
-        const { request, requestKey } = await requester.createRecoveryRequest(requestID)
+        const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
         const sealed = await simple.responder.sealGroupInfo(request, null)
         if (sealed === null) throw new Error('Missing recovery reply')
         capture = { sealed, requestID, requestKey }
@@ -257,12 +265,14 @@ for (const registryBacked of [false, true]) {
       if (restoredHandle === undefined) throw new Error('Missing restored recovery handle')
       for (const handle of [fresh, restoredHandle]) {
         if (registryBacked) {
-          await expect(handle.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+          await expect(handle.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
             ApplicationSendRefusedError,
           )
           expect(() => bindSendCeiling(handle, () => 16)).toThrow(TypeError)
         } else {
-          await expect(handle.encrypt(new Uint8Array([1]))).resolves.toBeInstanceOf(Uint8Array)
+          await expect(handle.encrypt({ plaintext: new Uint8Array([1]) })).resolves.toBeInstanceOf(
+            Uint8Array,
+          )
         }
       }
     } finally {

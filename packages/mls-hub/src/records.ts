@@ -18,6 +18,16 @@ export type StoredRecord<Kind extends RecordKind = RecordKind> = {
   notAfter: number
 }
 
+type MemoryRecordStorePutParams<R extends StoredRecord> = {
+  ownerDID: string
+  record: R
+}
+
+type MemoryRecordStoreDeleteParams = {
+  ownerDID: string
+  ref: string
+}
+
 /**
  * The owner-scoped, replace-by-`ref`, non-aliasing map both in-memory reference stores are.
  *
@@ -28,8 +38,8 @@ export function createMemoryRecordStore<R extends StoredRecord>(
   reusable = false,
 ): {
   list(ownerDID: string): Promise<Array<R>>
-  put(ownerDID: string, record: R): Promise<void>
-  delete(ownerDID: string, ref: string): Promise<void>
+  put(params: MemoryRecordStorePutParams<R>): Promise<void>
+  delete(params: MemoryRecordStoreDeleteParams): Promise<void>
   consume(ref: string, groupID: string): Promise<void>
   receipt(ref: string): Promise<{ groupID: string } | null>
 } {
@@ -47,7 +57,7 @@ export function createMemoryRecordStore<R extends StoredRecord>(
       const records = current().byOwner.get(ownerDID)
       return records == null ? [] : [...records.values()].map((record) => ({ ...record }))
     },
-    async put(ownerDID: string, record: R): Promise<void> {
+    async put({ ownerDID, record }: MemoryRecordStorePutParams<R>): Promise<void> {
       let records = current().byOwner.get(ownerDID)
       if (records == null) {
         records = new Map()
@@ -55,7 +65,7 @@ export function createMemoryRecordStore<R extends StoredRecord>(
       }
       records.set(record.ref, { ...record })
     },
-    async delete(ownerDID: string, ref: string): Promise<void> {
+    async delete({ ownerDID, ref }: MemoryRecordStoreDeleteParams): Promise<void> {
       const held = current()
       const records = held.byOwner.get(ownerDID)
       if (records?.has(ref) !== true) return

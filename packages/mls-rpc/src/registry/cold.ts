@@ -66,7 +66,7 @@ export async function restoreValidated(
       const handle = denyApplicationSend(
         restrictCommitAuthoring(await environment.restore(copyRecord(value.record))),
       )
-      validateRegistryHandle({
+      await validateRegistryHandle({
         handle,
         key: { ...value.key },
         record: copyRecord(value.record),
@@ -163,7 +163,7 @@ export async function loadValidatedGroup(
     const handle = denyApplicationSend(
       restrictCommitAuthoring(await environment.restore(copyRecord(retainedRecord))),
     )
-    validateRegistryHandle({
+    await validateRegistryHandle({
       handle,
       key,
       record: retainedRecord,

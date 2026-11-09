@@ -156,27 +156,29 @@ test('an adopted external response survives restart and answers confirmation', a
   await again.peer.replay()
   const requester = makeMLSPeer(hub, 'carol', secret, { members, epoch: 2 })
   peers.push(requester)
-  const { request } = await requester.mls.createRecoveryRequest('durable-confirmation')
+  const { request } = await requester.mls.createRecoveryRequest({
+    requestID: 'durable-confirmation',
+  })
   const seal = vi.spyOn(again.mls, 'sealRecoveryVerdict')
   await hub.publish({
     senderDID: 'carol',
     topicID: rendezvousTopic(secret),
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.recoveryConfirmRequest,
-      await encodeSignedRecoveryConfirmation(requester.mls, {
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+      payload: await encodeSignedRecoveryConfirmation(requester.mls, {
         requestID: 'durable-confirmation',
         request,
         position: result.sequenceID,
         commitDigest: digest,
         commit: publishedCommitBytes(hub, result.sequenceID),
       }),
-    ),
+    }),
   })
   await vi.waitFor(() =>
-    expect(seal).toHaveBeenCalledWith(
+    expect(seal).toHaveBeenCalledWith({
       request,
-      expect.objectContaining({ verdict: 'confirmed', epoch: 2 }),
-    ),
+      verdict: expect.objectContaining({ verdict: 'confirmed', epoch: 2 }),
+    }),
   )
 })
 

@@ -361,7 +361,7 @@ test.each(mlsExamples)('documented MLS reads the stored identity (example %#)', 
   expect(await mls.readRecoverySource()).toEqual(
     await access.readControl(async ({ source }) => source),
   )
-  const { request } = await mls.createRecoveryRequest('readme-capture')
+  const { request } = await mls.createRecoveryRequest({ requestID: 'readme-capture' })
   const head = (await stored.control.load()).cursor?.position ?? null
   expect(await mls.sealGroupInfo(request, head)).toBeInstanceOf(Uint8Array)
 })
@@ -457,9 +457,12 @@ test.each(examples)(
       entrySlot: member.slot,
     })
     const write = { mutationID: 'documented-adoption', changes: { deleteRejoin: true as const } }
-    await mls.processCommit(await buildRealCommit(group), {
-      sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
-      adoption: () => write,
+    await mls.processCommit({
+      commit: await buildRealCommit(group),
+      context: {
+        sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
+        adoption: () => write,
+      },
     })
     expect(stored.snapshot().mutationID).toBe(write.mutationID)
     expect(stored.snapshot().state).toEqual(encodeClientState(member.handle.state))

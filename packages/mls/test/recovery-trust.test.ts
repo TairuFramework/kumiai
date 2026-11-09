@@ -23,10 +23,10 @@ test('controller-less capture authenticates an origin member without controller 
   const fixture = await captureFixture({ standard: true })
   const signer = agent(52)
   const added = await rawAdd(fixture.group, signer)
-  const author = deriveGroup(fixture.group, added.result.newState)
+  const author = await deriveGroup(fixture.group, added.result.newState)
   const trust = { ...fixture.trust, signerTree: structuredClone(author.state.ratchetTree) }
   expect(
-    recoverySignerEligibleFromPublic({
+    await recoverySignerEligibleFromPublic({
       tree: trust.signerTree,
       anchor: author.anchor,
       known: trust.registry,
@@ -42,9 +42,9 @@ test('controller-less verdicts leave confirmation authority to the tuple and req
   const fixture = await captureFixture({ standard: true })
   const signer = agent(52)
   const added = await rawAdd(fixture.group, signer)
-  const author = deriveGroup(fixture.group, added.result.newState)
+  const author = await deriveGroup(fixture.group, added.result.newState)
   const memberTrust = { ...fixture.trust, signerTree: structuredClone(author.state.ratchetTree) }
-  const signerGroup = (await mls.createGroup(signer, author.groupID)).group
+  const signerGroup = (await mls.createGroup({ identity: signer, groupID: author.groupID })).group
   const binding = {
     groupID: author.groupID,
     requestID: 'capture',
@@ -184,7 +184,7 @@ test('retained authority checks a distinct signer and refuses malformed tree bin
       tree.push(undefined, extra)
       const changed = { ...params, trust: { ...trust, signerTree: tree } }
       expect(
-        recoverySignerEligibleFromPublic({
+        await recoverySignerEligibleFromPublic({
           tree,
           anchor: author.anchor,
           known: trust.registry,
@@ -228,7 +228,7 @@ test('retained authority checks a distinct signer and refuses malformed tree bin
 
 test('requests and verdicts use retained public trust without private state', async () => {
   const fixture = await captureFixture()
-  const verified = await mls.verifyRecoveryRequest(fixture.held.request)
+  const verified = await mls.verifyRecoveryRequest({ token: fixture.held.request })
   expect(verified.groupID).toBe(fixture.trust.groupID)
   expect(verified.requesterDID).toBe(fixture.identity.id)
   expect(fixture.held.requestKey).toHaveLength(32)

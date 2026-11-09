@@ -52,15 +52,15 @@ afterEach(() => vi.restoreAllMocks())
 async function pair() {
   const identity = randomIdentity()
   const peer = randomIdentity()
-  const { group } = await createGroup(identity, 'authoring-permit')
+  const { group } = await createGroup({ identity, groupID: 'authoring-permit' })
   const { invite } = await createInvite({
     group,
     identity,
     recipientDID: peer.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle(peer)
-  const added = await commitInvite(group, bundle.publicPackage, invite)
+  const bundle = await createKeyPackageBundle({ identity: peer })
+  const added = await commitInvite({ group, keyPackage: bundle.publicPackage, invite })
   const { group: joined } = await processWelcome({
     identity: peer,
     invite,
@@ -107,13 +107,16 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
     name: 'commitLedgerEntries',
     prepare: async () => {
       const { group, identity, peer } = await pair()
-      const token = await signLedgerEntry(identity, {
-        type: 'kumiai.role',
-        groupID: group.groupID,
-        subject: peer.id,
-        value: 'member',
+      const token = await signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: group.groupID,
+          subject: peer.id,
+          value: 'member',
+        },
       })
-      return { group, build: (group) => commitLedgerEntries(group, [token]) }
+      return { group, build: (group) => commitLedgerEntries({ group, tokens: [token] }) }
     },
   },
   {
@@ -127,15 +130,21 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
         recipientDID: peer.id,
         permission: 'member',
       })
-      const bundle = await createKeyPackageBundle(peer)
-      return { group, build: (group) => commitInvite(group, bundle.publicPackage, invite) }
+      const bundle = await createKeyPackageBundle({ identity: peer })
+      return {
+        group,
+        build: (group) => commitInvite({ group, keyPackage: bundle.publicPackage, invite }),
+      }
     },
   },
   {
     name: 'removeMember',
     prepare: async () => {
       const { group, joined } = await pair()
-      return { group, build: (group) => removeMember(group, joined.state.privatePath.leafIndex) }
+      return {
+        group,
+        build: (group) => removeMember({ group, leafIndex: joined.state.privatePath.leafIndex }),
+      }
     },
   },
   {
@@ -145,7 +154,9 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       return {
         group,
         build: (group) =>
-          registerDevice(group, managerIdentity, {
+          registerDevice({
+            group,
+            identity: managerIdentity,
             device: managerIdentity.id,
             controller: controllerID,
           }),
@@ -164,7 +175,9 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       return {
         group,
         build: (group) =>
-          labelDevice(group, managerIdentity, {
+          labelDevice({
+            group,
+            identity: managerIdentity,
             device: targetDeviceID,
             label: 'Laptop',
             capability,
@@ -187,7 +200,9 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       return {
         group,
         build: (group) =>
-          addDevice(group, managerIdentity, {
+          addDevice({
+            group,
+            identity: managerIdentity,
             keyPackage: bundle.publicPackage,
             device: leaf.deviceID,
             controller: controllerID,
@@ -208,10 +223,7 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       return {
         group,
         build: (group) =>
-          revokeDevice(group, managerIdentity, {
-            device: targetDeviceID,
-            capability,
-          }),
+          revokeDevice({ group, identity: managerIdentity, device: targetDeviceID, capability }),
       }
     },
   },
@@ -222,7 +234,9 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       return {
         group,
         build: (group) =>
-          announceControllerBeacon(group, managerIdentity, {
+          announceControllerBeacon({
+            group,
+            identity: managerIdentity,
             controller: controllerID,
             logLength: 7,
             headDigest: 'zDet7',
@@ -234,7 +248,7 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
     name: 'commitSelfRemovals',
     prepare: async () => {
       const { author: group, joined } = await lifecyclePair()
-      await group.processMessage((await proposeSelfRemoval(joined)).frame)
+      await group.processMessage({ message: (await proposeSelfRemoval(joined)).frame })
       return { group, build: commitSelfRemovals }
     },
   },
@@ -243,14 +257,17 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
     prepare: async () => {
       const { group, identity } = await pipelineGroup()
       const binding = await timedBinding({ identity, iat: 150, exp: 250 })
-      return { group, build: (group) => renewLeaf(group, binding) }
+      return { group, build: (group) => renewLeaf({ group, binding }) }
     },
   },
   {
     name: 'removeLapsedLeaves',
     prepare: async () => {
       const { author, identity } = await lifecyclePair(110)
-      const renewed = await renewLeaf(author, await timedBinding({ identity, iat: 150, exp: 250 }))
+      const renewed = await renewLeaf({
+        group: author,
+        binding: await timedBinding({ identity, iat: 150, exp: 250 }),
+      })
       return { group: renewed.newGroup, build: removeLapsedLeaves }
     },
   },
@@ -260,7 +277,7 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       const { author: group, peer } = await lifecyclePair()
       const log = [
         inception,
-        revokeChain({
+        await revokeChain({
           seed: controllerSeed,
           profile: 0,
           did: controllerID,
@@ -271,7 +288,7 @@ const builders: Array<{ name: string; prepare: () => Promise<BuilderFixture> }> 
       return {
         group,
         build: (group) =>
-          revokeWithProof(group, { deny: [peer.id], log: { chain: log, events: [] } }),
+          revokeWithProof({ group, deny: [peer.id], log: { chain: log, events: [] } }),
       }
     },
   },
@@ -301,15 +318,18 @@ test.each(builders)(
 
 test('restriction precedes a failing ledger fold', async () => {
   const { group, peer } = await pair()
-  const token = await signLedgerEntry(peer, {
-    type: 'kumiai.role',
-    groupID: group.groupID,
-    subject: peer.id,
-    value: 'admin',
+  const token = await signLedgerEntry({
+    identity: peer,
+    entry: {
+      type: 'kumiai.role',
+      groupID: group.groupID,
+      subject: peer.id,
+      value: 'admin',
+    },
   })
-  await expect(commitLedgerEntries(group, [token])).rejects.toThrow('cannot enact')
+  await expect(commitLedgerEntries({ group, tokens: [token] })).rejects.toThrow('cannot enact')
   restrictCommitAuthoring(group)
-  await expect(commitLedgerEntries(group, [token])).rejects.toBeInstanceOf(
+  await expect(commitLedgerEntries({ group, tokens: [token] })).rejects.toBeInstanceOf(
     CommitAuthoringRefusedError,
   )
 })
@@ -328,11 +348,11 @@ test('derived handles inherit restriction from restricted and permit handles', a
   const { group } = await pair()
   const restore = restoreFromBytes(group)
   restrictCommitAuthoring(group)
-  const derived = deriveGroup(group, structuredClone(group.state))
+  const derived = await deriveGroup(group, structuredClone(group.state))
   await expect(commitKeyRotation(derived)).rejects.toBeInstanceOf(CommitAuthoringRefusedError)
   await expect(commitKeyRotation(group.clone())).rejects.toBeInstanceOf(CommitAuthoringRefusedError)
   await withCommitPermit(restore, async (permitted) => {
-    const derived = deriveGroup(permitted, structuredClone(permitted.state))
+    const derived = await deriveGroup(permitted, structuredClone(permitted.state))
     await expect(commitKeyRotation(permitted.clone())).rejects.toBeInstanceOf(
       CommitAuthoringRefusedError,
     )
@@ -371,9 +391,9 @@ test('an invite receipt binds independent encoded Welcome bytes from its constru
     recipientDID: recipient.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle(recipient)
+  const bundle = await createKeyPackageBundle({ identity: recipient })
   const { value, receipt } = await withCommitPermit(restoreFromBytes(group), (permitted) =>
-    commitInvite(permitted, bundle.publicPackage, invite),
+    commitInvite({ group: permitted, keyPackage: bundle.publicPackage, invite }),
   )
   expect(receipt).toHaveProperty('welcome', value.welcomeMessage)
   const encoded = value.welcomeMessage.slice()
@@ -517,7 +537,7 @@ test('a caught synchronous construction failure still rejects the scope', async 
   await expect(
     withCommitPermit(restoreFromBytes(group), async (permitted) => {
       expect(() =>
-        authorPrivateCommit(permitted, () => {
+        authorPrivateCommit(permitted, async () => {
           throw failure
         }),
       ).toThrow(failure)
@@ -594,7 +614,7 @@ test('failed construction consumes the permit and callback failure revokes it', 
     withCommitPermit(restoreFromBytes(group), async (permitted) => {
       retained = permitted
       expect(() =>
-        authorPrivateCommit(permitted, () => {
+        authorPrivateCommit(permitted, async () => {
           throw failure
         }),
       ).toThrow(failure)
@@ -648,9 +668,9 @@ test('the receipt records both referenced foreign self-removal proposals', async
     third,
     await timedBinding({ identity: third, iat: 100, exp: 200 }),
   )
-  await joined.processMessage(added.message)
+  await joined.processMessage({ message: added.message })
   for (const member of [joined, added.joined]) {
-    await added.author.processMessage((await proposeSelfRemoval(member)).frame)
+    await added.author.processMessage({ message: (await proposeSelfRemoval(member)).frame })
   }
   const refs = Object.keys(added.author.state.unappliedProposals)
   expect(refs).toHaveLength(2)
@@ -669,11 +689,11 @@ test('the receipt records both referenced foreign self-removal proposals', async
 test('the check takes no lock while rotation and concurrent decryption complete', async () => {
   const { group, joined } = await pair()
   const payload = new TextEncoder().encode('concurrent receive')
-  const frame = await joined.encrypt(payload)
+  const frame = await joined.encrypt({ plaintext: payload })
   await withCommitPermit(restoreFromBytes(group), async (permitted) => {
     const [rotated, opened] = await Promise.all([
       commitKeyRotation(permitted),
-      permitted.decrypt(frame),
+      permitted.decrypt({ message: frame }),
     ])
     expect(rotated.epoch).toBe(group.epoch + 1n)
     expect(opened.payload).toEqual(payload)

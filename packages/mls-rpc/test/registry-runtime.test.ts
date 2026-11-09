@@ -72,7 +72,7 @@ async function installNext(fixture: RegistryFixtureBase, key: GroupKey) {
       epochAuthenticator: handle.state.keySchedule.epochAuthenticator,
       state: encodeClientState(handle.state),
     },
-    trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+    trust: await recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
   })
   expect(fixture.restoreCount(key.groupID)).toBe(count)
   return handle
@@ -131,15 +131,15 @@ for (const mode of ['real-mls', 'double'] as const) {
           registry: handle.registry,
           ownerDID: fixture.identity.id,
         }
-        expect(publicRuntimeFacts(params)).toEqual({
+        expect(await publicRuntimeFacts(params)).toEqual({
           members: [fixture.identity.id],
           ownPresent: true,
           lapsed: false,
         })
-        expect(publicRuntimeFacts(params)).toEqual(publicMembershipFacts(params))
+        expect(await publicRuntimeFacts(params)).toEqual(await publicMembershipFacts(params))
         expect(handle.listMembers().map((member) => member.id)).toEqual([fixture.identity.id])
         params.tree[handle.state.privatePath.leafIndex * 2] = undefined
-        expect(publicRuntimeFacts(params)).toEqual({
+        expect(await publicRuntimeFacts(params)).toEqual({
           members: [],
           ownPresent: false,
           lapsed: false,
@@ -161,27 +161,31 @@ for (const mode of ['real-mls', 'double'] as const) {
         fixture.environment.options.controller = binding
         fixture.environment.options.controllerLog = { chain: binding.prefix, events: [] }
         const options = fixture.environment.options
-        const original = (await createGroup(fixture.identity, groupID, options)).group
-        const clock = await signLedgerEntry(fixture.identity, {
-          type: 'kumiai.device',
-          groupID,
-          subject: binding.id,
-          value: {
-            op: 'clock',
-            time:
-              Number(
-                decodeSignedToken(
-                  binding.capability ??
-                    (() => {
-                      throw new Error('Missing fixture capability')
-                    })(),
-                ).payload.exp,
-              ) + 1,
+        const original = (await createGroup({ identity: fixture.identity, groupID, ...options }))
+          .group
+        const clock = await signLedgerEntry({
+          identity: fixture.identity,
+          entry: {
+            type: 'kumiai.device',
+            groupID,
+            subject: binding.id,
+            value: {
+              op: 'clock',
+              time:
+                Number(
+                  decodeSignedToken(
+                    binding.capability ??
+                      (() => {
+                        throw new Error('Missing fixture capability')
+                      })(),
+                  ).payload.exp,
+                ) + 1,
+            },
           },
         })
         await original.applyLedgerEntries([clock])
         const handle = await registryHandle({ mode, handle: original, options })
-        const facts = publicRuntimeFacts({
+        const facts = await publicRuntimeFacts({
           tree: handle.state.ratchetTree,
           anchor: handle.anchor,
           registry: handle.registry,
@@ -206,7 +210,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           trust: recoveryTrustFor(handle, key, null),
         })
         const access = await registry(fixture).access(groupID)
-        await fixture.device.groups.ports(key).cursor.save('lapsed', '1')
+        await fixture.device.groups.ports(key).cursor.save({ topicID: 'lapsed', position: '1' })
         expect(access.admission()).toEqual({ epoch: 0, admissible: false, reason: 'lapsed' })
         expect(access.runtime.snapshot()?.available).toBe(true)
         await fixture.installRows({ key, control: { strand: { reason: 'lost-state' } } })
@@ -358,7 +362,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               }),
             version: 3,
           },
-          { write: () => ports.cursor.save('topic', '1'), version: 3 },
+          { write: () => ports.cursor.save({ topicID: 'topic', position: '1' }), version: 3 },
         ]
         for (const { write, version } of writes) {
           const count = fixture.restoreCount(groupID)
@@ -459,7 +463,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           coordinatorBinding: binding,
           capability: {
             ...capability,
-            observe(groupID, onProof, afterRelease) {
+            observe(groupID, onProof, afterRelease, prepare) {
               return capability.observe(
                 groupID,
                 (value) => {
@@ -486,6 +490,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   onProof(value)
                 },
                 afterRelease,
+                prepare,
               )
             },
           },
@@ -599,7 +604,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           coordinatorBinding: binding,
           capability: {
             ...capability,
-            observe(groupID, onProof, afterRelease) {
+            observe(groupID, onProof, afterRelease, prepare) {
               return capability.observe(
                 groupID,
                 (value) => {
@@ -607,12 +612,13 @@ for (const mode of ['real-mls', 'double'] as const) {
                   onProof(value)
                 },
                 afterRelease,
+                prepare,
               )
             },
           },
         })
         const access = await registry(fixture).access(groupID)
-        await fixture.device.groups.ports(key).cursor.save('status', '1')
+        await fixture.device.groups.ports(key).cursor.save({ topicID: 'status', position: '1' })
         expect(access.runtime.snapshot()).toBeNull()
       } finally {
         await fixture.close()
@@ -747,7 +753,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               state: encodeClientState(handle.state),
               epochAuthenticator: handle.state.keySchedule.epochAuthenticator,
             })
-            await stores.trust.save(recoveryTrustFor(handle, nextKey, await stores.trust.load()))
+            await stores.trust.save(
+              await recoveryTrustFor(handle, nextKey, await stores.trust.load()),
+            )
             await writeInstallationCheckpoint(stores, {
               key: nextKey,
               handle,
@@ -866,7 +874,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               coordinatorBinding: binding,
               capability: {
                 ...capability,
-                observe(id, onProof, afterRelease) {
+                observe(id, onProof, afterRelease, prepare) {
                   return capability.observe(
                     id,
                     (value) => {
@@ -874,6 +882,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                       onProof(value)
                     },
                     afterRelease,
+                    prepare,
                   )
                 },
               },
@@ -928,7 +937,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           coordinatorBinding: binding,
           capability: {
             ...capability,
-            observe(id, onProof, afterRelease) {
+            observe(id, onProof, afterRelease, prepare) {
               return capability.observe(
                 id,
                 (value) => {
@@ -936,6 +945,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   onProof(value)
                 },
                 afterRelease,
+                prepare,
               )
             },
             read: (id, read) =>

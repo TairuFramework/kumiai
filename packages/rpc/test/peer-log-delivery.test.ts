@@ -54,7 +54,7 @@ describe('held live publication proof', () => {
       await queue.accept({
         protocol: 'chat',
         prc: 'chat/posted',
-        data: encodeEventFrame('chat/posted', { value: 1 }),
+        data: encodeEventFrame({ prc: 'chat/posted', data: { value: 1 } }),
       })
       const entered = deferred<void>()
       const release = deferred<void>()
@@ -314,7 +314,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     'physical removal reports gaps but removal of the cursor alone does not ($name)',
     async ({ Hub }) => {
       const hub = new Hub()
-      hub.subscribe('reader', 'topic')
+      hub.subscribe({ subscriberDID: 'reader', topicID: 'topic' })
       const a = await hub.publish({
         senderDID: 'alice',
         topicID: 'topic',
@@ -945,10 +945,10 @@ describe('recovery ordering', { concurrent: false }, () => {
     })
     await joined.persistInitialState()
     expect(
-      await joined.processCommit(
-        decodeCommitFrame(decodeHandshakeFrame(baseline.payload).payload).commit,
-        {},
-      ),
+      await joined.processCommit({
+        commit: decodeCommitFrame(decodeHandshakeFrame(baseline.payload).payload).commit,
+        context: {},
+      }),
     ).toMatchObject({ advanced: true, epochAfter: 2 })
     const bob = member(hub, 'bob', {
       mls: joined,
@@ -1101,9 +1101,15 @@ describe('recovery ordering', { concurrent: false }, () => {
     const current = alice.anchorStore.stored()
     const old = carol.anchorStore.stored()
     if (current == null || old == null) throw new Error('Missing anchor')
-    expect(frame.topicID).toBe(protocolTopic(current.secret, current.epoch, 'chat'))
-    expect(frame.topicID).not.toBe(protocolTopic(old.secret, old.epoch, 'chat'))
-    await expect(Promise.resolve().then(() => carol.crypto.unwrap(frame.payload))).rejects.toThrow()
+    expect(frame.topicID).toBe(
+      protocolTopic({ secret: current.secret, epoch: current.epoch, protocol: 'chat' }),
+    )
+    expect(frame.topicID).not.toBe(
+      protocolTopic({ secret: old.secret, epoch: old.epoch, protocol: 'chat' }),
+    )
+    await expect(
+      Promise.resolve().then(() => carol.crypto.unwrap({ bytes: frame.payload })),
+    ).rejects.toThrow()
   })
 
   test('restored inventory yields after 64 entries before continuing in order', async () => {
@@ -1114,7 +1120,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         seq,
         protocol: 'chat',
         prc: 'chat/posted',
-        data: encodeEventFrame('chat/posted', { seq }),
+        data: encodeEventFrame({ prc: 'chat/posted', data: { seq } }),
         lastAttempt: null,
         status: 'accepted',
       })
@@ -1404,8 +1410,8 @@ describe('recovery ordering', { concurrent: false }, () => {
     const current = replacement.anchorStore.stored()
     if (current == null) throw new Error('Missing replacement anchor')
     const topics = [
-      protocolTopic(old.secret, old.epoch, 'chat'),
-      protocolTopic(current.secret, current.epoch, 'chat'),
+      protocolTopic({ secret: old.secret, epoch: old.epoch, protocol: 'chat' }),
+      protocolTopic({ secret: current.secret, epoch: current.epoch, protocol: 'chat' }),
     ]
     const apps = hub.published.filter((m) => m.senderDID === 'bob' && topics.includes(m.topicID))
     expect(apps.map((m) => bob.crypto.frameEpoch(m.payload))).toEqual([1, 2])
@@ -1502,7 +1508,11 @@ describe('recovery ordering', { concurrent: false }, () => {
       await flush()
       const anchor = bob.anchorStore.stored()
       if (anchor == null) throw new Error('Missing anchor')
-      const appTopic = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+      const appTopic = protocolTopic({
+        secret: anchor.secret,
+        epoch: anchor.epoch,
+        protocol: 'chat',
+      })
       const wrap = bob.crypto.wrap.bind(bob.crypto)
       const sealed = new Map<string, { seq: number; epoch: number | null }>()
       let seals = 0
@@ -1525,7 +1535,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       })
       vi.spyOn(bob.crypto, 'wrap').mockImplementation(async (...args) => {
         const payload = await wrap(...args)
-        const message = decodeFrame(args[0]) as { payload: { data: { seq: number } } }
+        const message = decodeFrame(args[0].bytes) as { payload: { data: { seq: number } } }
         sealed.set(Array.from(payload).join(','), {
           seq: message.payload.data.seq,
           epoch: bob.crypto.frameEpoch(payload),
@@ -1609,7 +1619,7 @@ test('terminal clearing finalises a persisted publication before clearing transp
   await queue.accept({
     protocol: 'chat',
     prc: 'chat/posted',
-    data: encodeEventFrame('chat/posted', {}),
+    data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
   })
   const floor = { epoch: 1, position: null, covered: true }
   const publication = createWorkerPublication({
@@ -1673,7 +1683,7 @@ test('closed delivery retries recoverable finalisation failures until drained', 
   await queue.accept({
     protocol: 'chat',
     prc: 'chat/posted',
-    data: encodeEventFrame('chat/posted', {}),
+    data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
   })
   const floor = { epoch: 1, position: null, covered: true }
   let unavailable = true

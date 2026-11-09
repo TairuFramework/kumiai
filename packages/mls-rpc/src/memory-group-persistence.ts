@@ -122,6 +122,7 @@ type Observer = {
   active: boolean
   onProof: (observation: AccountedGroupObservation) => void
   afterRelease?: (observation: AccountedGroupObservation) => void
+  prepare?: (observation: AccountedGroupObservation) => Promise<void>
 }
 type Binding = {
   providerID: string
@@ -624,6 +625,8 @@ export function createMemoryGroupCoordinator(params: {
     // Clone before proof; each observer owns the same value through both callbacks.
     for (const listener of listeners) {
       const detached = copyStoredValue(observation)
+      if (listener.active && listener.prepare !== undefined)
+        await entry.callback(() => listener.prepare?.(detached))
       entry.onCommit(() => {
         if (listener.active && entry.attempt() === attempt) listener.onProof(detached)
       })
@@ -816,7 +819,7 @@ export function createMemoryGroupCoordinator(params: {
                 async save(value) {
                   tx.rows.trust
                   const owned = copyStoredValue(value)
-                  assertTrustTransition(proposedTrust ?? (await retainedTrust()), owned)
+                  await assertTrustTransition(proposedTrust ?? (await retainedTrust()), owned)
                   proposedTrust = owned
                 },
               },
@@ -1673,8 +1676,8 @@ export function createMemoryGroupCoordinator(params: {
     },
     activity: (groupID, excludingMutationID) => owners.activity(groupID, excludingMutationID),
     failureSignal: owners.failureSignal,
-    observe(groupID, onProof, afterRelease) {
-      const listener: Observer = { active: true, onProof, afterRelease }
+    observe(groupID, onProof, afterRelease, prepare) {
+      const listener: Observer = { active: true, onProof, afterRelease, prepare }
       let listeners = observers.get(groupID)
       if (listeners === undefined) {
         listeners = new Set()

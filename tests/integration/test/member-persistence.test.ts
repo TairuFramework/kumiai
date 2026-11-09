@@ -18,13 +18,16 @@ test('member restart state and control survive the same after-save interruption'
   const member = createMemberPersistence(base, handle)
   const store = member.stateStore
   await store.save(handle)
-  const token = await signLedgerEntry(identity, {
-    type: 'note',
-    groupID: handle.groupID,
-    subject: identity.id,
-    value: 'atomic control',
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      type: 'note',
+      groupID: handle.groupID,
+      subject: identity.id,
+      value: 'atomic control',
+    },
   })
-  const { newGroup } = await commitLedgerEntries(handle, [token])
+  const { newGroup } = await commitLedgerEntries({ group: handle, tokens: [token] })
   const outcome = {
     id: 'landed-op',
     opID: 'landed-op',
@@ -76,7 +79,7 @@ test('member restart state and publication attempt survive the same after-save i
   await store.appOutbox.put(original)
   const expected = await store.readEvidence()
   if (expected.source.identity === null) throw new Error('Missing publication identity')
-  await handle.encrypt(new Uint8Array([1]))
+  await handle.encrypt({ plaintext: new Uint8Array([1]) })
   const entry = {
     ...original,
     lastAttempt: {

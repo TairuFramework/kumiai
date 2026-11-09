@@ -28,12 +28,19 @@ async function setup() {
     resolveLedgerEntries: async () => [],
     onLedgerEntries: () => {},
   })
-  const { group: handle } = await createGroup(identity, 'registry-validation', options)
-  const token = await signLedgerEntry(identity, {
-    type: 'kumiai.role',
-    groupID: handle.groupID,
-    subject: identity.id,
-    value: 'admin',
+  const { group: handle } = await createGroup({
+    identity,
+    groupID: 'registry-validation',
+    ...options,
+  })
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      type: 'kumiai.role',
+      groupID: handle.groupID,
+      subject: identity.id,
+      value: 'admin',
+    },
   })
   await handle.applyLedgerEntries([token, token])
   const key = { groupID: handle.groupID, incarnation: 1 }
@@ -133,26 +140,26 @@ describe('foreign owner and mismatched context refuse', () => {
       options: s.environment.options,
     })
     expect(restored.ledgerTokens).toEqual([s.token, s.token])
-    expect(() => validateRegistryHandle({ ...s.params, handle: restored })).not.toThrow()
-    expect(() =>
+    await expect(validateRegistryHandle({ ...s.params, handle: restored })).resolves.not.toThrow()
+    await expect(
       validateRegistryHandle({ ...s.params, record: undefined, trust: null }),
-    ).not.toThrow()
+    ).resolves.not.toThrow()
   })
 
   test('refuses foreign persistence owners and recovery identities', async () => {
     const s = await setup()
     const foreign = randomIdentity()
-    expect(() => validateRegistryHandle({ ...s.params, ownerDID: foreign.id })).toThrow()
-    expect(() =>
+    await expect(validateRegistryHandle({ ...s.params, ownerDID: foreign.id })).rejects.toThrow()
+    await expect(
       validateRegistryHandle({ ...s.params, environment: { ...s.environment, identity: foreign } }),
-    ).toThrow()
-    const handle = new GroupHandle({
+    ).rejects.toThrow()
+    const handle = await GroupHandle.create({
       state: s.handle.state,
       context: s.handle.context,
       credential: { id: foreign.id, groupID: s.key.groupID },
       ledger: s.handle.ledger,
     })
-    expect(() => validateRegistryHandle({ ...s.params, handle })).toThrow()
+    await expect(validateRegistryHandle({ ...s.params, handle })).rejects.toThrow()
   })
 
   test('refuses replaced policy, resolver and callback references', async () => {
@@ -162,9 +169,9 @@ describe('foreign owner and mismatched context refuse', () => {
       { ...s.environment.options, resolveLedgerEntries: async () => [] },
       { ...s.environment.options, onLedgerEntries: () => {} },
     ]) {
-      expect(() =>
+      await expect(
         validateRegistryHandle({ ...s.params, environment: { ...s.environment, options } }),
-      ).toThrow()
+      ).rejects.toThrow()
     }
   })
 
@@ -175,14 +182,14 @@ describe('foreign owner and mismatched context refuse', () => {
       { maximumForwardRatchetSteps: 1001 },
       { retainKeysForEpochs: 8 },
     ]) {
-      expect(() =>
+      await expect(
         validateRegistryHandle({
           ...s.params,
           environment: { ...s.environment, options: { ...s.environment.options, keyRetention } },
         }),
-      ).toThrow()
+      ).rejects.toThrow()
     }
-    expect(() =>
+    await expect(
       validateRegistryHandle({
         ...s.params,
         environment: {
@@ -193,16 +200,16 @@ describe('foreign owner and mismatched context refuse', () => {
           },
         },
       }),
-    ).toThrow()
+    ).rejects.toThrow()
     const trust = structuredClone(s.trust)
     trust.genesisAnchor[0] = (trust.genesisAnchor[0] ?? 0) ^ 1
-    expect(() => validateRegistryHandle({ ...s.params, trust })).toThrow()
-    expect(() =>
+    await expect(validateRegistryHandle({ ...s.params, trust })).rejects.toThrow()
+    await expect(
       validateRegistryHandle({
         ...s.params,
         trust: { ...s.trust, ciphersuiteName: 'foreign-suite' },
       }),
-    ).toThrow()
+    ).rejects.toThrow()
   })
 
   test('refuses cold metadata and current trust disagreements or unavailable surviving trust', async () => {
@@ -217,27 +224,29 @@ describe('foreign owner and mismatched context refuse', () => {
       { ...s.record, deleted: true } as const,
       { ...s.record, state: null },
     ])
-      expect(() => validateRegistryHandle({ ...s.params, record })).toThrow()
+      await expect(validateRegistryHandle({ ...s.params, record })).rejects.toThrow()
     for (const installed of [
       { ...s.trust.installed, incarnation: 2 },
       { ...s.trust.installed, epoch: 1 },
       { ...s.trust.installed, authenticator: new Uint8Array(32) },
     ])
-      expect(() =>
+      await expect(
         validateRegistryHandle({ ...s.params, trust: { ...s.trust, installed } }),
-      ).toThrow()
-    expect(() => validateRegistryHandle({ ...s.params, trust: null })).toThrow()
-    expect(() =>
+      ).rejects.toThrow()
+    await expect(validateRegistryHandle({ ...s.params, trust: null })).rejects.toThrow()
+    await expect(
       validateRegistryHandle({ ...s.params, trust: { ...s.trust, spentEpochAuthenticators: [] } }),
-    ).toThrow()
+    ).rejects.toThrow()
     expect(() => recoveryTrustFor(s.handle, { ...s.key, incarnation: 2 }, null)).toThrow()
   })
 
   test('installations compare immutable trust without requiring the destination to equal the source', async () => {
     const s = await setup()
     const key = { ...s.key, incarnation: 2 }
-    expect(() => validateRegistryHandle({ ...s.params, key, record: undefined })).not.toThrow()
-    expect(recoveryTrustFor(s.handle, key, s.trust).installed.incarnation).toBe(2)
+    await expect(
+      validateRegistryHandle({ ...s.params, key, record: undefined }),
+    ).resolves.not.toThrow()
+    expect((await recoveryTrustFor(s.handle, key, s.trust)).installed.incarnation).toBe(2)
     const trust = structuredClone(s.trust)
     trust.genesisAnchor[0] = (trust.genesisAnchor[0] ?? 0) ^ 1
     expect(() => recoveryTrustFor(s.handle, key, trust)).toThrow()
@@ -275,10 +284,10 @@ test('trust builder keeps public history and defensively copies revocations, flo
       },
     ],
   ])
-  expect(() => recoveryTrustFor(s.handle, s.key, s.trust)).toThrow(RecoveryKnowledgeError)
+  await expect(recoveryTrustFor(s.handle, s.key, s.trust)).rejects.toThrow(RecoveryKnowledgeError)
   candidate.devices = new Map([['revoked-device', { ...revoked }]])
   candidate.controllers = new Map([['controller', { ...projection, timeFloor: 12 }]])
-  const trust = recoveryTrustFor(s.handle, s.key, s.trust)
+  const trust = await recoveryTrustFor(s.handle, s.key, s.trust)
   expect(trust.ledger).toEqual([s.token, s.token])
   expect(trust.signerTree[0]).not.toHaveProperty('privateKey')
   expect(trust.signerTree[0]).not.toHaveProperty('leaf.signaturePrivateKey')
@@ -328,7 +337,7 @@ test('only absent first installation starts an empty spent set', async () => {
 
 test('refuses state group, suite and own leaf disagreement even with an owned handle credential', async () => {
   const s = await setup()
-  const foreign = (await createGroup(randomIdentity(), s.key.groupID)).group
+  const foreign = (await createGroup({ identity: randomIdentity(), groupID: s.key.groupID })).group
   for (const state of [
     {
       ...s.handle.state,
@@ -340,14 +349,14 @@ test('refuses state group, suite and own leaf disagreement even with an owned ha
     { ...s.handle.state, groupContext: { ...s.handle.state.groupContext, cipherSuite: 3 } },
     { ...s.handle.state, ratchetTree: foreign.state.ratchetTree },
   ]) {
-    const handle = new GroupHandle({
+    const handle = await GroupHandle.create({
       state,
       credential: s.handle.credential,
       context: s.handle.context,
       ledger: s.handle.ledger,
       ...s.environment.options,
     })
-    expect(() => validateRegistryHandle({ ...s.params, handle })).toThrow()
+    await expect(validateRegistryHandle({ ...s.params, handle })).rejects.toThrow()
   }
   expect(() =>
     recoveryTrustFor(s.handle, s.key, {
@@ -387,7 +396,9 @@ test('trust copies installed controller binding and its signed prefix', async ()
   }
   const identity = fixture.agent(91)
   const binding = await fixture.bindingFor(identity)
-  const { group } = await createGroup(identity, 'registry-binding', {
+  const { group } = await createGroup({
+    identity,
+    groupID: 'registry-binding',
     controllerLog: { chain: binding.prefix, events: [] },
     controller: binding,
   })
@@ -405,7 +416,9 @@ test('trust preserves encoded immutable anchor bytes including withheld future a
     version: 2,
     app: { recoverySeed: 'future-payload' },
   })
-  const { group } = await createGroup(identity, 'registry-future-anchor', {
+  const { group } = await createGroup({
+    identity,
+    groupID: 'registry-future-anchor',
     extensions: [extension],
   })
   expect(group.anchor.app).toBeUndefined()

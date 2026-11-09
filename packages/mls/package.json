@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/mls",
-  "version": "0.12.4",
+  "version": "0.13.1",
   "description": "E2EE group identity and membership for Enkaku using MLS",
   "keywords": [
     "mls",
@@ -38,6 +38,7 @@
   "dependencies": {
     "@kokuin/capability": "catalog:",
     "@kokuin/controller": "catalog:",
+    "@kokuin/crypto": "catalog:",
     "@kokuin/token": "catalog:",
     "@noble/ciphers": "catalog:",
     "@noble/curves": "catalog:",
@@ -47,6 +48,9 @@
     "@sozai/event": "catalog:",
     "@sozai/runtime": "catalog:",
     "ts-mls": "catalog:"
+  },
+  "devDependencies": {
+    "@kokuin/crypto-napi": "catalog:"
   },
   "publishConfig": {
     "access": "public"

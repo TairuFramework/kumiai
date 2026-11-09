@@ -71,7 +71,7 @@ function didAt(index: number): string {
 
 testGroupCryptoConformance({
   label: 'createFakeCrypto',
-  createGroup: async (size) => {
+  createGroup: async ({ size }) => {
     let hintOffset = 0
     const members = Array.from({ length: size }, (_, index) => ({
       did: didAt(index),
@@ -126,7 +126,7 @@ testPendingGroupCryptoConformance({
     const receiver = createFakeCrypto({ epoch: 1, localDID: 'did:key:bob', pending })
     store.state = receiver.saveState()
     return {
-      encode: (text: string) => encodeEventFrame('posted', { text }),
+      encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),
       senderDID: 'did:key:alice',
       sender,
       receiver,
@@ -182,7 +182,7 @@ test.each([
     adds: ['newcomer'],
     bindings: { newcomer: binding },
   })
-  expect(await receiver.processCommit(commit, {})).toMatchObject({
+  expect(await receiver.processCommit({ commit, context: {} })).toMatchObject({
     advanced: false,
     refusal: 'binding',
   })
@@ -224,7 +224,7 @@ test.each([
     bindings: { newcomer: binding },
     signatureKeys: key == null ? undefined : { newcomer: key },
   })
-  expect(await receiver.processCommit(commit, {})).toMatchObject({
+  expect(await receiver.processCommit({ commit, context: {} })).toMatchObject({
     advanced: false,
     refusal: 'binding',
   })
@@ -372,7 +372,7 @@ testGroupMLSConformance({
       }),
     }
   },
-  createGroup: async (size, id) => {
+  createGroup: async ({ size, id }) => {
     let hintOffset = 0
     const dids = Array.from({ length: size }, (_, index) => didAt(index))
     const roster = [COMMITTER_DID, ...dids]
@@ -418,9 +418,12 @@ testGroupMLSConformance({
     await committer.adopt(seed)
     committerEpoch += 1
     for (const member of members) {
-      await member.mls.processCommit(seed, {
-        senderDID: COMMITTER_DID,
-        sealedEntries: await sealDeliveredEntries(member.mls.epoch(), ledgerTokens),
+      await member.mls.processCommit({
+        commit: seed,
+        context: {
+          senderDID: COMMITTER_DID,
+          sealedEntries: await sealDeliveredEntries(member.mls.epoch(), ledgerTokens),
+        },
       })
     }
 
@@ -440,7 +443,8 @@ testGroupMLSConformance({
         const did = didAt(index)
         return { did, mls: createMemoryGroupMLS({ groupID: `${id}-other`, localDID: did }) }
       },
-      confirmationTag: (key, requestID) => encodeMultibase(hmac(sha256, key, fromUTF(requestID))),
+      confirmationTag: ({ key, requestID }) =>
+        encodeMultibase(hmac(sha256, key, fromUTF(requestID))),
       buildRotation: async (index) => {
         const member = members[index]
         if (member == null) throw new Error('missing member')
@@ -451,7 +455,7 @@ testGroupMLSConformance({
         if (database == null) throw new Error('missing database')
         database.seam('before-save', pause)
       },
-      sealVerdictPayload: async (index, request, verdict) => {
+      sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = members[index]
         if (member == null) throw new Error('missing member')
         return sealMemoryRecoveryVerdict(request, member.did, verdict)
@@ -525,14 +529,14 @@ test.each([
   const options = { groupID: 'normalized-verdict', members: ['alice', localDID] }
   const requester = createMemoryGroupMLS({ ...options, localDID })
   const responder = createMemoryGroupMLS({ ...options, localDID: 'alice' })
-  const { request, requestKey } = await requester.createRecoveryRequest('normalized')
-  const pending = await requester.applyRecovery(
-    await responder.sealGroupInfo(request),
-    'normalized',
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID: 'normalized' })
+  const pending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(request),
+    requestID: 'normalized',
     requestKey,
-  )
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-  const key = await pending.confirmationKey('position', 'digest')
+  const key = await pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
   const tuple = {
     groupID: options.groupID,
     requestID: 'normalized',
@@ -542,7 +546,7 @@ test.each([
   const restored = await requester.restoreRecovery(pending.serialize(), requestKey)
   for (const candidate of [pending, restored]) {
     expect(
-      candidate.judgeVerdict({
+      await candidate.judgeVerdict({
         signer,
         verdict: {
           ...tuple,
@@ -553,14 +557,14 @@ test.each([
       }),
     ).toBe('advisory')
     expect(
-      candidate.judgeVerdict({
+      await candidate.judgeVerdict({
         signer,
         verdict: { ...tuple, verdict: 'refused', reason: 'policy' },
       }),
     ).toBe('advisory')
-    expect(candidate.judgeVerdict({ signer, verdict: { ...tuple, verdict: 'superseded' } })).toBe(
-      'advisory',
-    )
+    expect(
+      await candidate.judgeVerdict({ signer, verdict: { ...tuple, verdict: 'superseded' } }),
+    ).toBe('advisory')
   }
 })
 
@@ -591,12 +595,12 @@ test('ambiguous recovery save reads back committed state without another write',
     bodies: ['after'],
   })
   responder.adopt(responder.buildCommit(['after']))
-  const { request, requestKey } = await requester.createRecoveryRequest('ambiguous')
-  const pending = await requester.applyRecovery(
-    await responder.sealGroupInfo(request),
-    'ambiguous',
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID: 'ambiguous' })
+  const pending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(request),
+    requestID: 'ambiguous',
     requestKey,
-  )
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
   const restored = await requester.restoreRecovery(pending.serialize(), requestKey)
   const factory = () => ({
@@ -656,12 +660,12 @@ test('a failed bootstrap save leaves the live and durable ledger incomplete unti
   const requester = createMemoryGroupMLS(options)
   const responder = createMemoryGroupMLS({ groupID, localDID: 'alice', members: ['alice', 'bob'] })
   responder.adopt(responder.buildCommit(['persisted-ledger']))
-  const { request, requestKey } = await requester.createRecoveryRequest('bootstrap')
-  const pending = await requester.applyRecovery(
-    await responder.sealGroupInfo(request),
-    'bootstrap',
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID: 'bootstrap' })
+  const pending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(request),
+    requestID: 'bootstrap',
     requestKey,
-  )
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
   await pending.onAccepted(() => ({ mutationID: 'bootstrap-adoption', changes: {} }))
   const adopted = await hostDB.loadState(groupID)

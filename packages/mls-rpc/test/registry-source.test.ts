@@ -76,7 +76,7 @@ async function advance(fixture: RegistryFixtureBase, groupID: string) {
       state: encodeClientState(handle.state),
       ledger: handle.ledgerTokens,
     },
-    trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(groupID)),
+    trust: await recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(groupID)),
   })
 }
 
@@ -541,7 +541,9 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
           name: 'DisplacedGroupHandleError',
         })
         expect(() => pending.serialize()).toThrow()
-        await expect(pending.confirmationKey('stale', 'stale')).rejects.toMatchObject({
+        await expect(
+          pending.confirmationKey({ position: 'stale', commitDigest: 'stale' }),
+        ).rejects.toMatchObject({
           name: 'DisplacedGroupHandleError',
         })
         await expect(s.replay()).rejects.toMatchObject({ name: 'DisplacedGroupHandleError' })

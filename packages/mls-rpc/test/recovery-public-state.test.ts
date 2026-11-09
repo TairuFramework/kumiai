@@ -45,7 +45,7 @@ test.each([9, 17])(
   'public GroupInfo verification accepts genuine large trees: %s leaves',
   async (leaves) => {
     const s = await createRealGroup(leaves, `large-public-tree-${leaves}`)
-    let group = (await removeMember(s.committer.handle, leaves)).newGroup
+    let group = (await removeMember({ group: s.committer.handle, leafIndex: leaves })).newGroup
     const suite = group.context.cipherSuite
     const verify = async (state: ClientState) => {
       const info = await genuineInfo(state, suite)
@@ -58,7 +58,7 @@ test.each([9, 17])(
     await verify(group.state)
 
     const middle = Math.floor(leaves / 2)
-    group = (await removeMember(group, middle)).newGroup
+    group = (await removeMember({ group, leafIndex: middle })).newGroup
     expect(group.state.ratchetTree[middle * 2]).toBeUndefined()
     expect(
       group.state.ratchetTree.some((node, index) => index % 2 === 1 && node === undefined),
@@ -66,7 +66,7 @@ test.each([9, 17])(
     await verify(group.state)
 
     // An add-only ts-mls commit preserves existing parents and creates unmerged leaves.
-    const bundle = await createKeyPackageBundle(randomIdentity())
+    const bundle = await createKeyPackageBundle({ identity: randomIdentity() })
     const branch = decodeClientState(encodeClientState(group.state))
     if (branch === undefined) throw new Error('Missing branch state')
     const added = await createCommit({
@@ -117,7 +117,10 @@ test.each([
 ] as const)(
   'public GroupInfo verification refuses malformed tree parsing: %s',
   async (_name, bytes) => {
-    const { group } = await createGroup(randomIdentity(), 'malformed-public-tree')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'malformed-public-tree',
+    })
     const info = await genuineInfo(group.state, group.context.cipherSuite)
     const extension = info.groupInfo.extensions.find(
       (entry) => entry.extensionType === defaultExtensionTypes.ratchet_tree,
@@ -133,7 +136,10 @@ test.each([
 test.each(['signature', 'hash'] as const)(
   'public GroupInfo verification preserves %s implementation errors',
   async (operation) => {
-    const { group } = await createGroup(randomIdentity(), 'public-tree-provider-errors')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'public-tree-provider-errors',
+    })
     const suite = group.context.cipherSuite
     const info = await genuineInfo(group.state, suite)
     for (const failure of [
@@ -179,7 +185,7 @@ test.each([0, 1, 4])(
       if (member === undefined) throw new Error('Missing member')
       const index = group.findMemberLeafIndex(member.identity.id)
       if (index === undefined) throw new Error('Missing member leaf')
-      group = (await removeMember(group, index)).newGroup
+      group = (await removeMember({ group, leafIndex: index })).newGroup
     }
     const info = decode(mlsMessageDecoder, (await exportGroupInfo({ group })).groupInfo)
     if (info?.wireformat !== wireformats.mls_group_info) throw new Error('Missing GroupInfo')
@@ -201,7 +207,10 @@ test.each([
 ])(
   'public GroupInfo verification refuses malformed $field length $length before crypto',
   async ({ field, length }) => {
-    const { group } = await createGroup(randomIdentity(), 'public-tree-signature-shape')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'public-tree-signature-shape',
+    })
     const suite = group.context.cipherSuite
     const state = decodeClientState(encodeClientState(group.state))
     if (state === undefined) throw new Error('Missing state')
@@ -234,7 +243,10 @@ test.each([
 ])(
   'public GroupInfo shape validation uses suite $id: signature $signatureLength, key $keyLength',
   async ({ id, signatureLength, keyLength, calls }) => {
-    const { group } = await createGroup(randomIdentity(), 'public-tree-suite-shape')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'public-tree-suite-shape',
+    })
     const state = decodeClientState(encodeClientState(group.state))
     if (state === undefined) throw new Error('Missing state')
     const signer = state.ratchetTree[0]
@@ -259,7 +271,10 @@ test.each([
 test.each(['empty', 'zero-one-absent'] as const)(
   'public-state adapter isolates the exact tree across variable private suffixes: %s',
   async (proposals) => {
-    const { group } = await createGroup(randomIdentity(), 'public-tree-adapter')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'public-tree-adapter',
+    })
     const proposal = { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } }
     const base: ClientState = {
       ...group.state,
@@ -317,7 +332,7 @@ test.each(['empty', 'zero-one-absent'] as const)(
 )
 
 test('leaf adapter returns exactly the LeafNode embedded by the public KeyPackage encoder', async () => {
-  const { group } = await createGroup(randomIdentity(), 'leaf-wire-vector')
+  const { group } = await createGroup({ identity: randomIdentity(), groupID: 'leaf-wire-vector' })
   const leaf = group.state.ratchetTree[0]
   if (leaf?.nodeType !== 1) throw new Error('Missing own leaf')
   const { publicPackage } = await generateKeyPackage({

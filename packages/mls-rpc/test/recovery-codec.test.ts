@@ -43,8 +43,8 @@ async function setup(differentTree = false) {
   if (differentTree) {
     // A vacant earlier leaf makes recovery move the requester to another position.
     const commit = await buildRealCommit(group, { removes: 0 })
-    await member.handle.processMessage(commit)
-    await responder.handle.processMessage(commit)
+    await member.handle.processMessage({ message: commit })
+    await responder.handle.processMessage({ message: commit })
   }
   const writes: Array<AdoptionWrite | undefined> = []
   let adoptions = 0
@@ -77,11 +77,13 @@ async function setup(differentTree = false) {
     identity: responder.identity,
     entrySlot: responder.slot,
   })
-  const { request, requestKey } = await port.createRecoveryRequest('candidate-request')
+  const { request, requestKey } = await port.createRecoveryRequest({
+    requestID: 'candidate-request',
+  })
   expect(request).toBeInstanceOf(Uint8Array)
   expect(requestKey).toBeInstanceOf(Uint8Array)
   const sealed = await remote.sealGroupInfo(request)
-  const pending = await port.applyRecovery(sealed, 'candidate-request', requestKey)
+  const pending = await port.applyRecovery({ sealed, requestID: 'candidate-request', requestKey })
   if (pending == null || 'renewalRequired' in pending) throw new Error('Expected candidate')
   return {
     port,
@@ -188,7 +190,10 @@ test.each(['empty', 'mixed'] as const)(
   async (proposals) => {
     const s = await setup(true)
     const candidate = s.pending as RecoveryCandidate
-    const key = await candidate.confirmationKey('position-1', 'digest-1')
+    const key = await candidate.confirmationKey({
+      position: 'position-1',
+      commitDigest: 'digest-1',
+    })
     // Commit leaves carry signing-only fields that the MLS wire codec omits.
     const sourceState = decodeClientState(
       encodeClientState({ ...candidate.group.state, ratchetTree: candidate.sourceTree }),
@@ -218,7 +223,7 @@ test.each(['empty', 'mixed'] as const)(
       boundCommit: {
         position: 'position-1',
         commitDigest: 'digest-1',
-        tag: confirmationTag(key, 'candidate-request'),
+        tag: confirmationTag({ key, requestID: 'candidate-request' }),
       },
     }
     expect(snapshot.sourceTree).not.toEqual(snapshot.state.ratchetTree)
@@ -247,7 +252,7 @@ test.each(['empty', 'mixed'] as const)(
 
 test('candidate restores exact state and source tree with its bound verdict judgement', async () => {
   const s = await setup()
-  const key = await s.pending.confirmationKey('position-1', 'digest-1')
+  const key = await s.pending.confirmationKey({ position: 'position-1', commitDigest: 'digest-1' })
   const verdict = {
     signer: s.signer,
     verdict: {
@@ -257,7 +262,7 @@ test('candidate restores exact state and source tree with its bound verdict judg
       commitDigest: 'digest-1',
       verdict: 'confirmed' as const,
       epoch: s.pending.epoch,
-      tag: confirmationTag(key, 'candidate-request'),
+      tag: confirmationTag({ key, requestID: 'candidate-request' }),
     },
   }
   const restored = await s.requester().restoreRecovery(s.pending.serialize(), s.requestKey)
@@ -270,12 +275,14 @@ test('candidate restores exact state and source tree with its bound verdict judg
   expect(after.commit).toEqual(before.commit)
   expect(after.replyLedger).toEqual(before.replyLedger)
   expect(after.knownRegistry).toEqual(before.knownRegistry)
-  expect(restored.judgeVerdict(verdict)).toBe('authoritative')
-  expect(restored.judgeVerdict(verdict)).toBe(s.pending.judgeVerdict(verdict))
-  expect(restored.judgeVerdict({ ...verdict, verdict: { ...verdict.verdict, tag: 'wrong' } })).toBe(
-    'advisory',
-  )
-  await expect(restored.confirmationKey('another-position', 'digest-1')).rejects.toThrow('bound')
+  expect(await restored.judgeVerdict(verdict)).toBe('authoritative')
+  expect(await restored.judgeVerdict(verdict)).toBe(await s.pending.judgeVerdict(verdict))
+  expect(
+    await restored.judgeVerdict({ ...verdict, verdict: { ...verdict.verdict, tag: 'wrong' } }),
+  ).toBe('advisory')
+  await expect(
+    restored.confirmationKey({ position: 'another-position', commitDigest: 'digest-1' }),
+  ).rejects.toThrow('bound')
   expect(await s.port.readEpoch()).toBe(s.pending.epoch - 1)
 })
 
@@ -296,7 +303,7 @@ test.each(['confirmation', 'serialize', 'restore'] as const)(
       const result = await Promise.resolve()
         .then<unknown>(() =>
           boundary === 'confirmation'
-            ? s.pending.confirmationKey('p', 'd')
+            ? s.pending.confirmationKey({ position: 'p', commitDigest: 'd' })
             : boundary === 'serialize'
               ? s.pending.serialize()
               : s.port.restoreRecovery(candidate, s.requestKey),
@@ -332,13 +339,35 @@ test('restored acceptance persists the adoption write once, including after anot
 test('only the explicit request key opens replies or restores a candidate, without a TTL', async () => {
   const s = await setup()
   const wrongKey = new Uint8Array(32)
-  expect(await s.port.applyRecovery(s.sealed, 'candidate-request', wrongKey)).toBeNull()
-  expect(await s.port.applyRecovery(s.sealed, 'other-request', s.requestKey)).toBeNull()
+  expect(
+    await s.port.applyRecovery({
+      sealed: s.sealed,
+      requestID: 'candidate-request',
+      requestKey: wrongKey,
+    }),
+  ).toBeNull()
+  expect(
+    await s.port.applyRecovery({
+      sealed: s.sealed,
+      requestID: 'other-request',
+      requestKey: s.requestKey,
+    }),
+  ).toBeNull()
   const ledger = await s.remote.sealLedger(s.request)
-  expect(await s.requester().openSealedLedger(ledger, 'candidate-request', s.requestKey)).toEqual(
-    await s.remote.getLedger(),
-  )
-  expect(await s.port.openSealedLedger(ledger, 'candidate-request', wrongKey)).toBeNull()
+  expect(
+    await s.requester().openSealedLedger({
+      sealed: ledger,
+      requestID: 'candidate-request',
+      requestKey: s.requestKey,
+    }),
+  ).toEqual(await s.remote.getLedger())
+  expect(
+    await s.port.openSealedLedger({
+      sealed: ledger,
+      requestID: 'candidate-request',
+      requestKey: wrongKey,
+    }),
+  ).toBeNull()
   const bytes = s.pending.serialize()
   await expect(s.requester().restoreRecovery(bytes, wrongKey)).rejects.toThrow()
   await expect(s.requester().restoreRecovery(bytes, new Uint8Array())).rejects.toThrow()
@@ -456,7 +485,11 @@ test('live acceptance requires a write and restart retains its co-committed chan
     identity: s.member.identity,
     entrySlot: s.member.slot,
   })
-  const live = await port.applyRecovery(s.sealed, 'candidate-request', s.requestKey)
+  const live = await port.applyRecovery({
+    sealed: s.sealed,
+    requestID: 'candidate-request',
+    requestKey: s.requestKey,
+  })
   if (live == null || 'renewalRequired' in live) throw new Error('Expected candidate')
   const bytes = live.serialize()
   await expect(Reflect.apply(live.onAccepted, live, [])).rejects.toThrow()

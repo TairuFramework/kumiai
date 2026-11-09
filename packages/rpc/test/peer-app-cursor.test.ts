@@ -36,7 +36,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const recoverySecret = new Uint8Array(32).fill(0x81)
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -92,7 +96,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const recoverySecret = new Uint8Array(32).fill(0x82)
     const seen: Array<unknown> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const recovery = { timeoutMs: 60, getDelayMs: () => 5, deadlineMs: 250 }
 
     // Bob's own commit, accepted by the hub at epoch 1, with his process dead before he adopted it
@@ -118,7 +126,8 @@ describe('the app-lane drain reads from a durable position and reports what aged
         senderDID: 'alice',
         topicID,
         retain: 'log',
-        payload: await crypto.wrap(encodeEventFrame('chat/posted', { text }), {
+        payload: await crypto.wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })
@@ -179,7 +188,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const seen: Array<unknown> = []
     const pruned: Array<AppWindowPruned> = []
     const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
@@ -208,7 +221,7 @@ describe('the app-lane drain reads from a durable position and reports what aged
     await first.peer.dispose()
     const prior = hub.published.find((message) => message.topicID === topicID)?.sequenceID
     if (prior === undefined) throw new Error('Missing prior cursor')
-    await first.appCursorStore.save(topicID, prior)
+    await first.appCursorStore.save({ topicID, position: prior })
     hub.detach('bob')
 
     // He is away long enough for the group to talk and for the hub's window to close over part of
@@ -252,7 +265,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x84)
     const pruned: Array<AppWindowPruned> = []
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
       members: ['alice', 'bob'],
@@ -296,7 +313,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x85)
     const pruned: Array<AppWindowPruned> = []
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {
       members: ['alice', 'bob'],
@@ -342,7 +363,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x86)
     const pruned: Array<AppWindowPruned> = []
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'removed' } })
     await flush()
@@ -418,7 +443,11 @@ describe('the app-lane drain reads from a durable position and reports what aged
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0x87)
     const pruned: Array<AppWindowPruned> = []
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const first = makeMLSPeer(hub, 'bob', recoverySecret, {
       members: ['alice', 'bob'],

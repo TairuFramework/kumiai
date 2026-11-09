@@ -44,14 +44,17 @@ export async function externalGroupInfoInputs(params: InspectRecoveryGroupInfoPa
     message = decode(mlsMessageDecoder, params.groupInfo)
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: SealedGroupInfoError takes cause in its third argument.
-    throw new SealedGroupInfoError('malformed', 'Invalid GroupInfo', { cause })
+    throw new SealedGroupInfoError({ reason: 'malformed', message: 'Invalid GroupInfo', cause })
   }
   if (message?.wireformat !== wireformats.mls_group_info)
-    throw new SealedGroupInfoError('malformed', 'Expected GroupInfo')
+    throw new SealedGroupInfoError({ reason: 'malformed', message: 'Expected GroupInfo' })
   const { groupInfo } = message
   const groupID = new TextDecoder().decode(groupInfo.groupContext.groupId)
   if (groupID !== params.credential.groupID)
-    throw new SealedGroupInfoError('group-mismatch', 'GroupInfo names another group')
+    throw new SealedGroupInfoError({
+      reason: 'group-mismatch',
+      message: 'GroupInfo names another group',
+    })
   const extension = groupInfo.groupContext.extensions.find(
     (entry) => entry.extensionType === GROUP_ANCHOR_EXTENSION_TYPE,
   )
@@ -59,7 +62,11 @@ export async function externalGroupInfoInputs(params: InspectRecoveryGroupInfoPa
     extension?.extensionData instanceof Uint8Array
       ? decodeGroupAnchor(extension.extensionData)
       : null
-  if (anchor === null) throw new SealedGroupInfoError('malformed', 'GroupInfo has no valid anchor')
+  if (anchor === null)
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'GroupInfo has no valid anchor',
+    })
   const context = await resolveMlsContext(params.options, anchor)
   const originalCredentials: Array<{ credential: Credential; signaturePublicKey: Uint8Array }> = []
   const authService = {
@@ -70,6 +77,7 @@ export async function externalGroupInfoInputs(params: InspectRecoveryGroupInfoPa
       )
         return false
       await verifyLeafCredential(credential, signaturePublicKey, {
+        crypto: params.options?.crypto,
         judging: () => ({ stage: 'structural', mode: 'rejudge' }),
         leafLifetime: () =>
           anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
@@ -104,7 +112,10 @@ export async function inspectRecoveryGroupInfo(
     epoch < 0 ||
     !(await verifyRecoveryPublicGroupInfo(message, context.cipherSuite))
   )
-    throw new SealedGroupInfoError('unauthenticated', 'Invalid GroupInfo signature or tree hash')
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'Invalid GroupInfo signature or tree hash',
+    })
   await validateRecoveryPublicTree(message, context, inputs.authService)
   const { tree } = readRecoveryPublicTree(message)
   const log: Array<LedgerLogEntry> = []
@@ -116,22 +127,38 @@ export async function inspectRecoveryGroupInfo(
       extension?.extensionData instanceof Uint8Array
         ? decodeLedgerHead(extension.extensionData)
         : null
-    if (head === null) throw new SealedGroupInfoError('malformed', 'GroupInfo has no ledger head')
-    assertHeadMatches(head.head, computeHead(groupID, params.ledgerEntries.map(ledgerEntryDigest)))
+    if (head === null)
+      throw new SealedGroupInfoError({
+        reason: 'malformed',
+        message: 'GroupInfo has no ledger head',
+      })
+    assertHeadMatches({
+      expected: head.head,
+      actual: computeHead({ groupID, entryIDs: params.ledgerEntries.map(ledgerEntryDigest) }),
+    })
     for (const token of params.ledgerEntries) {
-      const verified = await verifyLedgerEntry(token)
+      const verified = await verifyLedgerEntry({ token, crypto: params.options?.crypto })
       if (verified === null || verified.entry.groupID !== groupID)
-        throw new SealedGroupInfoError('unauthenticated', 'Invalid recovery ledger')
+        throw new SealedGroupInfoError({
+          reason: 'unauthenticated',
+          message: 'Invalid recovery ledger',
+        })
       log.push({ entryID: ledgerEntryDigest(token), token, verified })
     }
   } else if (anchor.controller != null) {
-    throw new SealedGroupInfoError('malformed', 'Lifecycle recovery requires its ledger')
+    throw new SealedGroupInfoError({
+      reason: 'malformed',
+      message: 'Lifecycle recovery requires its ledger',
+    })
   }
-  const folded = foldLedgerControl(log, anchor, groupID)
+  const folded = await foldLedgerControl(log, anchor, groupID, { crypto: params.options?.crypto })
   const group = {
+    crypto: params.options?.crypto,
     anchor,
     state: { ratchetTree: tree },
-    registry: registryWithTreeBindings(folded.registry, tree, anchor),
+    registry: await registryWithTreeBindings(folded.registry, tree, anchor, {
+      crypto: params.options?.crypto,
+    }),
     ledger: log,
   }
   await validatePublicWelcomeTree(group)

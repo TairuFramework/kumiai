@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import type { GroupHandle } from '@kumiai/mls'
 import type {
   AdoptionExpected,
@@ -197,6 +198,7 @@ export function retainSourceResult(value: unknown, binding: SourceBinding): void
   }
 }
 const suites = new WeakMap<object, object>()
+const providers = new WeakMap<object, object>()
 type EntryCrypto = Pick<GroupCrypto, 'exportSecret' | 'sealEntries' | 'openEntries'> & {
   assertAvailable(): void
 }
@@ -243,6 +245,11 @@ export function sourceCryptoScope(
     const suite = guarded(original) as typeof current
     suites.set(suite, original)
     handle.context.cipherSuite = suite
+    const currentCrypto = handle.crypto ?? nobleCrypto
+    const originalCrypto = providers.get(currentCrypto) ?? currentCrypto
+    const crypto = guarded(originalCrypto) as typeof currentCrypto
+    providers.set(crypto, originalCrypto)
+    Object.defineProperty(handle, 'crypto', { configurable: true, get: () => crypto })
     return handle
   }
   return {
@@ -342,7 +349,7 @@ export function sourceCryptoAdapter<TTx extends GroupTransaction>(params: {
       throw new GroupStateConflictError('Missing source crypto bodies')
     entryCrypto.set(key, (configuration) => ({
       assertAvailable,
-      exportSecret: (label, length = 32) => {
+      exportSecret: ({ label, length = 32 }) => {
         assertAvailable()
         if (label === configuration.label)
           throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
@@ -413,22 +420,28 @@ export async function runSourceCryptoCommand<TName extends keyof CryptoCommands>
       if (label === configuration.label)
         throw new Error(`exportSecret: label '${label}' is reserved for the ledger-entry seal`)
       result = {
-        secret: await scope.call(() => handle.exportSecret(label, new Uint8Array(), length)),
+        secret: await scope.call(() =>
+          handle.exportSecret({ label, context: new Uint8Array(), length }),
+        ),
         epoch: Number(handle.epoch),
       }
     } else {
-      const key = await scope.call(() => deriveEntryKey(handle, configuration.label))
+      const key = await scope.call(() => deriveEntryKey({ handle, label: configuration.label }))
       try {
         scope.assertLive()
         result =
           command === 'crypto.sealEntries'
             ? {
                 sealed: scope.call(() =>
-                  sealEntries(key, input as Uint8Array, configuration.runtime),
+                  sealEntries({
+                    key,
+                    entries: input as Uint8Array,
+                    runtime: configuration.runtime,
+                  }),
                 ),
                 epoch: Number(handle.epoch),
               }
-            : openEntries(key, input as Uint8Array)
+            : openEntries({ key, sealed: input as Uint8Array })
       } finally {
         key.fill(0)
       }

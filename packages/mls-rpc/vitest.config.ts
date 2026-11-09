@@ -5,5 +5,9 @@ export default defineConfig({
     // Real MLS crypto needs the same runner budget as the MLS and RPC suites.
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    execArgv: [
+      '--import',
+      new URL('../../scripts/vitest-native-crypto.mjs', import.meta.url).pathname,
+    ],
   },
 })

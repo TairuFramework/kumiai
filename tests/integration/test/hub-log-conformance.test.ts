@@ -100,7 +100,8 @@ function createWireLogHub(options: {
     try {
       return await call
     } catch (error) {
-      if (error instanceof RequestError) throw hubErrorFromCode(error.code, error.message) ?? error
+      if (error instanceof RequestError)
+        throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
       throw error
     }
   }
@@ -115,10 +116,10 @@ function createWireLogHub(options: {
       connections.delete(did)
       clients.delete(did)
     },
-    subscribe: async (did, label, subscription) => {
+    subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
       await request(client(did).subscribe({ topicID: topic(label), ...subscription }))
     },
-    unsubscribe: async (did, label) => {
+    unsubscribe: async ({ subscriberDID: did, topicID: label }) => {
       await request(client(did).unsubscribe({ topicID: topic(label) }))
     },
     publish: (params) =>
@@ -129,7 +130,7 @@ function createWireLogHub(options: {
       )
       return { ...result, messages: result.messages.map(message) }
     },
-    receive: (did) => {
+    receive: ({ subscriberDID: did }) => {
       let stopped = false
       let channel: ReturnType<HubClient['receive']> | undefined
       return {
@@ -195,7 +196,7 @@ testTopicAuthorizationConformance({
     const recipient = wire.connect(randomIdentity())
     const denied = wire.connect(deniedIdentity)
     for (const topicID of [commitTopicID, checkpointTopicID]) {
-      await denied.subscribe(deniedIdentity.id, topicID, { retention: 604_800 })
+      await denied.subscribe({ subscriberDID: deniedIdentity.id, topicID, retention: 604_800 })
     }
     revoked = true
     return {

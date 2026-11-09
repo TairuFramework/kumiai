@@ -53,7 +53,7 @@ test.each(['simple', 'transactional'] as const)(
       entrySlot: member.slot,
     })
     const requestID = 'committed-head'
-    const { request, requestKey } = await mls.createRecoveryRequest(requestID)
+    const { request, requestKey } = await mls.createRecoveryRequest({ requestID })
     const trust = recoveryTrustFor(member.handle, source.key, null)
     for (const position of [null, asLogPosition('committed-prefix')]) {
       await dependencies.control.apply(
@@ -77,8 +77,11 @@ test.each(['simple', 'transactional'] as const)(
     )
     const commit = await buildRealCommit(group)
     expect(
-      await mls.processCommit(commit, {
-        sealedEntries: await sealDeliveredEntries(access, [...group.bodies.values()]),
+      await mls.processCommit({
+        commit,
+        context: {
+          sealedEntries: await sealDeliveredEntries(access, [...group.bodies.values()]),
+        },
       }),
     ).toMatchObject({ applied: true, advanced: true })
     const current = await dependencies.readRecoverySource()
@@ -119,7 +122,7 @@ test('replacement checks and carries under the same gate as persistence and seal
     return true
   })
   let sealed = false
-  const sealing = Promise.resolve(crypto.wrap(new Uint8Array([8]))).then((frame) => {
+  const sealing = Promise.resolve(crypto.wrap({ bytes: new Uint8Array([8]) })).then((frame) => {
     sealed = true
     return frame
   })
@@ -221,13 +224,13 @@ test.each(['mutate', 'open'] as const)(
     const before = access.admission()
     const commit = await buildRealCommit(group)
     const run = async () => {
-      await member.handle.processMessage(commit)
+      await member.handle.processMessage({ message: commit })
       expect(member.handle.sendAdmission().epoch).toBe(before.epoch + 1)
       expect(access.admission()).toEqual(before)
       expect(access.epoch()).toBe(before.epoch)
     }
     if (operation === 'mutate') await access.mutate(run)
-    else await access.open(run, async () => {})
+    else await access.open({ fn: run, persistOpened: async () => {} })
     expect(access.admission()).toEqual({ epoch: before.epoch + 1, admissible: true })
     expect(access.epoch()).toBe(access.admission().epoch)
   },
@@ -384,10 +387,13 @@ test('replace saves before adoption and open passes through the staged writer', 
     senderDID: member.identity.id,
   }
   const writer = vi.fn()
-  await access.open(async (handle, persistOpened) => {
-    expect(handle).toBe(next)
-    await persistOpened(new Uint8Array([1]), record)
-  }, writer)
+  await access.open({
+    fn: async (handle, persistOpened) => {
+      expect(handle).toBe(next)
+      await persistOpened(new Uint8Array([1]), record)
+    },
+    persistOpened: writer,
+  })
   expect(writer).toHaveBeenCalledWith(new Uint8Array([1]), record)
   expect(persist).toHaveBeenCalledOnce()
 })
@@ -427,7 +433,7 @@ test('guardedReplace refuses an access implementation that skips the guard', asy
   })
   const skipping: UnmanagedHandleAccess = { ...inner, replace: (next) => inner.replace(next) }
   await buildRealCommit(group)
-  await expect(guardedReplace(skipping, group.committer.handle)).rejects.toThrow(
+  await expect(guardedReplace({ access: skipping, next: group.committer.handle })).rejects.toThrow(
     'UnmanagedHandleAccess.replace did not run its guard',
   )
 })

@@ -92,7 +92,7 @@ async function safetyHost(mode: 'real' | 'transactional', id: string) {
       const mutationID = write?.mutationID ?? crypto.randomUUID()
       await groups.transition(await nextChange(groups, id, mutationID), async (stores) => {
         await stores.incarnation(1).state.save(state, write?.expected)
-        await stores.trust.save(recoveryTrustFor(next, key, trust))
+        await stores.trust.save(await recoveryTrustFor(next, key, trust))
         await writeInstallationCheckpoint(stores, {
           key,
           handle: next,

@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/hub-server",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Hub server for Enkaku E2EE group message routing",
   "keywords": [
     "hub",
@@ -47,6 +47,7 @@
   "devDependencies": {
     "@enkaku/client": "catalog:",
     "@enkaku/transport": "catalog:",
+    "@kokuin/crypto": "catalog:",
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-wake": "workspace:^"
   },

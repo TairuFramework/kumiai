@@ -105,7 +105,7 @@ describe('source wire admission', () => {
       await expect(
         mux.mailbox.publish({ senderDID: 'local', topicID: 'topic', payload }),
       ).rejects.toBe(error)
-      await expect(mux.bus.publish('topic', payload)).rejects.toBe(error)
+      await expect(mux.bus.publish({ topicID: 'topic', payload })).rejects.toBe(error)
     } finally {
       await mux.dispose()
       await fresh.dispose()
@@ -245,7 +245,7 @@ test('provisional source revocation retains unpublished outbox records', async (
     seq: 1,
     protocol: 'chat',
     prc: 'posted',
-    data: encodeEventFrame('posted', {}),
+    data: encodeEventFrame({ prc: 'posted', data: {} }),
     lastAttempt: null,
     status: 'accepted' as const,
   }
@@ -404,7 +404,7 @@ test.each([
   const record = completeTestRecord(
     {
       frame: { id: 'saved', protocol: 'chat', topicID: 'old-topic', segment: 1, position: 'Z' },
-      payload: encodeEventFrame('posted', {}),
+      payload: encodeEventFrame({ prc: 'posted', data: {} }),
       senderDID: 'other',
     },
     host.control.key,
@@ -424,7 +424,7 @@ test.each([
     seq: 1,
     protocol: 'chat',
     prc: 'posted',
-    data: encodeEventFrame('posted', {}),
+    data: encodeEventFrame({ prc: 'posted', data: {} }),
     lastAttempt: null,
     status: 'accepted',
   })

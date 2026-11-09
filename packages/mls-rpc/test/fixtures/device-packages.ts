@@ -69,17 +69,22 @@ export async function provisionDevicePackage(params: {
   const { device, identity, sourceID, kind } = params
   const bundle =
     params.bundle ??
-    (await (kind === 'ordinary' ? createKeyPackageBundle : createLastResortKeyPackageBundle)(
+    (await (kind === 'ordinary' ? createKeyPackageBundle : createLastResortKeyPackageBundle)({
       identity,
-    ))
+    }))
   const record = {
-    ref: await keyPackageRef(bundle.publicPackage),
+    ref: await keyPackageRef({ keyPackage: bundle.publicPackage }),
     keyPackage: encodeKeyPackage(bundle.publicPackage),
     privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
     notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
   }
   const stores = createMemoryPackageStores({ device, sourceID })
-  if (kind === 'ordinary') await stores.ordinary.put(device.ownerDID, { ...record, kind })
-  else await stores.lastResort.put(device.ownerDID, { ...record, kind, uploadedAt: null })
+  if (kind === 'ordinary')
+    await stores.ordinary.put({ ownerDID: device.ownerDID, record: { ...record, kind } })
+  else
+    await stores.lastResort.put({
+      ownerDID: device.ownerDID,
+      record: { ...record, kind, uploadedAt: null },
+    })
   return { sourceID, ref: record.ref, kind }
 }

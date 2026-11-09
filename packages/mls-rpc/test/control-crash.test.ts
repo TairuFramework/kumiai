@@ -86,10 +86,10 @@ for (const mode of ['double', 'real-mls'] as const) {
               members: [real.committer],
             })
       const topicID = await h.topic()
-      const prefixPayload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(commit, new Uint8Array()),
-      )
+      const prefixPayload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+      })
       const prefix = await h.hub.publish({
         senderDID: h.localDID,
         topicID,

@@ -237,7 +237,11 @@ describe('work resumed after disposal', () => {
   test('a queued drop does not enter app delivery after disposal', async () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb6)
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const rows = new Map<string, PendingAppFrame>()
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
@@ -274,7 +278,7 @@ describe('work resumed after disposal', () => {
       await bob.peer.retryAppDelivery()
       await entered.promise
       // Disposal must win even over validation of an unbuffered drop target.
-      const dropping = bob.peer.dropAppFrame('unknown-topic', '000000000001')
+      const dropping = bob.peer.dropAppFrame({ topicID: 'unknown-topic', position: '000000000001' })
       const rejection = expect(dropping).rejects.toBeInstanceOf(PeerDisposedError)
       await new Promise((resolve) => setTimeout(resolve, 0))
       await bob.peer.dispose()
@@ -292,7 +296,11 @@ describe('work resumed after disposal', () => {
   test('a drop waiting for ledger completeness reports disposal', async () => {
     const hub = new DurableFakeHub()
     const recoverySecret = new Uint8Array(32).fill(0xb8)
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const rows = new Map<string, PendingAppFrame>()
     const crypto = createFakeCrypto({
       epoch: 1,
@@ -318,7 +326,8 @@ describe('work resumed after disposal', () => {
       senderDID: 'mallory',
       topicID,
       retain: 'log',
-      payload: await forged.wrap(encodeEventFrame('chat/posted', { text: 'forged' }), {
+      payload: await forged.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'forged' } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -346,7 +355,7 @@ describe('work resumed after disposal', () => {
       return isLedgerComplete()
     })
     try {
-      const dropping = restarted.peer.dropAppFrame(topicID, blocked.sequenceID)
+      const dropping = restarted.peer.dropAppFrame({ topicID, position: blocked.sequenceID })
       const rejection = expect(dropping).rejects.toBeInstanceOf(PeerDisposedError)
       await vi.waitFor(() => expect(checking).toBe(true))
       await restarted.peer.dispose()

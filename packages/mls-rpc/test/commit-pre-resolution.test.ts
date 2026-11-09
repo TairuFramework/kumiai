@@ -44,7 +44,7 @@ test('standalone simple access preserves the paired crypto custom entry label', 
     'calibrate the paired custom-label crypto',
   ).resolves.toEqual(entries)
   await expect(
-    mls.processCommit(commit, { sealedEntries: sealed }),
+    mls.processCommit({ commit, context: { sealedEntries: sealed } }),
     'commit application uses the same custom label',
   ).resolves.toMatchObject({ applied: true, advanced: true })
   expect(member.handle.ledgerTokens).toEqual(expect.arrayContaining([...group.bodies.values()]))
@@ -58,7 +58,7 @@ test.each(['commit', 'sealedEntries'] as const)(
     const sealedEntries = Buffer.from(
       await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
     )
-    const work = mls.processCommit(commit, { sealedEntries })
+    const work = mls.processCommit({ commit, context: { sealedEntries } })
     const admitted = { commit, sealedEntries }
     admitted[field].fill(0)
     await expect(work, 'admitted Buffer bytes survive caller mutation').resolves.toMatchObject({
@@ -75,7 +75,7 @@ test('a commit opens delivered bodies inside its mutation without another access
   const sealedEntries = await sealDeliveredEntries(member.handle, [...group.bodies.values()])
   const read = vi.spyOn(access, 'read')
   const mutate = vi.spyOn(access, 'mutate')
-  await expect(mls.processCommit(commit, { sealedEntries })).resolves.toMatchObject({
+  await expect(mls.processCommit({ commit, context: { sealedEntries } })).resolves.toMatchObject({
     advanced: true,
   })
   expect(read).not.toHaveBeenCalled()
@@ -87,18 +87,18 @@ test('an empty entry list skips derivation', async () => {
   const commit = await buildRealCommit(group, { removes: 1 })
   expect(readCommitEntryIDs(commit)).toEqual([])
   const derive = vi.spyOn(member.handle, 'exportSecret')
-  await mls.processCommit(commit, { sealedEntries: new Uint8Array([255]) })
+  await mls.processCommit({ commit, context: { sealedEntries: new Uint8Array([255]) } })
   expect(derive).not.toHaveBeenCalled()
 })
 
 test('a changed source epoch refuses the admitted commit without opening its blob', async () => {
   const { group, member, access, mls } = await fixture('owned-epoch-move')
   const commit = await buildRealCommit(group)
-  await guardedReplace(access, group.committer.handle)
+  await guardedReplace({ access, next: group.committer.handle })
   const derive = vi.spyOn(member.handle, 'exportSecret')
   const moved = Number(member.handle.epoch)
   await expect(
-    mls.processCommit(commit, { sealedEntries: new Uint8Array([255]) }),
+    mls.processCommit({ commit, context: { sealedEntries: new Uint8Array([255]) } }),
   ).resolves.toEqual({
     applied: false,
     advanced: false,
@@ -111,13 +111,16 @@ test('a changed source epoch refuses the admitted commit without opening its blo
 test('wrong-epoch and non-Commit frames never open entry bodies', async () => {
   const { group, member, access, mls } = await fixture('owned-wrong-epoch')
   const commit = await buildRealCommit(group)
-  await guardedReplace(access, group.committer.handle)
+  await guardedReplace({ access, next: group.committer.handle })
   const derive = vi.spyOn(member.handle, 'exportSecret')
   await expect(
-    mls.processCommit(commit, { sealedEntries: new Uint8Array([255]) }),
+    mls.processCommit({ commit, context: { sealedEntries: new Uint8Array([255]) } }),
   ).resolves.toMatchObject({ advanced: false })
   await expect(
-    mls.processCommit(new Uint8Array([0]), { sealedEntries: new Uint8Array([255]) }),
+    mls.processCommit({
+      commit: new Uint8Array([0]),
+      context: { sealedEntries: new Uint8Array([255]) },
+    }),
   ).resolves.toMatchObject({ advanced: false })
   expect(readCommitEntryIDs(new Uint8Array([0]))).toEqual([])
   expect(derive).not.toHaveBeenCalled()
@@ -129,12 +132,17 @@ test('private provider faults and missing bodies retain their error boundary', a
   const sealedEntries = await sealDeliveredEntries(member.handle, [...group.bodies.values()])
   const fault = new Error('blob derivation failed')
   const derive = vi.spyOn(member.handle, 'exportSecret').mockRejectedValueOnce(fault)
-  await expect(mls.processCommit(commit, { sealedEntries })).rejects.toBe(fault)
+  await expect(mls.processCommit({ commit, context: { sealedEntries } })).rejects.toBe(fault)
   derive.mockRestore()
-  await expect(mls.processCommit(commit, {})).rejects.toBeInstanceOf(MissingLedgerEntriesError)
+  await expect(mls.processCommit({ commit, context: {} })).rejects.toBeInstanceOf(
+    MissingLedgerEntriesError,
+  )
   await expect(
-    mls.processCommit(commit, {
-      sealedEntries: await sealDeliveredEntries(member.handle, ['not-a-token']),
+    mls.processCommit({
+      commit,
+      context: {
+        sealedEntries: await sealDeliveredEntries(member.handle, ['not-a-token']),
+      },
     }),
   ).rejects.toBeInstanceOf(MissingLedgerEntriesError)
   expect(member.handle.epoch).toBe(group.committer.handle.epoch - 1n)

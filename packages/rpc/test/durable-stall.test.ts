@@ -14,7 +14,11 @@ import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { completeTestRecord, createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
 
-const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+const topicID = protocolTopic({
+  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  epoch: 1,
+  protocol: 'chat',
+})
 const secret = new Uint8Array(32).fill(0x97)
 
 function pendingStore() {
@@ -48,12 +52,12 @@ async function publish(
   return hub.publish({
     topicID,
     senderDID: 'alice',
-    payload: await sender.wrap(
-      fromUTF(
+    payload: await sender.wrap({
+      bytes: fromUTF(
         JSON.stringify({ v: 2, payload: { typ: 'event', prc: 'chat/posted', data: { text } } }),
       ),
-      { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-    ),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    }),
     retain: 'log',
   })
 }
@@ -113,11 +117,16 @@ describe('durable storage stall', () => {
 
   test('reports each blocked protocol once across repeated drains', async () => {
     const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-    const topics = ['chat', 'other'].map((name) => protocolTopic(anchor.secret, 1, name))
+    const topics = ['chat', 'other'].map((name) =>
+      protocolTopic({ secret: anchor.secret, epoch: 1, protocol: name }),
+    )
     const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
     const frames = await Promise.all(
       topics.map((topic) =>
-        sender.wrap(fromUTF('future'), { aad: encodeAppAAD({ topicID: topic, intent: 'log' }) }),
+        sender.wrap({
+          bytes: fromUTF('future'),
+          aad: encodeAppAAD({ topicID: topic, intent: 'log' }),
+        }),
       ),
     )
     const notices = vi.fn()
@@ -227,7 +236,8 @@ describe('durable storage stall', () => {
   test('a completed pending frame resumes even when cursor save rejects', async () => {
     const position = '000000000001'
     const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
-    const sealed = await sender.wrap(encodeEventFrame('chat/posted', {}), {
+    const sealed = await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const rows = new Map<string, PendingAppFrame>()
@@ -301,7 +311,8 @@ describe('durable storage stall', () => {
 
   test('dropping a sealed frame resumes even when cursor save rejects', async () => {
     const position = '000000000001'
-    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(fromUTF('future'), {
+    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: fromUTF('future'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const stalled = vi.fn()
@@ -367,7 +378,8 @@ describe('durable storage stall', () => {
 
   test('a resume observer reset preserves the portable cursor for a dropped frame', async () => {
     const position = '000000000001'
-    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(fromUTF('future'), {
+    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: fromUTF('future'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const cursor = createMemoryAppCursorStore()
@@ -424,7 +436,8 @@ describe('durable storage stall', () => {
 
   test('a resume observer reset preserves the portable cursor for a completed record', async () => {
     const position = '000000000001'
-    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(fromUTF('saved'), {
+    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: fromUTF('saved'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const reader = createFakeCrypto({
@@ -483,7 +496,8 @@ describe('durable storage stall', () => {
 
   test('a resume queued behind a cursor save is not delivered after disposal', async () => {
     const position = '000000000001'
-    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(fromUTF('saved'), {
+    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: fromUTF('saved'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const reader = createFakeCrypto({
@@ -553,7 +567,8 @@ describe('durable storage stall', () => {
 
   test('a direct lane contains throwing stall and resume observers across reset and drop', async () => {
     const position = '000000000001'
-    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(fromUTF('future'), {
+    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: fromUTF('future'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const stalled = vi.fn(() => {
@@ -616,7 +631,8 @@ describe('durable storage stall', () => {
 
   test('disposing with an uncleared stall emits no resume', async () => {
     const position = '000000000001'
-    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(fromUTF('future'), {
+    const sealed = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: fromUTF('future'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const stalled = vi.fn()
@@ -665,7 +681,8 @@ describe('durable storage stall', () => {
 
   test('a far-future frame completes without a durable stall', async () => {
     const sender = createFakeCrypto({ epoch: 65535, localDID: 'mallory' })
-    const sealed = await sender.wrap(fromUTF('future'), {
+    const sealed = await sender.wrap({
+      bytes: fromUTF('future'),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     const notices = vi.fn()
@@ -719,10 +736,12 @@ describe('durable storage stall', () => {
 
   test('a future-epoch stall resumes after its record completes', async () => {
     const sender = createFakeCrypto({ epoch: 2, localDID: 'alice' })
-    const sealed = await sender.wrap(
-      fromUTF(JSON.stringify({ v: 2, payload: { typ: 'event', prc: 'chat/posted', data: {} } })),
-      { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-    )
+    const sealed = await sender.wrap({
+      bytes: fromUTF(
+        JSON.stringify({ v: 2, payload: { typ: 'event', prc: 'chat/posted', data: {} } }),
+      ),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    })
     const rows = new Map<string, PendingAppFrame>()
     const reader = createFakeCrypto({
       epoch: 1,
@@ -954,7 +973,7 @@ describe('durable storage stall', () => {
     expect(bob.appCursorStore.stored(topicID)).toBeNull()
 
     const journalRead = vi.spyOn(bob.control, 'load')
-    await bob.peer.dropAppFrame(topicID, first.sequenceID)
+    await bob.peer.dropAppFrame({ topicID, position: first.sequenceID })
     expect(journalRead).toHaveBeenCalled()
     expect(bob.mls.epoch()).toBe(2)
     expect(bob.appCursorStore.stored(topicID)).toBeNull()
@@ -1081,15 +1100,17 @@ describe('durable storage stall', () => {
     const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     const frame = await publish(hub, sender, 'held')
     await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
-    await expect(bob.peer.dropAppFrame('another topic', frame.sequenceID)).rejects.toThrow(
-      /buffered/,
+    await expect(
+      bob.peer.dropAppFrame({ topicID: 'another topic', position: frame.sequenceID }),
+    ).rejects.toThrow(/buffered/)
+    await expect(bob.peer.dropAppFrame({ topicID, position: frame.sequenceID })).rejects.toThrow(
+      /pending/,
     )
-    await expect(bob.peer.dropAppFrame(topicID, frame.sequenceID)).rejects.toThrow(/pending/)
     store.setFail(true)
     const behind = await publish(hub, sender, 'behind')
     await bob.peer.retryAppDelivery(topicID)
     await vi.waitFor(() => expect(stalled).toHaveBeenCalledTimes(1))
-    await expect(bob.peer.dropAppFrame(topicID, behind.sequenceID)).rejects.toThrow(
+    await expect(bob.peer.dropAppFrame({ topicID, position: behind.sequenceID })).rejects.toThrow(
       /earlier.*pending/,
     )
     expect(store.rows.size).toBe(1)

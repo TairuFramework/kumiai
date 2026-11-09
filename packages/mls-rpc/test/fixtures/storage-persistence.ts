@@ -667,10 +667,10 @@ export async function createStorageFixture(params: {
         await rows.meta.putEvents([{ ...seed.key, id: 'event-1', kind: 'accepted', entry }])
       },
     )
-    const bundle = await createKeyPackageBundle(identity)
+    const bundle = await createKeyPackageBundle({ identity })
     const ordinary: KeyPackageRecord = {
       kind: 'ordinary',
-      ref: await keyPackageRef(bundle.publicPackage),
+      ref: await keyPackageRef({ keyPackage: bundle.publicPackage }),
       keyPackage: encodeKeyPackage(bundle.publicPackage),
       privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
       notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
@@ -678,20 +678,20 @@ export async function createStorageFixture(params: {
     await initial.device.transition(
       { mutationID: 'seed-device', expectedRevision: 0, group: null },
       async (stores) => {
-        await stores.ordinary('source-1').put(ownerDID, ordinary)
+        await stores.ordinary('source-1').put({ ownerDID, record: ordinary })
         // The receipt keeps its own real package reference, while another private record remains inspectable.
-        const consumedBundle = await createKeyPackageBundle(identity)
+        const consumedBundle = await createKeyPackageBundle({ identity })
         const consumed = {
           ...ordinary,
-          ref: await keyPackageRef(consumedBundle.publicPackage),
+          ref: await keyPackageRef({ keyPackage: consumedBundle.publicPackage }),
           keyPackage: encodeKeyPackage(consumedBundle.publicPackage),
           privatePackage: encodePrivateKeyPackage(consumedBundle.privatePackage),
         }
-        await stores.ordinary('source-1').put(ownerDID, consumed)
+        await stores.ordinary('source-1').put({ ownerDID, record: consumed })
         await stores.ordinary('source-1').consume(consumed.ref, params.id)
         await stores
           .lastResort('source-1')
-          .put(ownerDID, { ...ordinary, kind: 'last-resort', uploadedAt: null })
+          .put({ ownerDID, record: { ...ordinary, kind: 'last-resort', uploadedAt: null } })
         await stores.cleanup.put({
           id: 'cleanup-1',
           ownerDID,
@@ -1108,7 +1108,7 @@ export async function createControlCrashHarness(
     !registryBound || boundState === undefined
       ? undefined
       : {
-          ...createFullIdentity(boundState.signaturePrivateKey),
+          ...createFullIdentity({ privateKey: boundState.signaturePrivateKey }),
           privateKey: boundState.signaturePrivateKey,
         }
   const fixture = await createStorageFixture({
@@ -1206,7 +1206,7 @@ export async function createControlCrashHarness(
     const initial = decodeClientState(sourceBytes)
     if (initial === undefined) throw new Error('Invalid crash source')
     const identity = {
-      ...createFullIdentity(initial.signaturePrivateKey),
+      ...createFullIdentity({ privateKey: initial.signaturePrivateKey }),
       privateKey: initial.signaturePrivateKey,
     }
     const restoreHandle = mode === 'double' ? restoreMemoryControlHandle : restoreGroup
@@ -1306,10 +1306,10 @@ export async function createControlCrashHarness(
         }
       }
       const { invite, publicPackage } = decodeStoredValue(op.body) as {
-        invite: Parameters<typeof commitInvite>[2]
-        publicPackage: Parameters<typeof commitInvite>[1]
+        invite: Parameters<typeof commitInvite>[0]['invite']
+        publicPackage: Parameters<typeof commitInvite>[0]['keyPackage']
       }
-      const built = await commitInvite(handle, publicPackage, invite)
+      const built = await commitInvite({ group: handle, keyPackage: publicPackage, invite })
       return {
         commit: built.commitMessage,
         bodies: invite.ledgerEntries,
@@ -1329,8 +1329,8 @@ export async function createControlCrashHarness(
     const resolveBuild = async (op: Operation) => {
       observations.builds++
       const { invite, publicPackage } = decodeStoredValue(op.body) as {
-        invite: Parameters<typeof commitInvite>[2]
-        publicPackage: Parameters<typeof commitInvite>[1]
+        invite: Parameters<typeof commitInvite>[0]['invite']
+        publicPackage: Parameters<typeof commitInvite>[0]['keyPackage']
       }
       return { kind: 'invite' as const, invite, keyPackage: publicPackage }
     }
@@ -1457,7 +1457,7 @@ export async function createControlCrashHarness(
       const invitee = randomIdentity()
       const body = await (async () => {
         if (mode === 'double' && !registryBound) return encodeStoredValue({ target: invitee.id })
-        const bundle = await createKeyPackageBundle(invitee)
+        const bundle = await createKeyPackageBundle({ identity: invitee })
         const { invite } =
           registryAccess === undefined
             ? await createInvite({
@@ -1489,10 +1489,10 @@ export async function createControlCrashHarness(
       const op = await intent()
       if (registryBound) {
         await buildPort.prepareBuild(op, async (built, entries) => ({
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(built.commit, entries.sealed),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit: built.commit, sealedEntries: entries.sealed }),
+          }),
           publishID: crypto.randomUUID(),
           expectedHead: null,
         }))
@@ -1526,10 +1526,10 @@ export async function createControlCrashHarness(
         newID: () => crypto.randomUUID(),
       })
       await preparation.prepareBuild(op, async (built, seal) => ({
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.commit,
-          encodeCommitFrame(built.commit, seal.sealed),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit: built.commit, sealedEntries: seal.sealed }),
+        }),
         publishID: crypto.randomUUID(),
         expectedHead: null,
       }))

@@ -260,7 +260,7 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
       { ...base, ...key },
       0,
     )
-    validateRegistryHandle({
+    await validateRegistryHandle({
       handle: installed,
       key,
       trust: admission.trust,
@@ -309,7 +309,7 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
               if (source !== null) await assertRetirementDrained(reads)
               const current = await readAdmission(reads, params.held)
               recheck(current)
-              validateRegistryHandle({
+              await validateRegistryHandle({
                 handle: installed,
                 key,
                 trust: current.trust,
@@ -367,7 +367,7 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
                           ...reserved.reservation,
                           envelope: reservationEnvelope(record),
                         },
-                  trust: recoveryTrustFor(installed, key, current.trust),
+                  trust: await recoveryTrustFor(installed, key, current.trust),
                 },
               }
               return source === null

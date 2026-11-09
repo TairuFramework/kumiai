@@ -123,9 +123,12 @@ test.each(['mutate', 'replace'] as const)(
       return { mutationID: 'advance', changes: {} }
     }
     if (operation === 'mutate') {
-      await mls.processCommit(commit, {
-        sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
-        adoption,
+      await mls.processCommit({
+        commit,
+        context: {
+          sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
+          adoption,
+        },
       })
     } else {
       await access.replace(group.committer.handle, adoption, async (_handle, source) => {
@@ -143,11 +146,16 @@ test('persist receives the write once and the factory sees the staged epoch', as
   const commit = await buildRealCommit(host.group)
   const staged: Array<StagedAdoption> = []
   const write: AdoptionWrite = { mutationID: crypto.randomUUID(), changes: {} }
-  const result = await host.mls.processCommit(commit, {
-    sealedEntries: await sealDeliveredEntries(host.member.handle, [...host.group.bodies.values()]),
-    adoption: (summary) => {
-      staged.push(summary)
-      return write
+  const result = await host.mls.processCommit({
+    commit,
+    context: {
+      sealedEntries: await sealDeliveredEntries(host.member.handle, [
+        ...host.group.bodies.values(),
+      ]),
+      adoption: (summary) => {
+        staged.push(summary)
+        return write
+      },
     },
   })
 
@@ -172,11 +180,16 @@ test('self-removal is applied and saved with removed true without advancing', as
   const commit = await buildRealCommit(host.group, { removes: 0 })
   const staged: Array<StagedAdoption> = []
   const write: AdoptionWrite = { mutationID: crypto.randomUUID(), changes: {} }
-  const result = await host.mls.processCommit(commit, {
-    sealedEntries: await sealDeliveredEntries(host.member.handle, [...host.group.bodies.values()]),
-    adoption: (summary) => {
-      staged.push(summary)
-      return write
+  const result = await host.mls.processCommit({
+    commit,
+    context: {
+      sealedEntries: await sealDeliveredEntries(host.member.handle, [
+        ...host.group.bodies.values(),
+      ]),
+      adoption: (summary) => {
+        staged.push(summary)
+        return write
+      },
     },
   })
 
@@ -207,11 +220,14 @@ test.each([false, true])(
     const commit = await buildRealCommit(host.group, removal ? { removes: 0 } : {})
     host.failSave()
     await expect(
-      host.mls.processCommit(commit, {
-        sealedEntries: await sealDeliveredEntries(host.member.handle, [
-          ...host.group.bodies.values(),
-        ]),
-        adoption: () => ({ mutationID: crypto.randomUUID(), changes: {} }),
+      host.mls.processCommit({
+        commit,
+        context: {
+          sealedEntries: await sealDeliveredEntries(host.member.handle, [
+            ...host.group.bodies.values(),
+          ]),
+          adoption: () => ({ mutationID: crypto.randomUUID(), changes: {} }),
+        },
       }),
     ).rejects.toThrow('save failed')
 
@@ -236,11 +252,11 @@ test('refused commits never run the adoption factory or persist', async () => {
       return { mutationID: crypto.randomUUID(), changes: {} }
     },
   }
-  await host.mls.processCommit(commit, context)
+  await host.mls.processCommit({ commit, context })
   host.saves.length = 0
   calls = 0
   for (const bytes of [commit, new Uint8Array([0])]) {
-    expect(await host.mls.processCommit(bytes, context)).toEqual({
+    expect(await host.mls.processCommit({ commit: bytes, context })).toEqual({
       applied: false,
       advanced: false,
       epochBefore: before + 1,
@@ -297,7 +313,7 @@ test.each(['mutate', 'replace'] as const)(
     let factoryCalls = 0
     const mutate = async () => {
       mutationCalls++
-      await member.handle.processMessage(commit)
+      await member.handle.processMessage({ message: commit })
     }
     const adoption = () => {
       factoryCalls++
@@ -368,7 +384,7 @@ test.each(['mutate', 'replace'] as const)(
     }
     const adopt = () =>
       operation === 'mutate'
-        ? mls.processCommit(commit, context)
+        ? mls.processCommit({ commit, context })
         : host.access.replace(group.committer.handle, context.adoption)
     const before = store.snapshot()
     const live = host.live()
@@ -478,7 +494,7 @@ test('own occurrence with stale coverage or a stranded cursor moves without writ
 test('a recognised own occurrence with incompatible saved source fails as a local invariant', async () => {
   const host = await controlAdoptionFixture()
   await host.host.access.mutate(async (handle) => {
-    await handle.encrypt(new Uint8Array([1]))
+    await handle.encrypt({ plaintext: new Uint8Array([1]) })
     const own = handle.state.secretTree.leafNodes[2 * handle.state.privatePath.leafIndex]
     if (own === undefined) throw new Error('Missing local sender')
     own.handshake.generation++

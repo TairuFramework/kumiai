@@ -50,13 +50,16 @@ async function setup() {
     bodies: createEntryBodies(),
   })
   const store = createMemoryKeyPackagePoolStore()
-  const ref = await keyPackageRef(material.bundle.publicPackage)
-  await store.put(invitee.id, {
-    kind: 'ordinary',
-    ref,
-    keyPackage: encodeKeyPackage(material.bundle.publicPackage),
-    privatePackage: encodePrivateKeyPackage(material.bundle.privatePackage),
-    notAfter: Number(material.bundle.publicPackage.leafNode.lifetime.notAfter),
+  const ref = await keyPackageRef({ keyPackage: material.bundle.publicPackage })
+  await store.put({
+    ownerDID: invitee.id,
+    record: {
+      kind: 'ordinary',
+      ref,
+      keyPackage: encodeKeyPackage(material.bundle.publicPackage),
+      privatePackage: encodePrivateKeyPackage(material.bundle.privatePackage),
+      notAfter: Number(material.bundle.publicPackage.leafNode.lifetime.notAfter),
+    },
   })
   const source: BundleSource = {
     sourceID: 'invitee-pool',
@@ -386,18 +389,21 @@ test('invitee restart refuses a fresh later Welcome from persisted fork halt', a
     const persisted = structuredClone(await control.load())
     const leaf = ctx.member.handle().findMemberLeafIndex(ctx.invitee.id)
     if (leaf == null) throw new Error('Missing invitee leaf')
-    const removed = await removeMember(await bareTestHandle(ctx.member.handle()), leaf)
+    const removed = await removeMember({
+      group: await bareTestHandle(ctx.member.handle()),
+      leafIndex: leaf,
+    })
     const offered = await createInvite({
       group: removed.newGroup,
       identity: ctx.member.identity,
       recipientDID: ctx.invitee.id,
       permission: 'member',
     })
-    const later = await commitInvite(
-      removed.newGroup,
-      ctx.material.bundle.publicPackage,
-      offered.invite,
-    )
+    const later = await commitInvite({
+      group: removed.newGroup,
+      keyPackage: ctx.material.bundle.publicPackage,
+      invite: offered.invite,
+    })
     const readmitted = await openWelcome([ctx.source], {
       identity: ctx.invitee,
       invite: offered.invite,

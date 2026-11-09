@@ -343,7 +343,7 @@ test('stale responder below requester join epoch cannot prove absence with a val
     while (Number(continuing.epoch) < 4) {
       const rotation = await commitKeyRotation(continuing)
       continuing = rotation.newGroup
-      await own.processMessage(rotation.commitMessage)
+      await own.processMessage({ message: rotation.commitMessage })
     }
     const sourceKey = await local.registry.seed(own, {
       packageUse: await local.packageUse(),
@@ -366,11 +366,15 @@ test('stale responder below requester join epoch cannot prove absence with a val
           epoch: Number(handle.epoch),
           epochAuthenticator: handle.state.keySchedule.epochAuthenticator,
         },
-        trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+        trust: await recoveryTrustFor(
+          handle,
+          key,
+          await fixture.device.groups.loadTrust(key.groupID),
+        ),
       })
     }
     const removal = await proposeSelfRemoval(await clone(own, local))
-    await continuing.processMessage(removal.frame)
+    await continuing.processMessage({ message: removal.frame })
     const removed = await commitSelfRemovals(continuing)
     if (removed === null) throw new Error('Missing removal at 5')
     continuing = removed.newGroup
@@ -384,13 +388,17 @@ test('stale responder below requester join epoch cannot prove absence with a val
     if (ownLeaf?.nodeType !== 1 || !('identity' in ownLeaf.leaf.credential))
       throw new Error('Missing requester controller')
     const controller = parseMLSCredentialIdentity(ownLeaf.leaf.credential.identity).controller
-    const bundle = await createKeyPackageBundle(base.requester.identity, { controller })
+    const bundle = await createKeyPackageBundle({ identity: base.requester.identity, controller })
     const { invite } = await createInvite({
       group: continuing,
       identity: base.responder.identity,
       recipientDID: base.requester.identity.id,
     })
-    const added = await commitInvite(continuing, bundle.publicPackage, invite)
+    const added = await commitInvite({
+      group: continuing,
+      keyPackage: bundle.publicPackage,
+      invite,
+    })
     own = (
       await processWelcome({
         identity: base.requester.identity,
@@ -434,7 +442,11 @@ test('stale responder below requester join epoch cannot prove absence with a val
     for (const row of await remoteService.readRecords())
       if (row.kind === 'fact') await remoteService.signInstalled(row.id)
     const requestID = crypto.randomUUID()
-    const held = await requester.createRecoveryRequest(requestID, undefined, 4)
+    const held = await requester.createRecoveryRequest({
+      requestID,
+      deadlineMs: undefined,
+      comparisonEpoch: 4,
+    })
     const evidence = await responder.capturedRecovery?.sealRosterAbsence?.(held.request, null)
     if (evidence == null) throw new Error('Missing legitimate span through 6')
     const verified = await requester.capturedRecovery?.checkRosterAbsence?.(
@@ -616,7 +628,7 @@ test('former requester receives roster but never seen requester stays pending', 
         .capturedRecovery?.checkRosterAbsence?.(known.evidence, known.requestID, known.requestKey),
     ).toMatchObject({ epoch: 12 })
     const stranger = randomIdentity()
-    const group = (await createGroup(stranger, f.key.groupID)).group
+    const group = (await createGroup({ identity: stranger, groupID: f.key.groupID })).group
     const requestID = crypto.randomUUID()
     const unknown = await createRecoveryRequest({
       group,

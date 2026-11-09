@@ -68,7 +68,7 @@ export async function createRegistryLeaseFixture(
     (await createRegistryFixture({ mode, setup: 'empty', groupID: id, ownershipContext }))
   const input = group === null ? await fixture.makeHandle(0) : null
   if (input !== null && initialGeneration !== 0) {
-    await input.advanceSenderGeneration(initialGeneration)
+    await input.advanceSenderGeneration({ target: initialGeneration })
   }
   let key =
     group?.key ??
@@ -206,24 +206,27 @@ export async function createRegistryLeaseFixture(
           recovery: peerFixture.environment,
           target: { targetID: 'lease-hub', topicID: 'lease-commits' },
         })
-        const removal = await mls.processCommit(commit, {
-          adoption: (candidate) => ({
-            mutationID: crypto.randomUUID(),
-            changes: {
-              commitOnce: null,
-              putApplied: [
-                {
-                  epoch,
-                  digest,
-                  payloadDigest: digest,
-                  sequenceID: position,
-                  opID: null,
-                  removed: true,
-                },
-              ],
-              cursor: { position, epoch: candidate.epochAfter },
-            },
-          }),
+        const removal = await mls.processCommit({
+          commit,
+          context: {
+            adoption: (candidate) => ({
+              mutationID: crypto.randomUUID(),
+              changes: {
+                commitOnce: null,
+                putApplied: [
+                  {
+                    epoch,
+                    digest,
+                    payloadDigest: digest,
+                    sequenceID: position,
+                    opID: null,
+                    removed: true,
+                  },
+                ],
+                cursor: { position, epoch: candidate.epochAfter },
+              },
+            }),
+          },
         })
         if (!removal.applied) throw new Error('Peer removal was not applied')
       })
@@ -312,7 +315,9 @@ export async function createRegistryLeaseFixture(
           return
         }
         if (kind === 'cursor') {
-          await fixture.device.groups.ports(key).cursor.save('lease-app', '1-0')
+          await fixture.device.groups
+            .ports(key)
+            .cursor.save({ topicID: 'lease-app', position: '1-0' })
           return
         }
         const saved = await record()
@@ -320,7 +325,9 @@ export async function createRegistryLeaseFixture(
         if (kind === 'proposal') handle.state.unappliedProposals = await result.proposal()
         else {
           if (group === null) throw new Error('Foreign receive requires a peer')
-          await handle.decrypt(await group.sender.handle.encrypt(new Uint8Array([8])))
+          await handle.decrypt({
+            message: await group.sender.handle.encrypt({ plaintext: new Uint8Array([8]) }),
+          })
         }
         await fixture.installRows({
           key,
@@ -331,7 +338,11 @@ export async function createRegistryLeaseFixture(
       }
     },
     async proposal() {
-      const { group: handle } = await createGroup(fixture.identity, id, fixture.environment.options)
+      const { group: handle } = await createGroup({
+        identity: fixture.identity,
+        groupID: id,
+        ...fixture.environment.options,
+      })
       await handle.proposeSelfRemoval()
       return structuredClone(handle.state.unappliedProposals)
     },
@@ -339,7 +350,8 @@ export async function createRegistryLeaseFixture(
       if (group === null) throw new Error('Durable receive requires a peer')
       const ciphertext =
         input?.ciphertext ??
-        (await group.sender.handle.encrypt(encodeEventFrame('posted', { text: 'hello' }), {
+        (await group.sender.handle.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'hello' } }),
           aad: result.aad('log'),
         }))
       const topicID = 'lease-app'
@@ -473,7 +485,8 @@ export async function createRegistryLeaseFixture(
       aad: Uint8Array = result.aad('ephemeral'),
     ): Promise<ReceiveInput & { expectedAAD: Uint8Array }> {
       if (group === null) throw new Error('Sender requires a peer')
-      if (generation !== undefined) await group.sender.handle.advanceSenderGeneration(generation)
+      if (generation !== undefined)
+        await group.sender.handle.advanceSenderGeneration({ target: generation })
       const sealed = await group.sender.handle.encryptApplication(new Uint8Array([7]), { aad })
       return { ciphertext: sealed.ciphertext, expectedAAD: aad }
     },
@@ -637,7 +650,7 @@ export async function createRegistryLeaseFixture(
       expect(await access.pending.list()).toEqual(pending)
       const restored = await fixture.restoreHostSender(key.groupID)
       expect(
-        await restored.decrypt(input.ciphertext, { expectedAAD: input.expectedAAD }),
+        await restored.decrypt({ message: input.ciphertext, expectedAAD: input.expectedAAD }),
       ).toMatchObject({ payload: new Uint8Array([7]) })
       await expect(result.openEphemeral([input])).rejects.toThrow()
     },
@@ -673,7 +686,7 @@ export async function createRegistryLeaseFixture(
         await queue.accept({
           protocol: 'chat',
           prc: 'posted',
-          data: encodeEventFrame('posted', { text: `held-${index}` }),
+          data: encodeEventFrame({ prc: 'posted', data: { text: `held-${index}` } }),
         })
       }
       return {
@@ -682,7 +695,7 @@ export async function createRegistryLeaseFixture(
             queue.accept({
               protocol: 'chat',
               prc: 'posted',
-              data: encodeEventFrame('posted', { text: 'refused' }),
+              data: encodeEventFrame({ prc: 'posted', data: { text: 'refused' } }),
             }),
           ).rejects.toMatchObject({ reason: 'rotation-required' })
           delivery.trigger()
@@ -773,10 +786,10 @@ export async function createRegistryLeaseFixture(
       await result.reserveNow()
       expect(await result.storedGeneration()).toBeGreaterThan(builtGeneration)
       const input = {
-        ciphertext: await group.sender.handle.encrypt(
-          encodeEventFrame('posted', { text: 'history' }),
-          { aad: result.aad('ephemeral') },
-        ),
+        ciphertext: await group.sender.handle.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'history' } }),
+          aad: result.aad('ephemeral'),
+        }),
         expectedAAD: result.aad('ephemeral'),
       }
       const durable = await result.openDurable(input)

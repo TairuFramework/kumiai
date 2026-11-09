@@ -662,7 +662,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             queue.accept({
               protocol: 'chat',
               prc: 'posted',
-              data: encodeEventFrame('posted', { value: 1 }),
+              data: encodeEventFrame({ prc: 'posted', data: { value: 1 } }),
             }),
           ).resolves.toBeUndefined()
         } finally {
@@ -918,7 +918,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const base = fixture.fixture()
       const record = await fixture.record()
       const next = await base.advance(await base.restoreHostSender())
-      const trust = recoveryTrustFor(
+      const trust = await recoveryTrustFor(
         next,
         fixture.key,
         await base.device.groups.loadTrust(fixture.key.groupID),
@@ -1211,7 +1211,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const group = fixture.group
       if (group === null) throw new Error('Missing peer')
       const aad = fixture.aad('ephemeral')
-      const ciphertext = await group.sender.handle.encrypt(new Uint8Array([7]), { aad })
+      const ciphertext = await group.sender.handle.encrypt({ plaintext: new Uint8Array([7]), aad })
       expect(await fixture.openEphemeral([{ ciphertext, expectedAAD: aad }])).toMatchObject([
         { kind: 'opened', payload: new Uint8Array([7]) },
       ])
@@ -1249,15 +1249,20 @@ test.each(['real-mls', 'double'] as const)(
     try {
       vi.spyOn(Date, 'now').mockReturnValue(150_000)
       const controller = await timedBinding({ identity: base.identity, iat: 100, exp: 200 })
-      const { group } = await createGroup(base.identity, 'lapsed-rotation', {
+      const { group } = await createGroup({
+        identity: base.identity,
+        groupID: 'lapsed-rotation',
         controllerLog: { chain: controller.prefix, events: [] },
         controller,
       })
-      const token = await signLedgerEntry(base.identity, {
-        type: DEVICE_ENTRY_TYPE,
-        groupID: group.groupID,
-        subject: controller.id,
-        value: { op: 'clock', time: 201 },
+      const token = await signLedgerEntry({
+        identity: base.identity,
+        entry: {
+          type: DEVICE_ENTRY_TYPE,
+          groupID: group.groupID,
+          subject: controller.id,
+          value: { op: 'clock', time: 201 },
+        },
       })
       const committed = await rawCommit({ group, tokens: [token] })
       const handle = await restoreGroup({
@@ -1356,7 +1361,7 @@ test.each([
             throw new Error('No build expected')
           },
         }),
-        readEvidence: () => base.device.groups.readEvidence(key),
+        readEvidence: async () => base.device.groups.readEvidence(key),
         prepareBuild: async () => {
           throw new Error('No build expected')
         },
@@ -1423,9 +1428,9 @@ test.each(['real-mls', 'double'] as const)(
         anchor: {
           epoch: fixture.access().epoch(),
           secret: (
-            await createGroupCrypto({ access: fixture.access() }).exportSecret(
-              'kumiai/app-topic/v1',
-            )
+            await createGroupCrypto({ access: fixture.access() }).exportSecret({
+              label: 'kumiai/app-topic/v1',
+            })
           ).secret,
         },
       })
@@ -1462,7 +1467,7 @@ test.each(['real-mls', 'double'] as const)(
       await queue.accept({
         protocol: 'chat',
         prc: 'posted',
-        data: encodeEventFrame('posted', { value: 8 }),
+        data: encodeEventFrame({ prc: 'posted', data: { value: 8 } }),
       })
       delivery.trigger()
       await vi.waitFor(() => expect(published).toHaveLength(1))

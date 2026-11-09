@@ -113,11 +113,15 @@ for (const mode of ['real-mls', 'double'] as const) {
     const chat = {
       'chat/posted': { type: 'event', retain: 'log', data: { type: 'object' } },
     } as const
-    const topicID = protocolTopic(
-      await group.sender.handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-      group.access().epoch(),
-      'chat',
-    )
+    const topicID = protocolTopic({
+      secret: await group.sender.handle.exportSecret({
+        label: APP_TOPIC_LABEL,
+        context: new Uint8Array(),
+        length: 32,
+      }),
+      epoch: group.access().epoch(),
+      protocol: 'chat',
+    })
     let owner: api.RegistryPeer | undefined
     try {
       owner = await api.createRegistryPeer({
@@ -190,7 +194,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         hub.publish({
           topicID,
           senderDID: group.sender.identity.id,
-          payload: await group.sender.handle.encrypt(encodeEventFrame('chat/posted', { text }), {
+          payload: await group.sender.handle.encrypt({
+            plaintext: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           }),
           retain: 'log',
@@ -1520,7 +1525,7 @@ async function deliveredAfterMove(fixture: Fixture): Promise<Array<unknown>> {
   // The device's own durable app positions, exactly as a host wires them.
   const appCursorStore = {
     load: (topicID: string) => ports.cursor.load(topicID),
-    save: (topicID: string, position: string) => ports.cursor.save(topicID, position),
+    save: (topicID: string, position: string) => ports.cursor.save({ topicID, position }),
     stored: () => null,
     history: () => [],
   }
@@ -1547,9 +1552,13 @@ for (const mode of ['real-mls', 'double'] as const) {
       let active: Awaited<ReturnType<typeof start>> | undefined
       try {
         const { fakeEpochSecret } = await rpcFixture('fake-crypto')
-        const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+        const topicID = protocolTopic({
+          secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+          epoch: 1,
+          protocol: 'chat',
+        })
         // The old hub's position, far above anything a fresh hub has minted.
-        await fixture.device.groups.ports(key).cursor.save(topicID, '000000099999')
+        await fixture.device.groups.ports(key).cursor.save({ topicID, position: '000000099999' })
         if (path === 'live') {
           active = await start(fixture, async () => {
             throw new Error('Live binding must be used')

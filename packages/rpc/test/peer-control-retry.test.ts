@@ -121,7 +121,7 @@ test.each(['ambiguous', 'uncommitted'] as const)(
     await expect(again.peer.resync()).resolves.toBeUndefined()
     expect(again.peer.anchorEpoch()).toBe(2)
     expect((await again.anchorStore.load())?.pending).toBeUndefined()
-    expect(exported.mock.calls.filter(([label]) => label === APP_TOPIC_LABEL)).toHaveLength(1)
+    expect(exported.mock.calls.filter(([{ label }]) => label === APP_TOPIC_LABEL)).toHaveLength(1)
     expect(hub.published.filter((row) => row.topicID !== commitTopic(secret))).toHaveLength(1)
   },
 )
@@ -372,10 +372,10 @@ test('a changed own blob holds on unavailable header input and installs after lo
   const resealed = await author.crypto.sealEntries(
     encodeLedgerEntries([...saved.slot.bodies, 'unreferenced-body']),
   )
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(frame.commit, resealed.sealed),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: frame.commit, sealedEntries: resealed.sealed }),
+  })
   expect(payload).not.toEqual(saved.slot.payload)
   expect(author.mls.ownCommitDigest(frame.commit)).toBe(
     author.mls.ownCommitDigest(decodeCommitFrame(decodeHandshakeFrame(payload).payload).commit),
@@ -486,10 +486,10 @@ test.each(
         new TextEncoder().encode(JSON.stringify({ ...commit, invalidContent: true })),
         memoryAuthenticator(foreign),
       )
-      payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(changed, new Uint8Array()),
-      )
+      payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: changed, sealedEntries: new Uint8Array() }),
+      })
     }
     const occurrence = await submit({
       senderDID: 'hub-copy',
@@ -546,10 +546,10 @@ test.each([false, true])(
     vi.useFakeTimers()
     const saved = await seedBuiltOperation(author, buildLedgerCommit(author, ['saved-entry']))
     const frame = decodeCommitFrame(decodeHandshakeFrame(saved.slot.payload).payload)
-    const altered = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(frame.commit, new Uint8Array([255])),
-    )
+    const altered = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit: frame.commit, sealedEntries: new Uint8Array([255]) }),
+    })
     const submit = hub.publish.bind(hub)
     const publish = vi.spyOn(hub, 'publish').mockRejectedValue(new Error('hub unavailable'))
     const occurrence = await submit({

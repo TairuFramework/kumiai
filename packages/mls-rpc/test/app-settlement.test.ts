@@ -77,7 +77,7 @@ const entry: AppOutboxEntry = {
   seq: 70,
   protocol: 'chat',
   prc: 'posted',
-  data: encodeEventFrame('posted', { text: 'original' }),
+  data: encodeEventFrame({ prc: 'posted', data: { text: 'original' } }),
   status: 'accepted',
   lastAttempt: {
     incarnation: 1,
@@ -239,7 +239,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             topicID: 'saved-topic',
             position: '01',
           },
-          payload: encodeEventFrame('posted', { text: 'saved' }),
+          payload: encodeEventFrame({ prc: 'posted', data: { text: 'saved' } }),
           senderDID: 'sender',
           epoch: 3,
           idempotencyKey: 'saved-key',

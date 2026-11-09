@@ -9,9 +9,15 @@ const AAD = new TextEncoder().encode('kumiai/recovery-candidate/v2')
 
 async function envelope() {
   const fixture = await createRealBoundRecovery()
-  const { request, requestKey } = await fixture.requester.createRecoveryRequest('format-request')
+  const { request, requestKey } = await fixture.requester.createRecoveryRequest({
+    requestID: 'format-request',
+  })
   const reply = await fixture.responder.sealGroupInfo(request)
-  const pending = await fixture.requester.applyRecovery(reply, 'format-request', requestKey)
+  const pending = await fixture.requester.applyRecovery({
+    sealed: reply,
+    requestID: 'format-request',
+    requestKey,
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('Expected candidate')
   const bytes = pending.serialize()
   const body = xchacha20poly1305(requestKey, bytes.subarray(1, 25), AAD).decrypt(bytes.subarray(25))

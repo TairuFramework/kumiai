@@ -124,7 +124,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (value.lifetime !== null) value.lifetime.revision = 999
         })
         registryFixtureObserve(fixture, 'observed', (value) => observations.push(value))
-        await groups.ports({ groupID: 'observed', incarnation: 1 }).cursor.save('topic', '1')
+        await groups
+          .ports({ groupID: 'observed', incarnation: 1 })
+          .cursor.save({ topicID: 'topic', position: '1' })
         expect(observations).toHaveLength(1)
         expect(observations[0]?.trust).toEqual(retained)
         expect(observations[0]?.metadata).toHaveLength(1)

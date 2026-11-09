@@ -34,11 +34,15 @@ async function setup(mode: 'real-mls' | 'double', name: string) {
   const group = await createRegistryCryptoGroup(mode, name, 2)
   const hub = new DurableFakeHub()
   const owners: Array<api.RegistryPeer> = []
-  const topicID = protocolTopic(
-    await group.sender.handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
-    group.access().epoch(),
-    'chat',
-  )
+  const topicID = protocolTopic({
+    secret: await group.sender.handle.exportSecret({
+      label: APP_TOPIC_LABEL,
+      context: new Uint8Array(),
+      length: 32,
+    }),
+    epoch: group.access().epoch(),
+    protocol: 'chat',
+  })
   onTestFinished(async () => {
     for (const owner of owners) {
       owner.dispose()
@@ -107,8 +111,8 @@ async function setup(mode: 'real-mls' | 'double', name: string) {
     await peer.protocol('chat').to(group.sender.identity.id)
     return { owner, peer, crypto }
   }
-  const seal = (plaintext = encodeEventFrame('chat/posted', { text: 'hello' })) =>
-    group.sender.handle.encrypt(plaintext, { aad: encodeAppAAD({ topicID, intent: 'log' }) })
+  const seal = (plaintext = encodeEventFrame({ prc: 'chat/posted', data: { text: 'hello' } })) =>
+    group.sender.handle.encrypt({ plaintext, aad: encodeAppAAD({ topicID, intent: 'log' }) })
   const publish = (payload: Uint8Array) =>
     hub.publish({ topicID, payload, senderDID: group.sender.identity.id, retain: 'log' })
   const cursor = () => group.fixture().device.groups.ports(group.key).cursor.load(topicID)
@@ -298,7 +302,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         segment: epoch,
         position: '000000000001',
       }
-      await crypto.unwrap(payload, {
+      await crypto.unwrap({
+        bytes: payload,
         frame,
         expectedAAD: encodeAppAAD({ topicID: f.topicID, intent: 'log' }),
       })
@@ -307,7 +312,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       )
       expect(await crypto.pending.list()).toHaveLength(1)
       await crypto.pending.complete(frame.id)
-      await fixture.device.groups.ports(f.group.key).cursor.save(f.topicID, frame.position)
+      await fixture.device.groups
+        .ports(f.group.key)
+        .cursor.save({ topicID: f.topicID, position: frame.position })
       release.resolve()
       const result = await settled
       expect(await adopt.mock.results[0]?.value).toBe('installed')

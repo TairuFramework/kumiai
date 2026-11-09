@@ -40,7 +40,7 @@ test('retained former-member proof authenticates through the public trust adapte
     comparisonEpoch: 1,
   })
   const request = new TextDecoder().decode(held.request)
-  expect((await Mls.verifyRecoveryRequest(request)).comparisonEpoch).toBe(1)
+  expect((await Mls.verifyRecoveryRequest({ token: request })).comparisonEpoch).toBe(1)
   const evidence = await Mls.sealRosterAbsenceReply({
     group: s.responder.handle,
     identity: s.responder.identity,
@@ -102,7 +102,9 @@ const lifecycle = (await import(
 async function fixture() {
   const identity = lifecycle.agent(43)
   const creatorBinding1 = await lifecycle.bindingFor(identity)
-  const { group } = await createGroup(identity, 'retained-recovery', {
+  const { group } = await createGroup({
+    identity,
+    groupID: 'retained-recovery',
     controllerLog: { chain: creatorBinding1.prefix, events: [] },
     controller: creatorBinding1,
   })
@@ -119,7 +121,7 @@ test('retained trust requests are UTF-8 and captured replies authenticate withou
   })
   expect(held.request).toBeInstanceOf(Uint8Array)
   const request = new TextDecoder().decode(held.request)
-  expect((await verifyRecoveryRequest(request)).requestID).toBe('retained')
+  expect((await verifyRecoveryRequest({ token: request })).requestID).toBe('retained')
   const sealed = await sealCapturedGroupInfo({ group, identity, request, captureHead: 'captured' })
   const params = { trust, sealed, requestID: 'retained', requestKey: held.requestKey, options: {} }
   const reply = await recovery.authenticateRecoveryReply(params)
@@ -294,7 +296,7 @@ async function capturedFixture(options: Mls.GroupOptions = {}) {
     },
   })
   const requestID = 'attempt-X'
-  const held = await port.createRecoveryRequest(requestID)
+  const held = await port.createRecoveryRequest({ requestID })
   const sealed = await sealCapturedGroupInfo({
     group: responder.handle,
     identity: responder.identity,
@@ -339,7 +341,7 @@ test.each([
     const s = await capturedFixture()
     const pending = await recovery.buildRecoveryCandidate(s)
     if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
-    await pending.confirmationKey('p', 'd')
+    await pending.confirmationKey({ position: 'p', commitDigest: 'd' })
     const candidate = pending.serialize()
     const { capturedRecord } = await import('./fixtures/captured-recovery.js')
     const record = capturedRecord(pending, s.request, s.requestKey, s.requestID)
@@ -438,7 +440,9 @@ test.each([
       if (workflow === 'serialize' || workflow === 'confirmation') {
         const restored = await recovery.restoreRecoveryCandidate({ ...s, candidate, environment })
         if (pause === 'entry') await hold('entry')
-        return workflow === 'serialize' ? restored.serialize() : restored.confirmationKey('p', 'd')
+        return workflow === 'serialize'
+          ? restored.serialize()
+          : restored.confirmationKey({ position: 'p', commitDigest: 'd' })
       }
       if (pause === 'entry') await hold('entry')
       if (workflow === 'reconcile')
@@ -629,9 +633,13 @@ test.each(['request', 'verdict', 'absence', 'apply', 'decode', 'sign', 'join', '
     const work = (async () => {
       switch (boundary) {
         case 'request':
-          return port.createRecoveryRequest('new-request')
+          return port.createRecoveryRequest({ requestID: 'new-request' })
         case 'verdict':
-          return port.openRecoveryVerdict(new Uint8Array([1]), s.requestID, s.requestKey)
+          return port.openRecoveryVerdict({
+            sealed: new Uint8Array([1]),
+            requestID: s.requestID,
+            requestKey: s.requestKey,
+          })
         case 'absence':
           return checkAbsence(new Uint8Array([1]), s.requestID, s.requestKey)
         case 'apply':
@@ -756,11 +764,11 @@ async function attestInfo(
   request: Uint8Array,
   groupInfo: Uint8Array,
 ): Promise<Uint8Array> {
-  const verified = await verifyRecoveryRequest(new TextDecoder().decode(request))
+  const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const token = new TextEncoder().encode(
     stringifyToken(
-      await s.responder.identity.signToken(
-        {
+      await s.responder.identity.signToken({
+        payload: {
           type: 'kumiai.recovery-groupinfo',
           groupID: s.source.key.groupID,
           requestID: verified.requestID,
@@ -768,8 +776,8 @@ async function attestInfo(
           groupInfoAuthenticator: toB64U(s.responder.handle.state.keySchedule.epochAuthenticator),
           captureHead: null,
         },
-        { embedLongForm: true },
-      ),
+        ...{ embedLongForm: true },
+      }),
     ),
   )
   const field = (bytes: Uint8Array) => {
@@ -814,7 +822,7 @@ test.each([
     const { capturedRecord } = await import('./fixtures/captured-recovery.js')
     const record = capturedRecord(pending, s.request, s.requestKey, s.requestID)
     const before = record.candidate.slice()
-    if (applied) await s.responder.handle.processMessage(pending.commit)
+    if (applied) await s.responder.handle.processMessage({ message: pending.commit })
     else s.responder.handle = (await Mls.commitKeyRotation(s.responder.handle)).newGroup
     const state = Mls.decodeClientState(Mls.encodeClientState(s.responder.handle.state))
     if (state === undefined) throw new Error('Missing public-state fixture')
@@ -838,7 +846,7 @@ test.each([
       if (tree === undefined) throw new Error('Missing tree extension')
       tree.extensionData = new Uint8Array([1, 0])
     }
-    const fresh = await s.port.createRecoveryRequest('fresh-invalid-mls')
+    const fresh = await s.port.createRecoveryRequest({ requestID: 'fresh-invalid-mls' })
     const sealed = await attestInfo(
       s,
       fresh.request,
@@ -924,7 +932,7 @@ test('captured preparation and restoration preserve attestation, origin, tuple a
   })
   pending.source.trustDigest = 'mutated'
   pending.target.groupInfoAuthenticator.fill(0)
-  const key = await pending.confirmationKey('position-X', 'digest-X')
+  const key = await pending.confirmationKey({ position: 'position-X', commitDigest: 'digest-X' })
   const bytes = pending.serialize()
   const snapshot = decodeCapturedRecoveryCandidate(bytes, s.requestKey)
   expect(snapshot.attestedReply).toEqual(s.sealed)
@@ -934,8 +942,12 @@ test('captured preparation and restoration preserve attestation, origin, tuple a
   )
   const restored = await captured.restoreRecovery(bytes, s.requestKey)
   expect(restored.commit).toEqual(pending.commit)
-  expect(await restored.confirmationKey('position-X', 'digest-X')).toEqual(key)
-  await expect(restored.confirmationKey('other', 'digest-X')).rejects.toThrow('bound')
+  expect(
+    await restored.confirmationKey({ position: 'position-X', commitDigest: 'digest-X' }),
+  ).toEqual(key)
+  await expect(
+    restored.confirmationKey({ position: 'other', commitDigest: 'digest-X' }),
+  ).rejects.toThrow('bound')
   const proof = {
     ...restored.target,
     position: asLogPosition('position-X'),
@@ -965,10 +977,10 @@ test('captured recapture authenticates and classifies saved X without another bu
     encodeHandshakeFrame,
     HANDSHAKE_KIND,
   } = await import('@kumiai/rpc')
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(pending.commit, new Uint8Array()),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+  })
   const record = {
     format: 2 as const,
     id: 'X',
@@ -995,7 +1007,7 @@ test('captured recapture authenticates and classifies saved X without another bu
     ledgerBefore: [],
   }
   const before = record.candidate.slice()
-  const fresh = await s.port.createRecoveryRequest('fresh')
+  const fresh = await s.port.createRecoveryRequest({ requestID: 'fresh' })
   const sealed = await sealCapturedGroupInfo({
     group: s.responder.handle,
     identity: s.responder.identity,
@@ -1019,7 +1031,7 @@ test('captured recapture authenticates and classifies saved X without another bu
       recapture,
     ),
   ).rejects.toThrow('association')
-  await s.responder.handle.processMessage(pending.commit)
+  await s.responder.handle.processMessage({ message: pending.commit })
   const later = await sealCapturedGroupInfo({
     group: s.responder.handle,
     identity: s.responder.identity,
@@ -1232,7 +1244,7 @@ test.each([
     const other = await captured.applyRecovery(s.sealed, s.requestID, s.requestKey)
     if (other === null || 'renewalRequired' in other) throw new Error('Missing other candidate')
     expect(other.commit).not.toEqual(pending.commit)
-    await responder.processMessage(other.commit)
+    await responder.processMessage({ message: other.commit })
     expected = { kind: 'unapplied-later', epoch: pending.epoch, leafDigest: expect.any(String) }
   }
   if (row === 'later absent') {
@@ -1242,7 +1254,10 @@ test.each([
   if (row === 'confirmed then removed') {
     const { asLogPosition } = await import('@kumiai/rpc')
     record.position = asLogPosition('accepted-X')
-    const key = await pending.confirmationKey(record.position, record.digest)
+    const key = await pending.confirmationKey({
+      position: record.position,
+      commitDigest: record.digest,
+    })
     record.verdict = await sealRecoveryVerdict({
       group: responder,
       identity: s.responder.identity,
@@ -1254,19 +1269,19 @@ test.each([
         commitDigest: record.digest,
         verdict: 'confirmed',
         epoch: pending.epoch,
-        tag: Mls.confirmationTag(key, s.requestID),
+        tag: Mls.confirmationTag({ key, requestID: s.requestID }),
       },
     })
     record.stage = 'confirmed'
     record.candidate = pending.serialize()
   }
   if (row === 'applied then removed' || row === 'confirmed then removed') {
-    await responder.processMessage(pending.commit)
-    await s.real.committer.handle.processMessage(pending.commit)
+    await responder.processMessage({ message: pending.commit })
+    await s.real.committer.handle.processMessage({ message: pending.commit })
     const index = s.real.committer.handle.findMemberLeafIndex(s.member.identity.id)
     if (index === undefined) throw new Error('Missing recovered member')
-    const removed = await Mls.removeMember(s.real.committer.handle, index)
-    await responder.processMessage(removed.commitMessage)
+    const removed = await Mls.removeMember({ group: s.real.committer.handle, leafIndex: index })
+    await responder.processMessage({ message: removed.commitMessage })
     const { decodeCapturedRecoveryCandidate } = await import('../src/recovery-codec.js')
     const { leafBytes } = await import('../src/recovery-public-state.js')
     const saved = decodeCapturedRecoveryCandidate(record.candidate, record.requestKey)
@@ -1381,7 +1396,8 @@ test.each(['built', 'restored'] as const)(
     const s = await fixture()
     const { recoveryTrustDigest } = await import('../src/recovery-trust-digest.js')
     const other = lifecycle.agent(44)
-    const bundle = await Mls.createKeyPackageBundle(other, {
+    const bundle = await Mls.createKeyPackageBundle({
+      identity: other,
       controller: await lifecycle.bindingFor(other),
     })
     const { invite } = await Mls.createInvite({
@@ -1389,7 +1405,9 @@ test.each(['built', 'restored'] as const)(
       identity: s.identity,
       recipientDID: other.id,
     })
-    const group = (await Mls.commitInvite(s.group, bundle.publicPackage, invite)).newGroup
+    const group = (
+      await Mls.commitInvite({ group: s.group, keyPackage: bundle.publicPackage, invite })
+    ).newGroup
     const trust = recoveryTrustFor(group, { groupID: group.groupID, incarnation: 1 }, null)
     const source = {
       key: { groupID: trust.groupID, incarnation: 1 },
@@ -1486,7 +1504,7 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       })
       Object.assign(s.source, await owner.recoverySource(s.source.key.groupID))
       const extra = lifecycle.agent(45)
-      const bundle = await Mls.createKeyPackageBundle(extra)
+      const bundle = await Mls.createKeyPackageBundle({ identity: extra })
       const { invite } = await Mls.createInvite({
         group: s.real.committer.handle,
         identity: s.real.committer.identity,
@@ -1495,8 +1513,12 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       })
       for (const token of invite.ledgerEntries)
         s.real.bodies.set(Mls.ledgerEntryDigest(token), token)
-      const added = await Mls.commitInvite(s.real.committer.handle, bundle.publicPackage, invite)
-      await s.responder.handle.processMessage(added.commitMessage)
+      const added = await Mls.commitInvite({
+        group: s.real.committer.handle,
+        keyPackage: bundle.publicPackage,
+        invite,
+      })
+      await s.responder.handle.processMessage({ message: added.commitMessage })
       expect(s.source.trust.ledger).not.toEqual(s.responder.handle.ledgerTokens)
       const sealed = await sealCapturedGroupInfo({
         group: s.responder.handle,
@@ -1519,7 +1541,7 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
       const { confirmationTag } = await import('@kumiai/mls')
       const digest = digestAppliedCommit(pending.commit)
       const position = asLogPosition('accepted-X')
-      const key = await pending.confirmationKey(position, digest)
+      const key = await pending.confirmationKey({ position, commitDigest: digest })
       const verdict = await sealRecoveryVerdict({
         group: s.responder.handle,
         identity: s.responder.identity,
@@ -1531,13 +1553,13 @@ test.each(['empty', 'complete', 'partial', 'stale', 'missing head'] as const)(
           commitDigest: digest,
           verdict: 'confirmed',
           epoch: pending.epoch,
-          tag: confirmationTag(key, s.requestID),
+          tag: confirmationTag({ key, requestID: s.requestID }),
         },
       })
-      const payload = encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(pending.commit, new Uint8Array()),
-      )
+      const payload = encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+      })
       const record = {
         format: 2 as const,
         id: 'X',

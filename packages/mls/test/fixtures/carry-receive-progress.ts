@@ -34,14 +34,16 @@ export async function carryReceiveFixture(groupID: string) {
     for (const token of invite.ledgerEntries) tokens.set(mls.ledgerEntryDigest(token), token)
     return invite
   }
-  const { group: created } = await mls.createGroup(alice, groupID, {
+  const { group: created } = await mls.createGroup({
+    identity: alice,
+    groupID,
     resolveLedgerEntries,
     keyRetention,
   })
   const earlierSender = await restore(created)
   const invite: Invite = await buildInvite(created, bob.id)
-  const bundle = await mls.createKeyPackageBundle(bob)
-  const added = await mls.commitInvite(created, bundle.publicPackage, invite)
+  const bundle = await mls.createKeyPackageBundle({ identity: bob })
+  const added = await mls.commitInvite({ group: created, keyPackage: bundle.publicPackage, invite })
   const { group: bobGroup } = await mls.processWelcome({
     identity: bob,
     invite,
@@ -53,11 +55,11 @@ export async function carryReceiveFixture(groupID: string) {
   const aliceGroup = added.newGroup
   const charlie = randomIdentity()
   const nextInvite = await buildInvite(aliceGroup, charlie.id)
-  const nextBundle = await mls.createKeyPackageBundle(charlie)
-  const { newGroup: candidate } = await mls.commitInvite(
-    aliceGroup,
-    nextBundle.publicPackage,
-    nextInvite,
-  )
+  const nextBundle = await mls.createKeyPackageBundle({ identity: charlie })
+  const { newGroup: candidate } = await mls.commitInvite({
+    group: aliceGroup,
+    keyPackage: nextBundle.publicPackage,
+    invite: nextInvite,
+  })
   return { aliceGroup, bobGroup, candidate, earlierSender }
 }

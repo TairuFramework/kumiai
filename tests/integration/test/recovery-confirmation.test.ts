@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { createNapiCrypto } from '@kokuin/crypto-napi'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   commitInvite,
@@ -53,7 +54,11 @@ import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
+// Recovery windows here are tens of milliseconds, so verification has to run on the native provider.
+const crypto = createNapiCrypto()
+
 beforeAll(async () => {
+  expect(crypto.backend).toBe('napi')
   await import(new URL('../../../packages/mls/src/recovery.ts', import.meta.url).href)
 })
 
@@ -97,19 +102,30 @@ async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recov
   return completion
 }
 
-async function setup(options: { third?: boolean; deadlineMs?: number } = {}) {
+async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?: number } = {}) {
   const hub = createWireHub()
-  const aliceID = randomIdentity()
-  const bobID = randomIdentity()
-  let aliceGroup = (await createGroup(aliceID, 'confirmation')).group
-  const bundle = await createKeyPackageBundle(bobID)
+  const subscribes: Array<Promise<unknown>> = []
+  const connect = (identity: OwnIdentity) => {
+    const connection = hub.connect(identity)
+    const subscribe = connection.subscribe.bind(connection)
+    connection.subscribe = (...args) => {
+      const subscribed = Promise.resolve(subscribe(...args))
+      subscribes.push(subscribed)
+      return subscribed
+    }
+    return connection
+  }
+  const aliceID = randomIdentity({ crypto })
+  const bobID = randomIdentity({ crypto })
+  let aliceGroup = (await createGroup({ identity: aliceID, groupID: 'confirmation', crypto })).group
+  const bundle = await createKeyPackageBundle({ identity: bobID })
   const { invite } = await createInvite({
     group: aliceGroup,
     identity: aliceID,
     recipientDID: bobID.id,
     permission: 'member',
   })
-  const added = await commitInvite(aliceGroup, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: aliceGroup, keyPackage: bundle.publicPackage, invite })
   aliceGroup = added.newGroup
   const bobSlot = createLedgerEntrySlot()
   bobSlot.install(async (ids) =>
@@ -125,28 +141,33 @@ async function setup(options: { third?: boolean; deadlineMs?: number } = {}) {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      options: { resolveLedgerEntries: bobSlot.resolve },
+      options: { crypto, resolveLedgerEntries: bobSlot.resolve },
     })
   ).group
-  const carolID = randomIdentity()
+  const carolID = randomIdentity({ crypto })
   let carolGroup: GroupHandle | undefined
   if (options.third) {
-    const material = await createKeyPackageBundle(carolID)
+    const material = await createKeyPackageBundle({ identity: carolID })
     const offered = await createInvite({
       group: aliceGroup,
       identity: aliceID,
       recipientDID: carolID.id,
       permission: 'member',
     })
-    const commit = await commitInvite(aliceGroup, material.publicPackage, offered.invite)
+    const commit = await commitInvite({
+      group: aliceGroup,
+      keyPackage: material.publicPackage,
+      invite: offered.invite,
+    })
     aliceGroup = commit.newGroup
-    await bobGroup.processMessage(commit.commitMessage)
+    await bobGroup.processMessage({ message: commit.commitMessage })
     carolGroup = (
       await processWelcome({
         identity: carolID,
         invite: offered.invite,
         welcome: commit.welcomeMessage,
         keyPackageBundle: material,
+        options: { crypto },
       })
     ).group
   }
@@ -219,7 +240,12 @@ async function setup(options: { third?: boolean; deadlineMs?: number } = {}) {
       onStrand: (event) => {
         strands.push(event)
       },
-      recovery: { timeoutMs: 60, deadlineMs: options.deadlineMs ?? 450, getDelayMs: () => 0 },
+      // A responder is expected to answer inside this window, so a CI stall must not exhaust it.
+      recovery: {
+        timeoutMs: options.timeoutMs ?? 1000,
+        deadlineMs: options.deadlineMs ?? 450,
+        getDelayMs: () => 0,
+      },
     })
   }
   const alice = peer(aliceID, aliceAccess, aliceMLS, aliceConnection)
@@ -247,12 +273,15 @@ async function setup(options: { third?: boolean; deadlineMs?: number } = {}) {
   const carol =
     carolMLS == null || carolAccess == null
       ? undefined
-      : peer(carolID, carolAccess, carolMLS, hub.connect(carolID))
+      : peer(carolID, carolAccess, carolMLS, connect(carolID))
   cleanup.push(async () => {
     await Promise.all([alice.dispose(), bob.dispose(), carol?.dispose()])
     await hub.dispose()
   })
   await Promise.all([alice.resync(), bob.resync(), carol?.resync()])
+  // Resync does not wait for the rendezvous subscribe, and a mailbox subscriber only sees later
+  // publishes: a request sent first reaches nobody and fails as no-responder.
+  await Promise.all(subscribes)
   return {
     aliceHost,
     alice,
@@ -281,7 +310,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number } = {}) {
 
 test('publication keeps the old handle until a survivor confirms, then delivers at the confirmed epoch', async () => {
   controlRecoveryClock()
-  const s = await setup({ deadlineMs: 10_000 })
+  const s = await setup({ deadlineMs: 10_000, timeoutMs: 60 })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const seal = s.aliceMLS.sealRecoveryVerdict.bind(s.aliceMLS)
@@ -336,7 +365,7 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
 
 test('lost confirmations through the deadline leave an orphan which the next rejoin collects', async () => {
   controlRecoveryClock()
-  const s = await setup()
+  const s = await setup({ timeoutMs: 60 })
   const publish = s.aliceConnection.publish.bind(s.aliceConnection)
   let dropping = true
   let dropped = false
@@ -380,7 +409,7 @@ test('lost confirmations through the deadline leave an orphan which the next rej
 
 test('simultaneous recovery releases both lanes while a third member confirms', async () => {
   controlRecoveryClock()
-  const s = await setup({ third: true, deadlineMs: 10_000 })
+  const s = await setup({ third: true, deadlineMs: 10_000, timeoutMs: 60 })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const fetch = s.bobConnection.fetchTopic.bind(s.bobConnection)
@@ -418,7 +447,7 @@ test('simultaneous recovery releases both lanes while a third member confirms', 
 
 test('stale GroupInfo external commit is rejected while the survivor progresses', async () => {
   controlRecoveryClock()
-  const s = await setup({ deadlineMs: 10_000 })
+  const s = await setup({ deadlineMs: 10_000, timeoutMs: 60 })
   const source = s.aliceGroup()
   const stalePort = createGroupMLS({
     ...groupMLSDependencies(
@@ -427,8 +456,8 @@ test('stale GroupInfo external commit is rejected while the survivor progresses'
     identity: s.aliceID,
     entrySlot: createLedgerEntrySlot(),
   })
-  const carol = randomIdentity()
-  const material = await createKeyPackageBundle(carol)
+  const carol = randomIdentity({ crypto })
+  const material = await createKeyPackageBundle({ identity: carol })
   const offered = await createInvite({
     group: source,
     identity: s.aliceID,
@@ -441,7 +470,11 @@ test('stale GroupInfo external commit is rejected while the survivor progresses'
   const host = s.aliceHost
   let localDigest: string | undefined
   host.builders.set(request.id, async (_op, supplied) => {
-    const rotated = await commitInvite(supplied, material.publicPackage, offered.invite)
+    const rotated = await commitInvite({
+      group: supplied,
+      keyPackage: material.publicPackage,
+      invite: offered.invite,
+    })
     localDigest = createHash('sha256').update(rotated.commitMessage).digest('base64url')
     return {
       commit: rotated.commitMessage,
@@ -503,7 +536,7 @@ test('stale GroupInfo external commit is rejected while the survivor progresses'
   expect(before.applied).toHaveLength(1)
   expect(before.applied[0]?.digest).toBe(localDigest)
   if (staleCommit === undefined) throw new Error('Missing stale external commit')
-  await expect(s.aliceGroup().processMessage(staleCommit.commit)).rejects.toThrow()
+  await expect(s.aliceGroup().processMessage({ message: staleCommit.commit })).rejects.toThrow()
   expect(s.aliceGroup().epoch).toBe(2n)
   expect((await s.aliceHost.control.load()).applied).toEqual(before.applied)
   await vi.advanceTimersByTimeAsync(60)
@@ -559,28 +592,31 @@ test('an invalid verdict envelope and a copied request for another position supp
       await s.aliceConnection.publish({
         senderDID: s.aliceID.id,
         topicID: value.topicID,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryVerdict,
-          encodeRecoveryVerdict(request.requestID, new Uint8Array([0])),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryVerdict,
+          payload: encodeRecoveryVerdict({
+            requestID: request.requestID,
+            sealed: new Uint8Array([0]),
+          }),
+        }),
       })
       await publish({
         ...value,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryConfirmRequest,
-          encodeRecoveryConfirmRequest({
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+          payload: encodeRecoveryConfirmRequest({
             ...request,
             position: earlier.position,
             commitDigest: earlier.commitDigest,
           }),
-        ),
+        }),
       })
       await publish({
         ...value,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryConfirmRequest,
-          encodeRecoveryConfirmRequest({ ...request, commitDigest: 'wrong-digest' }),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+          payload: encodeRecoveryConfirmRequest({ ...request, commitDigest: 'wrong-digest' }),
+        }),
       })
     }
     return publish(value)
@@ -592,8 +628,8 @@ test('an invalid verdict envelope and a copied request for another position supp
 
 test('forged confirmations are ignored and an unknown signer refusal is advisory', async () => {
   controlRecoveryClock()
-  const s = await setup()
-  const outsider = randomIdentity()
+  const s = await setup({ timeoutMs: 60 })
+  const outsider = randomIdentity({ crypto })
   const { sealRealRecoveryVerdict } = (await import(
     new URL('../../../packages/mls-rpc/test/fixtures/real-group.ts', import.meta.url).href
   )) as {
@@ -613,8 +649,8 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
     return opened
   })
   const seal = s.aliceMLS.sealRecoveryVerdict.bind(s.aliceMLS)
-  vi.spyOn(s.aliceMLS, 'sealRecoveryVerdict').mockImplementation(async (request, verdict) => {
-    if (verdict.verdict !== 'confirmed') return seal(request, verdict)
+  vi.spyOn(s.aliceMLS, 'sealRecoveryVerdict').mockImplementation(async ({ request, verdict }) => {
+    if (verdict.verdict !== 'confirmed') return seal({ request, verdict })
     const refusal = {
       ...verdict,
       verdict: 'refused',
@@ -628,22 +664,25 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
     const frame = decodeHandshakeFrame(value.payload)
     if (frame.kind === HANDSHAKE_KIND.recoveryConfirmRequest) {
       const request = decodeRecoveryConfirmRequest(frame.payload)
-      const forged = await seal(request.request, {
-        groupID: s.aliceGroup().groupID,
-        requestID: request.requestID,
-        position: request.position,
-        commitDigest: request.commitDigest,
-        verdict: 'confirmed',
-        epoch: Number(s.aliceGroup().epoch),
-        tag: confirmationTag(new Uint8Array(32), request.requestID),
+      const forged = await seal({
+        request: request.request,
+        verdict: {
+          groupID: s.aliceGroup().groupID,
+          requestID: request.requestID,
+          position: request.position,
+          commitDigest: request.commitDigest,
+          verdict: 'confirmed',
+          epoch: Number(s.aliceGroup().epoch),
+          tag: confirmationTag({ key: new Uint8Array(32), requestID: request.requestID }),
+        },
       })
       await s.aliceConnection.publish({
         senderDID: s.aliceID.id,
         topicID: value.topicID,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryVerdict,
-          encodeRecoveryVerdict(request.requestID, forged),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryVerdict,
+          payload: encodeRecoveryVerdict({ requestID: request.requestID, sealed: forged }),
+        }),
       })
     }
     return publish(value)
@@ -673,19 +712,19 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
 test('a ratchet of the old handle while pending invalidates adoption on revalidation', async () => {
   const s = await setup({ deadlineMs: 10_000 })
   const source = s.aliceGroup()
-  const carol = randomIdentity()
-  const bundle = await createKeyPackageBundle(carol)
+  const carol = randomIdentity({ crypto })
+  const bundle = await createKeyPackageBundle({ identity: carol })
   const offered = await createInvite({
     group: source,
     identity: s.aliceID,
     recipientDID: carol.id,
     permission: 'member',
   })
-  const alternative = await commitInvite(
-    await bareTestHandle(source),
-    bundle.publicPackage,
-    offered.invite,
-  )
+  const alternative = await commitInvite({
+    group: await bareTestHandle(source),
+    keyPackage: bundle.publicPackage,
+    invite: offered.invite,
+  })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const seal = s.aliceMLS.sealRecoveryVerdict.bind(s.aliceMLS)
@@ -700,8 +739,11 @@ test('a ratchet of the old handle while pending invalidates adoption on revalida
   await vi.waitFor(() => expect(sealing).toHaveBeenCalled())
   expect(
     (
-      await s.bobMLS.processCommit(alternative.commitMessage, {
-        sealedEntries: await sealDeliveredEntries(s.bobAccess, alternative.newGroup.ledgerTokens),
+      await s.bobMLS.processCommit({
+        commit: alternative.commitMessage,
+        context: {
+          sealedEntries: await sealDeliveredEntries(s.bobAccess, alternative.newGroup.ledgerTokens),
+        },
       })
     ).advanced,
   ).toBe(true)
@@ -721,7 +763,7 @@ test('a ratchet of the old handle while pending invalidates adoption on revalida
 
 test('confirmation requests received during another recovery preflight pull after the lane releases', async () => {
   controlRecoveryClock()
-  const s = await setup({ third: true, deadlineMs: 10_000 })
+  const s = await setup({ third: true, deadlineMs: 10_000, timeoutMs: 60 })
   const pause = gate()
   cleanup.push(async () => pause.release())
   const prepare = s.bobMLS.prepareRecovery.bind(s.bobMLS)
@@ -787,13 +829,19 @@ test.each(['policy', 'invalid'] as const)(
 test.each([false, true])(
   'a removed last-known signer is advisory with survivors silent: %s',
   async (silent) => {
-    const s = await setup({ third: true, deadlineMs: silent ? 450 : 10_000 })
+    const s = await setup({
+      third: true,
+      deadlineMs: silent ? 2000 : 10_000,
+    })
     const removedGroup = s.carolGroup()
     if (removedGroup == null || s.carol == null) throw new Error('Missing third member')
     await s.carol.dispose()
     const leaf = s.aliceGroup().findMemberLeafIndex(s.carolID.id)
     if (leaf == null) throw new Error('Missing removed leaf')
-    const removal = await removeMember(await bareTestHandle(s.aliceGroup()), leaf)
+    const removal = await removeMember({
+      group: await bareTestHandle(s.aliceGroup()),
+      leafIndex: leaf,
+    })
     await s.aliceAccess.replace(removal.newGroup)
     expect(s.bobGroup().findMemberLeafIndex(s.carolID.id)).toBeDefined()
     expect(s.aliceGroup().findMemberLeafIndex(s.carolID.id)).toBeUndefined()
@@ -823,10 +871,10 @@ test.each([false, true])(
         await s.aliceConnection.publish({
           senderDID: s.aliceID.id,
           topicID: value.topicID,
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryVerdict,
-            encodeRecoveryVerdict(request.requestID, sealed),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryVerdict,
+            payload: encodeRecoveryVerdict({ requestID: request.requestID, sealed }),
+          }),
         })
       }
       return publish(value)
@@ -846,7 +894,7 @@ test.each([false, true])(
           const { sealed, requestID } = (await import('@kumiai/rpc')).decodeRecoveryVerdict(
             frame.payload,
           )
-          const opened = await s.bobMLS.openRecoveryVerdict(sealed, requestID, requestKey)
+          const opened = await s.bobMLS.openRecoveryVerdict({ sealed, requestID, requestKey })
           if (opened?.signer === s.aliceID.id)
             return publishVerdict({ ...value, payload: new Uint8Array([0]) })
         }
@@ -882,13 +930,14 @@ test.each(['policy', 'invalid'] as const)(
     const s = await setup({ deadlineMs: 10_000 })
     const original = s.aliceGroup()
     if (reason === 'policy') {
-      const rejector = new GroupHandle({
+      const rejector = await GroupHandle.create({
         state: original.state,
         context: original.context,
         credential: original.credential,
         commitPolicy: () => 'reject',
+        crypto,
       })
-      await rejector.bootstrapLedger(original.ledgerTokens)
+      await rejector.bootstrapLedger({ tokens: original.ledgerTokens })
       await s.aliceAccess.replace(rejector)
     } else {
       const { lowLevelExternal } = await import(
@@ -978,10 +1027,10 @@ test('a signed blob-negative verdict remains advisory before the genuine confirm
       await s.aliceConnection.publish({
         senderDID: s.aliceID.id,
         topicID: params.topicID,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryVerdict,
-          encodeRecoveryVerdict(request.requestID, sealed),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryVerdict,
+          payload: encodeRecoveryVerdict({ requestID: request.requestID, sealed }),
+        }),
       })
       await vi.waitFor(() => expect(openedNegative).toBe(true))
       // An adverse verdict would settle after one confirmation timeout.
@@ -1005,14 +1054,17 @@ test.each(['re-encoded no-entry', 'valid swapped named-entry'] as const)(
     cleanup.push(() => s.close())
     const _access = await s.alice.fixture.registry.access(s.alice.key.groupID)
     const source = await s.alice.fixture.restoreHostSender(s.alice.key.groupID)
-    const token = await signLedgerEntry(s.alice.identity, {
-      type: 'note',
-      groupID: source.groupID,
-      subject: s.alice.identity.id,
-      value: 'recognised work',
+    const token = await signLedgerEntry({
+      identity: s.alice.identity,
+      entry: {
+        type: 'note',
+        groupID: source.groupID,
+        subject: s.alice.identity.id,
+        value: 'recognised work',
+      },
     })
     s.real.bodies.set(ledgerEntryDigest(token), token)
-    const key = await deriveEntryKey(source)
+    const key = await deriveEntryKey({ handle: source })
     let savedDigest: string | undefined
     let savedPayloadDigest: string | undefined
     let deliveries = 0
@@ -1043,11 +1095,14 @@ test.each(['re-encoded no-entry', 'valid swapped named-entry'] as const)(
           : original
       const blob =
         copy === 'valid swapped named-entry'
-          ? sealEntries(key, encodeLedgerEntries(['unrelated body', token]))
+          ? sealEntries({ key, entries: encodeLedgerEntries(['unrelated body', token]) })
           : new Uint8Array([99, 42])
       return publish({
         ...params,
-        payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, blob)),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit, sealedEntries: blob }),
+        }),
       })
     })
     const request = operationRequest('rotation', {

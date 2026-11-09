@@ -62,8 +62,8 @@ export async function createCodecReopenFixture(
   const responder = real.members[2]
   if (member == null || responder == null) throw new Error('Missing recovery member')
   const removed = await buildRealCommit(real, { removes: 0 })
-  await member.handle.processMessage(removed)
-  await responder.handle.processMessage(removed)
+  await member.handle.processMessage({ message: removed })
+  await responder.handle.processMessage({ message: removed })
   const repeatedToken = member.handle.ledgerTokens[0]
   if (repeatedToken == null) throw new Error('Missing ledger token')
   await member.handle.applyLedgerEntries([repeatedToken])
@@ -195,19 +195,19 @@ export async function createCodecReopenFixture(
     entrySlot: responder.slot,
   })
   const requestID = 'candidate-request'
-  const { request, requestKey } = await requester.createRecoveryRequest(requestID)
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
   const captured = requester.capturedRecovery
   const reply = captured
     ? await remote.sealGroupInfo(request, null)
     : await remote.sealGroupInfo(request)
   let pending = captured
     ? await captured.applyRecovery(reply, requestID, requestKey)
-    : await requester.applyRecovery(reply, requestID, requestKey)
+    : await requester.applyRecovery({ sealed: reply, requestID, requestKey })
   if (pending == null || 'renewalRequired' in pending)
     throw new Error('Expected recovery candidate')
   const digest = digestAppliedCommit(pending.commit)
   const position = 'position-1'
-  const confirmation = await pending.confirmationKey(position, digest)
+  const confirmation = await pending.confirmationKey({ position, commitDigest: digest })
   const boundVerdict: OpenedRecoveryVerdict = {
     signer: responder.identity.id,
     verdict: {
@@ -217,7 +217,7 @@ export async function createCodecReopenFixture(
       commitDigest: digest,
       verdict: 'confirmed',
       epoch: pending.epoch,
-      tag: confirmationTag(confirmation, requestID),
+      tag: confirmationTag({ key: confirmation, requestID }),
     },
   }
   if ('source' in pending) {
@@ -232,13 +232,15 @@ export async function createCodecReopenFixture(
     const candidate = pending as RecoveryCandidate
     candidate.group.state.unappliedProposals = structuredClone(proposals)
   }
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(
-      pending.commit,
-      (await createGroupCrypto({ access }).sealEntries(new TextEncoder().encode('[]'))).sealed,
-    ),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({
+      commit: pending.commit,
+      sealedEntries: (
+        await createGroupCrypto({ access }).sealEntries(new TextEncoder().encode('[]'))
+      ).sealed,
+    }),
+  })
   const legacySource = await requester.readRecoverySource()
   const legacyIdentity = legacySource.identity
   if (legacyIdentity === null) throw new Error('Missing source identity')

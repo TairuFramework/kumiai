@@ -84,7 +84,7 @@ async function fixture(ownership: 'supplied' | 'absent' = 'absent') {
     )
   }
   async function capture() {
-    const held = await mls.createRecoveryRequest('owned-recovery')
+    const held = await mls.createRecoveryRequest({ requestID: 'owned-recovery' })
     const sealed = await Mls.sealCapturedGroupInfo({
       group: s.responder.handle,
       identity: s.responder.identity,
@@ -287,7 +287,9 @@ test('unreadable source state permits only admitted retained-trust recovery', as
     const restore = vi.spyOn(Mls, 'restoreGroup')
     try {
       expect(await port.exportRecoverySecret()).toHaveLength(32)
-      expect(await port.createRecoveryRequest('damaged')).toHaveProperty('requestKey')
+      expect(await port.createRecoveryRequest({ requestID: 'damaged' })).toHaveProperty(
+        'requestKey',
+      )
       const restoration = await port.capturedRecovery?.restoreRecovery(bytes, held.requestKey).then(
         (candidate) => candidate.serialize(),
         (error: unknown) => error,
@@ -340,7 +342,7 @@ for (const damage of [
       const restore = vi.spyOn(Mls, 'restoreGroup')
       try {
         await expect(s.mls.exportRecoverySecret()).rejects.toThrow()
-        await expect(s.mls.createRecoveryRequest('refused')).rejects.toThrow()
+        await expect(s.mls.createRecoveryRequest({ requestID: 'refused' })).rejects.toThrow()
         await expect(
           s.mls.capturedRecovery?.restoreRecovery(candidate, held.requestKey),
         ).rejects.toThrow()
@@ -353,7 +355,11 @@ for (const damage of [
           }),
         ).rejects.toThrow()
         await expect(
-          s.mls.openRecoveryVerdict(held.sealed, 'owned-recovery', held.requestKey),
+          s.mls.openRecoveryVerdict({
+            sealed: held.sealed,
+            requestID: 'owned-recovery',
+            requestKey: held.requestKey,
+          }),
         ).rejects.toThrow()
         expect(restore).not.toHaveBeenCalled()
         expect(sign).not.toHaveBeenCalled()
@@ -411,7 +417,7 @@ test('public verification survives terminal without granting authority', async (
     expect(read, 'public verification obtains no source admission').not.toHaveBeenCalled()
     read.mockRestore()
     await expect(s.mls.sealGroupInfo(held.request, null)).rejects.toThrow()
-    await expect(s.mls.createRecoveryRequest('after-terminal')).rejects.toThrow()
+    await expect(s.mls.createRecoveryRequest({ requestID: 'after-terminal' })).rejects.toThrow()
     await expect(s.mls.exportRecoverySecret()).rejects.toThrow()
   } finally {
     await s.f.close()
@@ -440,10 +446,12 @@ test('candidate facades cache encrypted serialization and re-enter candidate cry
       'serialization outside G returns only its cached envelope',
     ).not.toHaveBeenCalled()
     const first = await pending
-      .confirmationKey('position', 'digest')
+      .confirmationKey({ position: 'position', commitDigest: 'digest' })
       .catch((error: unknown) => error)
     expect(first, 'a fresh candidate continuation derives successfully').toBeInstanceOf(Uint8Array)
-    expect(await pending.confirmationKey('position', 'digest')).toEqual(first)
+    expect(await pending.confirmationKey({ position: 'position', commitDigest: 'digest' })).toEqual(
+      first,
+    )
     expect(
       restore,
       'candidate crypto restores privately on each fresh command',
@@ -452,7 +460,9 @@ test('candidate facades cache encrypted serialization and re-enter candidate cry
     restore.mockClear()
     encode.mockClear()
     expect(() => pending.serialize()).toThrow()
-    await expect(pending.confirmationKey('position', 'digest')).rejects.toThrow()
+    await expect(
+      pending.confirmationKey({ position: 'position', commitDigest: 'digest' }),
+    ).rejects.toThrow()
     expect(restore).not.toHaveBeenCalled()
     expect(encode).not.toHaveBeenCalled()
   } finally {
@@ -465,13 +475,17 @@ test('candidate facades cache encrypted serialization and re-enter candidate cry
 test('legacy recovery delegates cannot return private candidates', async () => {
   const s = await fixture()
   try {
-    const held = await s.mls.createRecoveryRequest('legacy')
+    const held = await s.mls.createRecoveryRequest({ requestID: 'legacy' })
     const sealed = await Mls.sealGroupInfo({
       group: s.responder.handle,
       identity: s.responder.identity,
       request: new TextDecoder().decode(held.request),
     })
-    const pending = await s.mls.applyRecovery(sealed, 'legacy', held.requestKey)
+    const pending = await s.mls.applyRecovery({
+      sealed,
+      requestID: 'legacy',
+      requestKey: held.requestKey,
+    })
     if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     expect(pending, 'legacy adapters must expose only the candidate facade').not.toHaveProperty(
       'group',
@@ -526,18 +540,28 @@ test('binding renewal revalidates the expected source before retry crypto', asyn
 test('legacy candidate binding refusals survive fresh command scopes', async () => {
   const s = await fixture()
   try {
-    const held = await s.mls.createRecoveryRequest('legacy-binding')
+    const held = await s.mls.createRecoveryRequest({ requestID: 'legacy-binding' })
     const sealed = await Mls.sealGroupInfo({
       group: s.responder.handle,
       identity: s.responder.identity,
       request: new TextDecoder().decode(held.request),
     })
-    const first = await s.mls.applyRecovery(sealed, 'legacy-binding', held.requestKey)
+    const first = await s.mls.applyRecovery({
+      sealed,
+      requestID: 'legacy-binding',
+      requestKey: held.requestKey,
+    })
     if (first == null || 'renewalRequired' in first) throw new Error('Missing candidate')
     first.markBindingUnusable()
     const renew = vi.fn(async () => null)
     s.renew(renew)
-    expect(await s.mls.applyRecovery(sealed, 'legacy-binding', held.requestKey)).toEqual({
+    expect(
+      await s.mls.applyRecovery({
+        sealed,
+        requestID: 'legacy-binding',
+        requestKey: held.requestKey,
+      }),
+    ).toEqual({
       renewalRequired: true,
     })
     expect(
@@ -553,11 +577,11 @@ test('live recovery crypto validates source state against retained metadata', as
   const s = await fixture()
   const confirmation = vi.spyOn(Mls, 'confirmationKey')
   try {
-    expect((await s.mls.confirmationKey('p', 'd')).key).toHaveLength(32)
+    expect((await s.mls.confirmationKey({ position: 'p', commitDigest: 'd' })).key).toHaveLength(32)
     expect(confirmation).toHaveBeenCalledOnce()
     await s.f.corruptState(s.key, 'identity')
     confirmation.mockClear()
-    await expect(s.mls.confirmationKey('p', 'd')).rejects.toThrow()
+    await expect(s.mls.confirmationKey({ position: 'p', commitDigest: 'd' })).rejects.toThrow()
     expect(
       confirmation,
       'source identity validation precedes live confirmation derivation',
@@ -582,7 +606,7 @@ test('standalone public verification uses immutable public group identity', asyn
     entrySlot: createLedgerEntrySlot(),
   })
   try {
-    const held = await port.createRecoveryRequest('public-standalone')
+    const held = await port.createRecoveryRequest({ requestID: 'public-standalone' })
     const binding = {
       groupID: s.key.groupID,
       requestID: 'public-standalone',

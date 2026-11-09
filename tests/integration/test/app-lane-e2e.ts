@@ -142,7 +142,7 @@ export function createMemoryAppCursorStore(): AppCursorStore & {
   const positions = new Map<string, string>()
   return {
     load: async (topicID) => positions.get(topicID) ?? null,
-    save: async (topicID, position) => {
+    save: async ({ topicID, position }) => {
       const held = positions.get(topicID)
       if (held != null && position < held)
         throw new Error(`app cursor for ${topicID} may not move back from ${held} to ${position}`)
@@ -412,11 +412,11 @@ export function makeMember(params: MakeMemberParams): Member {
     let welcome: HostBuilt['welcome'] = null
     const current = supplied ?? (await bareTestHandle(handle))
     if (body.type === 'invite' && body.material != null) {
-      const result = await commitInvite(
-        current,
-        body.material.bundle.publicPackage,
-        body.material.invite,
-      )
+      const result = await commitInvite({
+        group: current,
+        keyPackage: body.material.bundle.publicPackage,
+        invite: body.material.invite,
+      })
       committed = result
       bodies = body.material.invite.ledgerEntries
       welcome = {
@@ -426,17 +426,20 @@ export function makeMember(params: MakeMemberParams): Member {
     } else if (body.type === 'remove' && body.target != null) {
       const leaf = current.findMemberLeafIndex(body.target)
       if (leaf == null) throw new OperationRejectedError('Already removed')
-      committed = await removeMember(current, leaf)
+      committed = await removeMember({ group: current, leafIndex: leaf })
     } else if (body.type === 'role' && body.subject != null && body.value != null) {
       bodies = [
-        await signLedgerEntry(signers.get(body.signer ?? identity.id) ?? identity, {
-          type: ROLE_ENTRY_TYPE,
-          groupID: current.groupID,
-          subject: body.subject,
-          value: body.value,
+        await signLedgerEntry({
+          identity: signers.get(body.signer ?? identity.id) ?? identity,
+          entry: {
+            type: ROLE_ENTRY_TYPE,
+            groupID: current.groupID,
+            subject: body.subject,
+            value: body.value,
+          },
         }),
       ]
-      committed = await commitLedgerEntries(current, bodies)
+      committed = await commitLedgerEntries({ group: current, tokens: bodies })
     } else if (body.type === 'revoke-proof') {
       const options = { serializeJournal: hostHooks.serializeJournal ?? encodeJournal }
       return supplied === undefined
@@ -444,7 +447,7 @@ export function makeMember(params: MakeMemberParams): Member {
         : buildRevokeProofOnHandle({ group: supplied, incarnation: 1, op, options })
     } else {
       bodies = body.tokens ?? []
-      committed = await commitLedgerEntries(current, bodies)
+      committed = await commitLedgerEntries({ group: current, tokens: bodies })
     }
     return {
       commit: committed.commitMessage,
@@ -614,7 +617,9 @@ export async function createFoundingGroup(
   groupID: string,
   entrySlot: LedgerEntrySlot,
 ): Promise<GroupHandle> {
-  const { group } = await createGroup(creator, groupID, {
+  const { group } = await createGroup({
+    identity: creator,
+    groupID,
     resolveLedgerEntries: entrySlot.resolve,
     keyRetention: E2E_KEY_RETENTION,
   })
@@ -639,7 +644,7 @@ export async function mintInvite(params: {
     permission: 'member',
   })
   params.bodies.publish(invite)
-  const bundle = await createKeyPackageBundle(params.invitee)
+  const bundle = await createKeyPackageBundle({ identity: params.invitee })
   return { invite, bundle }
 }
 
@@ -860,29 +865,36 @@ export async function runRealCommitOnceScenario(
   if (scenario === 'terminal-winner') {
     const author = group.members[0]
     if (author === undefined) throw new Error('Missing removal author')
-    const role = await signLedgerEntry(identity, {
-      type: ROLE_ENTRY_TYPE,
-      groupID: group.committer.handle.groupID,
-      subject: author.identity.id,
-      value: 'admin',
+    const role = await signLedgerEntry({
+      identity,
+      entry: {
+        type: ROLE_ENTRY_TYPE,
+        groupID: group.committer.handle.groupID,
+        subject: author.identity.id,
+        value: 'admin',
+      },
     })
     group.bodies.set(ledgerEntryDigest(role), role)
-    const committed = await commitLedgerEntries(group.committer.handle, [role])
+    const committed = await commitLedgerEntries({ group: group.committer.handle, tokens: [role] })
     group.committer.handle = committed.newGroup
-    for (const member of group.members) await member.handle.processMessage(committed.commitMessage)
+    for (const member of group.members)
+      await member.handle.processMessage({ message: committed.commitMessage })
   }
   let pastPrefix: Uint8Array | undefined
   if (scenario === 'poison-head' || scenario === 'built-restart') {
     const author = group.members[0]
     if (author === undefined) throw new Error('Missing prefix author')
     const rotated = await commitKeyRotation(author.handle)
-    pastPrefix = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(rotated.commitMessage, new Uint8Array()),
-    )
+    pastPrefix = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: rotated.commitMessage,
+        sealedEntries: new Uint8Array(),
+      }),
+    })
     for (const member of [group.committer, ...group.members]) {
       if (member === author) member.handle = rotated.newGroup
-      else await member.handle.processMessage(rotated.commitMessage)
+      else await member.handle.processMessage({ message: rotated.commitMessage })
     }
   }
   const wire = createWireHub()
@@ -898,7 +910,7 @@ export async function runRealCommitOnceScenario(
     recipientDID: invitee.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle(invitee)
+  const bundle = await createKeyPackageBundle({ identity: invitee })
   const request = operationRequest('invite', { type: 'invite', material: { invite, bundle } })
   try {
     return await runCommitOnceHost(
@@ -995,14 +1007,23 @@ export async function runRealCommitOnceScenario(
                 const leaf = author.handle.findMemberLeafIndex(identity.id)
                 if (leaf == null) throw new Error('Missing target leaf')
                 entries = [
-                  await signLedgerEntry(author.identity, {
-                    type: ROLE_ENTRY_TYPE,
-                    groupID: author.handle.groupID,
-                    subject: identity.id,
-                    value: 'member',
+                  await signLedgerEntry({
+                    identity: author.identity,
+                    entry: {
+                      type: ROLE_ENTRY_TYPE,
+                      groupID: author.handle.groupID,
+                      subject: identity.id,
+                      value: 'member',
+                    },
                   }),
                 ]
-                commit = (await removeMember(author.handle, leaf, entries)).commitMessage
+                commit = (
+                  await removeMember({
+                    group: author.handle,
+                    leafIndex: leaf,
+                    ledgerEntries: entries,
+                  })
+                ).commitMessage
               } else if (kind === 'public') {
                 const result = await createCommit({
                   context: author.handle.context,
@@ -1023,10 +1044,10 @@ export async function runRealCommitOnceScenario(
                 }),
               })
               const sealed = await crypto.sealEntries(encodeLedgerEntries(entries))
-              const payload = encodeHandshakeFrame(
-                HANDSHAKE_KIND.commit,
-                encodeCommitFrame(commit, sealed.sealed),
-              )
+              const payload = encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.commit,
+                payload: encodeCommitFrame({ commit, sealedEntries: sealed.sealed }),
+              })
               competitors.push(payload)
               return payload
             },
@@ -1047,18 +1068,24 @@ export async function runRealCommitOnceScenario(
               })
               if (pastPrefix !== undefined) {
                 const prior = decodeCommitFrame(decodeHandshakeFrame(pastPrefix).payload)
-                const skipped = await mls.processCommit(prior.commit, {})
+                const skipped = await mls.processCommit({ commit: prior.commit, context: {} })
                 if (skipped.applied) throw new Error('Earlier-epoch prefix applied twice')
               }
               for (const payload of competitors) {
                 const prior = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
-                await mls.processCommit(prior.commit, {
-                  sealedEntries: prior.sealedEntries,
+                await mls.processCommit({
+                  commit: prior.commit,
+                  context: {
+                    sealedEntries: prior.sealedEntries,
+                  },
                 })
               }
               const frame = decodeCommitFrame(decodeHandshakeFrame(slot.payload).payload)
-              const result = await mls.processCommit(frame.commit, {
-                sealedEntries: frame.sealedEntries,
+              const result = await mls.processCommit({
+                commit: frame.commit,
+                context: {
+                  sealedEntries: frame.sealedEntries,
+                },
               })
               const source = await member.mls.readRecoverySource()
               if (source.identity === null) return false
@@ -1073,9 +1100,9 @@ export async function runRealCommitOnceScenario(
             progress: async () => {
               const sender = group.members[0]
               if (sender === undefined) throw new Error('Missing sender')
-              const bytes = await sender.handle.encrypt(new Uint8Array([7]))
-              await member.crypto.unwrap(bytes)
-              await member.crypto.wrap(new Uint8Array([8]))
+              const bytes = await sender.handle.encrypt({ plaintext: new Uint8Array([7]) })
+              await member.crypto.unwrap({ bytes })
+              await member.crypto.wrap({ bytes: new Uint8Array([8]) })
               const sourceEpoch = member.handle().epoch
               const ownLeaf = member.handle().state.privatePath.leafIndex * 2
               const before =
@@ -1083,7 +1110,7 @@ export async function runRealCommitOnceScenario(
               return async () => {
                 let refused = false
                 try {
-                  await member.crypto.unwrap(bytes)
+                  await member.crypto.unwrap({ bytes })
                 } catch {
                   refused = true
                 }
@@ -1136,7 +1163,7 @@ export function createHostApplicationPorts(access: UnmanagedHandleAccess): {
         stateVersion: source.stateVersion,
         sealVersion,
         segment: slot.anchor.epoch,
-        topicID: protocolTopic(slot.anchor.secret, slot.anchor.epoch, protocol),
+        topicID: protocolTopic({ secret: slot.anchor.secret, epoch: slot.anchor.epoch, protocol }),
       }
     })
   return {
@@ -1162,7 +1189,11 @@ export function createHostApplicationPorts(access: UnmanagedHandleAccess): {
           const current = (await appOutbox.list()).find((row) => row.seq === entry.seq)
           if (JSON.stringify(current) !== JSON.stringify(entry))
             throw new Error('Application entry moved')
-          const topicID = protocolTopic(slot.anchor.secret, slot.anchor.epoch, entry.protocol)
+          const topicID = protocolTopic({
+            secret: slot.anchor.secret,
+            epoch: slot.anchor.epoch,
+            protocol: entry.protocol,
+          })
           const sealed = await handle.encryptApplication(entry.data, {
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           })

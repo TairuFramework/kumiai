@@ -86,15 +86,15 @@ function fixture(limit = 8) {
       handoffHeld: () => safety,
       prepare,
       snapshot: async () => structuredClone(snapshot),
-      loadSettlement: (seq) => outbox.loadSettlement(seq),
-      recordSettlement: (seq, obligation, expected) =>
+      loadSettlement: async (seq) => outbox.loadSettlement(seq),
+      recordSettlement: async (seq, obligation, expected) =>
         outbox.recordSettlement(seq, obligation, expected),
       publish,
       probe,
       pull: async () => {},
       heal: async () => {},
-      remove: (seq, outcome) => outbox.remove(seq, outcome),
-      clear: () => outbox.clear(),
+      remove: async (seq, outcome) => outbox.remove(seq, outcome),
+      clear: async () => outbox.clear(),
       cleared: () => {},
       deliveredWindowMs: 1000,
       deliveredLimit: 8,
@@ -140,7 +140,7 @@ test('failed and null handoff retry the same prepared bytes and ID', async () =>
     await f.queue.accept({
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', {}),
+      data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
     })
     f.worker.trigger()
     await f.tick()
@@ -158,7 +158,7 @@ test('failed and null handoff retry the same prepared bytes and ID', async () =>
 
 test('accepted Buffer mutation cannot change the plaintext prepared for publication', async () => {
   const f = fixture()
-  const original = encodeEventFrame('chat/posted', { text: 'original' })
+  const original = encodeEventFrame({ prc: 'chat/posted', data: { text: 'original' } })
   const input = Buffer.from(original)
   const prepare = f.prepare.getMockImplementation()
   if (prepare === undefined) throw new Error('Missing preparation')
@@ -184,7 +184,7 @@ test.each(['payload', 'plaintext', 'authenticator'] as const)(
   'prepared Buffer %s stays isolated from producer mutation across handoffs',
   async (field) => {
     const f = fixture()
-    const plaintext = encodeEventFrame('chat/posted', {})
+    const plaintext = encodeEventFrame({ prc: 'chat/posted', data: {} })
     const bytes = Buffer.from(field === 'plaintext' ? plaintext : [1])
     const prepare = f.prepare.getMockImplementation()
     if (prepare === undefined) throw new Error('Missing preparation')
@@ -235,7 +235,7 @@ test.each(['epoch', 'authenticator', 'topic'] as const)(
       await f.queue.accept({
         protocol: 'chat',
         prc: 'chat/posted',
-        data: encodeEventFrame('chat/posted', {}),
+        data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
       })
       f.worker.trigger()
       await f.tick()
@@ -271,7 +271,7 @@ test('head-only movement keeps prepared app bytes', async () => {
     await f.queue.accept({
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', {}),
+      data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
     })
     f.worker.trigger()
     await f.tick()
@@ -297,7 +297,7 @@ test('active reconstruction reseals unproven plaintext under a new ID', async ()
     await f.queue.accept({
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', { text: 'retained' }),
+      data: encodeEventFrame({ prc: 'chat/posted', data: { text: 'retained' } }),
     })
     f.worker.trigger()
     await f.tick()
@@ -323,7 +323,7 @@ test('retired reconstruction never reseals an old entry', async () => {
     await f.queue.accept({
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', {}),
+      data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
     })
     f.worker.trigger()
     await f.tick()
@@ -346,7 +346,7 @@ test('a frame sealed below 500 can still hand off', async () => {
     await f.queue.accept({
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', {}),
+      data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
     })
     f.worker.trigger()
     await f.tick()
@@ -355,7 +355,7 @@ test('a frame sealed below 500 can still hand off', async () => {
       f.queue.accept({
         protocol: 'chat',
         prc: 'chat/posted',
-        data: encodeEventFrame('chat/posted', {}),
+        data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
       }),
     ).rejects.toMatchObject({ reason: 'rotation-required' })
     await f.tick(1000)
@@ -376,7 +376,7 @@ test('unavailable snapshot preserves prepared bytes until a fresh source is know
     await f.queue.accept({
       protocol: 'chat',
       prc: 'chat/posted',
-      data: encodeEventFrame('chat/posted', {}),
+      data: encodeEventFrame({ prc: 'chat/posted', data: {} }),
     })
     f.worker.trigger()
     await f.tick()
@@ -398,7 +398,7 @@ const message = (text: string) => {
   return {
     protocol: 'chat',
     prc: 'chat/posted',
-    data: encodeEventFrame('chat/posted', { text }),
+    data: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
   }
 }
 

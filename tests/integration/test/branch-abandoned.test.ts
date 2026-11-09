@@ -51,7 +51,10 @@ for (const transactional of [false, true]) {
       if (y === null) throw new Error('Missing repaired candidate')
       expect(y.record.target.groupInfoEpoch).toBe(12)
       const result = await f.installY(y, async (record) => {
-        repairedHub.subscribe('continuing-member', record.target.topicID)
+        repairedHub.subscribe({
+          subscriberDID: 'continuing-member',
+          topicID: record.target.topicID,
+        })
         const published = await repairedHub.publish({
           senderDID: 'rejoining-device',
           topicID: record.target.topicID,

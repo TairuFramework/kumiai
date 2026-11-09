@@ -54,15 +54,15 @@ async function setup(mode: 'real-mls' | 'double') {
   const f = await createRegistryFixture({ mode, setup: 'empty', groupID })
   const remote = randomIdentity()
   const options = f.environment.options ?? {}
-  const base = (await createGroup(f.identity, groupID, options)).group
-  const bundle = await createKeyPackageBundle(remote, options)
+  const base = (await createGroup({ identity: f.identity, groupID, ...options })).group
+  const bundle = await createKeyPackageBundle({ identity: remote, ...options })
   const { invite } = await createInvite({
     group: base,
     identity: f.identity,
     recipientDID: remote.id,
     permission: 'member',
   })
-  const added = await commitInvite(base, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: base, keyPackage: bundle.publicPackage, invite })
   const joined = (
     await processWelcome({
       identity: remote,
@@ -86,10 +86,13 @@ async function setup(mode: 'real-mls' | 'double') {
     crypto,
     sender,
     senderDID: remote.id,
-    async seal(position = '000000000001', payload = encodeEventFrame('posted', { text: 'hello' })) {
+    async seal(
+      position = '000000000001',
+      payload = encodeEventFrame({ prc: 'posted', data: { text: 'hello' } }),
+    ) {
       const topicID = 'app-X'
       const expectedAAD = encodeAppAAD({ topicID, intent: 'log' })
-      const ciphertext = await sender.encrypt(payload, { aad: expectedAAD })
+      const ciphertext = await sender.encrypt({ plaintext: payload, aad: expectedAAD })
       return {
         ciphertext,
         expectedAAD,
@@ -133,7 +136,11 @@ type Setup = Awaited<ReturnType<typeof setup>>
 type Input = Awaited<ReturnType<Setup['seal']>>
 
 function unwrap(s: Setup, input: Input) {
-  return s.crypto.unwrap(input.ciphertext, { frame: input.frame, expectedAAD: input.expectedAAD })
+  return s.crypto.unwrap({
+    bytes: input.ciphertext,
+    frame: input.frame,
+    expectedAAD: input.expectedAAD,
+  })
 }
 
 function batchInput(s: Setup, input: Input): OpenAppInput {
@@ -157,7 +164,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const before = await s.snapshot()
         const result = await unwrap(s, input)
         expect(result).toEqual({
-          payload: encodeEventFrame('posted', { text: 'hello' }),
+          payload: encodeEventFrame({ prc: 'posted', data: { text: 'hello' } }),
           senderDID: s.senderDID,
           epoch: s.access.epoch(),
           frameEpoch: s.access.epoch(),
@@ -203,7 +210,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       run(async (s) => {
         const input = await s.seal()
         const future = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
-        input.ciphertext = await future.encrypt(encodeEventFrame('posted'), {
+        input.ciphertext = await future.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted' }),
           aad: input.expectedAAD,
         })
         input.frame.id = frameID(input.frame.topicID, input.ciphertext)
@@ -414,7 +422,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const before = encodeClientState(handle.state)
         const open = () =>
-          crypto.unwrap(input.ciphertext, { frame: input.frame, expectedAAD: input.expectedAAD })
+          crypto.unwrap({
+            bytes: input.ciphertext,
+            frame: input.frame,
+            expectedAAD: input.expectedAAD,
+          })
         const error = await Promise.resolve(open()).catch((error: unknown) => error)
         expect(error).toBeInstanceOf(AppFrameStorageError)
         expect(error).toHaveProperty('cause', cause)
@@ -458,13 +470,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (boundary === 'preflight') attempt = retirement.beginRetirement(s.key)
           else {
             const open = access.open
-            vi.spyOn(access, 'open').mockImplementationOnce((fn, persist) => {
+            vi.spyOn(access, 'open').mockImplementationOnce(({ fn, persistOpened: persist }) => {
               attempt = retirement.beginRetirement(s.key)
-              return open(fn, persist)
+              return open({ fn, persistOpened: persist })
             })
           }
           const open = () =>
-            crypto.unwrap(input.ciphertext, {
+            crypto.unwrap({
+              bytes: input.ciphertext,
               frame: input.frame,
               expectedAAD: input.expectedAAD,
             })
@@ -494,7 +507,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           }
           const before = await s.snapshot()
           const error = await Promise.resolve(
-            s.crypto.unwrap(input.ciphertext, { frame, expectedAAD: input.expectedAAD }),
+            s.crypto.unwrap({ bytes: input.ciphertext, frame, expectedAAD: input.expectedAAD }),
           ).catch((error: unknown) => error)
           expect(error).toBeInstanceOf(AppFrameStorageError)
           expect(error).toHaveProperty('cause', expect.any(DisplacedGroupHandleError))
@@ -507,7 +520,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       run(async (s) => {
         const input = await s.seal()
         expect(
-          await s.crypto.unwrap(input.ciphertext, {
+          await s.crypto.unwrap({
+            bytes: input.ciphertext,
             frame: { ...s.key, ...input.frame },
             expectedAAD: input.expectedAAD,
           }),
@@ -588,10 +602,10 @@ for (const mode of ['real-mls', 'double'] as const) {
         const openBatch = vi.spyOn(s.access, 'openBatch')
         const payload = new Uint8Array([3, 4, 5])
         const aad = encodeAppAAD({ topicID: 'reply', intent: 'ephemeral' })
-        const wrapped = await s.crypto.wrap(payload, { aad })
-        expect((await s.sender.decrypt(wrapped)).payload).toEqual(payload)
-        const ciphertext = await s.sender.encrypt(payload, { aad })
-        expect(await s.crypto.unwrap(ciphertext, { expectedAAD: aad })).toEqual({
+        const wrapped = await s.crypto.wrap({ bytes: payload, aad })
+        expect((await s.sender.decrypt({ message: wrapped })).payload).toEqual(payload)
+        const ciphertext = await s.sender.encrypt({ plaintext: payload, aad })
+        expect(await s.crypto.unwrap({ bytes: ciphertext, expectedAAD: aad })).toEqual({
           payload,
           senderDID: s.senderDID,
           epoch: s.access.epoch(),
@@ -607,7 +621,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('log-intent frame refuses frame-less unwrap and still opens durably', () =>
       run(async (s) => {
         const input = await s.seal()
-        await expect(s.crypto.unwrap(input.ciphertext)).rejects.toThrow(
+        await expect(s.crypto.unwrap({ bytes: input.ciphertext })).rejects.toThrow(
           'unwrap: app frame refused (log-intent)',
         )
         expect(await unwrap(s, input)).toMatchObject({ senderDID: s.senderDID })
@@ -619,9 +633,9 @@ for (const mode of ['real-mls', 'double'] as const) {
     ] as const)('wrap treats %s AAD as ephemeral and preserves its bytes', (_label, aad) =>
       run(async (s) => {
         const payload = new Uint8Array([7])
-        const ciphertext = await s.crypto.wrap(payload, { aad })
+        const ciphertext = await s.crypto.wrap({ bytes: payload, aad })
         expect(s.crypto.frameAAD(ciphertext)).toEqual(aad)
-        expect((await s.sender.decrypt(ciphertext)).payload).toEqual(payload)
+        expect((await s.sender.decrypt({ message: ciphertext })).payload).toEqual(payload)
         await expect(s.access.seal(payload, { aad, intent: 'log' })).rejects.toBeInstanceOf(
           TypeError,
         )
@@ -639,7 +653,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           ).rejects.toBeInstanceOf(TypeError)
           const sealed = await s.access.seal(payload, { aad, intent })
           expect(sealed.generation).toBe(0)
-          expect((await s.sender.decrypt(sealed.ciphertext)).payload).toEqual(payload)
+          expect((await s.sender.decrypt({ message: sealed.ciphertext })).payload).toEqual(payload)
         }),
     )
 
@@ -663,7 +677,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (mutation === 'plaintext') plaintext.fill(9)
         const sealed = await pending
         expect(s.crypto.frameAAD(sealed.ciphertext)).toEqual(originalAAD)
-        expect((await s.sender.decrypt(sealed.ciphertext)).payload).toEqual(new Uint8Array([7, 8]))
+        expect((await s.sender.decrypt({ message: sealed.ciphertext })).payload).toEqual(
+          new Uint8Array([7, 8]),
+        )
       }),
     )
 
@@ -717,11 +733,13 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (reason === 'terminal') await fixture.setUnavailable()
           const crypto = createGroupCrypto({ access: fixture.access() })
           const aad = fixture.aad('ephemeral')
-          if (reason === 'rotation-required') await crypto.wrap(new Uint8Array([1]), { aad })
+          if (reason === 'rotation-required') await crypto.wrap({ bytes: new Uint8Array([1]), aad })
           if (reason === 'exhausted')
             for (let generation = 0; generation < 16; generation++)
-              await crypto.wrap(new Uint8Array([1]), { aad })
-          await expect(promptly(crypto.wrap(new Uint8Array([2]), { aad }))).rejects.toMatchObject({
+              await crypto.wrap({ bytes: new Uint8Array([1]), aad })
+          await expect(
+            promptly(crypto.wrap({ bytes: new Uint8Array([2]), aad })),
+          ).rejects.toMatchObject({
             name:
               reason === 'terminal'
                 ? 'PeerRemovedError'
@@ -745,7 +763,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const crypto = createGroupCrypto({ access: fixture.access() })
         let settled = false
         const pending = Promise.resolve(
-          crypto.wrap(new Uint8Array([7]), { aad: fixture.aad('log') }),
+          crypto.wrap({ bytes: new Uint8Array([7]), aad: fixture.aad('log') }),
         )
         void pending.then(
           () => {
@@ -769,13 +787,13 @@ for (const mode of ['real-mls', 'double'] as const) {
       run(async (s) => {
         const future = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
         const aad = encodeAppAAD({ topicID: 'reply', intent: 'ephemeral' })
-        const ciphertext = await future.encrypt(new Uint8Array([7]), { aad })
+        const ciphertext = await future.encrypt({ plaintext: new Uint8Array([7]), aad })
         await expect(
-          s.crypto.unwrap(ciphertext, { expectedAAD: new Uint8Array([9]) }),
+          s.crypto.unwrap({ bytes: ciphertext, expectedAAD: new Uint8Array([9]) }),
         ).rejects.toThrow('unwrap: invalid app frame')
-        await expect(s.crypto.unwrap(ciphertext, { expectedAAD: aad })).rejects.toBeInstanceOf(
-          FrameEpochError,
-        )
+        await expect(
+          s.crypto.unwrap({ bytes: ciphertext, expectedAAD: aad }),
+        ).rejects.toBeInstanceOf(FrameEpochError)
       }))
 
     test.each(['consumed', 'closed-epoch', 'capacity', 'generation-bound'] as const)(
@@ -783,7 +801,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       (reason) =>
         run(async (s) => {
           vi.spyOn(s.access, 'receive').mockResolvedValueOnce([{ kind: 'refused', reason }])
-          await expect(s.crypto.unwrap(new Uint8Array([1]))).rejects.toThrow(
+          await expect(s.crypto.unwrap({ bytes: new Uint8Array([1]) })).rejects.toThrow(
             `unwrap: app frame refused (${reason})`,
           )
         }),
@@ -794,7 +812,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const seal = vi.spyOn(s.access, 'seal')
         const aad = encodeAppAAD({ topicID: 'app-X', intent: 'log' })
         const payload = new Uint8Array([7])
-        await s.crypto.wrap(payload, { aad })
+        await s.crypto.wrap({ bytes: payload, aad })
         expect(seal).toHaveBeenCalledExactlyOnceWith(payload, { aad, intent: 'log' })
       }))
 
@@ -802,11 +820,14 @@ for (const mode of ['real-mls', 'double'] as const) {
       run(async (s) => {
         const payload = new Uint8Array([7])
         const aad = encodeAppAAD({ topicID: 'reply', intent: 'ephemeral' })
-        const ciphertext = await s.sender.encrypt(payload, { aad })
+        const ciphertext = await s.sender.encrypt({ plaintext: payload, aad })
         await expect(
-          s.crypto.unwrap(ciphertext, { expectedAAD: new Uint8Array([9]) }),
+          s.crypto.unwrap({ bytes: ciphertext, expectedAAD: new Uint8Array([9]) }),
         ).rejects.toThrow()
-        expect(await s.crypto.unwrap(ciphertext)).toMatchObject({ payload, senderDID: s.senderDID })
+        expect(await s.crypto.unwrap({ bytes: ciphertext })).toMatchObject({
+          payload,
+          senderDID: s.senderDID,
+        })
       }))
 
     test('frame-less unwrap maps receive results without losing errors or epochs', () =>
@@ -814,15 +835,15 @@ for (const mode of ['real-mls', 'double'] as const) {
         const receive = vi.spyOn(s.access, 'receive')
         const bytes = new Uint8Array([1])
         receive.mockResolvedValueOnce([{ kind: 'refused', reason: 'invalid' }])
-        await expect(s.crypto.unwrap(bytes)).rejects.toThrow('unwrap: invalid app frame')
+        await expect(s.crypto.unwrap({ bytes })).rejects.toThrow('unwrap: invalid app frame')
         const cause = new Error('authenticated open failed')
         receive.mockResolvedValueOnce([{ kind: 'refused', reason: 'invalid', error: cause }])
-        await expect(s.crypto.unwrap(bytes)).rejects.toBe(cause)
+        await expect(s.crypto.unwrap({ bytes })).rejects.toBe(cause)
         for (const reason of ['past-epoch', 'future-epoch'] as const) {
           receive.mockResolvedValueOnce([
             { kind: 'refused', reason, frameEpoch: 2, handleEpoch: 9 },
           ])
-          await expect(s.crypto.unwrap(bytes)).rejects.toMatchObject({
+          await expect(s.crypto.unwrap({ bytes })).rejects.toMatchObject({
             name: 'FrameEpochError',
             frameEpoch: 2,
             handleEpoch: 9,
@@ -837,7 +858,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             handleEpoch: 9,
           },
         ])
-        await expect(s.crypto.unwrap(bytes)).rejects.toThrow(
+        await expect(s.crypto.unwrap({ bytes })).rejects.toThrow(
           'unwrap: opened frame has no authenticated sender',
         )
         receive.mockResolvedValueOnce([
@@ -850,7 +871,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             handleEpoch: 9,
           },
         ])
-        expect(await s.crypto.unwrap(bytes)).toEqual({
+        expect(await s.crypto.unwrap({ bytes })).toEqual({
           payload: bytes,
           senderDID: s.senderDID,
           epoch: 9,
@@ -863,9 +884,13 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const crypto = createGroupCrypto({ access: fixture.access() })
         const aad = encodeAppAAD({ topicID: 'reply/directed', intent: 'ephemeral' })
-        await expect(crypto.wrap(new Uint8Array([1]), { aad })).resolves.toBeInstanceOf(Uint8Array)
+        await expect(crypto.wrap({ bytes: new Uint8Array([1]), aad })).resolves.toBeInstanceOf(
+          Uint8Array,
+        )
         const transactions = fixture.transactions()
-        await expect(promptly(crypto.wrap(new Uint8Array([2]), { aad }))).rejects.toMatchObject({
+        await expect(
+          promptly(crypto.wrap({ bytes: new Uint8Array([2]), aad })),
+        ).rejects.toMatchObject({
           name: 'SendNotAdmissibleError',
           reason: 'rotation-required',
         })
@@ -878,10 +903,10 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('shared exporter, entry seals and frame readers work over registry access', () =>
       run(async (s) => {
         expect(s.crypto.epoch()).toBe(s.access.epoch())
-        const exported = await s.crypto.exportSecret('registry-test')
+        const exported = await s.crypto.exportSecret({ label: 'registry-test' })
         expect(exported.epoch).toBe(s.access.epoch())
         expect(exported.secret).toHaveLength(32)
-        expect(() => s.crypto.exportSecret(ENTRY_SEAL_LABEL)).toThrow('reserved')
+        expect(() => s.crypto.exportSecret({ label: ENTRY_SEAL_LABEL })).toThrow('reserved')
         const bytes = new Uint8Array([1, 2, 3])
         const sealed = await s.crypto.sealEntries(bytes)
         expect(await s.crypto.openEntries(sealed.sealed)).toEqual(bytes)
@@ -910,7 +935,7 @@ for (const field of ['senderDID', 'epoch', 'idempotencyKey', 'procedure', 'origi
         { ...opened, record: record as unknown as PendingAppFrame },
       ])
       await expect(
-        s.crypto.unwrap(input.ciphertext, { frame: input.frame }),
+        s.crypto.unwrap({ bytes: input.ciphertext, frame: input.frame }),
       ).rejects.toBeInstanceOf(AppFrameStorageError)
       await expect(s.crypto.unwrapBatch([input])).rejects.toBeInstanceOf(AppFrameStorageError)
     } finally {

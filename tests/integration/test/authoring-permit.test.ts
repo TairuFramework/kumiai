@@ -9,7 +9,7 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 test('an off-permit host commit is rejected before mux publication', async () => {
   const identity = randomIdentity()
-  const { group } = await createGroup(identity, 'off-permit-publication')
+  const { group } = await createGroup({ identity, groupID: 'off-permit-publication' })
   const cached = await commitKeyRotation(group)
   const hub = createWireHub()
   const connect = hub.connect.bind(hub)

@@ -42,7 +42,7 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
     const before = await bob.fixture.device.groups.loadTrust(bob.key.groupID)
     await bob.stop()
     const newcomer = randomIdentity()
-    const bundle = await createKeyPackageBundle(newcomer)
+    const bundle = await createKeyPackageBundle({ identity: newcomer })
     const source = s.real.committer.handle
     const { invite } = await createInvite({
       group: source,
@@ -51,18 +51,21 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
       permission: 'member',
     })
     for (const token of invite.ledgerEntries) s.real.bodies.set(ledgerEntryDigest(token), token)
-    const invited = await commitInvite(source, bundle.publicPackage, invite)
+    const invited = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
     await s.hub.publish({
       senderDID: s.real.committer.identity.id,
       topicID: s.topicID,
       retain: 'log',
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(
-          invited.commitMessage,
-          sealEntries(await deriveEntryKey(source), encodeLedgerEntries(invite.ledgerEntries)),
-        ),
-      ),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({
+          commit: invited.commitMessage,
+          sealedEntries: sealEntries({
+            key: await deriveEntryKey({ handle: source }),
+            entries: encodeLedgerEntries(invite.ledgerEntries),
+          }),
+        }),
+      }),
     })
     await s.alice.peer.replay()
     const epoch = await s.alice.mls.readEpoch()
@@ -171,7 +174,7 @@ test('source drainage gates switching and a destination bootstrap crash preserve
     options: bob.fixture.environment.options,
   })
   const ledger = await s.alice.mls.getLedger()
-  await handle.bootstrapLedger(ledger)
+  await handle.bootstrapLedger({ tokens: ledger })
   const rotated = (await commitKeyRotation(handle)).newGroup
   await bob.fixture.installRows({
     key: destination,
@@ -183,7 +186,7 @@ test('source drainage gates switching and a destination bootstrap crash preserve
       state: encodeClientState(rotated.state),
       ledger: rotated.ledgerTokens,
     },
-    trust: recoveryTrustFor(
+    trust: await recoveryTrustFor(
       rotated,
       destination,
       await bob.fixture.device.groups.loadTrust(bob.key.groupID),

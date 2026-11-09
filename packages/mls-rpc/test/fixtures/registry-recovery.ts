@@ -111,14 +111,14 @@ export async function createRegistryRecovery(
       options: params.options,
     })
     const member = randomIdentity()
-    const bundle = await createKeyPackageBundle(member)
+    const bundle = await createKeyPackageBundle({ identity: member })
     const { invite } = await createInvite({
       group: author,
       identity: params.identity,
       recipientDID: member.id,
       permission: 'member',
     })
-    const added = await commitInvite(author, bundle.publicPackage, invite)
+    const added = await commitInvite({ group: author, keyPackage: bundle.publicPackage, invite })
     // The retained owner signs the advanced snapshot; the new member cannot attest the origin.
     capture = { identity: params.identity, group: added.newGroup }
     responder = {
@@ -170,13 +170,13 @@ export async function createRegistryRecovery(
   if (pending === null || 'renewalRequired' in pending)
     throw new Error('Missing captured recovery candidate')
   const digest = digestAppliedCommit(pending.commit)
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(pending.commit, new Uint8Array()),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+  })
   const payloadDigest = digestAppliedCommit(payload)
   const position = asLogPosition('registry-recovery-position')
-  const boundKey = await pending.confirmationKey(position, digest)
+  const boundKey = await pending.confirmationKey({ position, commitDigest: digest })
   const responderState = decodeClientState(encodeClientState(responder.group.state))
   if (responderState === undefined) throw new Error('Invalid responder state')
   const accepted = await restoreGroup({
@@ -185,8 +185,8 @@ export async function createRegistryRecovery(
     ledgerEntries: responder.group.ledgerTokens,
     options: params.options,
   })
-  await accepted.processMessage(pending.commit)
-  const key = await confirmationKey(accepted, position, digest)
+  await accepted.processMessage({ message: pending.commit })
+  const key = await confirmationKey({ group: accepted, position, commitDigest: digest })
   if (key.some((byte, index) => byte !== boundKey[index]))
     throw new Error('Responder confirmation does not match candidate')
   const verdict = await sealRecoveryVerdict({
@@ -200,7 +200,7 @@ export async function createRegistryRecovery(
       commitDigest: digest,
       verdict: 'confirmed',
       epoch: Number(accepted.epoch),
-      tag: confirmationTag(key, requestID),
+      tag: confirmationTag({ key, requestID }),
     },
   })
   const snapshot = decodeCapturedRecoveryCandidate(pending.serialize(), requestKey)
@@ -210,13 +210,16 @@ export async function createRegistryRecovery(
     ledgerEntries: snapshot.replyLedger,
     options: params.options,
   })
-  await candidate.bootstrapLedger(responder.group.ledgerTokens)
+  await candidate.bootstrapLedger({ tokens: responder.group.ledgerTokens })
   const missing = params.missingLedger
-    ? await signLedgerEntry(params.identity, {
-        type: 'kumiai.role',
-        groupID: source.key.groupID,
-        subject: params.identity.id,
-        value: 'member',
+    ? await signLedgerEntry({
+        identity: params.identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: source.key.groupID,
+          subject: params.identity.id,
+          value: 'member',
+        },
       })
     : undefined
   const record: CapturedRejoinRecord = {
@@ -290,14 +293,18 @@ async function createLegacyRegistryRecovery(
   if (params.mode === 'real-mls') {
     if (params.responder != null) remote = params.responder.group
     else {
-      const bundle = await createKeyPackageBundle(signer)
+      const bundle = await createKeyPackageBundle({ identity: signer })
       const { invite } = await createInvite({
         group: params.source,
         identity: params.identity,
         recipientDID: signer.id,
         permission: 'member',
       })
-      const added = await commitInvite(params.source, bundle.publicPackage, invite)
+      const added = await commitInvite({
+        group: params.source,
+        keyPackage: bundle.publicPackage,
+        invite,
+      })
       remote = (
         await processWelcome({
           identity: signer,
@@ -341,9 +348,13 @@ async function createLegacyRegistryRecovery(
     replyLedger = responder.ledgerTokens
     candidate = await copy()
     const requester = memoryModel(candidate)
-    const request = await requester.createRecoveryRequest(requestID)
+    const request = await requester.createRecoveryRequest({ requestID })
     groupInfo = await responseModel.sealGroupInfo(request.request)
-    const pending = await requester.applyRecovery(groupInfo, requestID, request.requestKey)
+    const pending = await requester.applyRecovery({
+      sealed: groupInfo,
+      requestID,
+      requestKey: request.requestKey,
+    })
     if (pending === null || 'renewalRequired' in pending)
       throw new Error('Missing memory recovery candidate')
     commit = pending.commit
@@ -351,9 +362,10 @@ async function createLegacyRegistryRecovery(
     // Verdict transport uses genuine HPKE and signing even for independent model candidates.
     remote =
       params.responder?.group ??
-      (await createGroup(signer, params.source.groupID, params.options)).group
+      (await createGroup({ identity: signer, groupID: params.source.groupID, ...params.options }))
+        .group
   }
-  await candidate.bootstrapLedger(replyLedger)
+  await candidate.bootstrapLedger({ tokens: replyLedger })
   if (params.mode === 'double') {
     const state = decodeClientState(encodeClientState(candidate.state))
     if (state == null) throw new Error('Invalid memory recovery candidate')
@@ -373,10 +385,10 @@ async function createLegacyRegistryRecovery(
   const digest = digestAppliedCommit(commit)
   const access = testHandleAccess({ handle: () => params.source, adopt: () => {} })
   const entries = await createGroupCrypto({ access }).sealEntries(new TextEncoder().encode('[]'))
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(commit, entries.sealed),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit, sealedEntries: entries.sealed }),
+  })
   const payloadDigest = digestAppliedCommit(payload)
   const position = asLogPosition('registry-recovery-position')
   const judge = createVerdictJudge({
@@ -385,7 +397,7 @@ async function createLegacyRegistryRecovery(
     known: params.source.registry,
     requestID,
   })
-  const key = await judge.confirmationKey(position, digest)
+  const key = await judge.confirmationKey({ position, commitDigest: digest })
   const verdict = await sealRecoveryVerdict({
     group: remote,
     identity: signer,
@@ -397,19 +409,22 @@ async function createLegacyRegistryRecovery(
       commitDigest: digest,
       verdict: 'confirmed',
       epoch: Number(candidate.epoch),
-      tag: confirmationTag(key, requestID),
+      tag: confirmationTag({ key, requestID }),
     },
   })
   const state = decodeClientState(encodeClientState(candidate.state))
   if (state === undefined) throw new Error('Invalid recovery candidate')
-  const trust = recoveryTrustFor(params.source, params.sourceKey, params.sourceTrust ?? null)
+  const trust = await recoveryTrustFor(params.source, params.sourceKey, params.sourceTrust ?? null)
   trust.spentEpochAuthenticators.push(trust.installed.authenticator.slice())
   const missing = params.missingLedger
-    ? await signLedgerEntry(params.identity, {
-        type: 'kumiai.role',
-        groupID: params.source.groupID,
-        subject: params.identity.id,
-        value: 'member',
+    ? await signLedgerEntry({
+        identity: params.identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: params.source.groupID,
+          subject: params.identity.id,
+          value: 'member',
+        },
       })
     : undefined
   const ledgerBefore =
@@ -517,20 +532,20 @@ function verdictSealer(params: {
   const { candidate, remote, signer, requestID, request, position, digest, key } = params
   return async (fault) => {
     const identity = fault.identity ?? signer
-    const token = await identity.signToken(
-      {
+    const token = await identity.signToken({
+      payload: {
         groupID: candidate.groupID,
         requestID,
         position,
         commitDigest: digest,
         verdict: 'confirmed',
         epoch: Number(candidate.epoch),
-        tag: confirmationTag(key, requestID),
+        tag: confirmationTag({ key, requestID }),
         ...fault.verdict,
         type: fault.type ?? 'kumiai.recovery-verdict',
       },
-      { embedLongForm: true },
-    )
+      ...{ embedLongForm: true },
+    })
     let text = stringifyToken(token)
     if (fault.tamperSignature) {
       const parts = text.split('.')

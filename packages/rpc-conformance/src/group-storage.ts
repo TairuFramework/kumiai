@@ -1814,7 +1814,7 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
         const { device } = await fixture.reopen()
         const groups = device.groups
         const fresh = await storageSeed(donor.ports)
-        await groups.ports(key).cursor.save('topic:keep', '7')
+        await groups.ports(key).cursor.save({ topicID: 'topic:keep', position: '7' })
         await preparedStorageTransition(
           fixture.entry(),
           await storageChange(groups, groupID, 'switch'),
@@ -1823,7 +1823,7 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
         )
         expect((await groups.loadState(key))?.deleted).toBe(true)
         expect(groups.ports(key).key).toEqual(key)
-        await expect(groups.ports(key).cursor.save(topicID, '11')).rejects.toThrow()
+        await expect(groups.ports(key).cursor.save({ topicID, position: '11' })).rejects.toThrow()
         let escaped: ConformanceGroupStores<TTx> | undefined
         await groups.transition(
           await storageChange(groups, groupID, 'isolated'),

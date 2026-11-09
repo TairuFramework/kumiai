@@ -140,10 +140,10 @@ async function fixture() {
         await build.prepareBuild(intent, async (built, seal) => {
           const { sealed } = seal
           return {
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.commit,
-              encodeCommitFrame(built.commit, sealed),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({ commit: built.commit, sealedEntries: sealed }),
+            }),
             publishID: crypto.randomUUID(),
             expectedHead: (await ports.control.load()).cursor?.position ?? null,
           }
@@ -156,15 +156,18 @@ async function fixture() {
   }
   const appendCompetitor = async () => {
     const rotation = await commitKeyRotation(remote.handle)
-    const entryKey = await deriveEntryKey(remote.handle)
+    const entryKey = await deriveEntryKey({ handle: remote.handle })
     const occurrence = await hub.publish({
       senderDID: local.identity.id,
       topicID: target.topicID,
       retain: 'log',
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(rotation.commitMessage, sealEntries(entryKey, encodeLedgerEntries([]))),
-      ),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({
+          commit: rotation.commitMessage,
+          sealedEntries: sealEntries({ key: entryKey, entries: encodeLedgerEntries([]) }),
+        }),
+      }),
     })
     remote.handle = rotation.newGroup
     return occurrence
@@ -197,7 +200,7 @@ test.each([false, true])(
     })
     const processMessage = vi
       .spyOn(GroupHandle.prototype, 'processMessage')
-      .mockImplementation(() => {
+      .mockImplementation(async () => {
         throw new Error('Own frame reached MLS receive processing')
       })
     try {

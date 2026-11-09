@@ -173,7 +173,7 @@ export async function startLeaseRotationPeer(params: {
       if (aad === null) throw new Error('Missing application AAD')
       expect(groupCrypto.frameEpoch(frame.payload)).toBe(1)
       expect(decodeAppAAD(aad)).toMatchObject({ intent: 'log' })
-      return receiver.decrypt(frame.payload, { expectedAAD: aad })
+      return receiver.decrypt({ message: frame.payload, expectedAAD: aad })
     },
   }
 }

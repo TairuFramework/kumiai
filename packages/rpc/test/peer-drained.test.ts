@@ -407,12 +407,10 @@ describe('peer host drain', { concurrent: false }, () => {
       const gather = BroadcastClient.prototype.gather
       const capture = vi.spyOn(BroadcastClient.prototype, 'gather').mockImplementation(function (
         this: BroadcastClient,
-        prc,
-        prm,
-        options,
+        { prc, prm, ...options },
       ) {
         deliveredObserver = options?.onReply
-        return gather.call(this, prc, prm, options)
+        return gather.call(this, { prc, prm, ...options })
       })
       try {
         await new Promise((resolve) => setTimeout(resolve, 30))
@@ -560,15 +558,15 @@ describe('peer host drain', { concurrent: false }, () => {
       })
       for (const kind of [HANDSHAKE_KIND.recoveryRequest, HANDSHAKE_KIND.ledgerRequest]) {
         const id = crypto.randomUUID()
-        const { request } = await sender.createRecoveryRequest(id)
+        const { request } = await sender.createRecoveryRequest({ requestID: id })
         const payload =
           kind === HANDSHAKE_KIND.recoveryRequest
-            ? encodeRecoveryRequest(id, request)
-            : encodeLedgerRequest(id, request)
+            ? encodeRecoveryRequest({ requestID: id, request })
+            : encodeLedgerRequest({ requestID: id, request })
         await hub.publish({
           senderDID: 'alice',
           topicID: rendezvousTopic(secret),
-          payload: encodeHandshakeFrame(kind, payload),
+          payload: encodeHandshakeFrame({ kind, payload }),
         })
       }
       await vi.waitFor(() => expect(callbacks).toHaveLength(2))
@@ -636,11 +634,13 @@ describe('peer host drain', { concurrent: false }, () => {
     const member = makeMLSPeer(
       {
         publish: (params) => fake.publish(params),
-        subscribe: (did, topic, options) => fake.subscribe(did, topic, options),
-        unsubscribe: (did, topic) => fake.unsubscribe(did, topic),
+        subscribe: ({ subscriberDID: did, topicID: topic, ...options }) =>
+          fake.subscribe({ subscriberDID: did, topicID: topic, ...options }),
+        unsubscribe: ({ subscriberDID: did, topicID: topic }) =>
+          fake.unsubscribe({ subscriberDID: did, topicID: topic }),
         fetchTopic: (params) => fake.fetchTopic(params),
-        receive: (did) => {
-          const inner = fake.receive(did)
+        receive: ({ subscriberDID: did }) => {
+          const inner = fake.receive({ subscriberDID: did })
           const iterator = inner[Symbol.asyncIterator]()
           return {
             [Symbol.asyncIterator]: () => ({

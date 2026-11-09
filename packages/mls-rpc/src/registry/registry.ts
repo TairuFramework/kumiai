@@ -21,7 +21,7 @@ import {
   entryReadsAttempt,
 } from '../entry-capability.js'
 import { bindGroupBatchOptions } from '../group-batch-binding.js'
-import { sameStoredValue } from '../memory-incarnation-stores.js'
+import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import {
   assertStoredOpenedEntry,
   bindRegistryOpenedContext,
@@ -155,6 +155,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     restore: (record) => restoreRegistryState(record, environment.recovery),
     withPrivateRestore: privateRestoreBoundary(),
   }
+  const publicCrypto = environment.recovery.options.crypto
   const slots = new Map<string, GroupSlot>()
   const latches = new Map<string, ReturnType<typeof createRegistrySafetyLatch>>()
   const keyID = (key: GroupKey) => JSON.stringify([key.groupID, key.incarnation])
@@ -398,6 +399,13 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       const observedSlot = slot
       const accountingChecks = new WeakMap<AccountedGroupObservation, () => void>()
       const notifications = new WeakMap<AccountedGroupObservation, () => void>()
+      const projections = new WeakMap<
+        AccountedGroupObservation,
+        {
+          observation: AccountedGroupObservation
+          projected: Awaited<ReturnType<typeof accountedRuntime>>
+        }
+      >()
       const unsubscribe = capability.observe(
         groupID,
         (observation) => {
@@ -431,12 +439,12 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
           const previous = observedSlot.owner
           observedSlot.generation++
           if (previous !== null) previous.cacheValid = false
-          const projected = accountedRuntime({
-            observation,
-            groupID,
-            ownerDID: environment.ownerDID,
-            previous: previous?.acceptedTrust ?? null,
-          })
+          const prepared = projections.get(observation)
+          const projected =
+            prepared !== undefined && sameStoredValue(prepared.observation, observation)
+              ? prepared.projected
+              : null
+          projections.delete(observation)
           if (previous === null) {
             const handoff = observedSlot.pendingHandoff
             const key = observation.activeKey
@@ -583,6 +591,20 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
           notifications.delete(observation)
           dispatch?.()
           if (observation.stateStatus !== 'unobserved') diagnoseObservation(observation)
+        },
+        async (observation) => {
+          if (observation.stateStatus === 'unobserved') return
+          const owned = copyStoredValue(observation)
+          projections.set(observation, {
+            observation: owned,
+            projected: await accountedRuntime({
+              observation: owned,
+              groupID,
+              ownerDID: environment.ownerDID,
+              previous: observedSlot.owner?.acceptedTrust ?? null,
+              crypto: publicCrypto,
+            }),
+          })
         },
       )
       observers.add(unsubscribe)

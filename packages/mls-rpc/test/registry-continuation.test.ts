@@ -184,7 +184,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             epochAuthenticator: advanced.state.keySchedule.epochAuthenticator,
             state: encodeClientState(advanced.state),
           },
-          trust: recoveryTrustFor(advanced, destination, trust),
+          trust: await recoveryTrustFor(advanced, destination, trust),
         })
         fixture = await fixture.reopen()
         const before = await fixture.inspectRows()
@@ -394,11 +394,14 @@ test('captured switch resumes its empty destination ledger and preserves settled
       sourceTrust: (await fixture.device.groups.loadTrust(groupID)) ?? undefined,
       responder: { identity: responder.identity, group: responder.handle },
     })
-    const missing = await signLedgerEntry(requester.identity, {
-      type: 'kumiai.role',
-      groupID,
-      subject: requester.identity.id,
-      value: 'member',
+    const missing = await signLedgerEntry({
+      identity: requester.identity,
+      entry: {
+        type: 'kumiai.role',
+        groupID,
+        subject: requester.identity.id,
+        value: 'member',
+      },
     })
     await registerUnmanagedFixtureRequest(fixture.registry, fixture.device.groups, recovery.record)
     recovery.record.ledgerBefore = [missing, ...handle.ledgerTokens, missing]

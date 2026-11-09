@@ -1291,7 +1291,10 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
               settlements: [{ seq: certified.seq, value: settlement }],
             })
             const sourcePorts = fixture.device.groups.ports(key)
-            await sourcePorts.cursor.save('old-app-topic', 'old-app-position')
+            await sourcePorts.cursor.save({
+              topicID: 'old-app-topic',
+              position: 'old-app-position',
+            })
             const sourceState = await fixture.device.groups.loadState(key)
             expect(
               sourceState !== null && !sourceState.deleted ? sourceState.senderHWM : null,

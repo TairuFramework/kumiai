@@ -78,7 +78,7 @@ export function testControlCrashBoundaries(mode: 'real-mls' | 'double'): void {
           credential: row.credential,
           ledgerEntries: row.ledger,
         })
-        await handle.encrypt(new Uint8Array([42]))
+        await handle.encrypt({ plaintext: new Uint8Array([42]) })
         const leaf = 2 * handle.state.privatePath.leafIndex
         const generation = handle.state.secretTree.leafNodes[leaf]?.application.generation
         expect(generation).toBeGreaterThan(0)

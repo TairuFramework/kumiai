@@ -120,7 +120,7 @@ async function move(fixture: RegistryFixture, key: GroupKey, incarnation: number
           value: {
             state: next,
             lifetime,
-            trust: recoveryTrustFor(handle, nextKey, trust),
+            trust: await recoveryTrustFor(handle, nextKey, trust),
             checkpoint: await prepareCheckpointInstallation({
               key: nextKey,
               handle,

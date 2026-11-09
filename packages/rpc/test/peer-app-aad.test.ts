@@ -2,7 +2,7 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
-import type { GroupCrypto } from '../src/crypto.js'
+import type { GroupCrypto, GroupCryptoWrapParams } from '../src/crypto.js'
 import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
@@ -29,13 +29,13 @@ function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>)
   const opened: Array<Aad> = []
   const crypto = {
     ...base,
-    wrap: (bytes: Uint8Array, opts?: { aad?: Uint8Array }) => {
+    wrap: ({ bytes, ...opts }: GroupCryptoWrapParams) => {
       sealed.push(decodeAppAAD(opts?.aad ?? new Uint8Array()))
-      return base.wrap(bytes, opts)
+      return base.wrap({ bytes, ...opts })
     },
-    unwrap: (bytes: Uint8Array, opts?: Parameters<GroupCrypto['unwrap']>[1]) => {
+    unwrap: ({ bytes, ...opts }: Parameters<GroupCrypto['unwrap']>[0]) => {
       opened.push(decodeAppAAD(opts?.expectedAAD ?? new Uint8Array()))
-      return base.unwrap(bytes, opts)
+      return base.unwrap({ bytes, ...opts })
     },
   }
   const mls = createMemoryGroupMLS({

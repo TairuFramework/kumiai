@@ -266,9 +266,9 @@ export function makeMLSPeer(
     return readRecoverySource()
   }
   const exportSecret = crypto.exportSecret.bind(crypto)
-  crypto.exportSecret = async (label) => {
+  crypto.exportSecret = async ({ label }) => {
     await restore
-    return exportSecret(label)
+    return exportSecret({ label })
   }
   const buildOptions = new Map<string, LedgerCommitOptions>()
   const buildOperation = async (op: Operation): Promise<HostBuilt> => {
@@ -558,8 +558,11 @@ export function memoryControlPorts(
         const commit = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
         const parsed = decodeMemoryCommit(commit.commit)
         const handle = source()
-        const result = await handle.processCommit(commit.commit, {
-          sealedEntries: commit.sealedEntries,
+        const result = await handle.processCommit({
+          commit: commit.commit,
+          context: {
+            sealedEntries: commit.sealedEntries,
+          },
         })
         return { parsed, handle, result }
       }
@@ -739,10 +742,10 @@ export async function seedBuiltOperation(
   const ports = memoryControlPorts(member.mls, member.crypto, member.buildOperation)
   const result = await ports.prepareBuild(op, async (host, seal) => {
     const sealed = seal
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(host.commit, sealed.sealed),
-    )
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit: host.commit, sealedEntries: sealed.sealed }),
+    })
     return { payload, publishID: crypto.randomUUID(), expectedHead: member.controlWalk.head() }
   })
   if (result.kind !== 'saved') throw new Error(`Build was ${result.kind}`)
@@ -776,7 +779,7 @@ export async function buildCapturedRejoinRecord(
   const captured = mls.capturedRecovery
   if (captured === undefined) throw new Error('Missing captured recovery port')
   const requestID = crypto.randomUUID()
-  const { request, requestKey } = await mls.createRecoveryRequest(requestID)
+  const { request, requestKey } = await mls.createRecoveryRequest({ requestID })
   const sealed = await captured.sealGroupInfo(request, captureHead)
   const pending = await captured.applyRecovery(sealed, requestID, requestKey)
   if (pending === null || 'renewalRequired' in pending)
@@ -789,18 +792,18 @@ export async function buildCapturedRejoinRecord(
 
 export async function buildLegacyRejoinRecord(member: TestPeer): Promise<LegacyRejoinRecord> {
   const id = crypto.randomUUID()
-  const { request, requestKey } = await member.mls.createRecoveryRequest(id)
-  const pending = await member.mls.applyRecovery(
-    await member.mls.sealGroupInfo(request),
-    id,
+  const { request, requestKey } = await member.mls.createRecoveryRequest({ requestID: id })
+  const pending = await member.mls.applyRecovery({
+    sealed: await member.mls.sealGroupInfo(request),
+    requestID: id,
     requestKey,
-  )
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery candidate')
   const { sealed } = await member.crypto.sealEntries(encodeLedgerEntries([]))
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(pending.commit, sealed),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: sealed }),
+  })
   return {
     id,
     stage: 'built',
@@ -1214,10 +1217,10 @@ export async function runMemoryCommitOnceScenario(
             const sealed = await createFakeCrypto({ localDID: 'bob', epoch: 1 }).sealEntries(
               encodeLedgerEntries([]),
             )
-            const payload = encodeHandshakeFrame(
-              HANDSHAKE_KIND.commit,
-              encodeCommitFrame(bytes, sealed.sealed),
-            )
+            const payload = encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({ commit: bytes, sealedEntries: sealed.sealed }),
+            })
             competitors.push(payload)
             return payload
           },
@@ -1229,20 +1232,20 @@ export async function runMemoryCommitOnceScenario(
               epoch: 1,
             })
             for (const payload of competitors)
-              await receiver.processCommit(
-                decodeCommitFrame(decodeHandshakeFrame(payload).payload).commit,
-                {},
-              )
+              await receiver.processCommit({
+                commit: decodeCommitFrame(decodeHandshakeFrame(payload).payload).commit,
+                context: {},
+              })
             const decoded = decodeCommitFrame(decodeHandshakeFrame(slot.payload).payload)
-            const result = await receiver.processCommit(decoded.commit, {})
+            const result = await receiver.processCommit({ commit: decoded.commit, context: {} })
             return (
               result.applied && toB64U(receiver.authenticator()) === toB64U(mls.authenticator())
             )
           },
           progress: async () => {
             const sender = createFakeCrypto({ epoch: mls.epoch(), localDID: 'bob' })
-            const frame = await sender.wrap(new Uint8Array([7]))
-            await crypto.unwrap(frame)
+            const frame = await sender.wrap({ bytes: new Uint8Array([7]) })
+            await crypto.unwrap({ bytes: frame })
             const before = JSON.parse(new TextDecoder().decode(crypto.saveState())) as {
               generation: number
               spent: Array<string>

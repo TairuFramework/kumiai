@@ -155,7 +155,9 @@ describe('runtime baseline capability smoke', () => {
     const identity = randomIdentity()
     const now = Math.floor(Date.now() / 1000)
     const creatorBinding1 = await timedBinding({ identity, iat: now - 20, exp: now + 1000 })
-    const { group } = await createGroup(identity, 'baseline-bound-device', {
+    const { group } = await createGroup({
+      identity,
+      groupID: 'baseline-bound-device',
       controllerLog: { chain: creatorBinding1.prefix, events: [] },
       controller: creatorBinding1,
     })
@@ -165,7 +167,7 @@ describe('runtime baseline capability smoke', () => {
       throw new Error('Missing bound device leaf')
     const credential = original.leaf.credential.identity.slice()
     const binding = await timedBinding({ identity, iat: now - 10, exp: now + 1000 })
-    const result = await renewLeaf(group, binding)
+    const result = await renewLeaf({ group, binding })
     expect(result.epoch).toBe(group.epoch + 1n)
     expect(group.state.ratchetTree[index]).toBe(original)
     expect(original.leaf.credential.identity).toEqual(credential)
@@ -191,8 +193,10 @@ describe('runtime baseline capability smoke', () => {
     expect(aliceGroup.listMembers()).toHaveLength(2)
     expect(earlierSender.epoch).toBeLessThan(aliceGroup.epoch)
     const utf8 = new TextEncoder()
-    await aliceGroup.encrypt(utf8.encode('current'))
-    await aliceGroup.decrypt(await earlierSender.encrypt(utf8.encode('earlier')))
+    await aliceGroup.encrypt({ plaintext: utf8.encode('current') })
+    await aliceGroup.decrypt({
+      message: await earlierSender.encrypt({ plaintext: utf8.encode('earlier') }),
+    })
     await aliceGroup.carryReceiveProgress(candidate)
     const index = aliceGroup.state.privatePath.leafIndex * 2
     for (const epoch of [aliceGroup.epoch, earlierSender.epoch]) {
@@ -209,16 +213,24 @@ describe('runtime baseline capability smoke', () => {
       expect(copy.application.secret).toEqual(bytes)
     }
     const message = utf8.encode('receive after carry')
-    expect((await candidate.decrypt(await bobGroup.encrypt(message))).payload).toEqual(message)
+    expect(
+      (await candidate.decrypt({ message: await bobGroup.encrypt({ plaintext: message }) }))
+        .payload,
+    ).toEqual(message)
   })
 
   test('deriveTopicID rejects a lone surrogate with the domain error', async () => {
     const { randomIdentity } = await import('@kokuin/token')
     const { createGroup } = await import('@kumiai/mls')
     const { deriveTopicID } = await import('@kumiai/broadcast')
-    const { group } = await createGroup(randomIdentity(), 'baseline-topic')
-    const secret = await group.exportSecret('runtime-baseline', new Uint8Array())
-    expect(() => deriveTopicID(secret, Number(group.epoch), 'label\uD83D')).toThrowError(
+    const { group } = await createGroup({ identity: randomIdentity(), groupID: 'baseline-topic' })
+    const secret = await group.exportSecret({
+      label: 'runtime-baseline',
+      context: new Uint8Array(),
+    })
+    expect(() =>
+      deriveTopicID({ secret, epoch: Number(group.epoch), label: 'label\uD83D' }),
+    ).toThrowError(
       new Error('deriveTopicID: label must be well-formed UTF-16 (no lone surrogates)'),
     )
   })
@@ -227,7 +239,10 @@ describe('runtime baseline capability smoke', () => {
     const { randomIdentity } = await import('@kokuin/token')
     const { createGroup } = await import('@kumiai/mls')
     const { discoveryTopic } = await import('@kumiai/rpc')
-    const { group } = await createGroup(randomIdentity(), 'baseline-discovery')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'baseline-discovery',
+    })
     expect(() => discoveryTopic(`${group.credential.id}\uD83D`)).toThrowError(
       new Error('discoveryTopic: memberDID must be well-formed UTF-16 (no lone surrogates)'),
     )
@@ -240,7 +255,10 @@ describe('runtime baseline capability smoke', () => {
     const { createMemoryGroupPersistence, createMemoryTransaction, createOwnerQueues } =
       await import('../src/testing.js')
     const { physicalRecordKey, sealRecord } = await import('../src/persistence-codec.js')
-    const { group } = await createGroup(randomIdentity(), 'baseline-aborted-write')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'baseline-aborted-write',
+    })
     const groupID = group.groupID
     const atRest = {
       async seal(bytes: Uint8Array) {

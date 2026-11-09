@@ -49,7 +49,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         authenticator: memoryAuthenticator(author),
         external: true,
       })
-      if (kind === 'applied') await author.processCommit(first, {})
+      if (kind === 'applied') await author.processCommit({ commit: first, context: {} })
       const next = encodeMemoryCommit(author.epoch(), 'bob', [], {
         authenticator: memoryAuthenticator(author),
         external: true,
@@ -63,10 +63,13 @@ describe('recovery ordering', { concurrent: false }, () => {
                   sequenceID: position,
                   topicID: params.topicID,
                   senderDID: 'relay',
-                  payload: encodeHandshakeFrame(
-                    HANDSHAKE_KIND.commit,
-                    encodeCommitFrame(genuine ? next : first, new Uint8Array()),
-                  ),
+                  payload: encodeHandshakeFrame({
+                    kind: HANDSHAKE_KIND.commit,
+                    payload: encodeCommitFrame({
+                      commit: genuine ? next : first,
+                      sealedEntries: new Uint8Array(),
+                    }),
+                  }),
                 },
               ],
               head: position,
@@ -163,22 +166,22 @@ describe('recovery ordering', { concurrent: false }, () => {
           localDID: 'bob',
         })
         const requestID = 'request-derived-refusal'
-        const { request, requestKey } = await bob.createRecoveryRequest(requestID)
+        const { request, requestKey } = await bob.createRecoveryRequest({ requestID })
         vi.useFakeTimers()
         await hub.publish({
           topicID: rendezvousTopic(secret),
           senderDID: 'bob',
           retain: 'mailbox',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryConfirmRequest,
-            await encodeSignedRecoveryConfirmation(bob, {
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+            payload: await encodeSignedRecoveryConfirmation(bob, {
               requestID,
               request,
               position: 'substituted',
               commitDigest: digestAppliedCommit(commit),
               commit,
             }),
-          ),
+          }),
         })
         await vi.advanceTimersByTimeAsync(10)
         const verdicts = hub.published.filter(
@@ -191,11 +194,11 @@ describe('recovery ordering', { concurrent: false }, () => {
         if (verdict == null) throw new Error('Missing refusal')
         expect(
           (
-            await bob.openRecoveryVerdict(
-              decodeRecoveryVerdict(decodeHandshakeFrame(verdict.payload).payload).sealed,
+            await bob.openRecoveryVerdict({
+              sealed: decodeRecoveryVerdict(decodeHandshakeFrame(verdict.payload).payload).sealed,
               requestID,
               requestKey,
-            )
+            })
           )?.verdict,
         ).toMatchObject({
           verdict: 'refused',
@@ -255,10 +258,10 @@ describe('recovery ordering', { concurrent: false }, () => {
                 ...frame,
                 sequenceID: 'z',
                 logPosition: 'z',
-                payload: encodeHandshakeFrame(
-                  HANDSHAKE_KIND.commit,
-                  encodeCommitFrame(
-                    encodeMemoryCommit(1, 'carol', [], {
+                payload: encodeHandshakeFrame({
+                  kind: HANDSHAKE_KIND.commit,
+                  payload: encodeCommitFrame({
+                    commit: encodeMemoryCommit(1, 'carol', [], {
                       authenticator: memoryAuthenticator(
                         createMemoryGroupMLS({
                           recoverySecret: secret,
@@ -269,9 +272,9 @@ describe('recovery ordering', { concurrent: false }, () => {
                       ),
                       external: true,
                     }),
-                    new Uint8Array(),
-                  ),
-                ),
+                    sealedEntries: new Uint8Array(),
+                  }),
+                }),
               },
             ]
           : Array.from({ length: mode === 'long-position' ? 1 : 257 }, (_, index) => {
@@ -298,10 +301,10 @@ describe('recovery ordering', { concurrent: false }, () => {
                 ...frame,
                 sequenceID: position,
                 logPosition: position,
-                payload: encodeHandshakeFrame(
-                  HANDSHAKE_KIND.commit,
-                  encodeCommitFrame(commit, new Uint8Array()),
-                ),
+                payload: encodeHandshakeFrame({
+                  kind: HANDSHAKE_KIND.commit,
+                  payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+                }),
               }
             })
         // Respect fetch pagination while allowing the reused-position reveal.
@@ -330,7 +333,7 @@ describe('recovery ordering', { concurrent: false }, () => {
           members: options.members,
         })
         const requestID = 'flood-refusal'
-        const { request, requestKey } = await bob.createRecoveryRequest(requestID)
+        const { request, requestKey } = await bob.createRecoveryRequest({ requestID })
         const refusedCommit =
           mode === 'distinct'
             ? encodeMemoryCommit(1, 'bob', [], {
@@ -345,16 +348,16 @@ describe('recovery ordering', { concurrent: false }, () => {
           await hub.publish({
             topicID: rendezvousTopic(secret),
             senderDID: 'bob',
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.recoveryConfirmRequest,
-              await encodeSignedRecoveryConfirmation(bob, {
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+              payload: await encodeSignedRecoveryConfirmation(bob, {
                 requestID,
                 request,
                 position: 'requested-alias',
                 commitDigest: digestAppliedCommit(refusedCommit),
                 commit: refusedCommit,
               }),
-            ),
+            }),
           })
           await vi.advanceTimersByTimeAsync(500)
           const verdicts = hub.published
@@ -369,11 +372,11 @@ describe('recovery ordering', { concurrent: false }, () => {
           if (verdict == null) throw new Error('Missing refusal')
           expect(
             (
-              await bob.openRecoveryVerdict(
-                decodeRecoveryVerdict(decodeHandshakeFrame(verdict.payload).payload).sealed,
+              await bob.openRecoveryVerdict({
+                sealed: decodeRecoveryVerdict(decodeHandshakeFrame(verdict.payload).payload).sealed,
                 requestID,
                 requestKey,
-              )
+              })
             )?.verdict,
           ).toMatchObject({ verdict: 'refused', refusalAuthority: 'authenticated-commit' })
         }
@@ -427,7 +430,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         localDID: 'bob',
       })
       const requestID = 'memo-authority'
-      const { request } = await bob.createRecoveryRequest(requestID)
+      const { request } = await bob.createRecoveryRequest({ requestID })
       const validate = vi.spyOn(alice.mls, 'validateRecoveryCommit')
       const verify = vi.spyOn(alice.mls, 'verifyRecoveryRequest')
       const commit = (index: number) =>
@@ -451,16 +454,16 @@ describe('recovery ordering', { concurrent: false }, () => {
         await hub.publish({
           topicID: rendezvousTopic(secret),
           senderDID: 'bob',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryConfirmRequest,
-            await encodeSignedRecoveryConfirmation(bob, {
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+            payload: await encodeSignedRecoveryConfirmation(bob, {
               requestID,
               request,
               position,
               commitDigest: digest,
               commit: bytes,
             }),
-          ),
+          }),
         })
         await vi.advanceTimersByTimeAsync(1)
       }
@@ -480,13 +483,13 @@ describe('recovery ordering', { concurrent: false }, () => {
       await ask(commit(0))
       expect(validate).toHaveBeenCalledTimes(66)
       const count = verdicts().length
-      await alice.mls.processCommit(
-        encodeMemoryCommit(1, 'carol', [], {
+      await alice.mls.processCommit({
+        commit: encodeMemoryCommit(1, 'carol', [], {
           authenticator: memoryAuthenticator(bob),
           external: true,
         }),
-        {},
-      )
+        context: {},
+      })
       await ask(commit(0))
       expect(verdicts()).toHaveLength(count)
       expect((await alice.control.load()).responses).toEqual([])
@@ -516,7 +519,7 @@ describe('recovery ordering', { concurrent: false }, () => {
           localDID: 'bob',
         })
         const requestID = 'unproven-validation'
-        const { request } = await bob.createRecoveryRequest(requestID)
+        const { request } = await bob.createRecoveryRequest({ requestID })
         const commit =
           kind === 'malformed'
             ? new Uint8Array([0])
@@ -533,16 +536,16 @@ describe('recovery ordering', { concurrent: false }, () => {
         await hub.publish({
           topicID: rendezvousTopic(secret),
           senderDID: 'bob',
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryConfirmRequest,
-            await encodeSignedRecoveryConfirmation(bob, {
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+            payload: await encodeSignedRecoveryConfirmation(bob, {
               requestID,
               request,
               position: 'arbitrary',
               commitDigest: digestAppliedCommit(commit),
               commit,
             }),
-          ),
+          }),
         })
         await vi.advanceTimersByTimeAsync(10)
         expect(
@@ -575,7 +578,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         members: ['alice', 'bob'],
       })
       const requestID = 'captured-ask'
-      const { request } = await bob.createRecoveryRequest(requestID)
+      const { request } = await bob.createRecoveryRequest({ requestID })
       const validate = vi.spyOn(alice.mls, 'validateRecoveryCommit')
       const signature = await bob.signRecoveryConfirmation({
         groupID: 'memory-group',
@@ -599,9 +602,9 @@ describe('recovery ordering', { concurrent: false }, () => {
         await hub.publish({
           senderDID: 'relay',
           topicID: rendezvousTopic(secret),
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryConfirmRequest,
-            encodeRecoveryConfirmRequest({
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+            payload: encodeRecoveryConfirmRequest({
               requestID,
               request,
               position: 'p',
@@ -609,7 +612,7 @@ describe('recovery ordering', { concurrent: false }, () => {
               commit,
               signature,
             }),
-          ),
+          }),
         })
       }
       await vi.advanceTimersByTimeAsync(100)
@@ -638,7 +641,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         members: ['alice', 'bob'],
       })
       const requestID = 'burst'
-      const { request } = await bob.createRecoveryRequest(requestID)
+      const { request } = await bob.createRecoveryRequest({ requestID })
       const fetch = vi.spyOn(hub, 'fetchTopic')
       const validate = vi
         .spyOn(alice.mls, 'validateRecoveryCommit')
@@ -666,10 +669,10 @@ describe('recovery ordering', { concurrent: false }, () => {
         return hub.publish({
           senderDID: 'bob',
           topicID: rendezvousTopic(secret),
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryConfirmRequest,
-            encodeRecoveryConfirmRequest({ ...value, signature }),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+            payload: encodeRecoveryConfirmRequest({ ...value, signature }),
+          }),
         })
       }
       vi.useFakeTimers()
@@ -726,7 +729,7 @@ describe('recovery ordering', { concurrent: false }, () => {
           localDID: 'bob',
           members,
         })
-        const { request } = await bob.createRecoveryRequest('retry-validation')
+        const { request } = await bob.createRecoveryRequest({ requestID: 'retry-validation' })
         const commit = encodeMemoryCommit(1, 'bob', [], {
           authenticator: memoryAuthenticator(bob),
           external: true,
@@ -735,16 +738,16 @@ describe('recovery ordering', { concurrent: false }, () => {
         if (kind === 'fault') validate.mockRejectedValueOnce(new Error('transient'))
         else if (kind === 'unavailable') validate.mockResolvedValueOnce({ epoch: 1 })
         else validate.mockResolvedValue({ epoch: 1, valid: true })
-        const payload = encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryConfirmRequest,
-          await encodeSignedRecoveryConfirmation(bob, {
+        const payload = encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+          payload: await encodeSignedRecoveryConfirmation(bob, {
             requestID: 'retry-validation',
             request,
             position: 'p',
             commitDigest: digestAppliedCommit(commit),
             commit,
           }),
-        )
+        })
         vi.useFakeTimers()
         await hub.publish({ senderDID: 'bob', topicID: rendezvousTopic(secret), payload })
         await vi.advanceTimersByTimeAsync(10)
@@ -778,7 +781,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         localDID: 'bob',
         members,
       })
-      const { request } = await bob.createRecoveryRequest('late-validation')
+      const { request } = await bob.createRecoveryRequest({ requestID: 'late-validation' })
       const commit = encodeMemoryCommit(1, 'bob', [], {
         authenticator: memoryAuthenticator(bob),
         external: true,
@@ -793,16 +796,16 @@ describe('recovery ordering', { concurrent: false }, () => {
       await hub.publish({
         senderDID: 'bob',
         topicID: rendezvousTopic(secret),
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryConfirmRequest,
-          await encodeSignedRecoveryConfirmation(bob, {
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+          payload: await encodeSignedRecoveryConfirmation(bob, {
             requestID: 'late-validation',
             request,
             position: 'p',
             commitDigest: digestAppliedCommit(commit),
             commit,
           }),
-        ),
+        }),
       })
       await vi.advanceTimersByTimeAsync(1)
       expect(validate).toHaveBeenCalledTimes(1)
@@ -961,18 +964,21 @@ describe('recovery ordering', { concurrent: false }, () => {
       const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
       const carol = createMemoryGroupMLS({ ...options, localDID: 'carol' })
       const requestID = 'accepted-request'
-      const { request, requestKey } = await bob.createRecoveryRequest(requestID)
-      const pending = await bob.applyRecovery(
-        await alice.sealGroupInfo(request),
+      const { request, requestKey } = await bob.createRecoveryRequest({ requestID })
+      const pending = await bob.applyRecovery({
+        sealed: await alice.sealGroupInfo(request),
         requestID,
         requestKey,
-      )
+      })
       if (pending == null || 'renewalRequired' in pending) throw new Error('Missing recovery')
-      expect(await carol.processCommit(pending.commit, {})).toMatchObject({
+      expect(await carol.processCommit({ commit: pending.commit, context: {} })).toMatchObject({
         applied: true,
         epochAfter: pending.epoch,
       })
-      await pending.confirmationKey('accepted-position', 'accepted-digest')
+      await pending.confirmationKey({
+        position: 'accepted-position',
+        commitDigest: 'accepted-digest',
+      })
       const saved = pending.serialize()
       const verdict: RecoveryVerdict = {
         groupID: options.groupID,
@@ -983,14 +989,17 @@ describe('recovery ordering', { concurrent: false }, () => {
           ? { verdict: 'refused', reason: 'invalid' }
           : { verdict: 'superseded' }),
       }
-      const sealed = await alice.sealRecoveryVerdict(request, verdict)
+      const sealed = await alice.sealRecoveryVerdict({ request, verdict })
       vi.useFakeTimers()
       for (const candidate of [
         pending,
         await bob.restoreRecovery(saved, requestKey),
-        { ...pending, judgeVerdict: () => 'authoritative' as const },
+        { ...pending, judgeVerdict: async () => 'authoritative' as const },
       ]) {
-        const key = await candidate.confirmationKey('accepted-position', 'accepted-digest')
+        const key = await candidate.confirmationKey({
+          position: 'accepted-position',
+          commitDigest: 'accepted-digest',
+        })
         const waiters = new Map<
           string,
           { receive: (sealed: Uint8Array) => void; dispose: () => void }
@@ -1018,8 +1027,16 @@ describe('recovery ordering', { concurrent: false }, () => {
         })
         const reopened = await bob.restoreRecovery(candidate.serialize(), requestKey)
         expect(reopened.commit).toEqual(pending.commit)
-        expect(await reopened.confirmationKey('accepted-position', 'accepted-digest')).toEqual(
-          await pending.confirmationKey('accepted-position', 'accepted-digest'),
+        expect(
+          await reopened.confirmationKey({
+            position: 'accepted-position',
+            commitDigest: 'accepted-digest',
+          }),
+        ).toEqual(
+          await pending.confirmationKey({
+            position: 'accepted-position',
+            commitDigest: 'accepted-digest',
+          }),
         )
         expect(bob.epoch()).toBe(1)
       }
@@ -1065,16 +1082,16 @@ describe('recovery ordering', { concurrent: false }, () => {
       const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
       const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
       const requestID = 'precedence-ask'
-      const { request, requestKey } = await bob.createRecoveryRequest(requestID)
-      const pending = await bob.applyRecovery(
-        await alice.sealGroupInfo(request),
+      const { request, requestKey } = await bob.createRecoveryRequest({ requestID })
+      const pending = await bob.applyRecovery({
+        sealed: await alice.sealGroupInfo(request),
         requestID,
         requestKey,
-      )
+      })
       if (pending == null || 'renewalRequired' in pending) throw new Error('No pending recovery')
       const position = 'position'
       const commitDigest = 'digest'
-      const key = await pending.confirmationKey(position, commitDigest)
+      const key = await pending.confirmationKey({ position, commitDigest })
       const tag = confirmationTag(key, requestID)
       vi.useFakeTimers()
       const waiters = new Map<
@@ -1097,7 +1114,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         waiters,
       })
       const receive = async (value: RecoveryVerdict) => {
-        const sealed = await alice.sealRecoveryVerdict(request, value)
+        const sealed = await alice.sealRecoveryVerdict({ request, verdict: value })
         waiters.get(requestID)?.receive(sealed)
         await vi.advanceTimersByTimeAsync(0)
       }
@@ -1159,7 +1176,7 @@ test('memory captured port requires authenticated capture and preserves its sour
   })
   expect(requester.capturedRecovery).toBeDefined()
   const requestID = 'memory-X'
-  const { request, requestKey } = await requester.createRecoveryRequest(requestID)
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
   const captured = requester.capturedRecovery
   if (captured === undefined) throw new Error('Missing captured port')
   const legacy = await responder.sealGroupInfo(request)
@@ -1172,28 +1189,33 @@ test('memory captured port requires authenticated capture and preserves its sour
   expect(pending.source).toEqual(source)
   expect(pending.target).toMatchObject({ ...target, captureHead: null })
   const digest = digestAppliedCommit(pending.commit)
-  const key = await pending.confirmationKey('position', digest)
+  const key = await pending.confirmationKey({ position: 'position', commitDigest: digest })
   const restored = await captured.restoreRecovery(pending.serialize(), requestKey)
   expect(restored.source).toEqual(source)
   expect(restored.commit).toEqual(pending.commit)
-  expect(await restored.confirmationKey('position', digest)).toEqual(key)
-  const verdict = await responder.sealRecoveryVerdict(request, {
-    groupID: trust.groupID,
-    requestID,
-    position: 'position',
-    commitDigest: digest,
-    verdict: 'confirmed',
-    epoch: pending.epoch,
-    tag: confirmationTag(key, requestID),
+  expect(await restored.confirmationKey({ position: 'position', commitDigest: digest })).toEqual(
+    key,
+  )
+  const verdict = await responder.sealRecoveryVerdict({
+    request,
+    verdict: {
+      groupID: trust.groupID,
+      requestID,
+      position: 'position',
+      commitDigest: digest,
+      verdict: 'confirmed',
+      epoch: pending.epoch,
+      tag: confirmationTag(key, requestID),
+    },
   })
   const proof = {
     ...restored.target,
     position: asLogPosition('position'),
     payloadDigest: digestAppliedCommit(
-      encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(pending.commit, new Uint8Array()),
-      ),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+      }),
     ),
     verdict,
   }
@@ -1213,7 +1235,7 @@ test.each(['held', 'missing trust', 'transient'] as const)(
     const s = await createCapturedMemoryRecovery()
     const captured = s.requester.capturedRecovery
     if (captured === undefined) throw new Error('Missing captured port')
-    const held = await s.requester.createRecoveryRequest('X')
+    const held = await s.requester.createRecoveryRequest({ requestID: 'X' })
     const pending = await captured.applyRecovery(
       await s.responder.sealGroupInfo(held.request, null),
       'X',
@@ -1222,7 +1244,7 @@ test.each(['held', 'missing trust', 'transient'] as const)(
     if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     const record = s.record(pending, held.request, held.requestKey, 'X')
     const before = record.candidate.slice()
-    const fresh = await s.requester.createRecoveryRequest('fresh')
+    const fresh = await s.requester.createRecoveryRequest({ requestID: 'fresh' })
     const sealed = await s.responder.sealGroupInfo(fresh.request, null)
     if (row === 'held') {
       const { recoveryUnavailableEventID } = await import('../src/control/safety.js')
@@ -1267,7 +1289,7 @@ test('memory recapture preserves unexpected provider error identity', async () =
   const s = await createCapturedMemoryRecovery()
   const captured = s.requester.capturedRecovery
   if (captured === undefined) throw new Error('Missing captured port')
-  const held = await s.requester.createRecoveryRequest('X')
+  const held = await s.requester.createRecoveryRequest({ requestID: 'X' })
   const pending = await captured.applyRecovery(
     await s.responder.sealGroupInfo(held.request, null),
     'X',
@@ -1293,7 +1315,7 @@ test.each([true, false])(
     const s = await createCapturedMemoryRecovery()
     const port = s.requester.capturedRecovery
     if (port === undefined) throw new Error('Missing captured port')
-    const held = await s.requester.createRecoveryRequest('X')
+    const held = await s.requester.createRecoveryRequest({ requestID: 'X' })
     const pending = await port.applyRecovery(
       await s.responder.sealGroupInfo(held.request, null),
       'X',
@@ -1301,8 +1323,11 @@ test.each([true, false])(
     )
     if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
     const record = s.record(pending, held.request, held.requestKey, 'X')
-    await s.responder.processCommit(applied ? pending.commit : s.responder.buildCommit(), {})
-    const fresh = await s.requester.createRecoveryRequest('fresh')
+    await s.responder.processCommit({
+      commit: applied ? pending.commit : s.responder.buildCommit(),
+      context: {},
+    })
+    const fresh = await s.requester.createRecoveryRequest({ requestID: 'fresh' })
     const sealed = reattestMemoryCapture({
       ...fresh,
       sealed: await s.responder.sealGroupInfo(fresh.request, null),
@@ -1323,7 +1348,7 @@ test.each([true, false])(
 
 test('memory captured preparation under a local safety hold returns null without reading the source', async () => {
   const s = await createCapturedMemoryRecovery()
-  const held = await s.requester.createRecoveryRequest('X')
+  const held = await s.requester.createRecoveryRequest({ requestID: 'X' })
   const sealed = await s.responder.sealGroupInfo(held.request, null)
   const { recoveryUnavailableEventID } = await import('../src/control/safety.js')
   const control = s.requester.control()
@@ -1350,7 +1375,7 @@ test.each(['targetID', 'topicID'] as const)(
       topicID: 'commits',
       [field]: '',
     })
-    const held = await s.requester.createRecoveryRequest('X')
+    const held = await s.requester.createRecoveryRequest({ requestID: 'X' })
     await expect(
       s.requester.capturedRecovery?.applyRecovery(
         await s.responder.sealGroupInfo(held.request, null),

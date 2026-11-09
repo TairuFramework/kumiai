@@ -69,7 +69,7 @@ test.each(['legacy', 'captured'] as const)(
         return realPort.restoreRecovery(candidate, rawRequestKey)
       }
       const restored = await restore(rejoin.candidate)
-      expect(restored.judgeVerdict(boundVerdict)).toBe('authoritative')
+      expect(await restored.judgeVerdict(boundVerdict)).toBe('authoritative')
       expect(await reopened.device.groups.resolve(groupID, mutationID)).toBe('committed')
 
       const state = decodeClientState(stored.state)
@@ -115,7 +115,7 @@ test.each(['legacy', 'captured'] as const)(
       expect(await realPort.readEpoch()).toBe(stored.epoch)
       expect(restored.epoch).toBe(rejoin.epochAfter)
       expect(
-        restored.judgeVerdict({
+        await restored.judgeVerdict({
           ...boundVerdict,
           verdict: { ...boundVerdict.verdict, position: 'wrong-position' },
         }),
@@ -140,7 +140,7 @@ test.each(['legacy', 'captured'] as const)(
       const savedRejoin = (await again.device.groups.ports(key).control.load()).rejoin
       if (savedRejoin == null) throw new Error('missing rejoin')
       expect(savedRejoin).toEqual(before)
-      expect((await restore(savedRejoin.candidate)).judgeVerdict(boundVerdict)).toBe(
+      expect(await (await restore(savedRejoin.candidate)).judgeVerdict(boundVerdict)).toBe(
         'authoritative',
       )
       expect(await again.device.groups.resolve(groupID, mutationID)).toBe('committed')

@@ -36,7 +36,7 @@ export function memoryApplicationPorts(
       stateVersion: mls.stateVersion(),
       sealVersion,
       segment: slot.anchor.epoch,
-      topicID: protocolTopic(slot.anchor.secret, slot.anchor.epoch, protocol),
+      topicID: protocolTopic({ secret: slot.anchor.secret, epoch: slot.anchor.epoch, protocol }),
     }
   }
   bindMemoryOutbox(
@@ -61,7 +61,8 @@ export function memoryApplicationPorts(
           const stored = (await appOutbox.list()).find((row) => row.seq === entry.seq)
           if (JSON.stringify(stored) !== JSON.stringify(entry) || entry.status !== 'accepted')
             throw new Error('Publication entry moved')
-          const payload = await crypto.wrap(entry.data, {
+          const payload = await crypto.wrap({
+            bytes: entry.data,
             aad: encodeAppAAD({ topicID: before.topicID, intent: 'log' }),
           })
           assertFrameFits(payload)

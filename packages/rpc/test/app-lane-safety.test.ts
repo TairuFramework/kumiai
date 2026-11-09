@@ -22,7 +22,7 @@ const reasons = ['fork-halted', 'recovery-unavailable'] as const
 async function fixture() {
   let hold: SafetyHold = null
   const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-  const topicID = protocolTopic(anchor.secret, 1, 'chat')
+  const topicID = protocolTopic({ secret: anchor.secret, epoch: 1, protocol: 'chat' })
   const records = new Map<string, PendingAppFrame>()
   const complete = vi.fn(async (id: string) => {
     records.delete(id)
@@ -44,7 +44,8 @@ async function fixture() {
       sequenceID,
       senderDID: 'alice',
       topicID,
-      payload: await sender.wrap(encodeEventFrame('chat/posted', { sequenceID }), {
+      payload: await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { sequenceID } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })),
@@ -134,10 +135,10 @@ test('terminal plaintext completion ignores sealed predecessors without fetching
   try {
     const first = f.messages[0]
     if (first === undefined) throw new Error('Missing frame')
-    first.payload = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted', { sealed: true }),
-      { aad: encodeAppAAD({ topicID: f.topicID, intent: 'log' }) },
-    )
+    first.payload = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { sealed: true } }),
+      aad: encodeAppAAD({ topicID: f.topicID, intent: 'log' }),
+    })
     f.fetch.mockImplementation(async ({ after }) => ({
       messages: after == null ? [first] : [],
       head: first.sequenceID,
@@ -155,7 +156,7 @@ test('terminal plaintext completion ignores sealed predecessors without fetching
           position: '000000000002',
         },
         senderDID: 'alice',
-        payload: encodeEventFrame('chat/posted', { opened: true }),
+        payload: encodeEventFrame({ prc: 'chat/posted', data: { opened: true } }),
       },
       { groupID: 'group', incarnation: 1 },
       'chat/posted',

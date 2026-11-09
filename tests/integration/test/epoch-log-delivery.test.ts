@@ -71,7 +71,9 @@ async function setup(
     )
   const group = options.lifecycle
     ? (
-        await createGroup(aliceID, 'delivery-integration', {
+        await createGroup({
+          identity: aliceID,
+          groupID: 'delivery-integration',
           controllerLog: { chain: [lifecycle.inception], events: [] },
           controller: await lifecycle.timedBinding({ identity: aliceID, iat: 100, exp: 500 }),
         })
@@ -80,13 +82,18 @@ async function setup(
   const material = options.lifecycle
     ? {
         invite: (await createInvite({ group, identity: aliceID, recipientDID: bobID.id })).invite,
-        bundle: await createKeyPackageBundle(bobID, {
+        bundle: await createKeyPackageBundle({
+          identity: bobID,
           controller: await lifecycle.timedBinding({ identity: bobID, iat: 100, exp: 200 }),
         }),
       }
     : await mintInvite({ admin: group, adminIdentity: aliceID, invitee: bobID, bodies })
   bodies.publish(material.invite)
-  const added = await commitInvite(group, material.bundle.publicPackage, material.invite)
+  const added = await commitInvite({
+    group,
+    keyPackage: material.bundle.publicPackage,
+    invite: material.invite,
+  })
   const joined = await joinFromWelcome({
     identity: bobID,
     invite: material.invite,
@@ -124,9 +131,9 @@ test('real MLS delivers accepted plaintext after a commit overtakes publication'
   const topic = commitTopic(secret)
   const opened: Array<{ bytes: Uint8Array; handleEpoch: number }> = []
   const unwrap = alice.crypto.unwrap.bind(alice.crypto)
-  vi.spyOn(alice.crypto, 'unwrap').mockImplementation(async (bytes, options) => {
+  vi.spyOn(alice.crypto, 'unwrap').mockImplementation(async ({ bytes, ...options }) => {
     const handleEpoch = Number(alice.handle().epoch)
-    const result = await unwrap(bytes, options)
+    const result = await unwrap({ bytes, ...options })
     opened.push({ bytes, handleEpoch })
     return result
   })
@@ -160,14 +167,16 @@ test('real MLS delivers accepted plaintext after a commit overtakes publication'
   expect(opened).toEqual(publications.map((m) => ({ bytes: m.payload, handleEpoch: 2 })))
   // Retained originals and their reseals are distinct occurrences of the same plaintext.
   expect(received).toEqual([plaintext, plaintext])
-  expect(publications.at(-1)?.topicID).toBe(protocolTopic(anchor.secret, anchor.epoch, 'chat'))
+  expect(publications.at(-1)?.topicID).toBe(
+    protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' }),
+  )
   expect(bob.handle().epoch).toBe(alice.handle().epoch)
   await alice.peer.retryAppDelivery()
   await alice.peer.replay()
   expect(received).toEqual([plaintext, plaintext])
   expect(opened).toEqual(publications.map((m) => ({ bytes: m.payload, handleEpoch: 2 })))
   for (const topicID of new Set(publications.map((m) => m.topicID))) {
-    expect(await alice.appCursorStore.stored(topicID)).toBe(hub.log.head(topicID))
+    expect(await alice.appCursorStore.stored(topicID)).toBe(await hub.log.head(topicID))
   }
 })
 
@@ -194,13 +203,16 @@ test.each([
     const commit = (value: string) =>
       alice.peer.commit(
         customOperation(alice, async (_op, supplied) => {
-          const token = await signLedgerEntry(alice.identity, {
-            groupID: alice.handle().groupID,
-            type: 'note',
-            subject: alice.identity.id,
-            value,
+          const token = await signLedgerEntry({
+            identity: alice.identity,
+            entry: {
+              groupID: alice.handle().groupID,
+              type: 'note',
+              subject: alice.identity.id,
+              value,
+            },
           })
-          const result = await commitLedgerEntries(supplied, [token])
+          const result = await commitLedgerEntries({ group: supplied, tokens: [token] })
           return {
             commit: result.commitMessage,
             bodies: [token],
@@ -215,7 +227,7 @@ test.each([
       )
     await commit('floor')
     await vi.waitFor(() => expect(bob.handle().epoch).toBe(alice.handle().epoch))
-    hub.log.unsubscribe?.(bob.identity.id, topic)
+    hub.log.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
     await commit('gap')
     hub.log.trim(topic, '999999999999')
     if (fresh) {
@@ -239,7 +251,7 @@ test.each([
       await bob.peer.resync()
       await vi.waitFor(() => expect(events.some((event) => event.phase === 'started')).toBe(true))
     } else {
-      hub.log.subscribe(bob.identity.id, topic)
+      hub.log.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
       if (expired) now.mockReturnValue(250_000)
     }
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'bound recovery' } })
@@ -273,9 +285,9 @@ test('real MLS holds removed senders and clears their accepted plaintext', async
   const { hub, alice, bob, received } = await setup()
   const secret = await deriveRecoverySecret(alice.handle())
   const topic = commitTopic(secret)
-  hub.log.unsubscribe?.(bob.identity.id, topic)
+  hub.log.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
   await alice.peer.commit(buildRemoveCommit(alice, bob.identity.id))
-  hub.log.subscribe(bob.identity.id, topic)
+  hub.log.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
   await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'removed' } })
   await vi.waitFor(async () => expect(await bob.appOutbox.list()).toEqual([]), { timeout: 1500 })
   expect(received).toEqual([])

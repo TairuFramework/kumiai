@@ -414,10 +414,15 @@ export type InternalSurface = {
   to: (memberDID: string) => Promise<Client<ProtocolDefinition>>
 }
 
+export type GroupPeerDropAppFrameParams = {
+  topicID: string
+  position: string
+}
+
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> = {
   protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>
   /** Accept loss of one buffered sealed app frame, then resume the control-first walk. */
-  dropAppFrame: (topicID: string, position: string) => Promise<void>
+  dropAppFrame: (params: GroupPeerDropAppFrameParams) => Promise<void>
   /** Schedule an immediate app pull and wake matching delivery workers. No-op after disposal. */
   retryAppDelivery: (topicID?: string) => Promise<void>
   /** Persist an intent, then let the queue runner execute it. */

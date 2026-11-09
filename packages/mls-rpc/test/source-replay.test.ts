@@ -238,9 +238,10 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       const now = Math.floor(Date.now() / 1000)
       const controller = await lifecycle.timedBinding({ identity, iat: now - 20, exp: now + 1000 })
       const options = { controllerLog: { chain: controller.prefix, events: [] }, controller }
-      const base = (await Mls.createGroup(identity, 'replay', options)).group
+      const base = (await Mls.createGroup({ identity, groupID: 'replay', ...options })).group
       const companion = lifecycle.agent(83)
-      const bundle = await Mls.createKeyPackageBundle(companion, {
+      const bundle = await Mls.createKeyPackageBundle({
+        identity: companion,
         controller: await lifecycle.timedBinding({
           identity: companion,
           iat: now - 20,
@@ -252,7 +253,11 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         identity,
         recipientDID: companion.id,
       })
-      const added = await Mls.commitInvite(base, bundle.publicPackage, invite)
+      const added = await Mls.commitInvite({
+        group: base,
+        keyPackage: bundle.publicPackage,
+        invite,
+      })
       const joined = (
         await Mls.processWelcome({
           identity: companion,

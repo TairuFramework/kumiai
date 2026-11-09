@@ -82,7 +82,9 @@ export async function openWelcome(
       continue
     }
     const refs = await Promise.all(
-      available.map((bundle) => keyPackageRef(bundle.publicPackage, welcome.options)),
+      available.map((bundle) =>
+        keyPackageRef({ keyPackage: bundle.publicPackage, ...welcome.options }),
+      ),
     )
     for (const [index, bundle] of available.entries()) {
       const ref = refs[index] as string

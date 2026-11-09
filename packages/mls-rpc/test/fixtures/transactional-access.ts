@@ -573,7 +573,7 @@ export async function createTransactionalAccess(
         publish(next, row.revision + 1)
         next.confirmAdopted()
       }),
-    open: (fn, persistOpened) => {
+    open: ({ fn, persistOpened }) => {
       const run = openTail.then(async () => {
         while (true) {
           const row = await locked(async () => {

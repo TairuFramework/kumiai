@@ -61,17 +61,17 @@ async function fixture() {
   function run(boundary: (typeof boundaries)[number]) {
     switch (boundary) {
       case 'wrap':
-        return crypto.wrap(bytes)
+        return crypto.wrap({ bytes })
       case 'ephemeral unwrap':
-        return crypto.unwrap(bytes)
+        return crypto.unwrap({ bytes })
       case 'durable unwrap':
-        return crypto.unwrap(bytes, { frame })
+        return crypto.unwrap({ bytes, frame })
       case 'sealEntries':
         return crypto.sealEntries(bytes)
       case 'openEntries':
         return crypto.openEntries(sealed)
       case 'exportSecret':
-        return crypto.exportSecret('safety-export')
+        return crypto.exportSecret({ label: 'safety-export' })
     }
   }
   return {
@@ -102,7 +102,7 @@ for (const reason of ['fork-halted', 'recovery-unavailable'] as const) {
       f.hold(reason)
       let result: Promise<unknown> | undefined
       expect(() => {
-        const exported = f.crypto.exportSecret('safety-export')
+        const exported = f.crypto.exportSecret({ label: 'safety-export' })
         if (!(exported instanceof Promise)) throw new Error('Exporter must return a promise')
         result = exported.catch((error: unknown) => error)
       }).not.toThrow()
@@ -147,7 +147,7 @@ for (const reason of ['fork-halted', 'recovery-unavailable'] as const) {
       // The callback gate is covered above. This adapter failure must retain the public error class.
       const held = new GroupSafetyHeldError(reason)
       f.failAccess(held)
-      await expect(f.crypto.unwrap(bytes, { frame })).rejects.toBe(held)
+      await expect(f.crypto.unwrap({ bytes, frame })).rejects.toBe(held)
       f.assertUnused()
     })
   })
@@ -208,7 +208,7 @@ test('durable unwrap preserves terminal refusal raised by access', async () => {
   const f = await fixture()
   const removed = new PeerRemovedError()
   f.failAccess(removed)
-  await expect(f.crypto.unwrap(bytes, { frame })).rejects.toBe(removed)
+  await expect(f.crypto.unwrap({ bytes, frame })).rejects.toBe(removed)
   f.assertUnused()
 })
 

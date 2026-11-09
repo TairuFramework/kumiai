@@ -134,7 +134,7 @@ test('outbox settlement is not refused by app metadata', async () => {
   await ports.outbox.put(entry)
   const expected = (await groups.readEvidence(seed.key)).source
   if (expected.identity === null) throw new Error('Missing identity')
-  await ports.cursor.save('app-topic', '1')
+  await ports.cursor.save({ topicID: 'app-topic', position: '1' })
   expect(
     await ports.outbox.recordSettlement(entry.seq, obligation, {
       identity: expected.identity,

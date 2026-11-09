@@ -171,10 +171,10 @@ for (const mode of ['real-mls', 'double'] as const) {
     async function setup(ownershipContext?: OwnershipContextPort) {
       const identity = randomIdentity()
       const ownerDID = identity.id
-      const bundle = await createKeyPackageBundle(identity)
+      const bundle = await createKeyPackageBundle({ identity })
       const ordinary: KeyPackageRecord = {
         kind: 'ordinary',
-        ref: await keyPackageRef(bundle.publicPackage),
+        ref: await keyPackageRef({ keyPackage: bundle.publicPackage }),
         keyPackage: encodeKeyPackage(bundle.publicPackage),
         privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
         notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),
@@ -385,7 +385,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         { mutationID: 'package-list-fifo', expectedRevision: 0, group: null },
         async (stores) => {
           const [, rows] = await Promise.all([
-            stores.ordinary(sourceID).put(ownerDID, ordinary),
+            stores.ordinary(sourceID).put({ ownerDID, record: ordinary }),
             stores.ordinary(sourceID).list(ownerDID),
           ])
           expect(rows).toEqual([ordinary])
@@ -459,8 +459,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const { db, device, packageStores, ownerDID, ordinary, lastResort, cleanup, seed } =
         await setup()
       expect((await device.load()).revision).toBe(0)
-      await packageStores.ordinary.put(ownerDID, ordinary)
-      await packageStores.lastResort.put(ownerDID, lastResort)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
+      await packageStores.lastResort.put({ ownerDID, record: lastResort })
       const revision = (await device.load()).revision
       await install(device, seed, ordinary, cleanup)
       expect(await device.load()).toEqual({
@@ -482,7 +482,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         terminal: false,
       })
       expect(await device.groups.loadTrust(groupID)).toEqual(seed.trust)
-      await expect(packageStores.ordinary.put(ownerDID, ordinary)).rejects.toThrow('consumed')
+      await expect(packageStores.ordinary.put({ ownerDID, record: ordinary })).rejects.toThrow(
+        'consumed',
+      )
       await packageStores.lastResort.consume(lastResort.ref, groupID)
       await packageStores.lastResort.consume(lastResort.ref, 'group-B')
       expect(await packageStores.lastResort.receipt(lastResort.ref)).toBeNull()
@@ -503,7 +505,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       'preserves device cleanup and package exclusion across group retirement and late %s',
       async (finish) => {
         const { db, device, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-        await packageStores.ordinary.put(ownerDID, ordinary)
+        await packageStores.ordinary.put({ ownerDID, record: ordinary })
         const before = await device.load()
         const secondSeed = await makeStorageSeed({ id: 'group-C', incarnation: 1, epoch: 3, mode })
         const hooks: Array<string> = []
@@ -608,10 +610,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           )
           expect(cleanupRows).toEqual([cleanup])
           await expect(
-            createMemoryPackageStores({ device: reopenedDevice, sourceID }).ordinary.put(
+            createMemoryPackageStores({ device: reopenedDevice, sourceID }).ordinary.put({
               ownerDID,
-              ordinary,
-            ),
+              record: ordinary,
+            }),
           ).rejects.toThrow('consumed')
         } else {
           expect(await firstInstall).toMatchObject({ name: 'StorageOutcomeUnknownError' })
@@ -629,7 +631,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       'rolls back combined burn group cleanup and restore records on %s failure',
       async (failure) => {
         const { db, device, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-        await packageStores.ordinary.put(ownerDID, ordinary)
+        await packageStores.ordinary.put({ ownerDID, record: ordinary })
         const before = db.snapshot()
         const revision = (await device.load()).revision
         if (failure !== 'callback') memoryFaults(db).failNext(failure)
@@ -660,7 +662,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('rejects stale device and group revisions and mismatched participant mutation IDs', async () => {
       const { db, device, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
       const before = db.snapshot()
       const callback = vi.fn(async () => undefined)
       await expect(
@@ -700,14 +702,14 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('isolates owner and source predicates and rejects foreign provider reuse', async () => {
       const { db, device, packageStores, ownerDID, ordinary, cleanup } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
       const otherSource = createMemoryPackageStores({ device, sourceID: 'source-2' })
       expect(await otherSource.ordinary.list(ownerDID)).toEqual([])
       expect(await packageStores.ordinary.list('did:example:foreign')).toEqual([])
-      await expect(packageStores.ordinary.put('did:example:foreign', ordinary)).rejects.toThrow(
-        'owner',
-      )
-      await packageStores.ordinary.delete('did:example:foreign', ordinary.ref)
+      await expect(
+        packageStores.ordinary.put({ ownerDID: 'did:example:foreign', record: ordinary }),
+      ).rejects.toThrow('owner')
+      await packageStores.ordinary.delete({ ownerDID: 'did:example:foreign', ref: ordinary.ref })
       expect(await packageStores.ordinary.list(ownerDID)).toEqual([ordinary])
       await expect(otherSource.ordinary.consume(ordinary.ref, groupID)).rejects.toThrow('ref')
       expect(await otherSource.ordinary.receipt(ordinary.ref)).toBeNull()
@@ -749,8 +751,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('refuses pruned private refs for combined installation but retains legacy deletion metadata across restart', async () => {
       const { db, device, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
-      await packageStores.ordinary.delete(ownerDID, ordinary.ref)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
+      await packageStores.ordinary.delete({ ownerDID, ref: ordinary.ref })
       const deleted = db.snapshot()
       expect(await packageStores.ordinary.list(ownerDID)).toEqual([])
       await expect(install(device, seed, ordinary, cleanup)).rejects.toThrow('private')
@@ -768,14 +770,18 @@ for (const mode of ['real-mls', 'double'] as const) {
       await expect(reopenedPackages.ordinary.consume(ordinary.ref, 'group-B')).rejects.toThrow(
         'consumed',
       )
-      await expect(reopenedPackages.ordinary.put(ownerDID, ordinary)).rejects.toThrow('consumed')
+      await expect(reopenedPackages.ordinary.put({ ownerDID, record: ordinary })).rejects.toThrow(
+        'consumed',
+      )
       expect(await reopened.groups.load(groupID)).toBeNull()
     })
 
     test('preserves concurrent distinct-ref puts and restores literal work stages without running processing', async () => {
       const { db, device, packageStores, ownerDID, ordinary, lastResort, cleanup } = await setup()
       await Promise.all(
-        ['ref-1', 'ref-2'].map((ref) => packageStores.ordinary.put(ownerDID, { ...ordinary, ref })),
+        ['ref-1', 'ref-2'].map((ref) =>
+          packageStores.ordinary.put({ ownerDID, record: { ...ordinary, ref } }),
+        ),
       )
       expect((await packageStores.ordinary.list(ownerDID)).map((row) => row.ref).sort()).toEqual([
         'ref-1',
@@ -803,12 +809,12 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         expect((await reopened.load()).restoreWork).toEqual({ ...restoreWork, stage })
       }
-      await packageStores.lastResort.put(ownerDID, lastResort)
-      await packageStores.lastResort.put(ownerDID, { ...lastResort, uploadedAt: 1000 })
+      await packageStores.lastResort.put({ ownerDID, record: lastResort })
+      await packageStores.lastResort.put({ ownerDID, record: { ...lastResort, uploadedAt: 1000 } })
       expect(await packageStores.lastResort.list(ownerDID)).toEqual([
         { ...lastResort, uploadedAt: 1000 },
       ])
-      await packageStores.lastResort.delete(ownerDID, lastResort.ref)
+      await packageStores.lastResort.delete({ ownerDID, ref: lastResort.ref })
       expect(await packageStores.lastResort.list(ownerDID)).toEqual([])
       await device.transition(
         { mutationID: 'clear-work', expectedRevision: (await device.load()).revision, group: null },
@@ -840,7 +846,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         { mutationID: 'capture', expectedRevision: 0, group: null },
         async (stores) => {
           retained = stores
-          await stores.ordinary(sourceID).put(ownerDID, ordinary)
+          await stores.ordinary(sourceID).put({ ownerDID, record: ordinary })
           await expect(packageStores.ordinary.list(ownerDID)).rejects.toMatchObject({
             name: 'ReentrantOwnershipError',
           })
@@ -865,12 +871,12 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('serializes same-ref writers inside one transaction so a receipt cannot regain private material', async () => {
       const { db, device, packageStores, ownerDID, ordinary } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
       await device.transition(
         { mutationID: 'parallel-package', expectedRevision: 1, group: null },
         async (stores) => {
           await Promise.all([
-            stores.ordinary(sourceID).put(ownerDID, ordinary),
+            stores.ordinary(sourceID).put({ ownerDID, record: ordinary }),
             stores.ordinary(sourceID).consume(ordinary.ref, groupID),
           ])
         },
@@ -884,7 +890,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       'rolls back every participant when sealing %s fails',
       async (namespace) => {
         const { db, device, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-        await packageStores.ordinary.put(ownerDID, ordinary)
+        await packageStores.ordinary.put({ ownerDID, record: ordinary })
         const before = db.snapshot()
         const failing = createMemoryDevicePersistence({
           db,
@@ -907,7 +913,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               group: { groupID, mutationID: 'seal-fail', expected: null },
             },
             async (stores) => {
-              await stores.ordinary(sourceID).put(ownerDID, ordinary)
+              await stores.ordinary(sourceID).put({ ownerDID, record: ordinary })
               await writeInstall(stores, seed, ordinary, cleanup, 'seal-fail')
             },
           ),
@@ -920,10 +926,13 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('binds ciphertext to its source owner and record address and returns detached values', async () => {
       const { db, device, packageStores, ownerDID, ordinary } = await setup()
       const otherSource = createMemoryPackageStores({ device, sourceID: 'source-2' })
-      await packageStores.ordinary.put(ownerDID, ordinary)
-      await otherSource.ordinary.put(ownerDID, {
-        ...ordinary,
-        privatePackage: 'second-private-package',
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
+      await otherSource.ordinary.put({
+        ownerDID,
+        record: {
+          ...ordinary,
+          privatePackage: 'second-private-package',
+        },
       })
       const [listed] = await packageStores.ordinary.list(ownerDID)
       if (listed === undefined) throw new Error('Missing package')
@@ -956,7 +965,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('holds device ownership after backend completion until the combined proof settles both hook queues', async () => {
       const { db: backend, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
       const proofWaiting = Promise.withResolvers<void>()
       const allowProof = Promise.withResolvers<void>()
       let resolving = false
@@ -1043,7 +1052,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('rejects a source ref retained by multiple owners instead of consuming ambiguous metadata', async () => {
       const { db, packageStores, ownerDID, ordinary } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
       const foreignOwner = randomIdentity().id
       const rows = db.snapshot()
       const address = {
@@ -1074,7 +1083,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('retries proof barriers and reads with backoff without rerunning the mutation callback', async () => {
       const { db: backend, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
       let resolving = false
       let failedBarrier = false
       let failedRead = false
@@ -1136,7 +1145,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       'refuses a mismatched %s marker without settling either hook queue',
       async (namespace) => {
         const { db: backend, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
-        await packageStores.ordinary.put(ownerDID, ordinary)
+        await packageStores.ordinary.put({ ownerDID, record: ordinary })
         let resolving = false
         let corrupted = false
         const db: MemoryDatabase = {
@@ -1196,8 +1205,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('loses packages receipts trust spent authenticators and groups with the provider while retaining only host signing identity', async () => {
       const { device, packageStores, ownerDID, ordinary, lastResort, cleanup, seed, identity } =
         await setup()
-      await packageStores.ordinary.put(ownerDID, ordinary)
-      await packageStores.lastResort.put(ownerDID, lastResort)
+      await packageStores.ordinary.put({ ownerDID, record: ordinary })
+      await packageStores.lastResort.put({ ownerDID, record: lastResort })
       await install(device, seed, ordinary, cleanup)
       const retainedIdentity = identity.privateKey.slice()
       const lost = createMemoryDevicePersistence({

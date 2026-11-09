@@ -16,7 +16,11 @@ import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
 
 afterEach(() => vi.useRealTimers())
 
-const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+const topicID = protocolTopic({
+  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  epoch: 1,
+  protocol: 'chat',
+})
 const payload = (text: string) =>
   fromUTF(JSON.stringify({ v: 2, payload: { typ: 'event', prc: 'chat/posted', data: { text } } }))
 
@@ -85,7 +89,8 @@ function fixture(
   const append = async (position: string, text: string, epoch = 1) => {
     messages.push({
       sequenceID: position,
-      payload: await (epoch === 1 ? sender1 : sender2).wrap(payload(text), {
+      payload: await (epoch === 1 ? sender1 : sender2).wrap({
+        bytes: payload(text),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -94,9 +99,7 @@ function fixture(
     const sender = local ? createFakeCrypto({ epoch: 1, localDID: 'bob' }) : sender1
     messages.push({
       sequenceID: position,
-      payload: await sender.wrap(bytes, {
-        aad: encodeAppAAD({ topicID, intent: 'log' }),
-      }),
+      payload: await sender.wrap({ bytes, aad: encodeAppAAD({ topicID, intent: 'log' }) }),
     })
   }
   return { lane, reader, records, complete, cursor, append, appendRaw, pending, messages }
@@ -281,7 +284,8 @@ describe('durable delivery queue', () => {
     await hub.publish({
       topicID,
       senderDID: 'alice',
-      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(payload('saved'), {
+      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+        bytes: payload('saved'),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
       retain: 'log',
@@ -466,8 +470,8 @@ describe('durable delivery queue', () => {
     })
     await appendRaw('000000000001', fromUTF('{'))
     await appendRaw('000000000002', fromUTF('{"payload":{"typ":"request","prc":"chat/posted"}}'))
-    await appendRaw('000000000003', encodeEventFrame('chat/posted', { text: null }))
-    await appendRaw('000000000004', encodeEventFrame('chat/posted', { text: 42 }))
+    await appendRaw('000000000003', encodeEventFrame({ prc: 'chat/posted', data: { text: null } }))
+    await appendRaw('000000000004', encodeEventFrame({ prc: 'chat/posted', data: { text: 42 } }))
     await appendRaw('000000000005', payload('echo'), true)
     await append('000000000006', 'valid')
     await lane.deliver()
@@ -508,7 +512,8 @@ describe('durable delivery queue', () => {
     await hub.publish({
       topicID,
       senderDID: 'alice',
-      payload: await alice.wrap(payload('commit'), {
+      payload: await alice.wrap({
+        bytes: payload('commit'),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
       retain: 'log',
@@ -546,7 +551,8 @@ describe('durable delivery queue', () => {
     await hub.publish({
       topicID,
       senderDID: 'alice',
-      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(payload('held'), {
+      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+        bytes: payload('held'),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
       retain: 'log',
@@ -629,7 +635,8 @@ describe('durable delivery queue', () => {
     await hub.publish({
       topicID,
       senderDID: 'alice',
-      payload: await alice.wrap(payload('retry'), {
+      payload: await alice.wrap({
+        bytes: payload('retry'),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
       retain: 'log',

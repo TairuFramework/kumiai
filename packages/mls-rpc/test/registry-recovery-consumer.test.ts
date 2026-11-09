@@ -48,7 +48,7 @@ for (const damage of ['null', 'unreadable', 'client-state', 'identity'] as const
       const source = await mls.readRecoverySource()
       expect(source.key).toEqual(key)
       expect(Object.hasOwn(source, 'trust')).toBe(false)
-      const held = await mls.createRecoveryRequest('retained')
+      const held = await mls.createRecoveryRequest({ requestID: 'retained' })
       expect(await mls.verifyRecoveryRequest(held.request)).toEqual({
         groupID,
         requestID: 'retained',
@@ -93,19 +93,23 @@ for (const damage of ['null', 'unreadable', 'client-state', 'identity'] as const
         reason: 'policy' as const,
       }
       expect(
-        await mls.openRecoveryVerdict(
-          await sealRecoveryVerdict({
+        await mls.openRecoveryVerdict({
+          sealed: await sealRecoveryVerdict({
             group: responder,
             identity: f.identity,
             request: new TextDecoder().decode(held.request),
             verdict,
           }),
-          'retained',
-          held.requestKey,
-        ),
+          requestID: 'retained',
+          requestKey: held.requestKey,
+        }),
       ).toEqual({ signer: f.identity.id, verdict })
       expect(
-        await mls.openRecoveryVerdict(new Uint8Array([0]), 'retained', held.requestKey),
+        await mls.openRecoveryVerdict({
+          sealed: new Uint8Array([0]),
+          requestID: 'retained',
+          requestKey: held.requestKey,
+        }),
       ).toBeNull()
       expect(f.restoreCount(groupID)).toBe(restores)
       expect(access).not.toHaveBeenCalled()
@@ -203,7 +207,7 @@ for (const fault of ['provider', 'trusted-reader'] as const) {
         identity: f.identity,
         entrySlot: api.createLedgerEntrySlot(),
       })
-      const held = await mls.createRecoveryRequest('errors')
+      const held = await mls.createRecoveryRequest({ requestID: 'errors' })
       const failure = new Error(`Registry ${fault} unavailable`)
       if (fault === 'provider') {
         f.environment.options.cryptoProvider = {
@@ -214,7 +218,11 @@ for (const fault of ['provider', 'trusted-reader'] as const) {
       } else f.failTrustReads(failure)
       const before = await f.inspectRows()
       await expect(
-        mls.openRecoveryVerdict(new Uint8Array([0]), 'errors', held.requestKey),
+        mls.openRecoveryVerdict({
+          sealed: new Uint8Array([0]),
+          requestID: 'errors',
+          requestKey: held.requestKey,
+        }),
       ).rejects.toBe(failure)
       expect(f.restoreCount(groupID)).toBe(0)
       expect(await f.inspectRows()).toEqual(before)
@@ -294,7 +302,7 @@ test.each(['epoch', 'stranded', 'strand'] as const)(
         identity: f.identity,
         entrySlot: api.createLedgerEntrySlot(),
       })
-      const { request } = await mls.createRecoveryRequest('incomplete-capture')
+      const { request } = await mls.createRecoveryRequest({ requestID: 'incomplete-capture' })
       const control = f.device.groups.ports(key).control
       await control.apply(
         {
@@ -405,7 +413,7 @@ test('registry admission follows cold control changes, access opening and extern
         ledger: next.ledgerTokens,
         senderHWM: 0,
       },
-      trust: recoveryTrustFor(next, key, await f.device.groups.loadTrust(groupID)),
+      trust: await recoveryTrustFor(next, key, await f.device.groups.loadTrust(groupID)),
     })
     const restores = f.restoreCount(groupID)
     const mls = await api.createRegistryGroupMLS({

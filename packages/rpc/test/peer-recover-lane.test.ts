@@ -1,9 +1,4 @@
-import type {
-  HubFetchTopicParams,
-  HubPublishParams,
-  HubSubscribeOptions,
-  LogHub,
-} from '@kumiai/hub-tunnel'
+import type { HubFetchTopicParams, HubPublishParams, LogHub } from '@kumiai/hub-tunnel'
 import { describe, expect, test } from 'vitest'
 
 import { classifyCommit } from '../src/classify.js'
@@ -369,11 +364,12 @@ describe('recover() is a compare-and-set loop of its own', { concurrent: false }
     // case, not the exotic one: a heal runs precisely when the group is under commit pressure.
     let raced = false
     const racingHub: LogHub = {
-      subscribe: (did: string, topicID: string, options?: HubSubscribeOptions) =>
-        hub.subscribe(did, topicID, options),
-      unsubscribe: (did: string, topicID: string) => hub.unsubscribe(did, topicID),
+      subscribe: ({ subscriberDID: did, topicID, ...options }) =>
+        hub.subscribe({ subscriberDID: did, topicID, ...options }),
+      unsubscribe: ({ subscriberDID: did, topicID }) =>
+        hub.unsubscribe({ subscriberDID: did, topicID }),
       fetchTopic: (params: HubFetchTopicParams) => hub.fetchTopic(params),
-      receive: (did: string) => hub.receive(did),
+      receive: ({ subscriberDID: did }) => hub.receive({ subscriberDID: did }),
       publish: async (params: HubPublishParams) => {
         if (!raced && params.topicID === commitTopic(rs) && params.retain === 'log') {
           raced = true
@@ -823,7 +819,7 @@ describe('the storm-collapse suppression set is bounded', { concurrent: false },
       hub.publish({
         senderDID: 'zoe',
         topicID: rendezvous,
-        payload: encodeHandshakeFrame(kind, payload),
+        payload: encodeHandshakeFrame({ kind, payload }),
       })
     const bobRepliesTo = (requestID: string): number =>
       hub.published.filter((m) => {
@@ -840,10 +836,16 @@ describe('the storm-collapse suppression set is bounded', { concurrent: false },
       }).length
 
     // Bob sees a reply for "R": storm-collapse records it, and he will not answer a request for it.
-    await inject(HANDSHAKE_KIND.recoveryReply, encodeRecoveryReply('R', new Uint8Array([1])))
+    await inject(
+      HANDSHAKE_KIND.recoveryReply,
+      encodeRecoveryReply({ requestID: 'R', groupInfo: new Uint8Array([1]) }),
+    )
     await flush()
-    const { request: req1 } = await requester.createRecoveryRequest('R')
-    await inject(HANDSHAKE_KIND.recoveryRequest, encodeRecoveryRequest('R', req1))
+    const { request: req1 } = await requester.createRecoveryRequest({ requestID: 'R' })
+    await inject(
+      HANDSHAKE_KIND.recoveryRequest,
+      encodeRecoveryRequest({ requestID: 'R', request: req1 }),
+    )
     await flush(60)
     expect(bobRepliesTo('R')).toBe(0)
 
@@ -852,7 +854,7 @@ describe('the storm-collapse suppression set is bounded', { concurrent: false },
     for (let i = 0; i <= 1024; i++) {
       await inject(
         HANDSHAKE_KIND.recoveryReply,
-        encodeRecoveryReply(`flood-${i}`, new Uint8Array([1])),
+        encodeRecoveryReply({ requestID: `flood-${i}`, groupInfo: new Uint8Array([1]) }),
       )
     }
     await flush(300)
@@ -861,8 +863,11 @@ describe('the storm-collapse suppression set is bounded', { concurrent: false },
     // exactly why the bound is safe: eviction can only ever cost a redundant, roster-authorized
     // reply — never a leak, and never the loss of a LIVE suppression (a live one is far too
     // recent to be the oldest).
-    const { request: req2 } = await requester.createRecoveryRequest('R')
-    await inject(HANDSHAKE_KIND.recoveryRequest, encodeRecoveryRequest('R', req2))
+    const { request: req2 } = await requester.createRecoveryRequest({ requestID: 'R' })
+    await inject(
+      HANDSHAKE_KIND.recoveryRequest,
+      encodeRecoveryRequest({ requestID: 'R', request: req2 }),
+    )
     await flush(60)
     expect(bobRepliesTo('R')).toBe(1)
 

@@ -67,7 +67,7 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
               stores.group
                 .incarnation(1)
                 .control.apply({ putOutcomes: [outcomes[0]] }, 'combined-overlap'),
-              stores.ordinary(sourceID).put(device.ownerDID, ordinary),
+              stores.ordinary(sourceID).put({ ownerDID: device.ownerDID, record: ordinary }),
               stores.group
                 .incarnation(1)
                 .control.apply({ putOutcomes: [outcomes[1]] }, 'combined-overlap'),
@@ -328,7 +328,9 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
         })
         expect(await reopened.packageStores(sourceID).ordinary.list(device.ownerDID)).toEqual([])
         await expect(
-          reopened.packageStores(sourceID).ordinary.put(device.ownerDID, ordinary),
+          reopened
+            .packageStores(sourceID)
+            .ordinary.put({ ownerDID: device.ownerDID, record: ordinary }),
         ).rejects.toThrow()
         for (const record of retained) {
           await reopened.packageStores(sourceID).lastResort.consume(record.ref, groupID)
@@ -635,7 +637,9 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
           groupID,
         })
         await expect(
-          reopened.packageStores(sourceID).ordinary.put(device.ownerDID, ordinary),
+          reopened
+            .packageStores(sourceID)
+            .ordinary.put({ ownerDID: device.ownerDID, record: ordinary }),
         ).rejects.toThrow()
         await scanSealed(fixture)
       } finally {
@@ -692,7 +696,7 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
         expect(
           await fixture.ports.packageStores('foreign-source').ordinary.receipt(ordinary.ref),
         ).toBeNull()
-        await expect(pool.put('foreign-owner', ordinary)).rejects.toThrow()
+        await expect(pool.put({ ownerDID: 'foreign-owner', record: ordinary })).rejects.toThrow()
         const stale = {
           mutationID: 'stale',
           expectedRevision: (await device.load()).revision,

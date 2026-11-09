@@ -47,12 +47,12 @@ test.each(['label', 'scope'] as const)(
     })
     try {
       expect(() =>
-        deriveTopicID(
-          new Uint8Array([1]),
-          0,
-          component === 'label' ? '\uD83D' : 'chat',
-          component === 'scope' ? '\uD83D' : '',
-        ),
+        deriveTopicID({
+          secret: new Uint8Array([1]),
+          epoch: 0,
+          label: component === 'label' ? '\uD83D' : 'chat',
+          scope: component === 'scope' ? '\uD83D' : '',
+        }),
       ).toThrowError(
         new Error(`deriveTopicID: ${component} must be well-formed UTF-16 (no lone surrogates)`),
       )

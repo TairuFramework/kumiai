@@ -28,7 +28,7 @@ for (const mode of ['real-mls', 'double'] as const) {
   test(`sender advancement is visible to encryption and restoration / ${mode}`, async () => {
     const group = await createRealGroup(1, `advance-visible-${mode}`)
     const local = await registryHandle({ mode, handle: group.committer.handle, options: {} })
-    await local.advanceSenderGeneration(484)
+    await local.advanceSenderGeneration({ target: 484 })
     expect(ownApplicationGeneration(local.state)).toBe(484)
     const restored = await (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
       state: decodeClientState(encodeClientState(local.state)) ?? local.state,
@@ -39,14 +39,18 @@ for (const mode of ['real-mls', 'double'] as const) {
     expect((await restored.encryptApplication(new Uint8Array([1]))).generation).toBe(484)
     expect((await local.encryptApplication(new Uint8Array([2]))).generation).toBe(484)
     const before = encodeClientState(local.state)
-    await expect(local.advanceSenderGeneration(Number.NaN)).rejects.toThrow(RangeError)
-    await expect(local.advanceSenderGeneration(485, { maxSteps: Number.NaN })).rejects.toThrow(
+    await expect(local.advanceSenderGeneration({ target: Number.NaN })).rejects.toThrow(RangeError)
+    await expect(
+      local.advanceSenderGeneration({ target: 485, maxSteps: Number.NaN }),
+    ).rejects.toThrow(RangeError)
+    await expect(local.advanceSenderGeneration({ target: 500, maxSteps: 1 })).rejects.toThrow(
       RangeError,
     )
-    await expect(local.advanceSenderGeneration(500, { maxSteps: 1 })).rejects.toThrow(RangeError)
     expect(encodeClientState(local.state)).toEqual(before)
     denyApplicationSend(local)
-    await expect(local.advanceSenderGeneration(500)).rejects.toThrow(ApplicationSendRefusedError)
+    await expect(local.advanceSenderGeneration({ target: 500 })).rejects.toThrow(
+      ApplicationSendRefusedError,
+    )
   })
 
   test(`testing reservation shares the encrypt serializer / ${mode}`, async () => {
@@ -91,17 +95,20 @@ for (const mode of ['real-mls', 'double'] as const) {
     let commit: Uint8Array
     if (mode === 'real-mls') {
       commit = (
-        await removeMember(group.committer.handle, member.handle.state.privatePath.leafIndex)
+        await removeMember({
+          group: group.committer.handle,
+          leafIndex: member.handle.state.privatePath.leafIndex,
+        })
       ).commitMessage
     } else {
       const author = await registryHandle({ mode, handle: group.committer.handle, options })
       commit = memoryModel(author).buildCommit([], { removes: [member.identity.id] })
     }
-    await local.processMessage(commit)
+    await local.processMessage({ message: commit })
     expect(local.state.groupActiveState.kind).toBe('removedFromGroup')
     const before = encodeClientState(local.state)
-    await expect(local.encrypt(new Uint8Array([1]))).rejects.toThrow()
-    await expect(local.advanceSenderGeneration(1)).rejects.toThrow()
+    await expect(local.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toThrow()
+    await expect(local.advanceSenderGeneration({ target: 1 })).rejects.toThrow()
     expect(encodeClientState(local.state)).toEqual(before)
     denyApplicationSend(local)
     await expect(reserveApplicationRange(local, { floor: 0, size: 16, cap: 500 })).rejects.toThrow()
@@ -114,7 +121,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         options,
       })
       expect(restored.state.groupActiveState.kind).toBe('removedFromGroup')
-      await expect(restored.encrypt(new Uint8Array([1]))).rejects.toThrow()
+      await expect(restored.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toThrow()
     }
   })
 
@@ -130,8 +137,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     })
     expect(Object.keys(local.state.unappliedProposals).length).toBeGreaterThan(0)
     const before = encodeClientState(local.state)
-    await expect(local.advanceSenderGeneration(1)).rejects.toThrow()
-    await expect(local.encrypt(new Uint8Array([1]))).rejects.toThrow(
+    await expect(local.advanceSenderGeneration({ target: 1 })).rejects.toThrow()
+    await expect(local.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toThrow(
       'Cannot send application message with unapplied proposals',
     )
     denyApplicationSend(local)
@@ -175,13 +182,13 @@ for (const mode of ['real-mls', 'double'] as const) {
     expect(await peer.readSenderData(own.ciphertext)).toMatchObject({ generation: 0 })
     expect(await peer.readSenderData(own.ciphertext)).toMatchObject({ generation: 0 })
     expect(encodeClientState(peer.state)).toEqual(before)
-    expect((await peer.decrypt(own.ciphertext)).payload).toEqual(new Uint8Array([4]))
-    await local.encrypt(new Uint8Array([5]))
-    await expect(local.encrypt(new Uint8Array([6]))).rejects.toBeInstanceOf(
+    expect((await peer.decrypt({ message: own.ciphertext })).payload).toEqual(new Uint8Array([4]))
+    await local.encrypt({ plaintext: new Uint8Array([5]) })
+    await expect(local.encrypt({ plaintext: new Uint8Array([6]) })).rejects.toBeInstanceOf(
       ApplicationSendRefusedError,
     )
     denyApplicationSend(peer)
-    await expect(peer.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+    await expect(peer.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
       ApplicationSendRefusedError,
     )
     const captured = await relinquishSend(local)
@@ -207,7 +214,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
   test(`peek rejects malformed sender data and reports missing keys / ${mode}`, async () => {
     const { local, peer } = await fixture()
-    const bytes = await peer.encrypt(new Uint8Array([1]))
+    const bytes = await peer.encrypt({ plaintext: new Uint8Array([1]) })
     const decoded = decode(mlsMessageDecoder, bytes)
     if (decoded?.wireformat !== wireformats.mls_private_message) throw new Error('Missing frame')
     if (mode === 'double') {
@@ -270,7 +277,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         ledgerEntries: group.ledgerTokens,
       })
       const local = await registryHandle({ mode, handle: canonical, options: {} })
-      await expect(local.advanceSenderGeneration(1)).rejects.toThrow()
+      await expect(local.advanceSenderGeneration({ target: 1 })).rejects.toThrow()
       denyApplicationSend(local)
       const before = encodeClientState(local.state)
       await expect(
@@ -288,7 +295,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     const restore = fixtureGroup.restore
     const tokens = local.ledgerTokens
     if (mode === 'real-mls') {
-      local = new GroupHandle({
+      local = await GroupHandle.create({
         state: structuredClone(local.state),
         credential: local.credential,
         context: local.context,
@@ -303,7 +310,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const original = encodeClientState(local.state)
-    const holder = local.bootstrapLedger(tokens, {
+    const holder = local.bootstrapLedger({
+      tokens,
       persist: async () => {
         expect(local.ledgerTokens).toEqual(tokens)
         entered.resolve()
@@ -333,12 +341,16 @@ for (const mode of ['real-mls', 'double'] as const) {
 
   test(`transfer waits for decrypt and captures receive progress / ${mode}`, async () => {
     const { local, peer } = await fixture()
-    const frame = await peer.encrypt(new Uint8Array([1]))
+    const frame = await peer.encrypt({ plaintext: new Uint8Array([1]) })
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
-    const holder = local.decryptStaged(frame, {}, async () => {
-      entered.resolve()
-      await release.promise
+    const holder = local.decryptStaged({
+      message: frame,
+      opts: {},
+      persist: async () => {
+        entered.resolve()
+        await release.promise
+      },
     })
     await entered.promise
     let settled = false
@@ -436,8 +448,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           { start: 0, limit: 16 },
         )
       }
-      if (callback === 'bootstrap') await local.bootstrapLedger(local.ledgerTokens, { persist })
-      else await local.processMessage(await commit(), { persist })
+      if (callback === 'bootstrap')
+        await local.bootstrapLedger({ tokens: local.ledgerTokens, persist })
+      else await local.processMessage({ message: await commit(), persist })
       await expect(relinquishSend(local, { holding: saved })).resolves.toMatchObject({
         state: encodeClientState(local.state),
       })
@@ -461,8 +474,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const holder =
           bytes === null
-            ? local.bootstrapLedger(local.ledgerTokens, { persist })
-            : local.processMessage(bytes, { persist })
+            ? local.bootstrapLedger({ tokens: local.ledgerTokens, persist })
+            : local.processMessage({ message: bytes, persist })
         await entered.promise
         await vi.advanceTimersByTimeAsync(50)
         expect(settled).toBe(false)

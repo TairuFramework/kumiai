@@ -69,7 +69,7 @@ const ROSTER_REPLY: SealedReplyKind = {
   hpkeInfo: utf8.encode('kumiai/mls/recovery-roster/v1'),
   aadDomain: utf8.encode('kumiai/mls/recovery-roster-aad/v1'),
   version: 1,
-  fail: (reason, message, options) => new SealedGroupInfoError(reason, message, options),
+  fail: (reason, message, options) => new SealedGroupInfoError({ reason, message, ...options }),
 }
 
 export type AuthenticatedRosterAbsence = {
@@ -107,7 +107,7 @@ function field(bytes: Uint8Array): Uint8Array {
 }
 
 function invalid(): never {
-  throw new SealedGroupInfoError('malformed', 'Invalid public recovery roster')
+  throw new SealedGroupInfoError({ reason: 'malformed', message: 'Invalid public recovery roster' })
 }
 
 type ReaderParams = { bytes: Uint8Array }
@@ -290,10 +290,10 @@ export async function verifyRecoveryPublicGroupInfo(
   // Provider faults are operational failures, not evidence rejection.
   if (!(await suite.signature.verify(signatureKey, input, message.groupInfo.signature)))
     return false
-  return headsMatch(
-    await recoveryTreeHash(publicTree.bodies, suite),
-    message.groupInfo.groupContext.treeHash,
-  )
+  return headsMatch({
+    expected: await recoveryTreeHash(publicTree.bodies, suite),
+    actual: message.groupInfo.groupContext.treeHash,
+  })
 }
 
 /** @internal Hash parsed RFC 9420 node bodies, including blanked unmerged leaves. */
@@ -459,7 +459,7 @@ export async function validateRecoveryPublicTree(
           vector(await recoveryTreeHash(blanked, context.cipherSuite, sibling)),
         ]),
       )
-      if (!headsMatch(current, expected)) break
+      if (!headsMatch({ expected: current, actual: expected })) break
       coverage.set(ancestor, (coverage.get(ancestor) ?? 0) + 1)
       current = parent.parent.parentHash
       child = ancestor
@@ -580,7 +580,7 @@ export async function sealRosterAbsenceReply(params: {
     throw new TypeError('Invalid capture head')
   let verified: Awaited<ReturnType<typeof verifyRecoveryRequest>>
   try {
-    verified = await verifyRecoveryRequest(request)
+    verified = await verifyRecoveryRequest({ token: request })
   } catch (error) {
     if (error instanceof RecoveryRequestError) return null
     throw error
@@ -648,8 +648,8 @@ export async function sealRosterAbsenceReply(params: {
   const ledger = encodeLedgerTokens(tokens)
   for (;;) {
     const lineage = encodeCheckpoints(frames)
-    const signed = await identity.signToken(
-      {
+    const signed = await identity.signToken({
+      payload: {
         type: ROSTER_TYPE,
         groupID: group.groupID,
         requesterDID: verified.requesterDID,
@@ -662,8 +662,8 @@ export async function sealRosterAbsenceReply(params: {
         ledgerDigest: digest(ledger),
         lineageDigest: digest(lineage),
       },
-      { embedLongForm: true },
-    )
+      embedLongForm: true,
+    })
     const plaintext = concat([
       field(utf8.encode(stringifyToken(signed))),
       field(groupInfo),
@@ -738,7 +738,7 @@ export async function verifyRosterAbsence(params: {
     const groupInfo = reader.field()
     const ledgerBytes = reader.field()
     const lineageBytes = reader.take(plaintext.length - reader.offset)
-    const signed = await verifyRecoveryToken(token, group.context)
+    const signed = await verifyRecoveryToken(token, group.context, group)
     if (!isVerifiedToken(signed)) return null
     const payload = signed.payload
     if (
@@ -751,7 +751,7 @@ export async function verifyRosterAbsence(params: {
       payload.lineageDigest !== digest(lineageBytes)
     )
       return null
-    const request = await verifyRecoveryRequest(payload.request, requestKey)
+    const request = await verifyRecoveryRequest({ token: payload.request, requestKey })
     if (
       request.groupID !== trust.groupID ||
       request.requestID !== requestID ||
@@ -785,7 +785,7 @@ export async function verifyRosterAbsence(params: {
     if (
       binding.groupID !== trust.groupID ||
       binding.anchorExtensionData === null ||
-      !headsMatch(binding.anchorExtensionData, trust.genesisAnchor)
+      !headsMatch({ expected: binding.anchorExtensionData, actual: trust.genesisAnchor })
     )
       return null
     if (!(await verifyRecoveryPublicGroupInfo(info, group.context.cipherSuite))) return null
@@ -796,7 +796,10 @@ export async function verifyRosterAbsence(params: {
     if (
       offeredSigner?.nodeType !== 1 ||
       didFromCredential(offeredSigner.leaf.credential) !== signer ||
-      !headsMatch(offeredSigner.leaf.signaturePublicKey, signed.verifiedPublicKey)
+      !headsMatch({
+        expected: offeredSigner.leaf.signaturePublicKey,
+        actual: signed.verifiedPublicKey,
+      })
     )
       return null
     if (
@@ -820,12 +823,15 @@ export async function verifyRosterAbsence(params: {
     if (
       extensions.length !== 1 ||
       head === null ||
-      !headsMatch(head.head, computeHead(trust.groupID, ledger.map(ledgerEntryDigest)))
+      !headsMatch({
+        expected: head.head,
+        actual: computeHead({ groupID: trust.groupID, entryIDs: ledger.map(ledgerEntryDigest) }),
+      })
     )
       return null
     const entries = []
     for (const token of ledger) {
-      const verified = await verifyRecoveryToken<LedgerEntry>(token, group.context)
+      const verified = await verifyRecoveryToken<LedgerEntry>(token, group.context, group)
       if (
         !isVerifiedToken(verified) ||
         verified.payload.groupID !== trust.groupID ||
@@ -840,7 +846,7 @@ export async function verifyRosterAbsence(params: {
         verified: { issuer: normalizeDID(iss), entry },
       })
     }
-    const folded = foldControl(entries, group.anchor, trust.groupID)
+    const folded = await foldControl({ entries, anchor: group.anchor, groupID: trust.groupID })
     await assertTrustedRecoverySigner(
       { ...group, signerTree: tree.tree },
       { ...trust, signerTree: tree.tree, registry: folded.registry },

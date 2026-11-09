@@ -149,10 +149,13 @@ test.each(['framing poison', 'transient candidate storage failure'] as const)(
       stage: 'intent',
       body: new Uint8Array(),
     }
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(f.rotation.commitMessage, new Uint8Array()),
-    )
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: f.rotation.commitMessage,
+        sealedEntries: new Uint8Array(),
+      }),
+    })
     const slot = {
       ...f.slot,
       payload,

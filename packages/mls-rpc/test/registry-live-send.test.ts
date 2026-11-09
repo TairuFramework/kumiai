@@ -339,11 +339,17 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (capability === null) throw new Error('Missing capability')
         const releases: Array<() => void> = []
         const observe = capability.observe.bind(capability)
-        vi.spyOn(capability, 'observe').mockImplementation((groupID, onProof, afterRelease) =>
-          observe(groupID, (observation) => {
-            onProof(observation)
-            releases.push(() => afterRelease?.(observation))
-          }),
+        vi.spyOn(capability, 'observe').mockImplementation(
+          (groupID, onProof, afterRelease, prepare) =>
+            observe(
+              groupID,
+              (observation) => {
+                onProof(observation)
+                releases.push(() => afterRelease?.(observation))
+              },
+              undefined,
+              prepare,
+            ),
         )
         onTestFinished(async () => {
           for (const release of releases) release()
@@ -623,7 +629,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       const { createGroup } = await import('@kumiai/mls')
       const { registryHandle } = await import('./fixtures/registry-welcome.js')
       const source = (
-        await createGroup(base.identity, id, {
+        await createGroup({
+          identity: base.identity,
+          groupID: id,
           controllerLog: { chain: binding.prefix, events: [] },
           ...base.environment.options,
           controller: binding,
@@ -906,8 +914,10 @@ for (const mode of ['real-mls', 'double'] as const) {
       const peer = fixture.group?.sender.handle
       if (peer === undefined) throw new Error('Missing peer')
       for (const frame of frames) {
-        expect((await peer.decrypt(frame.ciphertext)).payload).toEqual(new Uint8Array([1]))
-        await expect(peer.decrypt(frame.ciphertext)).rejects.toThrow()
+        expect((await peer.decrypt({ message: frame.ciphertext })).payload).toEqual(
+          new Uint8Array([1]),
+        )
+        await expect(peer.decrypt({ message: frame.ciphertext })).rejects.toThrow()
       }
     })
     test('an incoming commit installs a fresh hand-off with no seal transactions', async () => {
@@ -1040,11 +1050,11 @@ for (const mode of ['real-mls', 'double'] as const) {
       if (saved === null || saved.deleted || saved.state === null) throw new Error('Missing state')
       const state = decodeClientState(saved.state)
       if (state === undefined) throw new Error('Invalid state')
-      const { group: proposer } = await createGroup(
-        fixture.identity,
-        id,
-        fixture.environment.options,
-      )
+      const { group: proposer } = await createGroup({
+        identity: fixture.identity,
+        groupID: id,
+        ...fixture.environment.options,
+      })
       await proposer.proposeSelfRemoval()
       state.unappliedProposals = proposer.state.unappliedProposals
       await fixture.installRows({
@@ -1152,8 +1162,13 @@ for (const mode of ['real-mls', 'double'] as const) {
           }
         else {
           const { createGroup } = await import('@kumiai/mls')
-          const source = (await createGroup(fixture.identity, id, fixture.environment.options))
-            .group
+          const source = (
+            await createGroup({
+              identity: fixture.identity,
+              groupID: id,
+              ...fixture.environment.options,
+            })
+          ).group
           await source.proposeSelfRemoval()
           input.state.unappliedProposals = source.state.unappliedProposals
         }
@@ -1318,15 +1333,20 @@ for (const mode of ['real-mls', 'double'] as const) {
         '@kumiai/mls'
       )
       const { registryHandle } = await import('./fixtures/registry-welcome.js')
-      const { group } = await createGroup(base.identity, id, {
+      const { group } = await createGroup({
+        identity: base.identity,
+        groupID: id,
         controllerLog: { chain: binding.prefix, events: [] },
         controller: binding,
       })
-      const token = await signLedgerEntry(base.identity, {
-        type: DEVICE_ENTRY_TYPE,
-        groupID: id,
-        subject: binding.id,
-        value: { op: 'clock', time: 201 },
+      const token = await signLedgerEntry({
+        identity: base.identity,
+        entry: {
+          type: DEVICE_ENTRY_TYPE,
+          groupID: id,
+          subject: binding.id,
+          value: { op: 'clock', time: 201 },
+        },
       })
       const committed = await rawCommit({ group, tokens: [token] })
       const canonical = await restoreGroup({

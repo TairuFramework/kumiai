@@ -170,15 +170,15 @@ export async function authenticatedCompletionFixture(
   })
   const remote = randomIdentity()
   const options = fixture.environment.options ?? {}
-  const base = (await createGroup(fixture.identity, groupID, options)).group
-  const bundle = await createKeyPackageBundle(remote, options)
+  const base = (await createGroup({ identity: fixture.identity, groupID, ...options })).group
+  const bundle = await createKeyPackageBundle({ identity: remote, ...options })
   const { invite } = await createInvite({
     group: base,
     identity: fixture.identity,
     recipientDID: remote.id,
     permission: 'member',
   })
-  const added = await commitInvite(base, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: base, keyPackage: bundle.publicPackage, invite })
   const joined = (
     await processWelcome({
       identity: remote,
@@ -203,7 +203,10 @@ export async function authenticatedCompletionFixture(
     async seal(position: string): Promise<OpenAppInput> {
       const topicID = 'chat'
       const expectedAAD = encodeAppAAD({ topicID, intent: 'log' })
-      const ciphertext = await sender.encrypt(new TextEncoder().encode('{}'), { aad: expectedAAD })
+      const ciphertext = await sender.encrypt({
+        plaintext: new TextEncoder().encode('{}'),
+        aad: expectedAAD,
+      })
       return {
         frame: {
           ...key,

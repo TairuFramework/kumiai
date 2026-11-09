@@ -17,7 +17,7 @@ async function setup() {
     seq: 0,
     protocol: 'chat',
     prc: 'posted',
-    data: encodeEventFrame('posted', {}),
+    data: encodeEventFrame({ prc: 'posted', data: {} }),
     status: 'accepted',
     lastAttempt: {
       incarnation: source.key.incarnation,

@@ -16,7 +16,7 @@ import { completeTestRecord, createFakeCrypto, fakeEpochSecret } from './fixture
 import { chat, makeMLSPeer } from './fixtures/peer.js'
 
 const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
 const aad = encodeAppAAD({ topicID, intent: 'log' })
 
 function pendingStore() {
@@ -51,7 +51,11 @@ describe('durable app lane hygiene', () => {
     const refused = Promise.withResolvers<void>()
     const saving = Promise.withResolvers<void>()
     const saved = Promise.withResolvers<void>()
-    const otherTopic = protocolTopic(anchor.secret, anchor.epoch, 'other')
+    const otherTopic = protocolTopic({
+      secret: anchor.secret,
+      epoch: anchor.epoch,
+      protocol: 'other',
+    })
     const complete = pending.complete
     pending.complete = async (id) => {
       if (pending.rows.get(id)?.frame.topicID === otherTopic) {
@@ -93,7 +97,8 @@ describe('durable app lane hygiene', () => {
     })
     const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
     for (const topic of [topicID, otherTopic]) {
-      const payload = await sender.wrap(encodeEventFrame('chat/posted', { text: 'retained' }), {
+      const payload = await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'retained' } }),
         aad: encodeAppAAD({ topicID: topic, intent: 'log' }),
       })
       await hub.publish({ topicID: topic, senderDID: 'alice', payload, retain: 'log' })
@@ -196,10 +201,10 @@ describe('durable app lane hygiene', () => {
       lane.dispose()
       mux.dispose()
     })
-    const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted'),
-      { aad },
-    )
+    const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted' }),
+      aad,
+    })
     await hub.publish({ topicID, senderDID: 'alice', payload, retain: 'log' })
     await lane.deliver()
     await entered.promise
@@ -239,10 +244,10 @@ describe('durable app lane hygiene', () => {
       await bob.peer.drained()
     })
     await bob.peer.protocol('chat').to('alice')
-    const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted'),
-      { aad },
-    )
+    const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted' }),
+      aad,
+    })
     await hub.publish({ topicID, senderDID: 'alice', payload, retain: 'log' })
     bob.peer.retryAppDelivery(topicID)
     await entered.promise
@@ -291,16 +296,17 @@ describe('durable app lane hygiene', () => {
       lane.dispose()
       mux.dispose()
     })
-    const payload = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted', { text: 'X' }),
-      { aad },
-    )
+    const payload = await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'X' } }),
+      aad,
+    })
     const frame = await hub.publish({ topicID, senderDID: 'alice', payload, retain: 'log' })
     await lane.deliver()
     expect(stalled).toHaveBeenCalledTimes(1)
 
-    const yPayload = encodeEventFrame('chat/posted', { text: 'Y' })
-    const ySealed = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(yPayload, {
+    const yPayload = encodeEventFrame({ prc: 'chat/posted', data: { text: 'Y' } })
+    const ySealed = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: yPayload,
       aad,
     })
     const record: PendingAppFrame = completeTestRecord(
@@ -382,18 +388,21 @@ describe('durable app lane hygiene', () => {
       await lane.idle()
       mux.dispose()
     })
-    const xSealed = await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted', { text: 'X' }),
-      { aad },
-    )
+    const xSealed = await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'X' } }),
+      aad,
+    })
     const frame = await hub.publish({
       topicID,
       senderDID: 'alice',
       payload: xSealed,
       retain: 'log',
     })
-    const yPayload = encodeEventFrame('chat/posted', { text: 'Y' })
-    const ySealed = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(yPayload, { aad })
+    const yPayload = encodeEventFrame({ prc: 'chat/posted', data: { text: 'Y' } })
+    const ySealed = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: yPayload,
+      aad,
+    })
     const record: PendingAppFrame = completeTestRecord(
       {
         frame: {

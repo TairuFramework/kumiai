@@ -21,23 +21,26 @@ export async function applyManagedCommit(
   const cursor = (await fixture.device.groups.ports(access.key).control.load()).cursor
   const position = asLogPosition(`${cursor?.position ?? ''}1`)
   const epoch = access.epoch()
-  return await port.processCommit(commit, {
-    adoption: (staged) => ({
-      mutationID: crypto.randomUUID(),
-      changes: {
-        commitOnce: null,
-        cursor: { position, epoch: staged.epochAfter },
-        putApplied: [
-          {
-            epoch,
-            digest: digestAppliedCommit(commit),
-            payloadDigest: digestAppliedCommit(commit),
-            sequenceID: position,
-            opID: null,
-            removed: staged.removed,
-          },
-        ],
-      },
-    }),
+  return await port.processCommit({
+    commit,
+    context: {
+      adoption: (staged) => ({
+        mutationID: crypto.randomUUID(),
+        changes: {
+          commitOnce: null,
+          cursor: { position, epoch: staged.epochAfter },
+          putApplied: [
+            {
+              epoch,
+              digest: digestAppliedCommit(commit),
+              payloadDigest: digestAppliedCommit(commit),
+              sequenceID: position,
+              opID: null,
+              removed: staged.removed,
+            },
+          ],
+        },
+      }),
+    },
   })
 }

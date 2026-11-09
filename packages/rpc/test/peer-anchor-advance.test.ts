@@ -22,7 +22,7 @@ const MEMBERS = ['alice', 'bob', 'carol']
 
 /** The chat topic of the segment anchored at `epoch`: that epoch's secret, under that epoch. */
 const chatTopic = (epoch: number): string =>
-  protocolTopic(fakeEpochSecret(epoch, APP_TOPIC_LABEL), epoch, 'chat')
+  protocolTopic({ secret: fakeEpochSecret(epoch, APP_TOPIC_LABEL), epoch, protocol: 'chat' })
 
 /**
  * A handle does not ratchet past an epoch until that epoch's frames are read and its anchor is
@@ -263,7 +263,8 @@ describe('a peer that adopts a journalled roster change reads its backlog and ro
       senderDID: 'alice',
       topicID: chatTopic(1),
       retain: 'log',
-      payload: await alice.wrap(encodeEventFrame('chat/posted', { text: 'while he was gone' }), {
+      payload: await alice.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'while he was gone' } }),
         aad: encodeAppAAD({ topicID: chatTopic(1), intent: 'log' }),
       }),
     })

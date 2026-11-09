@@ -250,7 +250,9 @@ export function createLiveReceive(params: {
           continue
         }
         try {
-          const opened = await scope.call(() => handle.decrypt(ciphertext, { expectedAAD }))
+          const opened = await scope.call(() =>
+            handle.decrypt({ message: ciphertext, expectedAAD }),
+          )
           assertCallAvailable()
           const bucket = consumed.epochs.get(epoch) ?? new Set<string>()
           bucket.add(tuple)

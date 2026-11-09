@@ -41,7 +41,7 @@ const { createFakeCrypto } = (await import(
 }
 const { encodeEventFrame } = (await import(
   new URL('../../broadcast/src/event-frame.ts', import.meta.url).href
-)) as { encodeEventFrame(procedure: string, data: Record<string, unknown>): Uint8Array }
+)) as { encodeEventFrame(params: { prc: string; data?: Record<string, unknown> }): Uint8Array }
 
 for (const context of ['supplied', 'absent'] as const) {
   describe(`clear outcome / ownership context ${context}`, () => {
@@ -171,12 +171,13 @@ for (const context of ['supplied', 'absent'] as const) {
           position: '1',
           digest: 'app-observation',
         })
-        const { secret } = await reader.exportSecret(APP_TOPIC_LABEL)
-        const topicID = protocolTopic(secret, epoch, 'chat')
+        const { secret } = await reader.exportSecret({ label: APP_TOPIC_LABEL })
+        const topicID = protocolTopic({ secret, epoch, protocol: 'chat' })
         await hub.publish({
           topicID,
           senderDID: randomIdentity().id,
-          payload: await sender.wrap(encodeEventFrame('posted', { text: 'held' }), {
+          payload: await sender.wrap({
+            bytes: encodeEventFrame({ prc: 'posted', data: { text: 'held' } }),
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           }),
           retain: 'log',

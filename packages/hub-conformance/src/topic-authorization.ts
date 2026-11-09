@@ -25,13 +25,13 @@ export function testTopicAuthorizationConformance(
     const { allowed, denied, commitTopicID, checkpointTopicID } = fixture
     const senderDID = 'did:key:alice'
     const subscriberDID = 'did:key:bob'
-    const permitted = allowed.receive(subscriberDID)
-    const refused = denied.receive(subscriberDID)
+    const permitted = allowed.receive({ subscriberDID })
+    const refused = denied.receive({ subscriberDID })
     try {
       for (const topicID of [commitTopicID, checkpointTopicID]) {
-        await allowed.subscribe(subscriberDID, topicID, { retention: 604_800 })
+        await allowed.subscribe({ subscriberDID, topicID, retention: 604_800 })
         await expect(
-          Promise.resolve().then(() => denied.subscribe(subscriberDID, topicID)),
+          Promise.resolve().then(() => denied.subscribe({ subscriberDID, topicID })),
         ).rejects.toThrow()
         await expect(denied.fetchTopic({ subscriberDID, topicID })).rejects.toThrow()
         await expect(

@@ -431,7 +431,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         const before = await fixture.device.groups.load(groupID)
         access.onRetire(async () => {
           await fixture.device.groups.ports(key).control.apply({ deleteOutcomes: [] }, 'completion')
-          await fixture.device.groups.ports(key).cursor.save('draining-topic', 'finished')
+          await fixture.device.groups
+            .ports(key)
+            .cursor.save({ topicID: 'draining-topic', position: 'finished' })
         })
         await expect(
           owner.seed(await fixture.makeHandle(2), { replace: true, packageUse }),

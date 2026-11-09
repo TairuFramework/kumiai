@@ -41,7 +41,10 @@ const effective = {
 
 describe('MLS key retention', () => {
   test('uses the kumiai retention defaults and covers the reservation forward bound', async () => {
-    const { group } = await createGroup(randomIdentity(), 'retention-defaults')
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'retention-defaults',
+    })
     expect(group.context.clientConfig).toEqual(defaults)
   })
 
@@ -51,7 +54,7 @@ describe('MLS key retention', () => {
       ...defaults,
       keyRetentionConfig: { ...defaults.keyRetentionConfig, retainKeysForGenerations: 1000 },
     })
-    const direct = createMlsContext(context.cipherSuite, undefined, options)
+    const direct = createMlsContext(context.cipherSuite, undefined, undefined, options)
     expect(direct.clientConfig).toEqual(effective)
   })
 
@@ -59,7 +62,11 @@ describe('MLS key retention', () => {
     'retention survives every construction: %s',
     async (path) => {
       const alice = randomIdentity()
-      const { group } = await createGroup(alice, `retention-${path}`, options)
+      const { group } = await createGroup({
+        identity: alice,
+        groupID: `retention-${path}`,
+        ...options,
+      })
       if (path === 'create') {
         expect(group.context.clientConfig).toEqual(effective)
       } else if (path === 'restore') {
@@ -70,7 +77,7 @@ describe('MLS key retention', () => {
         })
         expect(restored.context.clientConfig).toEqual(effective)
       } else if (path === 'derive') {
-        expect(deriveGroup(group, group.state).context.clientConfig).toEqual(effective)
+        expect((await deriveGroup(group, group.state)).context.clientConfig).toEqual(effective)
       } else {
         const bob = randomIdentity()
         const { invite } = await createInvite({
@@ -79,8 +86,8 @@ describe('MLS key retention', () => {
           recipientDID: bob.id,
           permission: 'member',
         })
-        const bundle = await createKeyPackageBundle(bob)
-        const added = await commitInvite(group, bundle.publicPackage, invite)
+        const bundle = await createKeyPackageBundle({ identity: bob })
+        const added = await commitInvite({ group, keyPackage: bundle.publicPackage, invite })
         const { group: joined } = await processWelcome({
           identity: bob,
           invite,
@@ -99,7 +106,7 @@ describe('MLS key retention', () => {
             resync: true,
             ledgerEntries: invite.ledgerEntries,
             options,
-            beforeBinding: async (pending, source) => {
+            beforeBinding: async ({ pending, source }) => {
               expect(pending.context.clientConfig).toEqual(effective)
               expect(source.context.clientConfig).toEqual(effective)
             },
@@ -111,7 +118,11 @@ describe('MLS key retention', () => {
   )
 
   test('derive preserves the complete effective client configuration', async () => {
-    const { group } = await createGroup(randomIdentity(), 'retention-full-config', options)
+    const { group } = await createGroup({
+      identity: randomIdentity(),
+      groupID: 'retention-full-config',
+      ...options,
+    })
     const clientConfig: ClientConfig = {
       ...effective,
       lifetimeConfig: { ...defaultLifetimeConfig, maximumTotalLifetime: 123456n },
@@ -122,7 +133,7 @@ describe('MLS key retention', () => {
       paddingConfig: { kind: 'alwaysPad', paddingLength: 42 },
     }
     group.context.clientConfig = clientConfig
-    const derived = deriveGroup(group, group.state)
+    const derived = await deriveGroup(group, group.state)
     expect(derived.context.clientConfig).toEqual(clientConfig)
     expect(derived.context).not.toBe(group.context)
   })

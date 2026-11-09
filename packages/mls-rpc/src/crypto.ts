@@ -78,18 +78,30 @@ export function assertOpenableEpoch(group: GroupHandle, bytes: Uint8Array): void
     Number(frameEpoch) !== epoch &&
     !group.state.historicalReceiverData.has(frameEpoch)
   )
-    throw new FrameEpochError(Number(frameEpoch), epoch)
+    throw new FrameEpochError({ frameEpoch: Number(frameEpoch), handleEpoch: epoch })
 }
 
-export function deriveEntryKey(handle: GroupHandle, label?: string): Promise<Uint8Array> {
-  return handle.exportSecret(label ?? ENTRY_SEAL_LABEL, new Uint8Array(), SECRET_LENGTH)
+export type DeriveEntryKeyParams = { handle: GroupHandle; label?: string }
+
+export function deriveEntryKey({ handle, label }: DeriveEntryKeyParams): Promise<Uint8Array> {
+  return handle.exportSecret({
+    label: label ?? ENTRY_SEAL_LABEL,
+    context: new Uint8Array(),
+    length: SECRET_LENGTH,
+  })
 }
 
-export function sealEntries(
-  key: Uint8Array,
-  entries: Uint8Array,
-  runtime: Runtime = createRuntime(),
-): Uint8Array {
+export type SealEntriesParams = {
+  key: Uint8Array
+  entries: Uint8Array
+  runtime?: Runtime
+}
+
+export function sealEntries({
+  key,
+  entries,
+  runtime = createRuntime(),
+}: SealEntriesParams): Uint8Array {
   // Random per seal: two members can frame a commit at the same epoch.
   const nonce = runtime.getRandomValues(new Uint8Array(ENTRY_NONCE_BYTES))
   const ciphertext = xchacha20poly1305(key, nonce).encrypt(entries)
@@ -110,7 +122,12 @@ export function assertSealedEntryBlob(sealed: Uint8Array): void {
     throw new LedgerEntryRefusedError('openEntries: not a sealed blob', { reason: 'malformed' })
 }
 
-export function openEntries(key: Uint8Array, sealed: Uint8Array): Uint8Array {
+export type OpenEntriesParams = {
+  key: Uint8Array
+  sealed: Uint8Array
+}
+
+export function openEntries({ key, sealed }: OpenEntriesParams): Uint8Array {
   assertSealedEntryBlob(sealed)
   try {
     return xchacha20poly1305(key, sealed.subarray(1, 1 + ENTRY_NONCE_BYTES)).decrypt(
@@ -181,7 +198,7 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
   const base = createGroupCryptoBase(params)
   return {
     ...base,
-    unwrap: async (bytes, opts) => {
+    unwrap: async ({ bytes, ...opts }) => {
       if (opts?.frame != null) {
         assertDurableCryptoSafety(access)
         if (pending == null) throw new Error('unwrap: pending store required for durable open')
@@ -205,12 +222,12 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
             Number(frameEpoch) !== epoch &&
             !group.state.historicalReceiverData.has(frameEpoch)
           ) {
-            throw new FrameEpochError(Number(frameEpoch), epoch)
+            throw new FrameEpochError({ frameEpoch: Number(frameEpoch), handleEpoch: epoch })
           }
-          const result = await group.decryptStaged(
-            ciphertext,
+          const result = await group.decryptStaged({
+            message: ciphertext,
             opts,
-            async (stagedState, result) => {
+            persist: async (stagedState, result) => {
               // The handle adopts the staged state only after this returns: a fault here leaves
               // the key unspent, so the frame must be retried, not dropped.
               try {
@@ -232,19 +249,22 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
                 throw new AppFrameStorageError('failed to stage opened app frame', { cause: error })
               }
             },
-          )
+          })
           return { ...result, epoch, frameEpoch: Number(frameEpoch) }
         }
         let opened: Awaited<ReturnType<typeof open>>
         try {
-          opened = await access.open(async (group, persistStaged) => {
-            try {
-              return await open(group, persistStaged)
-            } catch (error) {
-              openError = error
-              throw error
-            }
-          }, persistOpened)
+          opened = await access.open({
+            fn: async (group, persistStaged) => {
+              try {
+                return await open(group, persistStaged)
+              } catch (error) {
+                openError = error
+                throw error
+              }
+            },
+            persistOpened,
+          })
         } catch (error) {
           // The open's own refusal says whether the frame is dead. Anything the adapter raised
           // around it (a restore, a read) left the key unspent, so the lane must retry.
@@ -266,7 +286,7 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
           frameEpoch: opened.frameEpoch,
         }
       }
-      return base.unwrap(bytes, opts)
+      return base.unwrap({ bytes, ...opts })
     },
     ...(pending == null
       ? {}
@@ -321,7 +341,7 @@ export function createGroupCryptoBase(
     // not be an independent export — it's the exact exporter call `sealEntries`/`openEntries`
     // make below (same context, same `SECRET_LENGTH`), so it would hand back the ledger-entry
     // seal key under another name. Refused here, loudly, rather than left to the doc alone.
-    exportSecret: (label, length = SECRET_LENGTH) => {
+    exportSecret: ({ label, length = SECRET_LENGTH }) => {
       try {
         assertSafety()
       } catch (error) {
@@ -334,17 +354,17 @@ export function createGroupCryptoBase(
       return access.read(async (group) => {
         assertSafety()
         return {
-          secret: await group.exportSecret(label, EXPORT_CONTEXT, length),
+          secret: await group.exportSecret({ label, context: EXPORT_CONTEXT, length }),
           epoch: Number(group.epoch),
         }
       })
     },
 
-    wrap: async (bytes, opts) => {
+    wrap: async ({ bytes, ...opts }) => {
       assertSafety()
       return await access.mutate((group) => {
         assertSafety()
-        return group.encrypt(bytes, opts)
+        return group.encrypt({ plaintext: bytes, ...opts })
       })
     },
 
@@ -352,11 +372,14 @@ export function createGroupCryptoBase(
       assertSafety()
       const { key, epoch } = await access.read(async (group) => {
         assertSafety()
-        return { key: await deriveEntryKey(group, entryLabel), epoch: Number(group.epoch) }
+        return {
+          key: await deriveEntryKey({ handle: group, label: entryLabel }),
+          epoch: Number(group.epoch),
+        }
       })
       try {
         assertSafety()
-        return { sealed: sealEntries(key, bytes, runtime), epoch }
+        return { sealed: sealEntries({ key, entries: bytes, runtime }), epoch }
       } finally {
         key.fill(0)
       }
@@ -367,24 +390,24 @@ export function createGroupCryptoBase(
       assertSealedEntryBlob(sealed)
       const key = await access.read((group) => {
         assertSafety()
-        return deriveEntryKey(group, entryLabel)
+        return deriveEntryKey({ handle: group, label: entryLabel })
       })
       try {
         assertSafety()
-        return openEntries(key, sealed)
+        return openEntries({ key, sealed })
       } finally {
         key.fill(0)
       }
     },
 
-    unwrap: async (bytes, opts) => {
+    unwrap: async ({ bytes, ...opts }) => {
       assertSafety()
       const { payload, senderDID, epoch, frameEpoch } = await access.mutate(async (group) => {
         assertSafety()
         const epoch = Number(group.epoch)
         const ciphertext = Uint8Array.from(bytes)
         assertOpenableEpoch(group, ciphertext)
-        const opened = await group.decrypt(ciphertext, opts)
+        const opened = await group.decrypt({ message: ciphertext, ...opts })
         if (opened.senderDID == null)
           throw new Error('unwrap: opened frame has no authenticated sender')
         const frameEpoch = readMessageEpoch(ciphertext)

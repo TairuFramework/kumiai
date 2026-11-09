@@ -16,7 +16,7 @@ import { chat } from './fixtures/peer.js'
 async function fixture(count: number) {
   const groupKey = { groupID: 'ingress-opening', incarnation: 1 }
   const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-  const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+  const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
   const crypto = createDurableTestCrypto({ localDID: 'bob' })
   const sender = createFakeCrypto({ localDID: 'alice' })
   const messages: Array<{ sequenceID: string; senderDID: string; payload: Uint8Array }> = []
@@ -24,7 +24,8 @@ async function fixture(count: number) {
     messages.push({
       sequenceID: String(index + 1).padStart(12, '0'),
       senderDID: 'alice',
-      payload: await sender.wrap(encodeEventFrame('chat/posted', { index }), {
+      payload: await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { index } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })

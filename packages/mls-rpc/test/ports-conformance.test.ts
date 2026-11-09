@@ -89,7 +89,7 @@ const _mlsCoversPort = (mls: ConformanceGroupMLS<LogPosition>): GroupMLS => mls
 
 testGroupCryptoConformance({
   label: 'createGroupCrypto over a real GroupHandle',
-  createGroup: async (size, id) => {
+  createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `crypto-conformance-${id}`)
     let hintOffset = 0
     const accesses = group.members.map((member) =>
@@ -115,13 +115,17 @@ testGroupCryptoConformance({
       advance: async () => {
         const commit = await buildRealCommit(group, {})
         for (const access of accesses)
-          await access.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
       },
       removeMember: async (index) => {
         const commit = await buildRealCommit(group, { removes: index })
         for (const [at, access] of accesses.entries()) {
           if (at === index) continue
-          await access.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
         }
       },
     }
@@ -186,7 +190,7 @@ testPendingGroupCryptoConformance({
       return createGroupCrypto({ access, pending })
     }
     return {
-      encode: (text: string) => encodeEventFrame('posted', { text }),
+      encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),
       senderDID: group.committer.identity.id,
       sender: createGroupCrypto({
         access: testHandleAccess({
@@ -229,7 +233,7 @@ testPendingGroupCryptoConformance({
       },
       advance: async () => {
         const commit = await buildRealCommit(group, {})
-        await member.handle.processMessage(commit)
+        await member.handle.processMessage({ message: commit })
       },
     }
   },
@@ -239,7 +243,7 @@ testGroupMLSConformance({
   createCapturedRecovery: () => createCapturedRealRecovery(),
   label: 'createGroupMLS over a real GroupHandle',
   createBoundRecovery: (binding) => createRealBoundRecovery(undefined, {}, binding),
-  createGroup: async (size, id) => {
+  createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `mls-conformance-${id}`)
     let hintOffset = 0
     const stores = group.members.map((member) => createTransactionalStore(member.handle))
@@ -319,7 +323,7 @@ testGroupMLSConformance({
           await pause()
         }
       },
-      sealVerdictPayload: async (index, request, verdict) => {
+      sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
         return await sealRealRecoveryVerdict(member, request, verdict)

@@ -92,11 +92,11 @@ test('not member diagnostic adds no admission refusal', async () => {
   const fixture = await createRosterAbsenceMemoryFixture()
   try {
     const before = fixture.requester.sendAdmission()
-    const { request, requestKey } = await fixture.requester.createRecoveryRequest(
-      'diagnostic',
-      undefined,
-      1,
-    )
+    const { request, requestKey } = await fixture.requester.createRecoveryRequest({
+      requestID: 'diagnostic',
+      deadlineMs: undefined,
+      comparisonEpoch: 1,
+    })
     const evidence = await fixture.responder.capturedRecovery?.sealRosterAbsence?.(request, null)
     if (evidence == null) throw new Error('Missing roster evidence')
     expect(

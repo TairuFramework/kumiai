@@ -757,13 +757,16 @@ async function currentMember(groupID: string) {
 }
 
 async function commitPayload(source: GroupHandle, commit: Uint8Array): Promise<Uint8Array> {
-  return encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(
+  return encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({
       commit,
-      api.sealEntries(await api.deriveEntryKey(source), encodeLedgerEntries([])),
-    ),
-  )
+      sealedEntries: api.sealEntries({
+        key: await api.deriveEntryKey({ handle: source }),
+        entries: encodeLedgerEntries([]),
+      }),
+    }),
+  })
 }
 
 test('empty topic starts at current state then peers CAS / real-mls', async () => {

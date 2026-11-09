@@ -16,16 +16,19 @@ import { createMemoryStateStore } from './app-lane-e2e.js'
 
 test('the migration example co-commits adoption bookkeeping and rolls back with MLS state', async () => {
   const identity = randomIdentity()
-  const handle = (await createGroup(identity, 'migration-persistence')).group
+  const handle = (await createGroup({ identity, groupID: 'migration-persistence' })).group
   const store = createMemoryStateStore()
   await store.save(handle)
-  const token = await signLedgerEntry(identity, {
-    groupID: handle.groupID,
-    type: 'note',
-    subject: identity.id,
-    value: 'atomic migration',
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      groupID: handle.groupID,
+      type: 'note',
+      subject: identity.id,
+      value: 'atomic migration',
+    },
   })
-  const next = (await commitLedgerEntries(handle, [token])).newGroup
+  const next = (await commitLedgerEntries({ group: handle, tokens: [token] })).newGroup
   const doc = await readFile(
     new URL('../../../packages/mls-rpc/README.md', import.meta.url),
     'utf8',

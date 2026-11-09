@@ -13,15 +13,15 @@ import { processWelcome } from '../src/group-welcome.js'
 test('rotation refuses local pending proposals and otherwise preserves roster and ledger', async () => {
   const alice = randomIdentity()
   const bob = randomIdentity()
-  const { group } = await createGroup(alice, 'rotation')
+  const { group } = await createGroup({ identity: alice, groupID: 'rotation' })
   const { invite } = await createInvite({
     group,
     identity: alice,
     recipientDID: bob.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle(bob)
-  const added = await commitInvite(group, bundle.publicPackage, invite)
+  const bundle = await createKeyPackageBundle({ identity: bob })
+  const added = await commitInvite({ group, keyPackage: bundle.publicPackage, invite })
   const { group: member } = await processWelcome({
     identity: bob,
     invite,
@@ -36,7 +36,7 @@ test('rotation refuses local pending proposals and otherwise preserves roster an
       remove: { removed: added.newGroup.state.privatePath.leafIndex },
     },
   })
-  const withPending = deriveGroup(member, pending.newState)
+  const withPending = await deriveGroup(member, pending.newState)
   const before = structuredClone(withPending.state)
   await expect(commitKeyRotation(withPending)).rejects.toThrow('pending proposals')
   expect(withPending.state).toEqual(before)
@@ -49,7 +49,7 @@ test('rotation refuses local pending proposals and otherwise preserves roster an
     rotated.newGroup.listMembers().map(({ admission: _admission, ...entry }) => entry),
   ).toEqual(member.listMembers().map(({ admission: _admission, ...entry }) => entry))
   expect(rotated.newGroup.state.unappliedProposals).toEqual({})
-  await added.newGroup.processMessage(rotated.commitMessage)
+  await added.newGroup.processMessage({ message: rotated.commitMessage })
   expect(added.newGroup.state.keySchedule.epochAuthenticator).toEqual(
     rotated.newGroup.state.keySchedule.epochAuthenticator,
   )

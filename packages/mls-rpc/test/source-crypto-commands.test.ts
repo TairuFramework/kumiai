@@ -79,33 +79,9 @@ async function removal(
   if (!batched)
     return () =>
       mls
-        .processCommit(commit, {
-          adoption: (staged) => ({
-            mutationID: crypto.randomUUID(),
-            changes: {
-              commitOnce: null,
-              cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
-              putApplied: [
-                {
-                  epoch: sourceEpoch,
-                  digest: digestAppliedCommit(commit),
-                  payloadDigest: 'removal',
-                  sequenceID: asLogPosition('01'),
-                  opID: null,
-                  removed: staged.removed,
-                },
-              ],
-            },
-          }),
-        })
-        .then(() => undefined)
-  return () =>
-    batch
-      .run({
-        source: 'removal',
-        prepare: async (scope) => {
-          const epoch = await scope.readEpoch()
-          return scope.prepareCommit(commit, {
+        .processCommit({
+          commit,
+          context: {
             adoption: (staged) => ({
               mutationID: crypto.randomUUID(),
               changes: {
@@ -113,7 +89,7 @@ async function removal(
                 cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
                 putApplied: [
                   {
-                    epoch,
+                    epoch: sourceEpoch,
                     digest: digestAppliedCommit(commit),
                     payloadDigest: 'removal',
                     sequenceID: asLogPosition('01'),
@@ -123,6 +99,36 @@ async function removal(
                 ],
               },
             }),
+          },
+        })
+        .then(() => undefined)
+  return () =>
+    batch
+      .run({
+        source: 'removal',
+        prepare: async (scope) => {
+          const epoch = await scope.readEpoch()
+          return scope.prepareCommit({
+            commit,
+            context: {
+              adoption: (staged) => ({
+                mutationID: crypto.randomUUID(),
+                changes: {
+                  commitOnce: null,
+                  cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+                  putApplied: [
+                    {
+                      epoch,
+                      digest: digestAppliedCommit(commit),
+                      payloadDigest: 'removal',
+                      sequenceID: asLogPosition('01'),
+                      opID: null,
+                      removed: staged.removed,
+                    },
+                  ],
+                },
+              }),
+            },
           })
         },
       })
@@ -151,7 +157,7 @@ describe('managed crypto commands', () => {
     async (operation) => {
       const probe = observeKDF()
       const group = await fixture()
-      const ciphertext = await group.sender.handle.encrypt(bytes)
+      const ciphertext = await group.sender.handle.encrypt({ plaintext: bytes })
       const remove = await removal(group, 0, false)
       const entry = entryCapability(group.fixture().device.groups)
       if (entry === null) throw new Error('Missing entry')
@@ -207,7 +213,7 @@ describe('managed crypto commands', () => {
       const reads = vi.spyOn(entry, 'read')
       const runs = vi.spyOn(entry, 'run')
       const commands = vi.spyOn(entry, 'command')
-      const ciphertext = await group.sender.handle.encrypt(bytes)
+      const ciphertext = await group.sender.handle.encrypt({ plaintext: bytes })
       await group.access().seal(bytes, opts)
       await group.access().receive([{ ciphertext, expectedAAD: opts.aad }])
       expect(commands, 'warm crypto must enter the shared owner').toHaveBeenCalledTimes(2)
@@ -226,7 +232,7 @@ describe('managed crypto commands', () => {
       if (slot === undefined) throw new Error('Missing cold receive slot')
       slot.base = null
       slot.receive = null
-      const coldCiphertext = await group.sender.handle.encrypt(bytes)
+      const coldCiphertext = await group.sender.handle.encrypt({ plaintext: bytes })
       await expect(
         cold.receive([{ ciphertext: coldCiphertext, expectedAAD: opts.aad }]),
         'cold receive must reject without inline refresh or retry',
@@ -372,7 +378,7 @@ describe('managed crypto commands', () => {
       const rawReads = vi.spyOn(group.access(), 'read')
       const sealed = await crypto.sealEntries(bytes)
       expect(await crypto.openEntries(sealed.sealed)).toEqual(bytes)
-      expect(await crypto.exportSecret('host-owned')).toMatchObject({
+      expect(await crypto.exportSecret({ label: 'host-owned' })).toMatchObject({
         secret: expect.any(Uint8Array),
       })
       expect(rawReads, 'managed entry crypto must use commands').not.toHaveBeenCalled()
@@ -389,7 +395,7 @@ describe('managed crypto commands', () => {
       try {
         const crypto = createGroupCrypto({ access: group.access() })
         const exports = vi.spyOn(GroupHandle.prototype, 'exportSecret')
-        const saved = await crypto.exportSecret('host-owned')
+        const saved = await crypto.exportSecret({ label: 'host-owned' })
         const returned = saved.secret.slice()
         expect(exports).toHaveBeenCalled()
         if (closure === 'terminal') await (await removal(group))()
@@ -418,7 +424,9 @@ describe('managed crypto commands', () => {
           )
         }
         exports.mockClear()
-        await expect(async () => crypto.exportSecret('host-owned')).rejects.toMatchObject(
+        await expect(async () =>
+          crypto.exportSecret({ label: 'host-owned' }),
+        ).rejects.toMatchObject(
           closure === 'terminal'
             ? { name: 'PeerRemovedError' }
             : closure === 'superseded'
@@ -534,7 +542,9 @@ describe('managed crypto commands', () => {
           }
         }
       })
-      const ciphertexts = await Promise.all([0, 1].map(() => group.sender.handle.encrypt(bytes)))
+      const ciphertexts = await Promise.all(
+        [0, 1].map(() => group.sender.handle.encrypt({ plaintext: bytes })),
+      )
       const run = (index: number) => {
         const ciphertext = ciphertexts[index]
         if (ciphertext === undefined) throw new Error('Missing calibrated ciphertext')
@@ -629,7 +639,7 @@ describe('managed crypto commands', () => {
     async (context) => {
       const group = await fixture('real-mls', context)
       const adopt = await removal(group, null)
-      const ciphertext = await group.sender.handle.encrypt(bytes)
+      const ciphertext = await group.sender.handle.encrypt({ plaintext: bytes })
       const order: Array<string> = []
       const pause = pauseMethod('encryptApplication')
       const active = group
@@ -673,7 +683,10 @@ describe('managed crypto commands', () => {
       const group = await fixture('real-mls', context)
       const aad = encodeAppAAD({ topicID: 'saved', intent: 'log' })
       const { encodeEventFrame } = await import('@kumiai/broadcast')
-      const ciphertext = await group.sender.handle.encrypt(encodeEventFrame('posted', {}), { aad })
+      const ciphertext = await group.sender.handle.encrypt({
+        plaintext: encodeEventFrame({ prc: 'posted', data: {} }),
+        aad,
+      })
       const frame = {
         ...group.key,
         id: frameID('saved', ciphertext),
@@ -682,7 +695,7 @@ describe('managed crypto commands', () => {
         segment: group.access().epoch(),
         position: '01',
       }
-      await group.receiver().unwrap(ciphertext, { expectedAAD: aad, frame })
+      await group.receiver().unwrap({ bytes: ciphertext, expectedAAD: aad, frame })
       const saved = await group.access().pending.list()
       const completion = createHandlerCompletion({
         persistence: group.fixture().device.groups,
@@ -746,7 +759,7 @@ describe('managed crypto commands', () => {
         const entry = entryCapability(group.fixture().device.groups)
         if (entry === null) throw new Error('Missing entry')
         const aad = encodeAppAAD({ topicID: 'queued-open', intent: 'log' })
-        const ciphertext = await group.sender.handle.encrypt(bytes, { aad })
+        const ciphertext = await group.sender.handle.encrypt({ plaintext: bytes, aad })
         const input =
           command === 'app.publicationSnapshot'
             ? 'chat'
@@ -869,7 +882,7 @@ describe('managed crypto commands', () => {
         bodies,
         ...(context ? { ownershipContext: createAsyncLocalOwnershipContext() } : {}),
       })
-      const ciphertext = await group.sender.handle.encrypt(bytes)
+      const ciphertext = await group.sender.handle.encrypt({ plaintext: bytes })
       const encrypt = vi.spyOn(GroupHandle.prototype, 'encryptApplication')
       const senderData = vi.spyOn(GroupHandle.prototype, 'readSenderData')
       const decrypt = vi.spyOn(GroupHandle.prototype, 'decrypt')
@@ -920,7 +933,7 @@ describe('managed crypto commands', () => {
         expect(encrypt).toHaveBeenCalledTimes(1)
         expect(senderData).toHaveBeenCalledTimes(1)
         expect(decrypt).toHaveBeenCalledTimes(1)
-        const next = await group.sender.handle.encrypt(bytes)
+        const next = await group.sender.handle.encrypt({ plaintext: bytes })
         const transactions = f.storage.transactionCount()
         await seal()
         await f.adapters.execute('app.receive', [{ ciphertext: next, expectedAAD: opts.aad }])
@@ -980,10 +993,10 @@ describe('managed crypto commands', () => {
       try {
         const { encodeEventFrame } = await import('@kumiai/broadcast')
         const aad = encodeAppAAD({ topicID: 'saved-terminal', intent: 'log' })
-        const ciphertext = await group.sender.handle.encrypt(
-          encodeEventFrame('posted', { saved: true }),
-          { aad },
-        )
+        const ciphertext = await group.sender.handle.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted', data: { saved: true } }),
+          aad,
+        })
         const frame = {
           ...group.key,
           id: frameID('saved-terminal', ciphertext),
@@ -992,7 +1005,7 @@ describe('managed crypto commands', () => {
           segment: group.access().epoch(),
           position: '01',
         }
-        await group.receiver().unwrap(ciphertext, { expectedAAD: aad, frame })
+        await group.receiver().unwrap({ bytes: ciphertext, expectedAAD: aad, frame })
         const completion = createHandlerCompletion({
           persistence: group.fixture().device.groups,
           key: group.key,
@@ -1041,8 +1054,8 @@ describe('managed crypto commands', () => {
       const sealed = await first.sealEntries(bytes)
       expect(await first.openEntries(sealed.sealed)).toEqual(bytes)
       expect(await second.openEntries(sealed.sealed)).toEqual(bytes)
-      expect(() => first.exportSecret('entry-one')).toThrow('reserved')
-      expect(await second.exportSecret('entry-two')).toMatchObject({
+      expect(() => first.exportSecret({ label: 'entry-one' })).toThrow('reserved')
+      expect(await second.exportSecret({ label: 'entry-two' })).toMatchObject({
         secret: expect.any(Uint8Array),
       })
     } finally {

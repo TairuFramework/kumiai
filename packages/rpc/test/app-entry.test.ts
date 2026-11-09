@@ -12,7 +12,9 @@ const key = { groupID: 'app-entry', incarnation: 1 }
 const identity = { ...key, epoch: 2, authenticator: new Uint8Array([7]) }
 const store = () =>
   createMemoryAppOutbox({ key, snapshot: () => ({ identity, stateVersion: 3, terminal: false }) })
-const entry = (data = encodeEventFrame('chat/posted', { text: 'hello' })): AppOutboxEntry => ({
+const entry = (
+  data = encodeEventFrame({ prc: 'chat/posted', data: { text: 'hello' } }),
+): AppOutboxEntry => ({
   seq: 0,
   protocol: 'chat',
   prc: 'chat/posted',
@@ -57,7 +59,7 @@ test.each([
   ['JSON', new TextEncoder().encode('{')],
   ['version', new TextEncoder().encode('{"v":1,"payload":{"typ":"event","prc":"chat/posted"}}')],
   ['event', encodeFrame({ payload: { typ: 'ctrl', prc: 'chat/posted' } })],
-  ['procedure', encodeEventFrame('chat/other', {})],
+  ['procedure', encodeEventFrame({ prc: 'chat/other', data: {} })],
 ])('invalid app plaintext never reaches storage (%s)', async (kind, data) => {
   const parser = vi.spyOn(broadcast, 'decodeFrame')
   const outbox = store()

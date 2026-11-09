@@ -35,24 +35,27 @@ test.each([false, true])(
     const otherCommit = alice.buildCommit()
     expect(ownCommit).not.toEqual(otherCommit)
     const beforeCompetitor = await bob.control().load()
-    await bob.processCommit(otherCommit, {
-      adoption: (staged) => ({
-        mutationID: 'competitor',
-        changes: {
-          ...closeControlBuild(beforeCompetitor, { kind: 'lost' }, 1, 'lost'),
-          putApplied: [
-            {
-              epoch: prepared.slot.epoch,
-              digest: 'competitor',
-              payloadDigest: 'competitor-payload',
-              sequenceID: '002',
-              opID: null,
-              removed: false,
-            },
-          ],
-          cursor: { position: asLogPosition('002'), epoch: staged.epochAfter },
-        },
-      }),
+    await bob.processCommit({
+      commit: otherCommit,
+      context: {
+        adoption: (staged) => ({
+          mutationID: 'competitor',
+          changes: {
+            ...closeControlBuild(beforeCompetitor, { kind: 'lost' }, 1, 'lost'),
+            putApplied: [
+              {
+                epoch: prepared.slot.epoch,
+                digest: 'competitor',
+                payloadDigest: 'competitor-payload',
+                sequenceID: '002',
+                opID: null,
+                removed: false,
+              },
+            ],
+            cursor: { position: asLogPosition('002'), epoch: staged.epochAfter },
+          },
+        }),
+      },
     })
     const priorMutation = await bob.control().lastMutation()
     if (restart) {
@@ -162,17 +165,20 @@ test.each([false, true])(
     const commit = author.buildCommit([token], { removes: removed ? ['reader'] : [] })
     const staged: Array<StagedAdoption> = []
     const mutationID = crypto.randomUUID()
-    const result = await reader.processCommit(commit, {
-      sealedEntries: await sealDeliveredEntries(reader.epoch(), [token]),
-      adoption: (summary) => {
-        expect(reader.epoch()).toBe(0)
-        expect(reader.leaves()).toContain('reader')
-        expect(reader.ledgerIDs()).toEqual([])
-        staged.push(summary)
-        return {
-          mutationID,
-          changes: { cursor: { position: asLogPosition('1'), epoch: summary.epochAfter } },
-        }
+    const result = await reader.processCommit({
+      commit,
+      context: {
+        sealedEntries: await sealDeliveredEntries(reader.epoch(), [token]),
+        adoption: (summary) => {
+          expect(reader.epoch()).toBe(0)
+          expect(reader.leaves()).toContain('reader')
+          expect(reader.ledgerIDs()).toEqual([])
+          staged.push(summary)
+          return {
+            mutationID,
+            changes: { cursor: { position: asLogPosition('1'), epoch: summary.epochAfter } },
+          }
+        },
       },
     })
     const epochAfter = removed ? 0 : 1
@@ -220,7 +226,7 @@ test.each([false, true])(
         changes: { cursor: { position: asLogPosition('1'), epoch: 1 } },
       }),
     }
-    await expect(reader.processCommit(commit, context)).rejects.toThrow(
+    await expect(reader.processCommit({ commit, context })).rejects.toThrow(
       'Injected transaction failure',
     )
     expect(reader.epoch()).toBe(0)
@@ -232,8 +238,12 @@ test.each([false, true])(
     expect(await hostDB.control(groupID, { groupID, incarnation: 1 }).lastMutation()).toBeNull()
     expect((await hostDB.control(groupID, { groupID, incarnation: 1 }).load()).cursor).toBeNull()
     // Resolved bodies must roll back too: retry still needs the frame's resolver.
-    await expect(reader.processCommit(commit, {})).rejects.toThrow(/missing ledger entries/)
-    await expect(reader.processCommit(commit, context)).resolves.toMatchObject({ applied: true })
+    await expect(reader.processCommit({ commit, context: {} })).rejects.toThrow(
+      /missing ledger entries/,
+    )
+    await expect(reader.processCommit({ commit, context })).resolves.toMatchObject({
+      applied: true,
+    })
   },
 )
 

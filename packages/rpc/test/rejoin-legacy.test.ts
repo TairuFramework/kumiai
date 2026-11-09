@@ -201,21 +201,21 @@ test('destination defers signed confirmation judgment and memoization until head
   expect(mls.fold().has('carol')).toBe(false)
   const carol = createMemoryGroupMLS({ localDID: 'carol', members: ['bob', 'carol'] })
   const requestID = 'deferred-confirmation'
-  const { request } = await carol.createRecoveryRequest(requestID)
+  const { request } = await carol.createRecoveryRequest({ requestID })
   const commit = encodeMemoryCommit(1, 'carol', [], {
     authenticator: memoryAuthenticator(mls),
     external: true,
   })
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.recoveryConfirmRequest,
-    await encodeSignedRecoveryConfirmation(carol, {
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+    payload: await encodeSignedRecoveryConfirmation(carol, {
       requestID,
       request,
       position: 'confirmation-position',
       commitDigest: digestAppliedCommit(commit),
       commit,
     }),
-  )
+  })
   const verdicts = () =>
     s.hub.published.filter(
       (row) => decodeHandshakeFrame(row.payload).kind === HANDSHAKE_KIND.recoveryVerdict,

@@ -576,11 +576,14 @@ for (const mode of ['real-mls', 'double'] as const) {
       let fixture = await create()
       try {
         const { candidate, record } = await fixture.confirmedRecovery(source)
-        const missing = await signLedgerEntry(fixture.identity, {
-          type: 'kumiai.role',
-          groupID,
-          subject: fixture.identity.id,
-          value: 'member',
+        const missing = await signLedgerEntry({
+          identity: fixture.identity,
+          entry: {
+            type: 'kumiai.role',
+            groupID,
+            subject: fixture.identity.id,
+            value: 'member',
+          },
         })
         expect(candidate.ledgerTokens).not.toContain(missing)
         const continuation = { ...record, ledgerBefore: [missing, ...record.ledgerBefore, missing] }

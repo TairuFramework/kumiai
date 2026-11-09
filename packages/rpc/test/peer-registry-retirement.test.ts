@@ -127,7 +127,7 @@ test('recovery-only peers ignore valid signed confirmation requests without priv
     await member.peer.replay()
     const bob = createMemoryGroupMLS({ localDID: 'bob', members: ['alice', 'bob'] })
     const requestID = 'lost-state-confirmation'
-    const { request } = await bob.createRecoveryRequest(requestID)
+    const { request } = await bob.createRecoveryRequest({ requestID })
     const commit = encodeMemoryCommit(1, 'bob', [], {
       authenticator: memoryAuthenticator(bob),
       external: true,
@@ -148,7 +148,7 @@ test('recovery-only peers ignore valid signed confirmation requests without priv
     await hub.publish({
       senderDID: 'relay',
       topicID: rendezvousTopic(secret),
-      payload: encodeHandshakeFrame(HANDSHAKE_KIND.recoveryConfirmRequest, payload),
+      payload: encodeHandshakeFrame({ kind: HANDSHAKE_KIND.recoveryConfirmRequest, payload }),
     })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(epoch).not.toHaveBeenCalled()
@@ -216,7 +216,10 @@ test.each(['dropAppFrame', 'reconcileCommitPrefix', 'abandon'] as const)(
         await expect(
           method === 'abandon'
             ? member.peer.abandon()
-            : member.peer.dropAppFrame('unopened-app-topic', 'blocked-position'),
+            : member.peer.dropAppFrame({
+                topicID: 'unopened-app-topic',
+                position: 'blocked-position',
+              }),
         ).rejects.toBeInstanceOf(SendNotAdmissibleError)
       }
       expect(epoch).not.toHaveBeenCalled()
@@ -256,7 +259,8 @@ const ordinaryMLSMethods = [
 const recoveryOnlyMethods = {
   protocol: (member) => member.peer.protocol('chat'),
   retryAppDelivery: (member) => member.peer.retryAppDelivery('unopened-app-topic'),
-  dropAppFrame: (member) => member.peer.dropAppFrame('unopened-app-topic', 'blocked-position'),
+  dropAppFrame: (member) =>
+    member.peer.dropAppFrame({ topicID: 'unopened-app-topic', position: 'blocked-position' }),
   enqueue: (member) =>
     member.peer.enqueue({
       id: 'new-intent',
@@ -385,7 +389,7 @@ test.each(
     } else if (entry !== 'idle-timers') {
       const bob = createMemoryGroupMLS({ localDID: 'bob', members: ['alice', 'bob'] })
       const requestID = 'recovery-only-inbound'
-      const { request } = await bob.createRecoveryRequest(requestID)
+      const { request } = await bob.createRecoveryRequest({ requestID })
       const commit = encodeMemoryCommit(1, 'bob', [], {
         authenticator: memoryAuthenticator(bob),
         external: true,
@@ -393,16 +397,19 @@ test.each(
       const frames = {
         'recovery-request': [
           HANDSHAKE_KIND.recoveryRequest,
-          encodeRecoveryRequest(requestID, request),
+          encodeRecoveryRequest({ requestID, request }),
         ],
         'recovery-reply': [
           HANDSHAKE_KIND.recoveryReply,
-          encodeRecoveryReply(requestID, new Uint8Array([1])),
+          encodeRecoveryReply({ requestID, groupInfo: new Uint8Array([1]) }),
         ],
-        'ledger-request': [HANDSHAKE_KIND.ledgerRequest, encodeLedgerRequest(requestID, request)],
+        'ledger-request': [
+          HANDSHAKE_KIND.ledgerRequest,
+          encodeLedgerRequest({ requestID, request }),
+        ],
         'ledger-reply': [
           HANDSHAKE_KIND.ledgerReply,
-          encodeLedgerReply(requestID, new Uint8Array([1])),
+          encodeLedgerReply({ requestID, sealed: new Uint8Array([1]) }),
         ],
         'confirmation-request': [
           HANDSHAKE_KIND.recoveryConfirmRequest,
@@ -416,14 +423,14 @@ test.each(
         ],
         'recovery-verdict': [
           HANDSHAKE_KIND.recoveryVerdict,
-          encodeRecoveryVerdict(requestID, new Uint8Array([1])),
+          encodeRecoveryVerdict({ requestID, sealed: new Uint8Array([1]) }),
         ],
       } satisfies Record<string, [number, Uint8Array]>
       const frame = frames[entry as keyof typeof frames]
       await hub.publish({
         senderDID: 'bob',
         topicID: rendezvousTopic(secret),
-        payload: encodeHandshakeFrame(frame[0], frame[1]),
+        payload: encodeHandshakeFrame({ kind: frame[0], payload: frame[1] }),
       })
     }
     if (entry === 'retryAppDelivery') expect(vi.getTimerCount()).toBe(timersBefore)

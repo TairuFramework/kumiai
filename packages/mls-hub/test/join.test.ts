@@ -70,9 +70,7 @@ async function inviteWith(
       return token
     })
 
-  const { group } = await createGroup(inviter, groupID, {
-    resolveLedgerEntries,
-  })
+  const { group } = await createGroup({ identity: inviter, groupID, resolveLedgerEntries })
   const { invite } = await createInvite({
     group,
     identity: inviter,
@@ -81,7 +79,7 @@ async function inviteWith(
   })
   for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
 
-  const added = await commitInvite(group, publicPackage, invite)
+  const added = await commitInvite({ group, keyPackage: publicPackage, invite })
   return {
     welcome: added.welcomeMessage,
     invite,
@@ -96,7 +94,7 @@ async function inviteFromPool(): Promise<InviteAndCommit & { usedRef: string }> 
   if (keyPackage == null) throw new Error('test setup: the pool has nothing to fetch')
   const publicPackage = decodeKeyPackage(keyPackage)
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
-  const usedRef = await keyPackageRef(publicPackage)
+  const usedRef = await keyPackageRef({ keyPackage: publicPackage })
 
   const { welcome, invite, ratchetTree } = await inviteWith(hub.identity.id, keyPackage)
   return { welcome, invite, ratchetTree, usedRef }
@@ -112,7 +110,7 @@ async function inviteFromLastResortSlot(): Promise<InviteAndCommit> {
 /** An invite for someone else entirely, so none of `hub.identity`'s retained bundles match it. */
 async function inviteAStranger(): Promise<InviteAndCommit> {
   const stranger = randomIdentity()
-  const bundle = await createKeyPackageBundle(stranger)
+  const bundle = await createKeyPackageBundle({ identity: stranger })
   return await inviteWith(stranger.id, encodeKeyPackage(bundle.publicPackage))
 }
 
@@ -140,7 +138,7 @@ describe('openWelcome', () => {
       else await source.ensureProvisioned().value
       const [bundle] = await source.bundles()
       if (bundle == null) throw new Error('Missing retained bundle')
-      const ref = await keyPackageRef(bundle.publicPackage)
+      const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
       const welcome = await inviteWith(hub.identity.id, encodeKeyPackage(bundle.publicPackage))
       const consume = vi.spyOn(source, 'consume')
       const receipt = vi.spyOn(source, 'receipt')
@@ -243,16 +241,19 @@ describe('openWelcome', () => {
 
   test('a saved join remains consumable after the expired package is pruned', async () => {
     const store = createMemoryKeyPackagePoolStore()
-    const bundle = await createKeyPackageBundle(hub.identity)
-    const ref = await keyPackageRef(bundle.publicPackage)
+    const bundle = await createKeyPackageBundle({ identity: hub.identity })
+    const ref = await keyPackageRef({ keyPackage: bundle.publicPackage })
     const keyPackage = encodeKeyPackage(bundle.publicPackage)
     const notAfter = Number(bundle.publicPackage.leafNode.lifetime.notAfter)
-    await store.put(hub.identity.id, {
-      kind: 'ordinary',
-      ref,
-      keyPackage,
-      privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
-      notAfter,
+    await store.put({
+      ownerDID: hub.identity.id,
+      record: {
+        kind: 'ordinary',
+        ref,
+        keyPackage,
+        privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
+        notAfter,
+      },
     })
     const poolParams = {
       sourceID: 'ordinary',
@@ -491,12 +492,15 @@ describe('openWelcome', () => {
 
   test('a corrupt pool does not block an independent fallback', async () => {
     const poolStore = createMemoryKeyPackagePoolStore()
-    await poolStore.put(hub.identity.id, {
-      kind: 'ordinary',
-      ref: 'corrupt',
-      keyPackage: 'bad',
-      privatePackage: 'bad',
-      notAfter: 100,
+    await poolStore.put({
+      ownerDID: hub.identity.id,
+      record: {
+        kind: 'ordinary',
+        ref: 'corrupt',
+        keyPackage: 'bad',
+        privatePackage: 'bad',
+        notAfter: 100,
+      },
     })
     const pool = createKeyPackagePool({
       sourceID: 'ordinary',
@@ -522,12 +526,15 @@ describe('openWelcome', () => {
 
   test('names sought refs and unreadable sources when nothing matches', async () => {
     const store = createMemoryKeyPackagePoolStore()
-    await store.put(hub.identity.id, {
-      kind: 'ordinary',
-      ref: 'corrupt',
-      keyPackage: 'bad',
-      privatePackage: 'bad',
-      notAfter: 100,
+    await store.put({
+      ownerDID: hub.identity.id,
+      record: {
+        kind: 'ordinary',
+        ref: 'corrupt',
+        keyPackage: 'bad',
+        privatePackage: 'bad',
+        notAfter: 100,
+      },
     })
     const pool = createKeyPackagePool({
       sourceID: 'ordinary',
@@ -543,5 +550,88 @@ describe('openWelcome', () => {
         `no retained key package matches.*${escapeRegExp(sought)}.*source\\(s\\) could not be read.*did not decode`,
       ),
     )
+  })
+
+  test('a corrupt pool record does not block a join via the provisioner fallback', async () => {
+    const poolStore = createMemoryKeyPackagePoolStore()
+    // A record that fails to round-trip: `pool.bundles()` throws loudly for it, same as
+    // `pool.test.ts`'s "throws on a record that does not round-trip" case.
+    await poolStore.put({
+      ownerDID: hub.identity.id,
+      record: {
+        kind: 'ordinary',
+        ref: 'corrupt',
+        keyPackage: 'not-a-key-package',
+        privatePackage: 'not-a-private-package',
+        notAfter: Math.floor(Date.now() / 1000) + 86_400,
+      },
+    })
+    const pool = createKeyPackagePool({
+      sourceID: 'ordinary',
+      identity: hub.identity,
+      client: hub.client,
+      store: poolStore,
+      target: 1,
+      lowWater: 1,
+    })
+    const lastResortStore = createMemoryLastResortStore()
+    const provisioner = createLastResortProvisioner({
+      sourceID: 'last-resort',
+      identity: hub.identity,
+      client: hub.client,
+      store: lastResortStore,
+    })
+    const { ref } = await provisioner.ensureProvisioned().value
+    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+
+    const result = await openWelcome([pool, provisioner], {
+      identity: hub.identity,
+      invite,
+      welcome,
+      ratchetTree,
+    })
+
+    // The corrupt record aborted only the pool's own scan; the provisioner was still reached and
+    // the join went through — the whole point of isolating each source.
+    expect('joined' in result).toBe(true)
+    if (!('joined' in result)) throw new Error('Expected joined Welcome')
+    expect(result.joined.group).toBeDefined()
+    expect(result.joined.sourceErrors).toHaveLength(1)
+    expect(result.joined.sourceErrors?.[0]?.message).toMatch(/did not decode/)
+    expect((await lastResortStore.list(hub.identity.id)).map((entry) => entry.ref)).toContain(ref)
+  })
+
+  test('names a source that could not be read when nothing matches at all', async () => {
+    const poolStore = createMemoryKeyPackagePoolStore()
+    await poolStore.put({
+      ownerDID: hub.identity.id,
+      record: {
+        kind: 'ordinary',
+        ref: 'corrupt',
+        keyPackage: 'not-a-key-package',
+        privatePackage: 'not-a-private-package',
+        notAfter: Math.floor(Date.now() / 1000) + 86_400,
+      },
+    })
+    const pool = createKeyPackagePool({
+      sourceID: 'ordinary',
+      identity: hub.identity,
+      client: hub.client,
+      store: poolStore,
+      target: 1,
+      lowWater: 1,
+    })
+    const { welcome, invite, ratchetTree } = await inviteAStranger()
+
+    // "No bundle matched" and "a store could not be read" are different problems; hiding the
+    // second would send the caller looking for a Welcome mismatch that does not exist.
+    await expect(
+      openWelcome([pool], {
+        identity: hub.identity,
+        invite,
+        welcome,
+        ratchetTree,
+      }),
+    ).rejects.toThrow(/source\(s\) could not be read.*did not decode/)
   })
 })

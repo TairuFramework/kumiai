@@ -126,7 +126,10 @@ export function createOpenedRecordHandler(params: {
       return params.ignored?.(record)
     if (!Object.hasOwn(protocol, prc)) throw new Error(`Unknown opened procedure: ${prc}`)
     if (prc !== record.frame.procedure) throw new TypeError('Opened procedure binding mismatch')
-    if (normalizeDID(record.senderDID) === localDID || retentionOf(protocol, prc) !== 'log')
+    if (
+      normalizeDID(record.senderDID) === localDID ||
+      retentionOf({ protocol, procedureName: prc }) !== 'log'
+    )
       return params.ignored?.(record)
     if (
       params.handlers !== undefined &&
@@ -254,7 +257,7 @@ export function createOpenedAppHandler<
       if (
         protocol !== undefined &&
         Object.hasOwn(protocol, record.frame.procedure) &&
-        retentionOf(protocol, record.frame.procedure) !== 'log'
+        retentionOf({ protocol, procedureName: record.frame.procedure }) !== 'log'
       )
         throw new TypeError('Opened handler requires retained procedure')
       await deliver(copyOpenedRecord(record))

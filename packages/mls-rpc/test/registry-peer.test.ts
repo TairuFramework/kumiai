@@ -126,15 +126,16 @@ async function setup(
     backgroundMaintenance: gated ? 'gated' : undefined,
   })
   const responderIdentity = randomIdentity()
-  const genesis = (await createGroup(f.identity, groupID, f.environment.options)).group
-  const bundle = await createKeyPackageBundle(responderIdentity)
+  const genesis = (await createGroup({ identity: f.identity, groupID, ...f.environment.options }))
+    .group
+  const bundle = await createKeyPackageBundle({ identity: responderIdentity })
   const { invite } = await createInvite({
     group: genesis,
     identity: f.identity,
     recipientDID: responderIdentity.id,
     permission: 'member',
   })
-  const added = await commitInvite(genesis, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: genesis, keyPackage: bundle.publicPackage, invite })
   const responder = (
     await processWelcome({
       identity: responderIdentity,
@@ -265,7 +266,7 @@ describe('registry peer recovery coordination', () => {
         seq: 70,
         protocol: 'chat',
         prc: 'posted',
-        data: encodeEventFrame('posted', {}),
+        data: encodeEventFrame({ prc: 'posted', data: {} }),
         status: 'accepted',
         lastAttempt: {
           incarnation: 1,
@@ -383,7 +384,7 @@ describe('registry peer recovery coordination', () => {
           segment: 1,
           position: id,
         },
-        payload: encodeEventFrame('posted', { text: id }),
+        payload: encodeEventFrame({ prc: 'posted', data: { text: id } }),
         senderDID: randomIdentity().id,
         epoch: 1,
         idempotencyKey: id,
@@ -459,7 +460,7 @@ describe('registry peer recovery coordination', () => {
           segment: 1,
           position: '1',
         },
-        payload: encodeEventFrame('posted', {}),
+        payload: encodeEventFrame({ prc: 'posted', data: {} }),
         senderDID: randomIdentity().id,
         epoch: 1,
         idempotencyKey: 'suspended',
@@ -693,10 +694,13 @@ describe('registry peer recovery coordination', () => {
           await hub.publish({
             topicID,
             senderDID: s.responderIdentity.id,
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.commit,
-              encodeCommitFrame(rotation.commitMessage, new Uint8Array()),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({
+                commit: rotation.commitMessage,
+                sealedEntries: new Uint8Array(),
+              }),
+            }),
             retain: 'log',
           })
           await vi.waitFor(async () => {
@@ -983,7 +987,7 @@ describe('registry peer recovery coordination', () => {
           epochAuthenticator: advanced.state.keySchedule.epochAuthenticator,
           state: encodeClientState(advanced.state),
         },
-        trust: recoveryTrustFor(advanced, source, trust),
+        trust: await recoveryTrustFor(advanced, source, trust),
         control: {
           putWelcomes: [{ opID: 'owed', welcome: new Uint8Array([9]), recipients: ['member'] }],
           putOutcomes: [{ id: 'old', opID: null, at: 1, kind: 'unknown' }],
@@ -1163,7 +1167,7 @@ describe('registry peer recovery coordination', () => {
           epochAuthenticator: advanced.state.keySchedule.epochAuthenticator,
           state: encodeClientState(advanced.state),
         },
-        trust: recoveryTrustFor(advanced, destination, trust),
+        trust: await recoveryTrustFor(advanced, destination, trust),
       })
       s.created.length = 0
       owner = await s.start({ key: destination })
@@ -1370,7 +1374,7 @@ describe('registry peer recovery coordination', () => {
           epochAuthenticator: moved.state.keySchedule.epochAuthenticator,
           state: encodeClientState(moved.state),
         },
-        trust: recoveryTrustFor(moved, source, trust),
+        trust: await recoveryTrustFor(moved, source, trust),
       })
       owner = await s.start()
       await owner.ready
@@ -1384,10 +1388,10 @@ describe('registry peer recovery coordination', () => {
       expect(options.recoveryOnly).toBe(true)
       expect((await s.f.device.groups.ports(source).control.load()).rejoin).toEqual(record)
       const requestID = 'moved-accepted-X'
-      const { request, requestKey } = await options.mls.createRecoveryRequest(requestID)
-      await s.responder.processMessage(
-        decodeCommitFrame(decodeHandshakeFrame(record.payload).payload).commit,
-      )
+      const { request, requestKey } = await options.mls.createRecoveryRequest({ requestID })
+      await s.responder.processMessage({
+        message: decodeCommitFrame(decodeHandshakeFrame(record.payload).payload).commit,
+      })
       const advanced = await s.f.advance(s.responder)
       const sealed = await mlsAPI.sealCapturedGroupInfo({
         group: advanced,
@@ -1426,7 +1430,7 @@ describe('registry peer recovery coordination', () => {
       ])
       expect(snapshot.welcomes.map((row) => row.opID)).toEqual(['owed'])
       expect(snapshot.outcomes).toContainEqual({ id: 'prior', opID: null, at: 1, kind: 'unknown' })
-      const yRequest = await options.mls.createRecoveryRequest('fresh-Y')
+      const yRequest = await options.mls.createRecoveryRequest({ requestID: 'fresh-Y' })
       const yReply = await mlsAPI.sealCapturedGroupInfo({
         group: advanced,
         identity: s.responderIdentity,
@@ -1439,7 +1443,7 @@ describe('registry peer recovery coordination', () => {
         yRequest.requestKey,
       )
       if (y === null || y === undefined || 'renewalRequired' in y) throw new Error('Missing Y')
-      await advanced.processMessage(y.commit)
+      await advanced.processMessage({ message: y.commit })
       expect(Number(advanced.epoch)).toBe(result.epoch + 1)
       expect(advanced.listMembers().filter((member) => member.id === s.f.identity.id)).toHaveLength(
         1,
@@ -2002,7 +2006,10 @@ describe('registry peer recovery coordination', () => {
       }
       if (fault === 'authentication-refusal') {
         vi.spyOn(mlsAPI, 'authenticateRecoveryReply').mockRejectedValue(
-          new mlsAPI.SealedGroupInfoError('unauthenticated', 'Saved attestation refused'),
+          new mlsAPI.SealedGroupInfoError({
+            reason: 'unauthenticated',
+            message: 'Saved attestation refused',
+          }),
         )
       }
       if (fault === 'authentication-lapse') {
@@ -2082,7 +2089,10 @@ describe('registry peer recovery coordination', () => {
         boundCommit: snapshot.boundCommit,
       })
       await expect(
-        judge.confirmationKey('different-position', s.recovery.record.digest),
+        judge.confirmationKey({
+          position: 'different-position',
+          commitDigest: s.recovery.record.digest,
+        }),
       ).rejects.toBeInstanceOf(RecoveryCandidateError)
     } finally {
       await s.f.close()

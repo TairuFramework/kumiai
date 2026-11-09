@@ -1,3 +1,4 @@
+import type { CryptoProvider } from '@kokuin/crypto'
 import {
   encodeMultibase,
   isVerifiedToken,
@@ -63,11 +64,17 @@ function frame(value: string): Uint8Array {
   return out
 }
 
-export async function confirmationKey(
-  group: GroupHandle,
-  position: string,
-  commitDigest: string,
-): Promise<Uint8Array> {
+export type ConfirmationKeyParams = {
+  group: GroupHandle
+  position: string
+  commitDigest: string
+}
+
+export async function confirmationKey({
+  group,
+  position,
+  commitDigest,
+}: ConfirmationKeyParams): Promise<Uint8Array> {
   const fields = [group.groupID, position, commitDigest].map(frame)
   const context = new Uint8Array(fields.reduce((size, field) => size + field.length, 0))
   let offset = 0
@@ -75,10 +82,15 @@ export async function confirmationKey(
     context.set(field, offset)
     offset += field.length
   }
-  return await group.exportSecret('kumiai.rejoin-confirm', context, 32)
+  return await group.exportSecret({ label: 'kumiai.rejoin-confirm', context, length: 32 })
 }
 
-export function confirmationTag(key: Uint8Array, requestID: string): string {
+export type ConfirmationTagParams = {
+  key: Uint8Array
+  requestID: string
+}
+
+export function confirmationTag({ key, requestID }: ConfirmationTagParams): string {
   return encodeMultibase(hmac(sha256, key, utf8.encode(requestID)))
 }
 
@@ -112,7 +124,7 @@ export type SealRecoveryVerdictParams = {
 
 export async function sealRecoveryVerdict(params: SealRecoveryVerdictParams): Promise<Uint8Array> {
   const { group, identity, request, verdict } = params
-  const verified = await verifyRecoveryRequest(request)
+  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
   if (
     normalizeDID(identity.id) !== normalizeDID(group.credential.id) ||
     !isRecoveryVerdict(verdict) ||
@@ -121,10 +133,10 @@ export async function sealRecoveryVerdict(params: SealRecoveryVerdictParams): Pr
     verdict.requestID !== verified.requestID
   )
     throw new Error('Recovery verdict does not bind the signed request')
-  const token = await identity.signToken(
-    { ...verdict, type: VERDICT_TYPE },
-    { embedLongForm: true },
-  )
+  const token = await identity.signToken({
+    payload: { ...verdict, type: VERDICT_TYPE },
+    embedLongForm: true,
+  })
   // A refusal can answer an agent whose leaf the responder no longer holds.
   return await sealToRequest({
     kind: VERDICT_REPLY,
@@ -142,7 +154,8 @@ export async function openRecoveryVerdict(
   const kind: SealedReplyKind = params.retainedTrust
     ? {
         ...VERDICT_REPLY,
-        fail: (reason, message, options) => new SealedGroupInfoError(reason, message, options),
+        fail: (reason, message, options) =>
+          new SealedGroupInfoError({ reason, message, ...options }),
       }
     : VERDICT_REPLY
   const plaintext = await openSealedReply({
@@ -154,8 +167,8 @@ export async function openRecoveryVerdict(
   })
   const encoded = new TextDecoder().decode(plaintext)
   const token = params.retainedTrust
-    ? await verifyRecoveryToken(encoded, group.context)
-    : await verifyToken(encoded)
+    ? await verifyRecoveryToken(encoded, group.context, group)
+    : await verifyToken({ token: encoded, crypto: group.crypto })
   if (
     !isVerifiedToken(token) ||
     token.payload.type !== VERDICT_TYPE ||
@@ -164,7 +177,10 @@ export async function openRecoveryVerdict(
     token.payload.requestID !== requestID
   )
     throw params.retainedTrust
-      ? new SealedGroupInfoError('unauthenticated', 'Unauthenticated recovery verdict')
+      ? new SealedGroupInfoError({
+          reason: 'unauthenticated',
+          message: 'Unauthenticated recovery verdict',
+        })
       : new Error('Unauthenticated recovery verdict')
   const { groupID, position, commitDigest } = token.payload
   const binding = { groupID, requestID, position, commitDigest }
@@ -192,8 +208,11 @@ export type RecoverySignerEligibleParams = {
   now?: number
 }
 
-export function recoverySignerEligible(params: RecoverySignerEligibleParams): boolean {
-  return recoverySignerEligibleFromPublic({
+export async function recoverySignerEligible(
+  params: RecoverySignerEligibleParams,
+): Promise<boolean> {
+  return await recoverySignerEligibleFromPublic({
+    crypto: params.group.crypto,
     tree: params.group.state.ratchetTree,
     anchor: params.group.anchor,
     known: params.registry,
@@ -203,13 +222,15 @@ export function recoverySignerEligible(params: RecoverySignerEligibleParams): bo
 }
 
 /** @internal Origin authority does not depend on the offered tree's surviving leaves. */
-export function recoverySignerEligibleFromPublic(params: {
+export async function recoverySignerEligibleFromPublic(params: {
+  crypto?: CryptoProvider
   tree: ClientState['ratchetTree']
   anchor: GroupAnchor
   known: DeviceRegistry
   signer: string
   now?: number
-}): boolean {
+}): Promise<boolean> {
+  const options = { crypto: params.crypto }
   const { tree, anchor, known: registry, signer, now = Date.now() / 1000 } = params
   const controller = anchor.controller
   if (controller == null) return false
@@ -221,7 +242,7 @@ export function recoverySignerEligibleFromPublic(params: {
     if (node?.nodeType === nodeTypes.leaf && recoveryLeafIdentity(node.leaf) == null) return false
   }
   try {
-    const time = attestedTreeTime(tree, registry, controller)
+    const time = await attestedTreeTime({ tree, registry, controllerID: controller, ...options })
     const payload =
       binding.member != null || binding.capability == null
         ? undefined
@@ -232,21 +253,27 @@ export function recoverySignerEligibleFromPublic(params: {
         registry.devices.get(normalizeDID(payload.iss))?.status === 'revoked')
     )
       return false
-    const folded = foldChain(controller, binding.prefix)
+    const folded = await foldChain(controller, binding.prefix, options)
     const projection = registry.controllers.get(normalizeDID(controller))
     if (!folded.ok || (folded.states.at(-1)?.gen ?? 0) < (projection?.genFloor ?? 0)) return false
-    const authority = effectiveAuthorityOf(
-      { did: signer, binding, leafKey: leaf.signaturePublicKey },
+    const authority = await effectiveAuthorityOf({
+      leaf: { did: signer, binding, leafKey: leaf.signaturePublicKey },
       registry,
       controller,
-    )
+      ...options,
+    })
     if ('status' in authority) return false
     if (binding.member != null && authority.slot === 'membership') {
-      const status = memberRootStatus(registry, controller, {
-        kind: 'member',
-        did: signer,
-        add: binding.member.add,
-        gen: binding.member.g,
+      const status = await memberRootStatus({
+        registry,
+        controller,
+        root: {
+          kind: 'member',
+          did: signer,
+          add: binding.member.add,
+          gen: binding.member.g,
+        },
+        ...options,
       })
       if (
         status.status !== 'effective' ||
@@ -255,7 +282,7 @@ export function recoverySignerEligibleFromPublic(params: {
       )
         return false
     }
-    const expiry = leafExpiry(binding, registry, controller)
+    const expiry = await leafExpiry({ binding, registry, controller, ...options })
     return expiry != null && expiry >= Math.max(time, now - 300)
   } catch {
     return false

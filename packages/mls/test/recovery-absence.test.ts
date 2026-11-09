@@ -149,16 +149,16 @@ function installed(group: mls.GroupHandle, identity: OwnIdentity, parentAuthHash
 }
 
 async function fixture(requester = randomIdentity(), identity = randomIdentity()) {
-  let group = (await mls.createGroup(identity, `absence-${crypto.randomUUID()}`)).group
+  let group = (await mls.createGroup({ identity, groupID: `absence-${crypto.randomUUID()}` })).group
   const history = [installed(group, identity, null)]
-  const bundle = await mls.createKeyPackageBundle(requester)
+  const bundle = await mls.createKeyPackageBundle({ identity: requester })
   const { invite } = await mls.createInvite({
     group,
     identity,
     recipientDID: requester.id,
     permission: 'member',
   })
-  const added = await mls.commitInvite(group, bundle.publicPackage, invite)
+  const added = await mls.commitInvite({ group, keyPackage: bundle.publicPackage, invite })
   group = added.newGroup
   const joined = await mls.processWelcome({
     identity: requester,
@@ -171,7 +171,7 @@ async function fixture(requester = randomIdentity(), identity = randomIdentity()
   const index = group.findMemberLeafIndex(requester.id)
   if (index === undefined) throw new Error('Missing requester')
   const beforeRemoval = group
-  group = (await mls.removeMember(group, index)).newGroup
+  group = (await mls.removeMember({ group, leafIndex: index })).newGroup
   history.push(installed(group, identity, history.at(-1)?.body.authHash ?? null))
   const held = await mls.createRecoveryRequestFromTrust({
     trust,
@@ -237,7 +237,9 @@ async function rewrite(
     Buffer.from(parts.token.split('.')[1] as string, 'base64url').toString(),
   ) as Record<string, unknown>
   edit(parts, payload)
-  parts.token = stringifyToken(await s.identity.signToken(payload, { embedLongForm: true }))
+  parts.token = stringifyToken(
+    await s.identity.signToken({ payload: payload, embedLongForm: true }),
+  )
   return await sealToRequest({
     kind,
     group: s.group,
@@ -330,8 +332,11 @@ test('never seen requester receives no roster reply', async () => {
   const unseenKey = {
     ...requester,
     publicKey: second.publicKey,
-    signToken: <Payload extends Record<string, unknown>>(payload: Payload) =>
-      requester.signToken(payload, { kid: second.fragment, embedLongForm: true }),
+    signToken: <Payload extends Record<string, unknown>>({
+      payload,
+      ...options
+    }: import('@kokuin/token').SigningIdentitySignTokenParams<Payload>) =>
+      requester.signToken({ payload, ...options, kid: second.fragment, embedLongForm: true }),
   }
   const changed = await mls.createRecoveryRequest({
     group: s.joined,
@@ -356,11 +361,15 @@ test('retained signer eligibility resolves the verified key among a DID multiple
     ...identity,
     publicKey: second.publicKey,
     privateKey: second.privateKey,
-    signToken: <Payload extends Record<string, unknown>>(payload: Payload) =>
-      identity.signToken(payload, { kid: second.fragment, embedLongForm: true }),
+    signToken: <Payload extends Record<string, unknown>>({
+      payload,
+      ...options
+    }: import('@kokuin/token').SigningIdentitySignTokenParams<Payload>) =>
+      identity.signToken({ payload, ...options, kid: second.fragment, embedLongForm: true }),
   }
   const now = Math.floor(Date.now() / 1000)
-  const bundle = await mls.createKeyPackageBundle(alternate, {
+  const bundle = await mls.createKeyPackageBundle({
+    identity: alternate,
     controller: await timedBinding({ identity: alternate, iat: now, exp: now + 3600 }),
   })
   const { invite } = await mls.createInvite({
@@ -369,7 +378,11 @@ test('retained signer eligibility resolves the verified key among a DID multiple
     recipientDID: identity.id,
     permission: 'admin',
   })
-  const added = await mls.commitInvite(s.beforeRemoval, bundle.publicPackage, invite)
+  const added = await mls.commitInvite({
+    group: s.beforeRemoval,
+    keyPackage: bundle.publicPackage,
+    invite,
+  })
   const joined = await mls.processWelcome({
     identity: alternate,
     invite,
@@ -394,13 +407,13 @@ test('retained signer eligibility resolves the verified key among a DID multiple
         }),
     },
   })
-  await requester.processMessage(added.commitMessage)
+  await requester.processMessage({ message: added.commitMessage })
   const trust = trustFor(requester)
   const index = added.newGroup.findMemberLeafIndex(s.requester.id)
   if (index === undefined) throw new Error('Missing requester')
   const before = installed(joined.group, alternate, null)
-  const removed = await mls.removeMember(added.newGroup, index)
-  await joined.group.processMessage(removed.commitMessage)
+  const removed = await mls.removeMember({ group: added.newGroup, leafIndex: index })
+  await joined.group.processMessage({ message: removed.commitMessage })
   const current = installed(joined.group, alternate, before.body.authHash)
   const request = await mls.createRecoveryRequestFromTrust({
     trust,
@@ -591,7 +604,7 @@ test('present DID with a changed leaf is not absent', async () => {
   const s = await fixture()
   expect(await s.seal({ group: s.beforeRemoval })).toBeNull()
   const rotation = await mls.commitKeyRotation(s.joined)
-  await s.beforeRemoval.processMessage(rotation.commitMessage)
+  await s.beforeRemoval.processMessage({ message: rotation.commitMessage })
   const present = s.beforeRemoval
   const fact = s.history[1]
   if (fact === undefined) throw new Error('Missing retained roster')
@@ -654,11 +667,14 @@ test.each(['signature', 'group', 'missing head', 'duplicate head'] as const)(
     const s = await fixture()
     const evidence = await s.seal()
     if (evidence === null) throw new Error('Missing roster')
-    let token = await mls.signLedgerEntry(s.identity, {
-      type: 'kumiai.role',
-      groupID: fault === 'group' ? 'other' : s.group.groupID,
-      subject: s.requester.id,
-      value: 'member',
+    let token = await mls.signLedgerEntry({
+      identity: s.identity,
+      entry: {
+        type: 'kumiai.role',
+        groupID: fault === 'group' ? 'other' : s.group.groupID,
+        subject: s.requester.id,
+        value: 'member',
+      },
     })
     if (fault === 'signature') {
       const pieces = token.split('.')
@@ -669,7 +685,7 @@ test.each(['signature', 'group', 'missing head', 'duplicate head'] as const)(
     }
     const ledger = join([u32(1), lp(utf8.encode(token))])
     const extension = mls.buildLedgerHeadExtension(
-      mls.computeHead(s.group.groupID, [mls.ledgerEntryDigest(token)]),
+      mls.computeHead({ groupID: s.group.groupID, entryIDs: [mls.ledgerEntryDigest(token)] }),
     )
     const state = {
       ...s.group.state,
@@ -848,17 +864,23 @@ test('refolding the complete public ledger refuses a revoked responder', async (
   const evidence = await s.seal()
   if (evidence === null) throw new Error('Missing roster')
   const tokens = await Promise.all([
-    mls.signLedgerEntry(s.identity, {
-      type: 'kumiai.device',
-      groupID: s.group.groupID,
-      subject: s.identity.id,
-      value: { op: 'register', controller: s.identity.id },
+    mls.signLedgerEntry({
+      identity: s.identity,
+      entry: {
+        type: 'kumiai.device',
+        groupID: s.group.groupID,
+        subject: s.identity.id,
+        value: { op: 'register', controller: s.identity.id },
+      },
     }),
-    mls.signLedgerEntry(s.identity, {
-      type: 'kumiai.device',
-      groupID: s.group.groupID,
-      subject: s.identity.id,
-      value: { op: 'revoke' },
+    mls.signLedgerEntry({
+      identity: s.identity,
+      entry: {
+        type: 'kumiai.device',
+        groupID: s.group.groupID,
+        subject: s.identity.id,
+        value: { op: 'revoke' },
+      },
     }),
   ])
   const ledger = join([u32(tokens.length), ...tokens.map((token) => lp(utf8.encode(token)))])
@@ -871,7 +893,10 @@ test('refolding the complete public ledger refuses a revoked responder', async (
           (entry) => entry.extensionType !== mls.LEDGER_HEAD_EXTENSION_TYPE,
         ),
         mls.buildLedgerHeadExtension(
-          mls.computeHead(s.group.groupID, tokens.map(mls.ledgerEntryDigest)),
+          mls.computeHead({
+            groupID: s.group.groupID,
+            entryIDs: tokens.map(mls.ledgerEntryDigest),
+          }),
         ),
       ],
     },
@@ -1033,14 +1058,18 @@ test.each([
 
 test('comparison span is signed and validated', async () => {
   const s = await fixture()
-  expect((await mls.verifyRecoveryRequest(s.held.request)).comparisonEpoch).toBe(1)
+  expect((await mls.verifyRecoveryRequest({ token: s.held.request })).comparisonEpoch).toBe(1)
   for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1', null]) {
     const fields = JSON.parse(
       Buffer.from(s.held.request.split('.')[1] as string, 'base64url').toString(),
     ) as Record<string, unknown>
     fields.comparisonEpoch = value
-    const request = stringifyToken(await s.requester.signToken(fields, { embedLongForm: true }))
-    await expect(mls.verifyRecoveryRequest(request)).rejects.toMatchObject({ reason: 'malformed' })
+    const request = stringifyToken(
+      await s.requester.signToken({ payload: fields, embedLongForm: true }),
+    )
+    await expect(mls.verifyRecoveryRequest({ token: request })).rejects.toMatchObject({
+      reason: 'malformed',
+    })
   }
   for (const comparisonEpoch of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
     await expect(
@@ -1056,7 +1085,7 @@ test('comparison span is signed and validated', async () => {
   const fields = JSON.parse(Buffer.from(parts[1] as string, 'base64url').toString())
   fields.comparisonEpoch = 0
   parts[1] = Buffer.from(JSON.stringify(fields)).toString('base64url')
-  await expect(mls.verifyRecoveryRequest(parts.join('.'))).rejects.toMatchObject({
+  await expect(mls.verifyRecoveryRequest({ token: parts.join('.') })).rejects.toMatchObject({
     reason: 'unverified',
   })
   const legacy = await mls.createRecoveryRequest({
@@ -1064,14 +1093,16 @@ test('comparison span is signed and validated', async () => {
     identity: s.requester,
     requestID: 'legacy',
   })
-  expect((await mls.verifyRecoveryRequest(legacy.request)).comparisonEpoch).toBeUndefined()
+  expect(
+    (await mls.verifyRecoveryRequest({ token: legacy.request })).comparisonEpoch,
+  ).toBeUndefined()
   expect(await s.seal({ request: legacy.request })).toBeNull()
   const legacyFields = JSON.parse(
     Buffer.from(s.held.request.split('.')[1] as string, 'base64url').toString(),
   ) as Record<string, unknown>
   delete legacyFields.comparisonEpoch
   const legacyRequest = stringifyToken(
-    await s.requester.signToken(legacyFields, { embedLongForm: true }),
+    await s.requester.signToken({ payload: legacyFields, embedLongForm: true }),
   )
   const evidence = await s.seal()
   if (evidence === null) throw new Error('Missing roster')
@@ -1191,24 +1222,27 @@ test('large group roster reply fits requested lineage span', { timeout: 90_000 }
   let group = s.group
   for (let index = 0; index < 16; index++) {
     const member = randomIdentity()
-    const bundle = await mls.createKeyPackageBundle(member)
+    const bundle = await mls.createKeyPackageBundle({ identity: member })
     const { invite } = await mls.createInvite({
       group,
       identity: s.identity,
       recipientDID: member.id,
       permission: 'member',
     })
-    group = (await mls.commitInvite(group, bundle.publicPackage, invite)).newGroup
+    group = (await mls.commitInvite({ group, keyPackage: bundle.publicPackage, invite })).newGroup
     s.history.push(installed(group, s.identity, s.history.at(-1)?.body.authHash ?? null))
   }
   expect(group.state.ratchetTree.filter((node) => node?.nodeType === 1)).toHaveLength(17)
-  const token = await mls.signLedgerEntry(s.identity, {
-    type: 'public.metadata',
-    groupID: s.group.groupID,
-    subject: s.identity.id,
-    value: 'x'.repeat(510_000),
+  const token = await mls.signLedgerEntry({
+    identity: s.identity,
+    entry: {
+      type: 'public.metadata',
+      groupID: s.group.groupID,
+      subject: s.identity.id,
+      value: 'x'.repeat(510_000),
+    },
   })
-  group = (await mls.commitLedgerEntries(group, [token])).newGroup
+  group = (await mls.commitLedgerEntries({ group, tokens: [token] })).newGroup
   s.history.push(installed(group, s.identity, s.history.at(-1)?.body.authHash ?? null))
   while (group.epoch < 255n) {
     group = (await mls.commitKeyRotation(group)).newGroup
@@ -1273,13 +1307,16 @@ test.each([
   { name: 'old comparison requests never truncate oversized state', comparisonEpoch: 0 },
 ])('$name', async ({ comparisonEpoch }) => {
   const s = await fixture()
-  const token = await mls.signLedgerEntry(s.identity, {
-    type: 'public.metadata',
-    groupID: s.group.groupID,
-    subject: s.identity.id,
-    value: 'x'.repeat(590_000),
+  const token = await mls.signLedgerEntry({
+    identity: s.identity,
+    entry: {
+      type: 'public.metadata',
+      groupID: s.group.groupID,
+      subject: s.identity.id,
+      value: 'x'.repeat(590_000),
+    },
   })
-  const group = (await mls.commitLedgerEntries(s.group, [token])).newGroup
+  const group = (await mls.commitLedgerEntries({ group: s.group, tokens: [token] })).newGroup
   s.history.push(installed(group, s.identity, s.history.at(-1)?.body.authHash ?? null))
   const old = await mls.createRecoveryRequest({
     group: s.joined,

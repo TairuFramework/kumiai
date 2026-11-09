@@ -432,10 +432,13 @@ test.each(['handshake', 'commit-frame'] as const)(
     const f = await setup()
     const before = await f.member.control.load()
     const rotated = await commitKeyRotation(await bareTestHandle(f.real.committer.handle))
-    const frame = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(rotated.commitMessage, new Uint8Array()),
-    )
+    const frame = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: rotated.commitMessage,
+        sealedEntries: new Uint8Array(),
+      }),
+    })
     frame[version === 'handshake' ? 2 : 4] = 255
     const unknown = await f.hub.publish({
       senderDID: f.real.committer.identity.id,

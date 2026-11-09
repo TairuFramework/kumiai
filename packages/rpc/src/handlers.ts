@@ -72,7 +72,7 @@ export type GroupProcedureHandlers<
 export type BusHandlerMaps = {
   /** Fire-and-forget event fan-out, keyed by procedure name. Host handlers are pre-registered. */
   events: EventEmitter<BusEvents>
-  /** Anycast request procedures: prc -> handler(param, { senderDID, signal }) -> result. */
+  /** Anycast request procedures: prc -> handler({ prm, context: { senderDID, signal } }) -> result. */
   requestHandlers: Record<string, BroadcastHandler>
 }
 
@@ -260,7 +260,7 @@ export function adaptBusHandlers<
     } else if (definition.type === 'request') {
       const validator: Validator<unknown> | undefined =
         definition.param != null ? createValidator(definition.param as never) : undefined
-      const fn: BroadcastHandler = async (param, context) => {
+      const fn: BroadcastHandler = async ({ prm: param, context }) => {
         const metadata = groupHandlerMetadata((context ?? {}) as { epoch?: number }, completion.key)
         if (validator != null) {
           const result = validator(param)
@@ -273,7 +273,8 @@ export function adaptBusHandlers<
           ...metadata,
         })
       }
-      requestHandlers[prc] = Object.keys(suppress).length > 0 ? suppressible(fn, suppress) : fn
+      requestHandlers[prc] =
+        Object.keys(suppress).length > 0 ? suppressible({ handler: fn, ...suppress }) : fn
     }
   }
   const on = events.on.bind(events)

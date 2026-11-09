@@ -121,7 +121,7 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
       run('saved-metadata', async (fixture) => {
         const frame = await input(fixture, '000000000001')
         const crypto = await fixture.crypto()
-        const first = await crypto.unwrap(frame.ciphertext, { frame: frame.frame })
+        const first = await crypto.unwrap({ bytes: frame.ciphertext, frame: frame.frame })
         const epoch = first.epoch
         const key = JSON.stringify([
           'kumiai/frame/v1',
@@ -150,7 +150,7 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
         const restarted = await fixture.reopen()
         try {
           const restored = await restarted.crypto()
-          expect(await restored.unwrap(frame.ciphertext, { frame: frame.frame })).toEqual({
+          expect(await restored.unwrap({ bytes: frame.ciphertext, frame: frame.frame })).toEqual({
             payload: saved.payload,
             senderDID: saved.senderDID,
             frameEpoch: epoch,
@@ -164,9 +164,9 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
             { ...frame.frame, groupID: `${frame.frame.groupID}-wrong` },
             { ...frame.frame, incarnation: frame.frame.incarnation + 1 },
           ]) {
-            await expect(restored.unwrap(frame.ciphertext, { frame: wrong })).rejects.toMatchObject(
-              { name: 'AppFrameStorageError' },
-            )
+            await expect(
+              restored.unwrap({ bytes: frame.ciphertext, frame: wrong }),
+            ).rejects.toMatchObject({ name: 'AppFrameStorageError' })
             await expect(restored.unwrapBatch([{ ...frame, frame: wrong }])).rejects.toMatchObject({
               name: 'AppFrameStorageError',
             })

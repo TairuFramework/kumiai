@@ -485,14 +485,19 @@ test.each(
   peers.push(member)
   await member.peer.replay()
   hub.detach('bob')
-  const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
   const sender = createFakeCrypto({ localDID: 'alice' })
   for (const text of ['first', 'second']) {
     await hub.publish({
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await sender.wrap(encodeEventFrame('chat/posted', { text }), {
+      payload: await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -543,13 +548,18 @@ test.each(reasons)('a held unwrap refusal latches %s before the next pull wake',
   peers.push(member)
   await member.peer.replay()
   hub.detach('bob')
-  const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
   const sender = createFakeCrypto({ localDID: 'alice' })
   await hub.publish({
     senderDID: 'alice',
     topicID,
     retain: 'log',
-    payload: await sender.wrap(encodeEventFrame('chat/posted', {}), {
+    payload: await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     }),
   })
@@ -565,7 +575,7 @@ test.each(reasons)('a held unwrap refusal latches %s before the next pull wake',
   expect(fetch).not.toHaveBeenCalled()
   expect(unwrap).not.toHaveBeenCalled()
   const ledger = vi.spyOn(member.mls, 'isLedgerComplete')
-  await member.peer.dropAppFrame(topicID, '000000000001')
+  await member.peer.dropAppFrame({ topicID, position: '000000000001' })
   expect(member.appCursorStore.stored(topicID)).toBeNull()
   expect(ledger).not.toHaveBeenCalled()
   expect(fetch).not.toHaveBeenCalled()

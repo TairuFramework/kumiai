@@ -38,17 +38,17 @@ import type { Invite } from '../src/types.js'
 
 test('signed recovery request binds the retained ephemeral private key', async () => {
   const identity = randomIdentity()
-  const { group } = await createGroup(identity, 'request-key-binding')
+  const { group } = await createGroup({ identity, groupID: 'request-key-binding' })
   const params = { group, identity, requestID: 'same-request' }
   const first = await createRecoveryRequest(params)
   const second = await createRecoveryRequest(params)
   await expect(
-    verifyRecoveryRequest(first.request, first.ephemeralPrivateKey),
+    verifyRecoveryRequest({ token: first.request, requestKey: first.ephemeralPrivateKey }),
   ).resolves.toMatchObject({
     ephemeralPublicKey: first.ephemeralPublicKey,
   })
   await expect(
-    verifyRecoveryRequest(second.request, first.ephemeralPrivateKey),
+    verifyRecoveryRequest({ token: second.request, requestKey: first.ephemeralPrivateKey }),
   ).rejects.toMatchObject({
     name: 'RecoveryRequestError',
     reason: 'malformed',
@@ -59,14 +59,14 @@ test.each([0, 1, 31, 33])(
   'saved recovery key length %i gives a named malformed refusal',
   async (length) => {
     const identity = randomIdentity()
-    const { group } = await createGroup(identity, 'malformed-request-key')
+    const { group } = await createGroup({ identity, groupID: 'malformed-request-key' })
     const held = await createRecoveryRequest({ group, identity, requestID: 'malformed-key' })
-    await expect(verifyRecoveryRequest(held.request, new Uint8Array(length))).rejects.toMatchObject(
-      {
-        name: 'RecoveryRequestError',
-        reason: 'malformed',
-      },
-    )
+    await expect(
+      verifyRecoveryRequest({ token: held.request, requestKey: new Uint8Array(length) }),
+    ).rejects.toMatchObject({
+      name: 'RecoveryRequestError',
+      reason: 'malformed',
+    })
   },
 )
 
@@ -113,10 +113,10 @@ async function inviteMember(
     permission: 'member',
   })
   fixture.publish(invite)
-  const bundle = await createKeyPackageBundle(invitee)
-  const commit = await commitInvite(admin, bundle.publicPackage, invite)
+  const bundle = await createKeyPackageBundle({ identity: invitee })
+  const commit = await commitInvite({ group: admin, keyPackage: bundle.publicPackage, invite })
   for (const other of others) {
-    await other.processMessage(commit.commitMessage)
+    await other.processMessage({ message: commit.commitMessage })
   }
   const { group } = await processWelcome({
     identity: invitee,
@@ -136,7 +136,9 @@ async function threeMemberGroup(groupID: string) {
   const bob = randomIdentity()
   const carol = randomIdentity()
 
-  const { group: created } = await createGroup(alice, groupID, {
+  const { group: created } = await createGroup({
+    identity: alice,
+    groupID,
     resolveLedgerEntries: fixture.resolveLedgerEntries,
   })
   const withBob = await inviteMember(fixture, created, alice, bob)
@@ -241,11 +243,13 @@ describe('sealed GroupInfo recovery', () => {
       resync: true,
       options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
     })
-    await aliceGroup.processMessage(commitMessage)
+    await aliceGroup.processMessage({ message: commitMessage })
     expect(aliceGroup.epoch).toBe(bobRejoined.epoch)
 
-    const message = await aliceGroup.encrypt(new TextEncoder().encode('back in the group'))
-    const received = await bobRejoined.processMessage(message)
+    const message = await aliceGroup.encrypt({
+      plaintext: new TextEncoder().encode('back in the group'),
+    })
+    const received = await bobRejoined.processMessage({ message })
     expect(new TextDecoder().decode(received as Uint8Array)).toBe('back in the group')
   })
 
@@ -423,7 +427,10 @@ describe('sealed GroupInfo recovery', () => {
     // Bob holds a handle in a group of his own. The request it mints is validly
     // signed — it just names another group.
     const mallory = randomIdentity()
-    const { group: otherGroup } = await createGroup(mallory, 'recovery-group-b')
+    const { group: otherGroup } = await createGroup({
+      identity: mallory,
+      groupID: 'recovery-group-b',
+    })
     const { request } = await createRecoveryRequest({
       group: otherGroup,
       identity: mallory,
@@ -446,7 +453,10 @@ describe('sealed GroupInfo recovery', () => {
     // A DID that was never in the group. It signs a well-formed request for this
     // group id — the signature verifies; the tree is what refuses it.
     const outsider = randomIdentity()
-    const { group: outsiderGroup } = await createGroup(outsider, 'recovery-roster')
+    const { group: outsiderGroup } = await createGroup({
+      identity: outsider,
+      groupID: 'recovery-roster',
+    })
     const outsiderRequest = await createRecoveryRequest({
       group: outsiderGroup,
       identity: outsider,
@@ -464,7 +474,7 @@ describe('sealed GroupInfo recovery', () => {
     // her leaf out of the tree, so there is no policy for a host to forget.
     const carolLeaf = aliceGroup.findMemberLeafIndex(carol.id)
     expect(carolLeaf).toBeDefined()
-    const removal = await removeMember(aliceGroup, carolLeaf as number)
+    const removal = await removeMember({ group: aliceGroup, leafIndex: carolLeaf as number })
     expect(removal.newGroup.findMemberLeafIndex(carol.id)).toBeUndefined()
 
     const carolRequest = await createRecoveryRequest({
@@ -486,7 +496,7 @@ describe('sealed GroupInfo recovery', () => {
     await expect(
       sealGroupInfo({ group: bobGroup, identity: bob, request: carolRequest.request }),
     ).resolves.toBeInstanceOf(Uint8Array)
-    await bobGroup.processMessage(removal.commitMessage)
+    await bobGroup.processMessage({ message: removal.commitMessage })
     await expect(
       sealGroupInfo({ group: bobGroup, identity: bob, request: carolRequest.request }),
     ).rejects.toMatchObject({ reason: 'not-a-member' })
@@ -537,7 +547,10 @@ describe('sealed GroupInfo recovery', () => {
     // is the one the signature checks against, so this is caught as a forgery and the
     // roster check is never reached.
     const mallory = randomIdentity()
-    const { group: malloryGroup } = await createGroup(mallory, 'recovery-signature')
+    const { group: malloryGroup } = await createGroup({
+      identity: mallory,
+      groupID: 'recovery-signature',
+    })
     const malloryRequest = await createRecoveryRequest({
       group: malloryGroup,
       identity: mallory,
@@ -613,7 +626,9 @@ describe('sealed GroupInfo recovery', () => {
     const bob = randomIdentity()
     const dave = randomIdentity()
 
-    const { group: created } = await createGroup(alice, 'recovery-stranded', {
+    const { group: created } = await createGroup({
+      identity: alice,
+      groupID: 'recovery-stranded',
       resolveLedgerEntries: fixture.resolveLedgerEntries,
     })
     const { admin: aliceGroup, group: bobGroup } = await inviteMember(fixture, created, alice, bob)
@@ -628,9 +643,13 @@ describe('sealed GroupInfo recovery', () => {
       permission: 'member',
     })
     fixture.publish(invite)
-    const daveBundle = await createKeyPackageBundle(dave)
-    const accepted = await commitInvite(aliceGroup, daveBundle.publicPackage, invite)
-    await bobGroup.processMessage(accepted.commitMessage)
+    const daveBundle = await createKeyPackageBundle({ identity: dave })
+    const accepted = await commitInvite({
+      group: aliceGroup,
+      keyPackage: daveBundle.publicPackage,
+      invite,
+    })
+    await bobGroup.processMessage({ message: accepted.commitMessage })
     expect(bobGroup.epoch).toBe(2n)
     expect(aliceGroup.epoch).toBe(1n)
 
@@ -682,27 +701,31 @@ describe('sealed GroupInfo recovery', () => {
       resync: true,
       options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
     })
-    await bobGroup.processMessage(commitMessage)
+    await bobGroup.processMessage({ message: commitMessage })
     expect(bobGroup.epoch).toBe(3n)
     expect(aliceRejoined.epoch).toBe(bobGroup.epoch)
     expect(aliceRejoined.treeHash).toEqual(bobGroup.treeHash)
 
     // She is back: traffic flows both ways at the new epoch, which no amount of
     // ledger-policy short-circuiting could fake.
-    const fromBob = await bobGroup.encrypt(new TextEncoder().encode('you are back'))
+    const fromBob = await bobGroup.encrypt({ plaintext: new TextEncoder().encode('you are back') })
     expect(
-      new TextDecoder().decode((await aliceRejoined.processMessage(fromBob)) as Uint8Array),
+      new TextDecoder().decode(
+        (await aliceRejoined.processMessage({ message: fromBob })) as Uint8Array,
+      ),
     ).toBe('you are back')
-    const fromAlice = await aliceRejoined.encrypt(new TextEncoder().encode('thanks'))
-    expect(new TextDecoder().decode((await bobGroup.processMessage(fromAlice)) as Uint8Array)).toBe(
-      'thanks',
-    )
+    const fromAlice = await aliceRejoined.encrypt({ plaintext: new TextEncoder().encode('thanks') })
+    expect(
+      new TextDecoder().decode(
+        (await bobGroup.processMessage({ message: fromAlice })) as Uint8Array,
+      ),
+    ).toBe('thanks')
   })
 })
 
 test('legacy GroupInfo consumers continue to open v1 and refuse captured v2', async () => {
   const identity = randomIdentity()
-  const { group } = await createGroup(identity, 'legacy-reply-boundary')
+  const { group } = await createGroup({ identity, groupID: 'legacy-reply-boundary' })
   const held = await createRecoveryRequest({ group, identity, requestID: 'legacy' })
   const params = { group, requestID: 'legacy', ephemeralPrivateKey: held.ephemeralPrivateKey }
   const legacy = await sealGroupInfo({ group, identity, request: held.request })
@@ -722,7 +745,7 @@ test('legacy GroupInfo consumers continue to open v1 and refuse captured v2', as
 
 test('v3 lineage cannot escape reply size bound and v2 remains readable', async () => {
   const identity = randomIdentity()
-  const { group } = await createGroup(identity, 'bounded-recovery-lineage')
+  const { group } = await createGroup({ identity, groupID: 'bounded-recovery-lineage' })
   const extension = readGroupAnchorExtension(group)
   if (!(extension?.extensionData instanceof Uint8Array)) throw new Error('Missing anchor')
   const genesisHash = checkpointGenesisHash(extension.extensionData)
@@ -779,8 +802,11 @@ test('v3 lineage cannot escape reply size bound and v2 remains readable', async 
   await expect(open(retagged)).rejects.toMatchObject({ reason: 'not-for-me' })
   const mismatched: OwnIdentity = {
     ...identity,
-    signToken: (payload, options) =>
-      identity.signToken({ ...payload, lineageDigest: 'mismatched-lineage' }, options),
+    signToken: ({ payload, ...options }) =>
+      identity.signToken({
+        payload: { ...payload, lineageDigest: 'mismatched-lineage' },
+        ...options,
+      }),
   }
   const spliced = await sealCapturedGroupInfo({ ...params, identity: mismatched, lineage: [frame] })
   await expect(open(spliced)).rejects.toMatchObject({ reason: 'unauthenticated' })

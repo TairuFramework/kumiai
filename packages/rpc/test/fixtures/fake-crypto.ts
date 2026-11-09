@@ -228,7 +228,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       }),
     )
 
-  const wrap: GroupCrypto['wrap'] = (bytes, opts) => {
+  const wrap: GroupCrypto['wrap'] = ({ bytes, ...opts }) => {
     starts.wrap++
     const did = fromUTF(localDID)
     const aad = opts?.aad ?? new Uint8Array()
@@ -337,7 +337,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       throw new Error('cannot open: not a well-formed sealed frame')
     }
     if (sealedAt !== epoch && !retained.includes(sealedAt)) {
-      throw new FrameEpochError(sealedAt, epoch)
+      throw new FrameEpochError({ frameEpoch: sealedAt, handleEpoch: epoch })
     }
     // Tag-verify BEFORE the expectedAAD compare and BEFORE spending the generation: a tampered or
     // forged frame — including one an attacker rewrote by exploiting the XOR's linearity — must
@@ -369,7 +369,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     const payload = framed.subarray(headerEnd + didLen + aadLen, framed.length - TAG_BYTES)
     return { payload, senderDID, spentKey, frameEpoch: sealedAt }
   }
-  const unwrap: GroupCrypto['unwrap'] = (bytes, opts) => {
+  const unwrap: GroupCrypto['unwrap'] = ({ bytes, ...opts }) => {
     starts.unwrap++
     if (opts?.frame == null) {
       const { payload, senderDID, frameEpoch } = open(bytes, opts, true)
@@ -484,7 +484,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     // fell back to a default for an omitted label would hide the exact caller mistake the port's
     // required parameter exists to make loud. See {@link fakeEpochSecret}: its own default label
     // is a convenience for OTHER test call sites, not something this method may lean on.
-    exportSecret: (label, length = secret.length) => ({
+    exportSecret: ({ label, length = secret.length }) => ({
       secret: fakeEpochSecret(epoch, label, length, secret),
       epoch,
     }),

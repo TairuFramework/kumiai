@@ -35,7 +35,7 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 const { encodeEventFrame } = (await import(
   new URL('../../../packages/broadcast/src/event-frame.ts', import.meta.url).href
-)) as { encodeEventFrame(prc: string, data: Record<string, unknown>): Uint8Array }
+)) as { encodeEventFrame(params: { prc: string; data: Record<string, unknown> }): Uint8Array }
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -76,7 +76,11 @@ async function setup({
     invitee: bobID,
     bodies,
   })
-  const added = await commitInvite(group, bobInvite.bundle.publicPackage, bobInvite.invite)
+  const added = await commitInvite({
+    group,
+    keyPackage: bobInvite.bundle.publicPackage,
+    invite: bobInvite.invite,
+  })
   group = added.newGroup
   const bobGroup = await joinFromWelcome({
     identity: bobID,
@@ -92,9 +96,13 @@ async function setup({
     invitee: carolID,
     bodies,
   })
-  const third = await commitInvite(group, carolInvite.bundle.publicPackage, carolInvite.invite)
+  const third = await commitInvite({
+    group,
+    keyPackage: carolInvite.bundle.publicPackage,
+    invite: carolInvite.invite,
+  })
   group = third.newGroup
-  await bobGroup.processMessage(third.commitMessage)
+  await bobGroup.processMessage({ message: third.commitMessage })
   const received: Array<unknown> = []
   const bobReceived: Array<unknown> = []
   const events: Array<RecoveryEvent> = []
@@ -159,7 +167,7 @@ async function setup({
 function topic(member: Member): string {
   const anchor = member.anchorStore.stored()
   if (anchor == null) throw new Error('Missing anchor')
-  return protocolTopic(anchor.secret, anchor.epoch, 'chat')
+  return protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
 }
 
 test.each([false, true])(
@@ -198,11 +206,14 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
     .listMembers()
     .map((entry) => entry.id)
   const epochBefore = Number(bob.handle().epoch)
-  const deferredBody = await signLedgerEntry(bob.identity, {
-    type: 'app.note',
-    groupID: bob.handle().groupID,
-    subject: bob.identity.id,
-    value: 'deferred',
+  const deferredBody = await signLedgerEntry({
+    identity: bob.identity,
+    entry: {
+      type: 'app.note',
+      groupID: bob.handle().groupID,
+      subject: bob.identity.id,
+      value: 'deferred',
+    },
   })
   await bob.peer.dispose()
   await bob.peer.drained()
@@ -212,10 +223,10 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
   const prepared = await bob.prepareBuild(intent, async (built, seal) => {
     const sealed = seal
     return {
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(built.commit, sealed.sealed),
-      ),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: built.commit, sealedEntries: sealed.sealed }),
+      }),
       publishID: crypto.randomUUID(),
       expectedHead: (await bob.control.load()).cursor?.position ?? null,
     }
@@ -233,11 +244,14 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
     }),
   )
   const snapshot = await bob.control.load()
-  await bob.mls.processCommit(removedCommit, {
-    adoption: () => ({
-      mutationID: crypto.randomUUID(),
-      changes: closeControlBuild(snapshot, { kind: 'unknown' }, Date.now(), crypto.randomUUID()),
-    }),
+  await bob.mls.processCommit({
+    commit: removedCommit,
+    context: {
+      adoption: () => ({
+        mutationID: crypto.randomUUID(),
+        changes: closeControlBuild(snapshot, { kind: 'unknown' }, Date.now(), crypto.randomUUID()),
+      }),
+    },
   })
   // An out-of-walker adoption has no coverage proof, but must still close its consumed source.
   const closed = await bob.control.load()
@@ -260,7 +274,7 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
     }),
   )
   bob.entrySlot.install(async () => next.bodies)
-  await bob.handle().processMessage(next.commit)
+  await bob.handle().processMessage({ message: next.commit })
   await bob.adopt(bob.handle())
   await bob.anchorStore.save({
     anchor: original,
@@ -277,7 +291,7 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
     seq: 0,
     protocol: 'chat',
     prc: 'chat/posted',
-    data: encodeEventFrame('chat/posted', { text: 'held' }),
+    data: encodeEventFrame({ prc: 'chat/posted', data: { text: 'held' } }),
     lastAttempt: null,
     status: 'accepted',
   })
@@ -332,7 +346,7 @@ test('persisted but not adopted repairs from the durable handle before a queued 
     seq: 0,
     protocol: 'chat',
     prc: 'chat/posted',
-    data: encodeEventFrame('chat/posted', { text: 'from durable replacement' }),
+    data: encodeEventFrame({ prc: 'chat/posted', data: { text: 'from durable replacement' } }),
     lastAttempt: null,
     status: 'accepted',
   })
@@ -365,7 +379,7 @@ test('a failed anchor save repairs before the restarted worker seals and reaches
     seq: 0,
     protocol: 'chat',
     prc: 'chat/posted',
-    data: encodeEventFrame('chat/posted', { text: 'after failed save' }),
+    data: encodeEventFrame({ prc: 'chat/posted', data: { text: 'after failed save' } }),
     lastAttempt: null,
     status: 'accepted',
   })
@@ -397,12 +411,12 @@ test.each([false, true])(
     const handle = bob.handle()
     const exportSecret = handle.exportSecret.bind(handle)
     const exported: Array<number> = []
-    handle.exportSecret = async (label, context, length) => {
+    handle.exportSecret = async ({ label, context, length }) => {
       if (label === APP_TOPIC_LABEL) {
         exported.push(Number(handle.epoch))
         if (Number(handle.epoch) === epochBefore + 1) throw new Error('anchor export interrupted')
       }
-      return exportSecret(label, context, length)
+      return exportSecret({ label, context, length })
     }
     await alice.peer.commit(buildRemoveCommit(alice, carolID.id))
     await drainUntil(
@@ -442,7 +456,7 @@ test.each([false, true])(
       crypto.randomUUID(),
     )
     bob.entrySlot.install(async () => next.bodies)
-    await bob.handle().processMessage(next.commit)
+    await bob.handle().processMessage({ message: next.commit })
     await bob.adopt(bob.handle())
     let releaseReply: (() => void) | undefined
     if (unwalked) {

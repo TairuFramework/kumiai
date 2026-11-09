@@ -37,7 +37,7 @@ const protocols = {
 const record: PendingAppFrame = completeTestRecord(
   {
     frame: { id: 'saved-frame', protocol: 'chat', topicID: 'old-topic', segment: 4, position: 'Z' },
-    payload: encodeEventFrame('posted', { text: 'original' }),
+    payload: encodeEventFrame({ prc: 'posted', data: { text: 'original' } }),
     senderDID: 'alice',
   },
   { groupID: 'group', incarnation: 1 },
@@ -77,13 +77,19 @@ describe('opened delivery', () => {
       idempotencyKey: record.idempotencyKey,
     })
     await deliver.deliver({ ...record, senderDID: 'bob' })
-    await deliver.deliver({ ...record, payload: encodeEventFrame('posted', { text: 42 }) })
+    await deliver.deliver({
+      ...record,
+      payload: encodeEventFrame({ prc: 'posted', data: { text: 42 } }),
+    })
     expect(handler).toHaveBeenCalledTimes(1)
     await expect(
       deliver.deliver({ ...record, frame: { ...record.frame, protocol: 'unknown' } }),
     ).rejects.toThrow()
     await expect(
-      deliver.deliver({ ...record, payload: encodeEventFrame('unknown', { text: 'original' }) }),
+      deliver.deliver({
+        ...record,
+        payload: encodeEventFrame({ prc: 'unknown', data: { text: 'original' } }),
+      }),
     ).rejects.toThrow()
   })
 
@@ -135,7 +141,7 @@ describe('opened delivery', () => {
       handlers: { chat: { posted: () => {} } },
     })
     await expect(
-      deliver.deliver({ ...record, payload: encodeEventFrame('toString', {}) }),
+      deliver.deliver({ ...record, payload: encodeEventFrame({ prc: 'toString', data: {} }) }),
     ).rejects.toThrow()
   })
 
@@ -166,7 +172,7 @@ describe('opened delivery', () => {
           {
             ...record,
             frame: { ...record.frame, groupID: 'memory-group' },
-            payload: encodeEventFrame('chat/posted', { text: 'original' }),
+            payload: encodeEventFrame({ prc: 'chat/posted', data: { text: 'original' } }),
           },
           { groupID: 'memory-group', incarnation: 1 },
           'chat/posted',
@@ -220,7 +226,7 @@ describe('opened delivery', () => {
             id,
             position: String(index + 1),
           },
-          payload: encodeEventFrame('chat/posted', { text: id }),
+          payload: encodeEventFrame({ prc: 'chat/posted', data: { text: id } }),
         },
         { groupID: 'memory-group', incarnation: 1 },
         'chat/posted',
@@ -286,7 +292,7 @@ describe('opened delivery', () => {
                   {
                     ...record,
                     frame: { ...record.frame, groupID: 'memory-group' },
-                    payload: encodeEventFrame('chat/posted', { text: 'original' }),
+                    payload: encodeEventFrame({ prc: 'chat/posted', data: { text: 'original' } }),
                   },
                   { groupID: 'memory-group', incarnation: 1 },
                   'chat/posted',
@@ -466,7 +472,7 @@ describe('opened completion policies', () => {
     await opened.deliver({
       ...record,
       epoch: 99,
-      payload: encodeEventFrame('posted', { text: 'forged' }),
+      payload: encodeEventFrame({ prc: 'posted', data: { text: 'forged' } }),
     })
     await opened.deliver(record)
     expect(handle).toHaveBeenCalledOnce()
@@ -650,7 +656,7 @@ test('wrong retention ingress never enters a completion policy', async () => {
     handlers: { chat: { posted: handle, typing: handle } },
   })
   await expect(
-    retained.deliver({ ...record, payload: encodeEventFrame('typing', {}) }),
+    retained.deliver({ ...record, payload: encodeEventFrame({ prc: 'typing', data: {} }) }),
   ).rejects.toThrow()
   expect(handle).not.toHaveBeenCalled()
   expect(f.complete).not.toHaveBeenCalled()

@@ -408,7 +408,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       'F3 %s retires unreadable private state using independently persisted source version',
       async (action) => {
         const { db, groups, seed } = await setup()
-        await groups.ports(key).cursor.save('topic-secret', '2')
+        await groups.ports(key).cursor.save({ topicID: 'topic-secret', position: '2' })
         const source = await groups.loadState(key)
         if (source === null) throw new Error('Missing state')
         const rows = db.snapshot()

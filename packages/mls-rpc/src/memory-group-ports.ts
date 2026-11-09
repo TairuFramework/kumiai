@@ -116,7 +116,7 @@ export function createMemoryGroupPorts(params: {
     cursor: {
       load: (topicID) =>
         access.read(key, (stores) => stores.incarnation(key.incarnation).cursor.load(topicID)),
-      save: (topicID, position) =>
+      save: ({ topicID, position }) =>
         access.write(
           key,
           (stores) => stores.incarnation(key.incarnation).cursor.save(topicID, position),

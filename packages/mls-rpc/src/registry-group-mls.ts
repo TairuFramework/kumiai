@@ -139,6 +139,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     normalizeDID(params.identity.id) !== normalizeDID(params.recovery.identity.id)
   )
     throw new TypeError('Invalid registry GroupMLS parameters')
+  const publicCrypto = params.recovery.options.crypto
   const { registry } = params
   const sourceExecutor = registrySourceExecutor(registry)
   registerRegistryControlEntryLabel(sourceExecutor.executor, params.entryLabel)
@@ -195,18 +196,39 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     baseAdmission = { ...next }
     recompute()
   }
+  const projections = new WeakMap<
+    AccountedGroupObservation,
+    {
+      observation: AccountedGroupObservation
+      projected: Awaited<ReturnType<typeof accountedRuntime>>
+    }
+  >()
+  async function prepareObservation(observation: AccountedGroupObservation): Promise<void> {
+    if (observation.stateStatus === 'unobserved') return
+    const owned = copyStoredValue(observation)
+    projections.set(observation, {
+      observation: owned,
+      projected: await accountedRuntime({
+        observation: owned,
+        groupID: key.groupID,
+        ownerDID: params.identity.id,
+        previous: null,
+        crypto: publicCrypto,
+      }),
+    })
+  }
   function observe(observation: AccountedGroupObservation): void {
     if (observation.stateStatus === 'unobserved') return
     if (!initialised) {
       pendingObservation = observation
       return
     }
-    const projected = accountedRuntime({
-      observation,
-      groupID: key.groupID,
-      ownerDID: params.identity.id,
-      previous: null,
-    })
+    const prepared = projections.get(observation)
+    const projected =
+      prepared !== undefined && sameStoredValue(prepared.observation, observation)
+        ? prepared.projected
+        : null
+    projections.delete(observation)
     if (projected?.snapshot.incarnation === key.incarnation) cache(projected.baseAdmission)
     else {
       const terminal =
@@ -224,7 +246,12 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     storedNext = committed
     if (initialised) recompute()
   })
-  const unsubscribeEntry = capability.entry.observe(key.groupID, observe)
+  const unsubscribeEntry = capability.entry.observe(
+    key.groupID,
+    observe,
+    undefined,
+    prepareObservation,
+  )
   try {
     baseAdmission = await capability.entry.read(key.groupID, async (reads) => {
       const source = await readSource(reads)
@@ -240,11 +267,12 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       capability.observeHold(key, control)
       const anchor = decodeGroupAnchor(source.trust.genesisAnchor)
       if (anchor === null) throw new GroupUnavailableError({ reason: 'invalid' })
-      const facts = publicMembershipFacts({
+      const facts = await publicMembershipFacts({
         tree: source.trust.signerTree,
         anchor,
         registry: source.trust.registry,
         ownerDID: params.identity.id,
+        crypto: publicCrypto,
       })
       if (!facts.ownPresent) return { epoch, admissible: false, reason: 'terminal' } as const
       const status = await reads.diagnoseState(key.incarnation)
@@ -548,7 +576,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       try {
         const token = await verifyToken<
           Parameters<GroupMLS['verifyRecoveryConfirmation']>[0] & { type: string }
-        >(new TextDecoder().decode(signature))
+        >({ token: new TextDecoder().decode(signature), crypto: publicCrypto })
         if (!isVerifiedToken(token)) return false
         const value = token.payload
         return (
@@ -566,7 +594,10 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     },
     verifyRecoveryRequest: async (request) => {
       try {
-        const verified = await verifyRecoveryRequest(new TextDecoder().decode(request))
+        const verified = await verifyRecoveryRequest({
+          token: new TextDecoder().decode(request),
+          crypto: publicCrypto,
+        })
         return verified.groupID === key.groupID
           ? {
               groupID: verified.groupID,
@@ -586,7 +617,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     isLedgerComplete: async () => (await lazy.read()).ledgerComplete,
     readCommitHeader: (...args) => commands.execute('control.header', args),
     validateRecoveryCommit: (...args) => commands.execute('control.validateRecoveryCommit', args),
-    processCommit: (commit, context) =>
+    processCommit: ({ commit, context }) =>
       commands.execute(
         'control.processCommit',
         { commit, context },
@@ -730,15 +761,16 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         )
         scope.assertLive()
         const restored = handle
-        scope.call(() =>
-          validateRegistryHandle({
-            handle: restored,
-            key,
-            record,
-            trust: source.trust,
-            environment,
-            ownerDID: params.identity.id,
-          }),
+        await scope.call(
+          async () =>
+            await validateRegistryHandle({
+              handle: restored,
+              key,
+              record,
+              trust: source.trust,
+              environment,
+              ownerDID: params.identity.id,
+            }),
         )
         return handle
       }

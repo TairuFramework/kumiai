@@ -46,7 +46,10 @@ test.each(['real-mls', 'double'] as const)(
     try {
       const topicID = 'terminal-saved-plaintext'
       const aad = encodeAppAAD({ topicID, intent: 'log' })
-      const ciphertext = await group.sender.handle.encrypt(encodeEventFrame('posted', {}), { aad })
+      const ciphertext = await group.sender.handle.encrypt({
+        plaintext: encodeEventFrame({ prc: 'posted', data: {} }),
+        aad,
+      })
       const frame = {
         ...group.key,
         id: frameID(topicID, ciphertext),
@@ -55,7 +58,7 @@ test.each(['real-mls', 'double'] as const)(
         segment: group.access().epoch(),
         position: '01',
       }
-      await group.receiver().unwrap(ciphertext, { expectedAAD: aad, frame })
+      await group.receiver().unwrap({ bytes: ciphertext, expectedAAD: aad, frame })
       const f = group.fixture()
       const mls = await createRegistryGroupMLS({
         registry: f.registry,
@@ -72,24 +75,27 @@ test.each(['real-mls', 'double'] as const)(
         source: 'removal',
         prepare: async (scope) => {
           const epoch = await scope.readEpoch()
-          return scope.prepareCommit(commit, {
-            adoption: (staged) => ({
-              mutationID: crypto.randomUUID(),
-              changes: {
-                commitOnce: null,
-                cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
-                putApplied: [
-                  {
-                    epoch,
-                    digest: digestAppliedCommit(commit),
-                    payloadDigest: 'removal',
-                    sequenceID: asLogPosition('01'),
-                    opID: null,
-                    removed: staged.removed,
-                  },
-                ],
-              },
-            }),
+          return scope.prepareCommit({
+            commit,
+            context: {
+              adoption: (staged) => ({
+                mutationID: crypto.randomUUID(),
+                changes: {
+                  commitOnce: null,
+                  cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+                  putApplied: [
+                    {
+                      epoch,
+                      digest: digestAppliedCommit(commit),
+                      payloadDigest: 'removal',
+                      sequenceID: asLogPosition('01'),
+                      opID: null,
+                      removed: staged.removed,
+                    },
+                  ],
+                },
+              }),
+            },
           })
         },
       })
@@ -301,7 +307,7 @@ test.each(['restore', 'seal'] as const)(
       identity: member.identity,
       entrySlot: member.slot,
     })
-    const request = await port.createRecoveryRequest('terminal-capture')
+    const request = await port.createRecoveryRequest({ requestID: 'terminal-capture' })
     const restoreGroup = Mls.restoreGroup
     const restore = vi.spyOn(Mls, 'restoreGroup').mockImplementation(async (...args) => {
       const result = await restoreGroup(...args)
@@ -444,14 +450,14 @@ test.each(sourceReplayModes)(
     const wire = await f.registry.sourceWire(group.key)
     const cryptoPort = group.receiver()
     exporter.mockClear()
-    await cryptoPort.exportSecret('live-calibration')
+    await cryptoPort.exportSecret({ label: 'live-calibration' })
     expect(exporter, 'live exporter reaches its primitive').toHaveBeenCalled()
     const commit = await group.prepareCommit(0)
     header.mockClear()
     await mls.readCommitHeader(commit)
     expect(header, 'live header reaches its primitive').toHaveBeenCalled()
     keyGenerations = 0
-    const liveRequest = await mls.createRecoveryRequest('live-calibration')
+    const liveRequest = await mls.createRecoveryRequest({ requestID: 'live-calibration' })
     expect(keyGenerations, 'live recovery reaches private key generation').toBeGreaterThan(0)
     mls.releaseRecoveryRequest(liveRequest.requestKey)
     const mutationID = crypto.randomUUID()
@@ -462,24 +468,27 @@ test.each(sourceReplayModes)(
         source: 'removal',
         prepare: async (scope) => {
           const epoch = await scope.readEpoch()
-          return scope.prepareCommit(commit, {
-            adoption: (staged) => ({
-              mutationID,
-              changes: {
-                commitOnce: null,
-                cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
-                putApplied: [
-                  {
-                    epoch,
-                    digest: digestAppliedCommit(commit),
-                    payloadDigest: 'removal',
-                    sequenceID: asLogPosition('01'),
-                    opID: null,
-                    removed: staged.removed,
-                  },
-                ],
-              },
-            }),
+          return scope.prepareCommit({
+            commit,
+            context: {
+              adoption: (staged) => ({
+                mutationID,
+                changes: {
+                  commitOnce: null,
+                  cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+                  putApplied: [
+                    {
+                      epoch,
+                      digest: digestAppliedCommit(commit),
+                      payloadDigest: 'removal',
+                      sequenceID: asLogPosition('01'),
+                      opID: null,
+                      removed: staged.removed,
+                    },
+                  ],
+                },
+              }),
+            },
           })
         },
       })
@@ -513,9 +522,9 @@ test.each(sourceReplayModes)(
       const restore = vi.spyOn(Mls, 'restoreGroup')
       try {
         const calls = [
-          () => cryptoPort.exportSecret('closed'),
+          () => cryptoPort.exportSecret({ label: 'closed' }),
           () => mls.readCommitHeader(commit),
-          () => mls.createRecoveryRequest('closed'),
+          () => mls.createRecoveryRequest({ requestID: 'closed' }),
         ].map((work) =>
           Promise.resolve()
             .then<unknown>(() => work())
@@ -529,9 +538,9 @@ test.each(sourceReplayModes)(
           expect(result).toBeInstanceOf(PeerRemovedError)
         assertNoPrimitives()
         for (const work of [
-          () => cryptoPort.exportSecret('after-proof'),
+          () => cryptoPort.exportSecret({ label: 'after-proof' }),
           () => mls.readCommitHeader(commit),
-          () => mls.createRecoveryRequest('after-proof'),
+          () => mls.createRecoveryRequest({ requestID: 'after-proof' }),
         ])
           await expect(Promise.resolve().then<unknown>(() => work())).rejects.toBeInstanceOf(
             PeerRemovedError,

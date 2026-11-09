@@ -21,7 +21,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         seq: 0,
         protocol: 'chat',
         prc: 'posted',
-        data: encodeEventFrame('posted', {}),
+        data: encodeEventFrame({ prc: 'posted', data: {} }),
         status: 'accepted' as const,
         lastAttempt: null,
       }
@@ -68,7 +68,7 @@ for (const mode of ['real-mls', 'double'] as const)
                   seq,
                   protocol: 'chat',
                   prc: 'posted',
-                  data: encodeEventFrame('posted', {}),
+                  data: encodeEventFrame({ prc: 'posted', data: {} }),
                   status: 'accepted',
                   lastAttempt: {
                     incarnation: f.key.incarnation,
@@ -379,7 +379,7 @@ for (const mode of ['real-mls', 'double'] as const)
             seq: 10,
             protocol: 'chat',
             prc: 'posted',
-            data: encodeEventFrame('posted', {}),
+            data: encodeEventFrame({ prc: 'posted', data: {} }),
             status: 'accepted',
             lastAttempt: {
               incarnation: f.key.incarnation,
@@ -463,7 +463,7 @@ for (const mode of ['real-mls', 'double'] as const)
             seq: 10,
             protocol: 'chat',
             prc: 'posted',
-            data: encodeEventFrame('posted', {}),
+            data: encodeEventFrame({ prc: 'posted', data: {} }),
             status: 'accepted',
             lastAttempt: {
               incarnation: f.key.incarnation,

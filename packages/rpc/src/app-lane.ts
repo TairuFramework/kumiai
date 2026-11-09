@@ -613,7 +613,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     at: Anchor,
   ): Promise<{ frames: Array<AppFrame>; cursor: AppCursor } | undefined> => {
     const generation = segmentGeneration
-    const topicID = protocolTopic(at.secret, at.epoch, name)
+    const topicID = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name })
     let frames = segment.get(topicID)
     if (frames == null) {
       frames = []
@@ -673,7 +673,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const expireTopics = (): void => {
     const active = new Set(
       activeAnchors().flatMap((at) =>
-        Object.keys(protocols).map((name) => protocolTopic(at.secret, at.epoch, name)),
+        Object.keys(protocols).map((name) =>
+          protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name }),
+        ),
       ),
     )
     for (const topicID of new Set([
@@ -1344,11 +1346,15 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                 throw new Error('Retained frame refuses metadata')
               }
               if (crypto.pending == null) {
-                opened = await crypto.unwrap(input.ciphertext, { expectedAAD: input.expectedAAD })
+                opened = await crypto.unwrap({
+                  bytes: input.ciphertext,
+                  expectedAAD: input.expectedAAD,
+                })
                 results = []
               } else {
                 if (!openedFrameIDs.has(input.frame.id)) {
-                  await crypto.unwrap(input.ciphertext, {
+                  await crypto.unwrap({
+                    bytes: input.ciphertext,
                     expectedAAD: input.expectedAAD,
                     frame: input.frame,
                   })
@@ -1460,7 +1466,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                 message?.payload?.typ === 'event' &&
                 typeof prc === 'string' &&
                 protocol !== undefined &&
-                retentionOf(protocol, prc) === 'log'
+                retentionOf({ protocol, procedureName: prc }) === 'log'
               ) {
                 progress = true
                 try {

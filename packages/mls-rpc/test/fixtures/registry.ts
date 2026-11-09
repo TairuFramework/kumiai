@@ -6,6 +6,7 @@ import {
   checkpointSignatureInput,
   commitKeyRotation,
   createGroup,
+  createNobleCryptoProvider,
   decodeClientState,
   decodeEpochRosterFact,
   encodeClientState,
@@ -13,6 +14,7 @@ import {
   type GroupHandle,
   type GroupOptions,
   GroupRestoreError as InvalidCandidateError,
+  nobleCryptoProvider,
   restoreGroup,
 } from '@kumiai/mls'
 import type { StoredRejoinRecord } from '@kumiai/rpc'
@@ -521,7 +523,14 @@ async function assemble(
 ): Promise<RegistryFixture> {
   const environment: RecoveryEnvironment = {
     identity,
-    options: registryOptions(params.options ?? {}),
+    options: registryOptions({
+      ...params.options,
+      cryptoProvider:
+        params.options?.cryptoProvider ??
+        (params.options?.crypto === undefined
+          ? nobleCryptoProvider
+          : createNobleCryptoProvider({ crypto: params.options.crypto })),
+    }),
   }
   const storage = await createStorageFixture({
     id: params.groupID,
@@ -584,9 +593,9 @@ async function assemble(
     const observe = decryptObservers.get(fixture)
     if (observe !== undefined) {
       const decrypt = handle.decrypt.bind(handle)
-      handle.decrypt = (ciphertext, options) => {
+      handle.decrypt = ({ message: ciphertext, ...options }) => {
         observe(ciphertext)
-        return decrypt(ciphertext, options)
+        return decrypt({ message: ciphertext, ...options })
       }
     }
     const stagedObserver = stagedDecryptObservers.get(fixture)
@@ -594,7 +603,7 @@ async function assemble(
       const decryptStaged = handle.decryptStaged.bind(handle)
       handle.decryptStaged = async (...args) => {
         const result = await decryptStaged(...args)
-        await stagedObserver(args[0])
+        await stagedObserver(args[0].message)
         return result
       }
     }
@@ -659,13 +668,13 @@ async function assemble(
     environment,
     async makeHandle(epoch, groupID = params.groupID) {
       if (!Number.isSafeInteger(epoch) || epoch < 0) throw new Error('Invalid fixture epoch')
-      let handle = (await createGroup(identity, groupID, environment.options)).group
+      let handle = (await createGroup({ identity, groupID, ...environment.options })).group
       while (Number(handle.epoch) < epoch) handle = (await commitKeyRotation(handle)).newGroup
       return registryHandle({ mode: params.mode, handle, options: environment.options })
     },
     stateBytes: (handle) => encodeClientState(handle.state),
     async advanceSender(handle) {
-      await handle.encrypt(new Uint8Array([9]))
+      await handle.encrypt({ plaintext: new Uint8Array([9]) })
     },
     async authenticator(handle) {
       return handle.state.keySchedule.epochAuthenticator.slice()
@@ -1290,7 +1299,11 @@ export async function createForkNoticeFixture(params: {
         epochAuthenticator: handle.state.keySchedule.epochAuthenticator.slice(),
         ledger: handle.ledgerTokens,
       },
-      trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+      trust: await recoveryTrustFor(
+        handle,
+        key,
+        await fixture.device.groups.loadTrust(key.groupID),
+      ),
     })
   }
   if (!params.deferSplit) await install()
@@ -1529,8 +1542,13 @@ export async function createNotMemberFixture(
           ...multiKey,
           publicKey: alternateKey.publicKey,
           privateKey: alternateKey.privateKey,
-          signToken: (payload) =>
-            multiKey.signToken(payload, { kid: alternateKey.fragment, embedLongForm: true }),
+          signToken: ({ payload, ...options }) =>
+            multiKey.signToken({
+              payload,
+              ...options,
+              kid: alternateKey.fragment,
+              embedLongForm: true,
+            }),
         }
   const splitEpoch = params.splitEpoch ?? 10
   const localEpoch = params.localEpoch ?? 20
@@ -1576,16 +1594,17 @@ export async function createNotMemberFixture(
             parent: await lifecycle.trustedGrant(base.responder.identity),
           },
     )
-    const bundle = await createKeyPackageBundle(identity, { controller })
+    const bundle = await createKeyPackageBundle({ identity, controller })
     const { invite } = await createInvite({
       group: common,
       identity: base.responder.identity,
       recipientDID: identity.id,
     })
-    const added = await commitInvite(common, bundle.publicPackage, invite)
+    const added = await commitInvite({ group: common, keyPackage: bundle.publicPackage, invite })
     common = added.newGroup
-    await own.processMessage(added.commitMessage)
-    for (const previous of additionals) await previous.handle.processMessage(added.commitMessage)
+    await own.processMessage({ message: added.commitMessage })
+    for (const previous of additionals)
+      await previous.handle.processMessage({ message: added.commitMessage })
     additionals.push({
       identity,
       fixture: null,
@@ -1603,9 +1622,9 @@ export async function createNotMemberFixture(
   while (Number(common.epoch) < splitEpoch - 1) {
     const rotation = await commitKeyRotation(common)
     common = rotation.newGroup
-    await own.processMessage(rotation.commitMessage)
+    await own.processMessage({ message: rotation.commitMessage })
     for (const additional of additionals)
-      await additional.handle.processMessage(rotation.commitMessage)
+      await additional.handle.processMessage({ message: rotation.commitMessage })
   }
   const local = await createRegistryFixture({
     mode: params.mode ?? 'real-mls',
@@ -1656,7 +1675,11 @@ export async function createNotMemberFixture(
         epoch: Number(handle.epoch),
         epochAuthenticator: handle.state.keySchedule.epochAuthenticator.slice(),
       },
-      trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+      trust: await recoveryTrustFor(
+        handle,
+        key,
+        await fixture.device.groups.loadTrust(key.groupID),
+      ),
     })
   }
   for (const additional of additionals) {
@@ -1675,15 +1698,16 @@ export async function createNotMemberFixture(
   const continuers: Array<RegistryFixture> = []
   const { proposeSelfRemoval, commitSelfRemovals } = await import('@kumiai/mls')
   const removal = await proposeSelfRemoval(await clone(own))
-  await common.processMessage(removal.frame)
-  for (const additional of additionals) await additional.handle.processMessage(removal.frame)
+  await common.processMessage({ message: removal.frame })
+  for (const additional of additionals)
+    await additional.handle.processMessage({ message: removal.frame })
   const removed = await commitSelfRemovals(common)
   if (removed === null) throw new Error('Missing excluding branch')
   let excluding = removed.newGroup
   await install(remote, remoteKey, excluding)
   for (const additional of additionals) {
     if (additional.fixture === null) throw new Error('Missing additional responder fixture')
-    await additional.handle.processMessage(removed.commitMessage)
+    await additional.handle.processMessage({ message: removed.commitMessage })
     await install(additional.fixture, remoteKey, additional.handle)
   }
   while (Number(excluding.epoch) < remoteEpoch) {
@@ -1692,7 +1716,7 @@ export async function createNotMemberFixture(
     await install(remote, remoteKey, excluding)
     for (const additional of additionals) {
       if (additional.fixture === null) throw new Error('Missing additional responder fixture')
-      await additional.handle.processMessage(rotation.commitMessage)
+      await additional.handle.processMessage({ message: rotation.commitMessage })
       await install(additional.fixture, remoteKey, additional.handle)
     }
   }
@@ -1712,12 +1736,15 @@ export async function createNotMemberFixture(
     }
     const creatorBinding1 = await bindingFor(alternate)
     const fork = (
-      await createGroup(alternate, own.groupID, {
+      await createGroup({
+        identity: alternate,
+        groupID: own.groupID,
         controllerLog: { chain: creatorBinding1.prefix, events: [] },
         controller: creatorBinding1,
       })
     ).group
-    const bundle = await createKeyPackageBundle(base.requester.identity, {
+    const bundle = await createKeyPackageBundle({
+      identity: base.requester.identity,
       controller: await bindingFor(base.requester.identity, undefined, {
         identity: alternate,
         parent: await trustedGrant(alternate),
@@ -1728,7 +1755,7 @@ export async function createNotMemberFixture(
       identity: alternate,
       recipientDID: base.requester.identity.id,
     })
-    const added = await commitInvite(fork, bundle.publicPackage, invite)
+    const added = await commitInvite({ group: fork, keyPackage: bundle.publicPackage, invite })
     const requester = (
       await processWelcome({
         identity: base.requester.identity,
@@ -1753,11 +1780,11 @@ export async function createNotMemberFixture(
     while (Number(handle.epoch) < splitEpoch - 1) {
       const rotation = await commitKeyRotation(handle)
       handle = rotation.newGroup
-      await requester.processMessage(rotation.commitMessage)
+      await requester.processMessage({ message: rotation.commitMessage })
       await install(fixture, key, handle)
     }
     const removal = await proposeSelfRemoval(requester)
-    await handle.processMessage(removal.frame)
+    await handle.processMessage({ message: removal.frame })
     const removed = await commitSelfRemovals(handle)
     if (removed === null) throw new Error('Missing alternate-key responder exclusion')
     handle = removed.newGroup
@@ -1771,7 +1798,7 @@ export async function createNotMemberFixture(
   while (Number(own.epoch) < localEpoch) {
     const rotation = await commitKeyRotation(own)
     own = rotation.newGroup
-    await continuing.processMessage(rotation.commitMessage)
+    await continuing.processMessage({ message: rotation.commitMessage })
     await install(local, localKey, own)
   }
   let localFixture = local
@@ -1821,7 +1848,11 @@ export async function createNotMemberFixture(
         identity: base.requester.identity,
       }),
     async proof(requestID = crypto.randomUUID()) {
-      const request = await localMLS.createRecoveryRequest(requestID, undefined, splitEpoch)
+      const request = await localMLS.createRecoveryRequest({
+        requestID,
+        deadlineMs: undefined,
+        comparisonEpoch: splitEpoch,
+      })
       const evidence = await remoteMLS.capturedRecovery?.sealRosterAbsence?.(request.request, null)
       if (evidence == null) throw new Error('Missing signed absence proof')
       return { ...request, evidence, requestID }
@@ -1845,7 +1876,11 @@ export async function createNotMemberFixture(
         target: { targetID: 'diagnostic-hub', topicID: 'diagnostic-commits' },
       })
       const requestID = crypto.randomUUID()
-      const held = await localMLS.createRecoveryRequest(requestID, undefined, splitEpoch)
+      const held = await localMLS.createRecoveryRequest({
+        requestID,
+        deadlineMs: undefined,
+        comparisonEpoch: splitEpoch,
+      })
       const evidence = await responder.capturedRecovery?.sealRosterAbsence?.(held.request, null)
       if (evidence == null) throw new Error('Missing second signed absence')
       return { ...held, evidence, requestID, responderDID: additional.identity.id }

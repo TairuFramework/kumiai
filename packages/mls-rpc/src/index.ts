@@ -83,6 +83,7 @@ export {
   encodeControlJournal,
 } from './control-journal.js'
 export { createControlValidationPort } from './control-validation.js'
+export type { DeriveEntryKeyParams, OpenEntriesParams, SealEntriesParams } from './crypto.js'
 export {
   createGroupCrypto,
   deriveEntryKey,

@@ -16,7 +16,6 @@ import {
   foldEnvelope,
   GROUP_ANCHOR_EXTENSION_TYPE,
   GroupHandle,
-  type GroupHandleParams,
   type GroupMember,
   type GroupOptions,
   type HoldingToken,
@@ -162,7 +161,7 @@ const { assertSenderNotLapsed } = (await import(
     tree: ClientState['ratchetTree']
     leafIndex: number
     extensions: ClientState['groupContext']['extensions']
-  }): void
+  }): Promise<void>
 }
 const { buildCommitPolicyContext } = (await import(
   new URL('../../../mls/src/group-handle.ts', import.meta.url).href
@@ -183,6 +182,7 @@ const { fakeEpochSecret } = (await import(
   fakeEpochSecret(epoch: number, label: string, length: number, secret: Uint8Array): Uint8Array
 }
 
+const suspendedProjections = new WeakSet<MemoryMLS>()
 const verifiedLedgers = new WeakMap<MemoryMLS, Map<string, VerifiedLedgerEntry>>()
 
 function model(
@@ -198,7 +198,10 @@ function model(
   const mls = createMemoryGroupMLS({
     openEntries: (blob) => {
       try {
-        return openEntries(exportedSecret(state, mls, entryLabel, new Uint8Array(), 32), blob)
+        return openEntries({
+          key: exportedSecret(state, mls, entryLabel, new Uint8Array(), 32),
+          sealed: blob,
+        })
       } catch (error) {
         if (error instanceof LedgerEntryRefusedError) return encodeLedgerEntries([])
         throw error
@@ -216,11 +219,11 @@ function model(
     retainKeysForEpochs: options.keyRetention?.retainKeysForEpochs,
     ledgerEntries,
     entryDigest: ledgerEntryDigest,
-    computeLedgerHead: (ids) => toB64U(computeHead(credential.groupID, ids)),
+    computeLedgerHead: (ids) => toB64U(computeHead({ groupID: credential.groupID, entryIDs: ids })),
     validateLedgerEntries: async (tokens, previous) => {
       const entries = await Promise.all(
         tokens.map(async (token) => {
-          const entry = await verifyLedgerEntry(token)
+          const entry = await verifyLedgerEntry({ token })
           if (entry === null || entry.entry.groupID !== credential.groupID)
             throw new InvalidCandidateError('Invalid memory ledger')
           return { token, entryID: ledgerEntryDigest(token), verified: entry }
@@ -235,7 +238,7 @@ function model(
             options,
           }),
         )
-        const result = foldEnvelope({
+        const result = await foldEnvelope({
           entries,
           baseRoster: base.roster,
           baseRegistry: base.registry,
@@ -256,7 +259,7 @@ function model(
           if (
             !(await verifyDeviceEntry(entry as VerifiedLedgerEntry<DeviceValue>, {
               bindingOfDID: (did) => base.bindingOfDID(did),
-              controllerOf: (did) => controllerOf(base.registry, did),
+              controllerOf: (did) => controllerOf({ registry: base.registry, deviceDID: did }),
             }))
           )
             throw new Error('Invalid memory device proof')
@@ -534,12 +537,20 @@ function exportedSecret(
 export class MemoryControlHandle extends GroupHandle {
   #mls: MemoryMLS
   #view: ClientState
+  #projectionHandle: GroupHandle
 
-  constructor(params: GroupHandleParams & { model: MemoryMLS }) {
+  constructor(params: ConstructorParameters<typeof GroupHandle>[0] & { model?: MemoryMLS }) {
     super(params)
+    if (params.model === undefined) throw new Error('Missing memory model')
     this.#mls = params.model
     this.#view = params.state
     models.set(this, params.model)
+    this.#projectionHandle = super.clone()
+    const adopt = this.#mls.adopt.bind(this.#mls)
+    this.#mls.adopt = async (...args) => {
+      await adopt(...args)
+      if (!suspendedProjections.has(this.#mls)) await this.#refreshProjection()
+    }
   }
 
   override get state(): ClientState {
@@ -589,7 +600,12 @@ export class MemoryControlHandle extends GroupHandle {
   }
 
   #projection(): GroupHandle {
-    return new GroupHandle({
+    return this.#projectionHandle
+  }
+
+  async #refreshProjection(): Promise<void> {
+    this.#projectionHandle = await GroupHandle.create({
+      crypto: this.crypto,
       state: this.state,
       credential: this.credential,
       // Do not replace the live context's deny provider with a snapshot.
@@ -603,10 +619,16 @@ export class MemoryControlHandle extends GroupHandle {
   }
 
   override get ledger(): GroupHandle['ledger'] {
-    return models.has(this) ? this.#projection().ledger : super.ledger
+    if (!models.has(this)) return super.ledger
+    const projected = this.#projection().ledger
+    return this.#mls.ledgerTokens().map((token) => {
+      const entry = projected.find((entry) => entry.token === token)
+      if (entry === undefined) throw new Error('Missing verified memory projection')
+      return entry
+    })
   }
   override get ledgerTokens(): GroupHandle['ledgerTokens'] {
-    return models.has(this) ? this.#projection().ledgerTokens : super.ledgerTokens
+    return models.has(this) ? this.#mls.ledgerTokens() : super.ledgerTokens
   }
   override get roster(): GroupHandle['roster'] {
     return models.has(this) ? this.#projection().roster : super.roster
@@ -624,11 +646,19 @@ export class MemoryControlHandle extends GroupHandle {
     return this.ledgerTokens
   }
   override async isLedgerComplete() {
+    const available = this.#mls.ledgerTokens()
+    const projected = this.#projection().ledgerTokens
+    if (
+      available.length !== projected.length ||
+      available.some((token, index) => token !== projected[index])
+    )
+      return false
     return this.#projection().isLedgerComplete()
   }
 
   override async applyLedgerEntries(tokens: Array<string>): Promise<Array<VerifiedLedgerEntry>> {
     await this.#mls.applyLedgerEntries(tokens)
+    await this.#refreshProjection()
     return tokens.map((token) => {
       const verified = verifiedLedgers.get(this.#mls)?.get(token)
       if (verified === undefined) throw new Error('Unverified memory ledger projection')
@@ -636,17 +666,16 @@ export class MemoryControlHandle extends GroupHandle {
     })
   }
 
-  override async bootstrapLedger(
-    tokens: Array<string>,
-    opts?: {
-      persist?: (handle: GroupHandle, context: { holding: HoldingToken }) => Promise<void> | void
-    },
-  ): Promise<void> {
+  override async bootstrapLedger({
+    tokens,
+    ...opts
+  }: Parameters<GroupHandle['bootstrapLedger']>[0]): Promise<void> {
     return serializeHandle(this, async (holding) => {
-      await this.#mls.bootstrapLedger(
-        tokens,
-        opts?.persist === undefined ? undefined : () => opts.persist?.(this, { holding }),
-      )
+      await this.#mls.bootstrapLedger(tokens, async () => {
+        await this.#refreshProjection()
+        await opts.persist?.(this, { holding })
+      })
+      await this.#refreshProjection()
     })
   }
 
@@ -654,11 +683,11 @@ export class MemoryControlHandle extends GroupHandle {
     return this.#projection().sendAdmission()
   }
 
-  override async exportSecret(
-    label: string,
-    context: Uint8Array,
+  override async exportSecret({
+    label,
+    context,
     length = 32,
-  ): Promise<Uint8Array> {
+  }: Parameters<GroupHandle['exportSecret']>[0]): Promise<Uint8Array> {
     return exportedSecret(this.#view, this.#mls, label, context, length)
   }
 
@@ -725,10 +754,10 @@ export class MemoryControlHandle extends GroupHandle {
     })
   }
 
-  override async advanceSenderGeneration(
-    target: number,
-    opts?: { maxSteps?: number },
-  ): Promise<void> {
+  override async advanceSenderGeneration({
+    target,
+    ...opts
+  }: Parameters<GroupHandle['advanceSenderGeneration']>[0]): Promise<void> {
     if (!Number.isInteger(target) || target < 0 || target >= 0xffffffff)
       throw new RangeError('Invalid sender generation')
     const maxSteps = opts?.maxSteps
@@ -752,7 +781,7 @@ export class MemoryControlHandle extends GroupHandle {
 
   override async readSenderData(message: Uint8Array) {
     try {
-      const { frame, leaf, generation } = this.#readSenderData(message, {})
+      const { frame, leaf, generation } = await this.#readSenderData(message, {})
       return { epoch: Number(frame.epoch), leaf, generation }
     } catch (error) {
       if (error instanceof CommitValidationUnavailableError) throw error
@@ -760,7 +789,7 @@ export class MemoryControlHandle extends GroupHandle {
     }
   }
 
-  #readSenderData(message: Uint8Array, opts: { expectedAAD?: Uint8Array }) {
+  async #readSenderData(message: Uint8Array, opts: { expectedAAD?: Uint8Array }) {
     const decoded = decode(mlsMessageDecoder, message)
     if (
       decoded?.wireformat !== wireformats.mls_private_message ||
@@ -794,7 +823,7 @@ export class MemoryControlHandle extends GroupHandle {
     if (node?.nodeType !== 1 || !('identity' in node.leaf.credential))
       throw new Error('Unnamed memory sender')
     const senderDID = parseMLSCredentialIdentity(node.leaf.credential.identity).id
-    assertSenderNotLapsed({
+    await assertSenderNotLapsed({
       group: this,
       tree: receiver.ratchetTree,
       leafIndex: leaf,
@@ -817,8 +846,8 @@ export class MemoryControlHandle extends GroupHandle {
     return { frame, leaf, generation, senderDID, key, ciphertext }
   }
 
-  #open(message: Uint8Array, opts: { expectedAAD?: Uint8Array }) {
-    const { frame, leaf, generation, senderDID, key, ciphertext } = this.#readSenderData(
+  async #open(message: Uint8Array, opts: { expectedAAD?: Uint8Array }) {
+    const { frame, leaf, generation, senderDID, key, ciphertext } = await this.#readSenderData(
       message,
       opts,
     )
@@ -861,9 +890,9 @@ export class MemoryControlHandle extends GroupHandle {
     }
   }
 
-  override async decrypt(message: Uint8Array, opts: { expectedAAD?: Uint8Array } = {}) {
+  override async decrypt({ message, ...opts }: Parameters<GroupHandle['decrypt']>[0]) {
     return serializeHandle(this, async () => {
-      const { staged, opened } = this.#open(message, opts)
+      const { staged, opened } = await this.#open(message, opts)
       Object.assign(this.#view, staged)
       // A later envelope rebuild reads retained trees from the model's snapshot.
       captureReceiveState(this.#view, this.#mls)
@@ -871,16 +900,13 @@ export class MemoryControlHandle extends GroupHandle {
     })
   }
 
-  override async decryptStaged(
-    message: Uint8Array,
-    opts: { expectedAAD?: Uint8Array },
-    persist: (
-      stagedState: Uint8Array,
-      opened: { payload: Uint8Array; senderDID: string; aad: Uint8Array },
-    ) => Promise<void>,
-  ) {
+  override async decryptStaged({
+    message,
+    opts,
+    persist,
+  }: Parameters<GroupHandle['decryptStaged']>[0]) {
     return serializeHandle(this, async () => {
-      const { staged, opened } = this.#open(message, opts)
+      const { staged, opened } = await this.#open(message, opts)
       await persist(encodeClientState(staged), opened)
       Object.assign(this.#view, staged)
       captureReceiveState(this.#view, this.#mls)
@@ -917,10 +943,10 @@ export class MemoryControlHandle extends GroupHandle {
     )
   }
 
-  override async processMessage(
-    message: Parameters<GroupHandle['processMessage']>[0],
-    opts?: Parameters<GroupHandle['processMessage']>[1],
-  ): Promise<Uint8Array | null> {
+  override async processMessage({
+    message,
+    ...opts
+  }: Parameters<GroupHandle['processMessage']>[0]): Promise<Uint8Array | null> {
     if (!(message instanceof Uint8Array) || opts?.commitPolicy || this.commitPolicy)
       throw new Error('Unsupported memory commit input or policy')
     return serializeHandle(this, async (holding) => {
@@ -978,7 +1004,7 @@ export class MemoryControlHandle extends GroupHandle {
       for (const token of entries) {
         const id = ledgerEntryDigest(token)
         if (!missing.includes(id)) continue
-        const verified = await verifyLedgerEntry(token)
+        const verified = await verifyLedgerEntry({ token })
         if (
           verified === null ||
           verified.entry.type !== 'note' ||
@@ -1019,35 +1045,40 @@ export class MemoryControlHandle extends GroupHandle {
         })
       }
       if (
-        defaultCommitPolicy(
-          { kind: 'commit', senderLeafIndex: sender.leafIndex, proposals },
-          buildCommitPolicyContext(this, {
+        defaultCommitPolicy({
+          incoming: { kind: 'commit', senderLeafIndex: sender.leafIndex, proposals },
+          context: buildCommitPolicyContext(this, {
             baseRoster: this.roster,
             candidateRoster: this.roster,
             entryIDs: commit.entryIDs,
             enactedDeviceEntries: [],
           }),
-        ) !== 'accept'
+        }) !== 'accept'
       )
         throw new Error('Memory commit refused by default policy')
       const previous = this.#mls.serializeState()
       const view = structuredClone(this.state)
       try {
-        const result = await this.#mls.processCommit(message, {
-          senderDID: header.committerDID,
-          sealedEntries: sealEntries(
-            exportedSecret(this.#view, this.#mls, ENTRY_SEAL_LABEL, new Uint8Array(), 32),
-            encodeLedgerEntries([...resolved.values()]),
-          ),
+        const result = await this.#mls.processCommit({
+          commit: message,
+          context: {
+            senderDID: header.committerDID,
+            sealedEntries: sealEntries({
+              key: exportedSecret(this.#view, this.#mls, ENTRY_SEAL_LABEL, new Uint8Array(), 32),
+              entries: encodeLedgerEntries([...resolved.values()]),
+            }),
+          },
         })
         if (!result.applied) throw new Error('Memory commit refused')
         Object.assign(this.#view, envelope(this.#view, this.#mls))
         if (removedLeaves.has(this.#view.privatePath.leafIndex))
           this.#view.groupActiveState = { kind: 'removedFromGroup' }
+        await this.#refreshProjection()
         await opts?.persist?.(this, { holding })
       } catch (error) {
         this.#mls.restoreState(previous)
         Object.assign(this.#view, view)
+        await this.#refreshProjection()
         throw error
       }
       const surfaced = this.ledger.slice(-commit.entryIDs.length).map((entry) => entry.verified)
@@ -1133,16 +1164,20 @@ export async function restoreMemoryControlHandle(params: {
   for (const entry of restored.ledger) verified.set(entry.token, entry.verified)
   return bindSourceControlPrimitives(
     restrictCommitAuthoring(
-      new MemoryControlHandle({
-        state,
-        credential: restored.credential,
-        context: restored.context,
-        ledger: restored.ledger,
-        commitPolicy: options.commitPolicy,
-        resolveLedgerEntries: options.resolveLedgerEntries,
-        onLedgerEntries: options.onLedgerEntries,
-        model: mls,
-      }),
+      await MemoryControlHandle.create(
+        Object.assign(
+          {
+            state,
+            credential: restored.credential,
+            context: restored.context,
+            ledger: restored.ledger,
+            commitPolicy: options.commitPolicy,
+            resolveLedgerEntries: options.resolveLedgerEntries,
+            onLedgerEntries: options.onLedgerEntries,
+          },
+          { model: mls },
+        ),
+      ),
     ),
     {
       restoreSource: restoreMemoryControlSource,
@@ -1211,11 +1246,16 @@ export async function buildSealedMemoryOperation(
             : target === null || !namedEntries
               ? []
               : [
-                  await signLedgerEntry(createFullIdentity(sourceState.signaturePrivateKey), {
-                    type: 'note',
-                    groupID: handle.groupID,
-                    subject: handle.credential.id,
-                    value: target,
+                  await signLedgerEntry({
+                    identity: await createFullIdentity({
+                      privateKey: sourceState.signaturePrivateKey,
+                    }),
+                    entry: {
+                      type: 'note',
+                      groupID: handle.groupID,
+                      subject: handle.credential.id,
+                      value: target,
+                    },
                   }),
                 ]
     const commit = mls.buildCommit(
@@ -1229,6 +1269,7 @@ export async function buildSealedMemoryOperation(
     let candidate: Uint8Array
     let candidateAuthenticator: Uint8Array
     let candidateLedger: Array<string>
+    suspendedProjections.add(mls)
     try {
       await mls.adopt(commit)
       candidate = encodeClientState(envelope(sourceState, mls))
@@ -1236,6 +1277,7 @@ export async function buildSealedMemoryOperation(
       candidateLedger = mls.ledgerTokens()
     } finally {
       mls.restoreState(before)
+      suspendedProjections.delete(mls)
     }
     const welcome =
       target === null || managed?.kind === 'remove' ? null : new TextEncoder().encode(target)
@@ -1291,8 +1333,11 @@ export function sealedMemoryValidation(entryLabel = ENTRY_SEAL_LABEL): ControlVa
         const { commit, sealedEntries } = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
         if (!verifyMemoryCommitTag(commit, identity.authenticator)) return null
         const working = source()
-        const result = await working.processCommit(commit, {
-          sealedEntries,
+        const result = await working.processCommit({
+          commit,
+          context: {
+            sealedEntries,
+          },
         })
         return { working, result, header: await source().readCommitHeader(commit) }
       }

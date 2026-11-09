@@ -363,7 +363,7 @@ test('an ordinary rejoin captures a new app anchor', async () => {
   const exportSecret = vi.spyOn(bob.crypto, 'exportSecret')
   expect((await bob.peer.recover()).advanced).toBe(true)
   expect(await bob.mls.readEpoch()).toBe(4)
-  expect(exportSecret).toHaveBeenCalledWith(APP_TOPIC_LABEL)
+  expect(exportSecret).toHaveBeenCalledWith({ label: APP_TOPIC_LABEL })
 })
 
 test('an unlanded same-number anchor record found at startup keeps the anchor', async () => {
@@ -425,7 +425,11 @@ test('incomplete ledgers skip commit processing and later wakeups can retry', as
   await drainUntil(() => complete.mock.calls.length > 0, 'ledger check')
   await vi.advanceTimersByTimeAsync(50)
   await retry
-  expect(requests).toHaveBeenCalledWith(expect.any(String), 100, undefined)
+  expect(requests).toHaveBeenCalledWith({
+    requestID: expect.any(String),
+    deadlineMs: 100,
+    comparisonEpoch: undefined,
+  })
   expect(process).not.toHaveBeenCalled()
   expect(await bob.mls.readEpoch()).toBe(1)
   complete.mockResolvedValue(true)
@@ -510,7 +514,7 @@ test('a walker without an applied epoch record stays silent for an external hist
   await bob.peer.resync()
   const verdict = vi.spyOn(bob.mls, 'sealRecoveryVerdict')
   const requester = createMemoryGroupMLS({ localDID: 'alice', members: ['alice', 'bob'] })
-  const { request } = await requester.createRecoveryRequest('history')
+  const { request } = await requester.createRecoveryRequest({ requestID: 'history' })
   const verify = vi
     .spyOn(bob.mls, 'verifyRecoveryRequest')
     .mockImplementation(requester.verifyRecoveryRequest)
@@ -522,16 +526,16 @@ test('a walker without an applied epoch record stays silent for an external hist
   await hub.publish({
     senderDID: 'alice',
     topicID: rendezvousTopic(secret),
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.recoveryConfirmRequest,
-      await encodeSignedRecoveryConfirmation(requester, {
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+      payload: await encodeSignedRecoveryConfirmation(requester, {
         requestID: 'history',
         request,
         position: published.sequenceID,
         commitDigest: digestAppliedCommit(commit),
         commit,
       }),
-    ),
+    }),
   })
   await drainUntil(() => verify.mock.calls.length > 0, 'confirmation request')
   await bob.peer.resync()

@@ -1,3 +1,19 @@
+export type GroupCryptoExportSecretParams = {
+  label: string
+  length?: number
+}
+
+export type GroupCryptoWrapParams = {
+  bytes: Uint8Array
+  aad?: Uint8Array
+}
+
+export type GroupCryptoUnwrapParams = {
+  bytes: Uint8Array
+  expectedAAD?: Uint8Array
+  frame?: PreOpenAppFrameRef
+}
+
 import type { SafetyHold } from './control/safety.js'
 import type {
   AdoptionExpected,
@@ -22,8 +38,8 @@ import type { CapturedRecoveryPort } from './recovery-types.js'
  * `wrap`/`unwrap` close over the live group and always use current epoch state. `unwrap` returns
  * the authenticated sender (`senderDID`), REQUIRED — see {@link GroupUnwrapResult}.
  *
- * `wrap` takes an optional second argument (AAD), so fixed-topic lanes adapt it to a `ByteTransform`
- * closure, whilst directed lanes call the two-arg form directly. `unwrap`'s optional `expectedAAD`
+ * `wrap` takes an optional `aad`, so fixed-topic lanes adapt it to a `ByteTransform` closure, whilst
+ * directed lanes pass it directly. `unwrap`'s optional `expectedAAD`
  * is compared PRE-OPEN, so a wrong-topic frame costs no ratchet generation.
  *
  * `unwrap` opens current and retained past epochs. Other readable epochs refuse with
@@ -69,8 +85,10 @@ export type GroupCrypto = {
    * the ledger-entry blobs of every commit enacted after its removal, with nothing throwing to
    * say so.
    */
-  exportSecret(label: string, length?: number): ExportSecretResult | Promise<ExportSecretResult>
-  wrap(bytes: Uint8Array, opts?: { aad?: Uint8Array }): Uint8Array | Promise<Uint8Array>
+  exportSecret(
+    params: GroupCryptoExportSecretParams,
+  ): ExportSecretResult | Promise<ExportSecretResult>
+  wrap(params: GroupCryptoWrapParams): Uint8Array | Promise<Uint8Array>
   /**
    * Open a sealed app frame and recover who sent it. Returns {@link GroupUnwrapResult}, whose
    * `senderDID` is REQUIRED: an implementation that cannot name the sender must throw, not return
@@ -80,10 +98,7 @@ export type GroupCrypto = {
    * frames that would otherwise burn a ratchet generation (DoS).
    * A readable frame outside current and retained epochs throws {@link FrameEpochError} before decrypting.
    */
-  unwrap(
-    bytes: Uint8Array,
-    opts?: { expectedAAD?: Uint8Array; frame?: PreOpenAppFrameRef },
-  ): GroupUnwrapResult | Promise<GroupUnwrapResult>
+  unwrap(params: GroupCryptoUnwrapParams): GroupUnwrapResult | Promise<GroupUnwrapResult>
   unwrapBatch?(frames: Array<OpenAppInput>): Promise<Array<OpenAppResult>>
   /** Cleartext app AAD for pre-open routing. Untrusted until unwrap authenticates it. Never throws. */
   frameAAD(bytes: Uint8Array): Uint8Array | null
@@ -203,12 +218,17 @@ export type ProcessCommitResult = {
   validation?: 'unavailable'
 }
 
+export type FrameEpochErrorParams = {
+  frameEpoch: number
+  handleEpoch: number
+}
+
 /** A frame refused against the locked handle epoch, before spending a decrypt key. */
 export class FrameEpochError extends Error {
   #frameEpoch: number
   #handleEpoch: number
 
-  constructor(frameEpoch: number, handleEpoch: number) {
+  constructor({ frameEpoch, handleEpoch }: FrameEpochErrorParams) {
     super(`frame epoch ${frameEpoch} differs from handle epoch ${handleEpoch}`)
     this.name = 'FrameEpochError'
     this.#frameEpoch = frameEpoch
@@ -419,6 +439,11 @@ export type CommitContext = {
   sealedEntries?: Uint8Array
 }
 
+export type PendingRecoveryConfirmationKeyParams = {
+  position: string
+  commitDigest: string
+}
+
 /**
  * A speculative external rejoin. Publication alone never authorises adoption.
  * The caller confirms the target epoch before accepting it.
@@ -429,9 +454,9 @@ export type LegacyPendingRecovery = {
   /** Mark an authoritative binding/lapse/floor refusal. Bounded memory survives ratchets, not restart. */
   markBindingUnusable(): void
   /** Bind judgement to the published tuple and derive from the speculative epoch. */
-  confirmationKey(position: string, commitDigest: string): Promise<Uint8Array>
+  confirmationKey(params: PendingRecoveryConfirmationKeyParams): Promise<Uint8Array>
   /** Call after confirmationKey resolves. Failed bindings or signer gates are advisory. */
-  judgeVerdict(opened: OpenedRecoveryVerdict): 'authoritative' | 'advisory'
+  judgeVerdict(opened: OpenedRecoveryVerdict): Promise<'authoritative' | 'advisory'>
   /** The external-commit bytes, framed at the epoch the sealed GroupInfo described. */
   commit: Uint8Array
   /**
@@ -479,6 +504,45 @@ export type VerifiedRecoveryRequest = {
 /** Confirmation key for an applied external commit, and the epoch it was derived at. */
 export type RecoveryConfirmationKey = { epoch: number; key: Uint8Array }
 
+export type GroupMLSConfirmationKeyParams = {
+  position: string
+  commitDigest: string
+}
+
+export type GroupMLSSealRecoveryVerdictParams = {
+  request: Uint8Array
+  verdict: RecoveryVerdict
+}
+
+export type GroupMLSOpenRecoveryVerdictParams = {
+  requestKey: Uint8Array
+  sealed: Uint8Array
+  requestID: string
+}
+
+export type GroupMLSProcessCommitParams = {
+  commit: Uint8Array
+  context: CommitContext
+}
+
+export type GroupMLSCreateRecoveryRequestParams = {
+  comparisonEpoch?: number
+  requestID: string
+  deadlineMs?: number
+}
+
+export type GroupMLSApplyRecoveryParams = {
+  requestKey: Uint8Array
+  sealed: Uint8Array
+  requestID: string
+}
+
+export type GroupMLSOpenSealedLedgerParams = {
+  requestKey: Uint8Array
+  sealed: Uint8Array
+  requestID: string
+}
+
 /**
  * Consumer-supplied MLS lifecycle port. Sibling to {@link GroupCrypto}: this drives the
  * handshake lane — applying Commits to advance the epoch, re-syncing a stranded peer. group-rpc
@@ -513,12 +577,10 @@ export type GroupMLS = {
   ): Promise<boolean>
   /** Verify public request bytes against immutable group identity, including after terminal. */
   verifyRecoveryRequest(request: Uint8Array): Promise<VerifiedRecoveryRequest | null>
-  confirmationKey(position: string, commitDigest: string): Promise<RecoveryConfirmationKey>
-  sealRecoveryVerdict(request: Uint8Array, verdict: RecoveryVerdict): Promise<Uint8Array>
+  confirmationKey(params: GroupMLSConfirmationKeyParams): Promise<RecoveryConfirmationKey>
+  sealRecoveryVerdict(params: GroupMLSSealRecoveryVerdictParams): Promise<Uint8Array>
   openRecoveryVerdict(
-    sealed: Uint8Array,
-    requestID: string,
-    requestKey: Uint8Array,
+    params: GroupMLSOpenRecoveryVerdictParams,
   ): Promise<OpenedRecoveryVerdict | null>
   /** Published with the epoch, without taking the handle lock. */
   sendAdmission(): SendAdmission
@@ -586,7 +648,7 @@ export type GroupMLS = {
    * Unsupported entry versions also preserve the upgrade diagnostic. Delivery failure supplies
    * no membership refusal or authority to retire a live build.
    */
-  processCommit(commit: Uint8Array, context: CommitContext): Promise<ProcessCommitResult>
+  processCommit(params: GroupMLSProcessCommitParams): Promise<ProcessCommitResult>
   /** Check lifecycle binding availability once before a recovery attempt requests GroupInfo. */
   prepareRecovery(): Promise<'ready' | 'renewal-required'>
   /** Dispose an in-flight request, then clear its reference (caller-owned raw key when unmanaged). */
@@ -598,9 +660,7 @@ export type GroupMLS = {
    * caller-owned private half. The caller retains it for the attempt (durably for a recorded rejoin).
    */
   createRecoveryRequest(
-    requestID: string,
-    deadlineMs?: number,
-    comparisonEpoch?: number,
+    params: GroupMLSCreateRecoveryRequestParams,
   ): Promise<{ request: Uint8Array; requestKey: Uint8Array }>
   /**
    * Answer another member's request: verify the token, check the requester still holds a leaf in
@@ -630,11 +690,7 @@ export type GroupMLS = {
    * reply the AEAD refuses, or one that fails either check, is `null`; a throw is tolerated and
    * read the same way.
    */
-  applyRecovery(
-    sealed: Uint8Array,
-    requestID: string,
-    requestKey: Uint8Array,
-  ): Promise<AppliedRecovery>
+  applyRecovery(params: GroupMLSApplyRecoveryParams): Promise<AppliedRecovery>
   /** Restore the sealed candidate without adopting, rebuilding host callbacks and verdict judgement. */
   restoreRecovery(candidate: Uint8Array, requestKey: Uint8Array): Promise<RestoredPendingRecovery>
   /**
@@ -683,11 +739,7 @@ export type GroupMLS = {
    * a forged, lying, reordered or truncated one fails and is dropped — withhold, never rewrite. A
    * forged reply that merely decrypts costs one gather attempt: denial of service, not compromise.
    */
-  openSealedLedger(
-    sealed: Uint8Array,
-    requestID: string,
-    requestKey: Uint8Array,
-  ): Promise<Array<string> | null>
+  openSealedLedger(params: GroupMLSOpenSealedLedgerParams): Promise<Array<string> | null>
   /**
    * Install a gathered ledger, verified against the authenticated head BEFORE a single entry is
    * folded. REPLACES the ledger this handle holds — sound because a list reproducing the head

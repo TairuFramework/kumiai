@@ -2,7 +2,7 @@ import {
   type EffectClaim,
   type GroupHandle,
   type RevokeBuildResult,
-  type RevokeWithProofParams,
+  type RevokeProofInput,
   revokeWithProof,
 } from '@kumiai/mls'
 import {
@@ -38,7 +38,7 @@ export type PublishRevokeResult =
 export type PublishRevokeProofParams<Protocols extends Record<string, GroupProtocolDefinition>> = {
   peer: GroupPeer<Protocols>
   mls: GroupMLS
-  input: RevokeWithProofParams
+  input: RevokeProofInput
 }
 
 /** Host build routing for a durable proof request. */
@@ -63,7 +63,7 @@ export async function buildRevokeProofOperation(
     if ('group' in params) throw new TypeError('Managed proof builds accept public parameters')
     const body = JSON.parse(new TextDecoder().decode(params.op.body)) as {
       type: string
-      input: RevokeWithProofParams
+      input: RevokeProofInput
     }
     if (body.type !== 'revoke-proof') throw new OperationRejectedError('Not a proof operation')
     return commands.execute('control.revoke', { op: params.op, input: body.input })
@@ -85,20 +85,20 @@ export async function buildRevokeProofOnHandle(params: {
   group: GroupHandle
   incarnation: number
   op: Operation
-  input?: RevokeWithProofParams
+  input?: RevokeProofInput
   options: RevokeJournalOptions
 }): Promise<HostBuilt> {
   const body =
     params.input === undefined
       ? (JSON.parse(new TextDecoder().decode(params.op.body)) as {
           type: string
-          input: RevokeWithProofParams
+          input: RevokeProofInput
         })
       : { type: 'revoke-proof', input: params.input }
   if (body.type !== 'revoke-proof') throw new OperationRejectedError('Not a proof operation')
   const { group, incarnation } = params
   const priorTokens = new Set(group.ledgerTokens)
-  const result = await revokeWithProof(group, body.input)
+  const result = await revokeWithProof({ group, ...body.input })
   if (result.status !== 'built') throw new OperationRejectedError(JSON.stringify(result))
   const { newGroup, commitMessage } = result.result
   const journal = await params.options.serializeJournal(newGroup)

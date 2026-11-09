@@ -99,6 +99,7 @@ export {
   isHeadMismatch,
   RecoveryRequiredError,
 } from './commit.js'
+export type { EncodeCommitFrameParams } from './commit-frame.js'
 export {
   COMMIT_FRAME_VERSION,
   type CommitFrame,
@@ -199,6 +200,19 @@ export type {
 } from './control/types.js'
 export { executableOperations } from './control/types.js'
 export { deliverObligations } from './control/welcome.js'
+export type {
+  GroupCryptoExportSecretParams,
+  GroupCryptoUnwrapParams,
+  GroupCryptoWrapParams,
+  GroupMLSApplyRecoveryParams,
+  GroupMLSConfirmationKeyParams,
+  GroupMLSCreateRecoveryRequestParams,
+  GroupMLSOpenRecoveryVerdictParams,
+  GroupMLSOpenSealedLedgerParams,
+  GroupMLSProcessCommitParams,
+  GroupMLSSealRecoveryVerdictParams,
+  PendingRecoveryConfirmationKeyParams,
+} from './crypto.js'
 export {
   type AppFrameRef,
   AppFrameStorageError,
@@ -287,6 +301,7 @@ export {
   type HandshakeKind,
 } from './handshake.js'
 export type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
+export type { CreateLedgerEntryResolverParams } from './ledger-entries.js'
 export {
   createLedgerEntryResolver,
   DeliveredEntryCopyError,
@@ -326,6 +341,8 @@ export {
   type StrandKind,
   type StrandObservation,
 } from './peer.js'
+export type { GroupPeerDropAppFrameParams } from './peer-types.js'
+export type { RetentionOfParams } from './protocol.js'
 export {
   defineGroupProtocol,
   type GroupProcedureDefinition,
@@ -334,6 +351,13 @@ export {
   type Retention,
   retentionOf,
 } from './protocol.js'
+export type {
+  EncodeLedgerReplyParams,
+  EncodeLedgerRequestParams,
+  EncodeRecoveryReplyParams,
+  EncodeRecoveryRequestParams,
+  EncodeRecoveryVerdictParams,
+} from './recovery.js'
 export {
   decodeLedgerReply,
   decodeLedgerRequest,

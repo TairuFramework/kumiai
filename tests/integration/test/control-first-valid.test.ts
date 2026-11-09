@@ -54,13 +54,16 @@ async function firstValidRunner(withPastPrefix = false) {
     const author = group.members[1]
     if (author === undefined) throw new Error('Missing prefix author')
     const rotated = await commitKeyRotation(author.handle)
-    pastPrefix = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(rotated.commitMessage, new Uint8Array()),
-    )
+    pastPrefix = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: rotated.commitMessage,
+        sealedEntries: new Uint8Array(),
+      }),
+    })
     for (const member of [group.committer, ...group.members]) {
       if (member === author) member.handle = rotated.newGroup
-      else await member.handle.processMessage(rotated.commitMessage)
+      else await member.handle.processMessage({ message: rotated.commitMessage })
     }
   }
   const wire = createWireHub()
@@ -115,10 +118,14 @@ async function firstValidRunner(withPastPrefix = false) {
     recipientDID: invitee.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle(invitee)
+  const bundle = await createKeyPackageBundle({ identity: invitee })
   let candidate: GroupHandle | undefined
   const builds = vi.fn(async (_op: Operation, supplied: GroupHandle) => {
-    const committed = await commitInvite(supplied, bundle.publicPackage, invite)
+    const committed = await commitInvite({
+      group: supplied,
+      keyPackage: bundle.publicPackage,
+      invite,
+    })
     candidate = committed.newGroup
     return {
       commit: committed.commitMessage,
@@ -140,10 +147,10 @@ async function firstValidRunner(withPastPrefix = false) {
     prepareBuild: member.prepareBuild,
     adopt: member.adoptControl,
     frame: async (built, seal) => ({
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(built.commit, seal.sealed),
-      ),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: built.commit, sealedEntries: seal.sealed }),
+      }),
       publishID: 'saved-invite',
       expectedHead: await head(),
     }),
@@ -233,7 +240,7 @@ test('a classified past-epoch prefix refreshes CAS and retries identical saved b
     const proposer = f.group.members[0]
     if (proposer === undefined) throw new Error('Missing proposer')
     const proposal = await proposer.handle.proposeSelfRemoval()
-    await f.member.mutate((handle) => handle.processMessage(proposal.frame))
+    await f.member.mutate((handle) => handle.processMessage({ message: proposal.frame }))
     expect(Object.keys(f.member.handle().state.unappliedProposals)).toHaveLength(1)
     await stepLiveBuild(f.deps)
     expect(attempts.mock.calls).toEqual([
@@ -299,7 +306,10 @@ test('a foreign private commit with a changed ciphertext tail permits identical 
       committerDID: author.identity.id,
     })
     const prefix = await f.append(
-      encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(changed, new Uint8Array())),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: changed, sealedEntries: new Uint8Array() }),
+      }),
     )
     await f.member.controlWalk.walkCommits()
     const skipped = (await f.member.control.load()).commitOnce
@@ -347,7 +357,10 @@ test('an authenticated foreign refusal still forbids identical saved retry', asy
       committerDID: author.identity.id,
     })
     await f.append(
-      encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, new Uint8Array())),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+      }),
     )
     await f.member.controlWalk.walkCommits()
     expect((await f.member.control.load()).commitOnce?.skipped).toBe(true)
@@ -374,7 +387,10 @@ test.each(['tag', 'reference', 'version'] as const)(
       else if (fault === 'version') blob = new Uint8Array([99])
       else blob = (await f.member.crypto.sealEntries(encodeLedgerEntries([]))).sealed
       const prefix = await f.append(
-        encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(frame.commit, blob)),
+        encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit: frame.commit, sealedEntries: blob }),
+        }),
       )
       await f.member.controlWalk.walkCommits()
       const skipped = await f.member.control.load()
@@ -430,8 +446,14 @@ test('classified poison prefix suppresses retry; later own occurrence installs a
     const proposal = await author.handle.proposeSelfRemoval()
     const poison = [
       new Uint8Array([0xff, 0xff]),
-      encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(proposal.frame, sealedEntries)),
-      encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(policyRefused, sealedEntries)),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: proposal.frame, sealedEntries }),
+      }),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: policyRefused, sealedEntries }),
+      }),
     ]
     const publish = vi.fn(async () => {
       for (const payload of poison) await f.append(payload)
@@ -452,15 +474,18 @@ test('classified poison prefix suppresses retry; later own occurrence installs a
     expect(receive).not.toHaveBeenCalled()
     const commit = decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload).commit
     for (const bytes of [new Uint8Array([0xff, 0xff]), proposal.frame, policyRefused]) {
-      expect(await f.receiverMLS.processCommit(bytes, {})).toMatchObject({
+      expect(await f.receiverMLS.processCommit({ commit: bytes, context: {} })).toMatchObject({
         applied: false,
         advanced: false,
       })
     }
     expect(
-      await f.receiverMLS.processCommit(commit, {
-        sealedEntries: decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload)
-          .sealedEntries,
+      await f.receiverMLS.processCommit({
+        commit,
+        context: {
+          sealedEntries: decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload)
+            .sealedEntries,
+        },
       }),
     ).toMatchObject({ applied: true, advanced: true })
     expect(f.receiver.handle.state.keySchedule.epochAuthenticator).toEqual(
@@ -491,10 +516,13 @@ test('missing referenced proposal preserves the sender build for identical retry
       decodeHandshakeFrame(f.slot.payload).payload,
     ).sealedEntries
     const prefix = await f.append(
-      encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(unavailable, sealedEntries)),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: unavailable, sealedEntries }),
+      }),
     )
     const before = encodeClientState(f.receiver.handle.state)
-    const refused = f.receiverMLS.processCommit(unavailable, {})
+    const refused = f.receiverMLS.processCommit({ commit: unavailable, context: {} })
     await expect(refused).rejects.toBeInstanceOf(DeliveredEntryCopyError)
     await expect(refused).rejects.toMatchObject({ cause: { reason: 'missing-proposal' } })
     expect(encodeClientState(f.receiver.handle.state)).toEqual(before)
@@ -514,9 +542,12 @@ test('missing referenced proposal preserves the sender build for identical retry
     expect(f.builds).toHaveBeenCalledTimes(1)
     const commit = decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload).commit
     expect(
-      await f.receiverMLS.processCommit(commit, {
-        sealedEntries: decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload)
-          .sealedEntries,
+      await f.receiverMLS.processCommit({
+        commit,
+        context: {
+          sealedEntries: decodeCommitFrame(decodeHandshakeFrame(f.slot.payload).payload)
+            .sealedEntries,
+        },
       }),
     ).toMatchObject({ applied: true, advanced: true })
     expect(f.receiver.handle.state.keySchedule.epochAuthenticator).toEqual(
@@ -556,7 +587,7 @@ test.each([false, true])(
       if (author === undefined) throw new Error('Missing proposer')
       const proposal = await author.handle.proposeSelfRemoval()
       const version = (await f.member.stateStore.readEvidence()).source.stateVersion
-      await f.member.mutate((handle) => handle.processMessage(proposal.frame))
+      await f.member.mutate((handle) => handle.processMessage({ message: proposal.frame }))
       expect(Object.keys(f.member.handle().state.unappliedProposals)).toHaveLength(1)
       expect((await f.member.stateStore.readEvidence()).source.stateVersion).toBeGreaterThan(
         version,
@@ -624,10 +655,10 @@ test('a lost invite never reopens or owes a Welcome when its own copy arrives la
       decodeHandshakeFrame(f.slot.payload).payload,
     ).sealedEntries
     await f.append(
-      encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(competitor.commitMessage, sealedEntries),
-      ),
+      encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({ commit: competitor.commitMessage, sealedEntries }),
+      }),
     )
     await f.member.controlWalk.walkCommits()
     const saved = await f.member.control.load()

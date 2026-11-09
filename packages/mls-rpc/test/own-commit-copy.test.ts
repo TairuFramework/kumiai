@@ -45,9 +45,9 @@ vi.mock('@kumiai/mls', async (importOriginal) => {
   const actual = await importOriginal<typeof Mls>()
   return {
     ...actual,
-    verifyLedgerEntry: (token: string) => {
+    verifyLedgerEntry: ({ token, ...options }: Parameters<typeof actual.verifyLedgerEntry>[0]) => {
       if (token === verifierFault.token) throw verifierFault.error
-      return actual.verifyLedgerEntry(token)
+      return actual.verifyLedgerEntry({ token, ...options })
     },
     ownCommitDigest: (bytes: Uint8Array) =>
       recognition.disabled ? null : actual.ownCommitDigest(bytes),
@@ -58,14 +58,17 @@ async function fixture(named = false, nonempty = false) {
   const group = await createRealGroup(1, 'own-copy')
   const author = group.committer
   const state = encodeClientState(author.handle.state)
-  const token = await signLedgerEntry(author.identity, {
-    type: 'note',
-    groupID: author.handle.groupID,
-    subject: author.identity.id,
-    value: 'saved work',
+  const token = await signLedgerEntry({
+    identity: author.identity,
+    entry: {
+      type: 'note',
+      groupID: author.handle.groupID,
+      subject: author.identity.id,
+      value: 'saved work',
+    },
   })
   const prepared = named
-    ? await commitLedgerEntries(author.handle, [token])
+    ? await commitLedgerEntries({ group: author.handle, tokens: [token] })
     : await commitKeyRotation(author.handle)
   const source = {
     key: { groupID: author.handle.groupID, incarnation: 1 },
@@ -77,10 +80,16 @@ async function fixture(named = false, nonempty = false) {
       authenticator: author.handle.state.keySchedule.epochAuthenticator.slice(),
     },
   }
-  const key = await deriveEntryKey(author.handle)
+  const key = await deriveEntryKey({ handle: author.handle })
   const frame = (blob: Uint8Array, commit = prepared.commitMessage) =>
-    encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, blob))
-  const blob = named || nonempty ? sealEntries(key, encodeLedgerEntries([token])) : new Uint8Array()
+    encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries: blob }),
+    })
+  const blob =
+    named || nonempty
+      ? sealEntries({ key, entries: encodeLedgerEntries([token]) })
+      : new Uint8Array()
   const payload = frame(blob)
   const built: BuiltCommit = {
     opID: 'own-copy',
@@ -306,11 +315,14 @@ test.each([
     const receiver = f.group.members[0]
     if (receiver === undefined) throw new Error('missing receiver')
     receiver.slot.install(
-      createLedgerEntryResolver(new Uint8Array([99]), async () => {
-        throw new Error('Unused blob')
+      createLedgerEntryResolver({
+        sealedEntries: new Uint8Array([99]),
+        openEntries: async () => {
+          throw new Error('Unused blob')
+        },
       }),
     )
-    await receiver.handle.processMessage(commit)
+    await receiver.handle.processMessage({ message: commit })
     expect(receiver.handle.state.keySchedule.epochAuthenticator).toEqual(
       f.prepared.newGroup.state.keySchedule.epochAuthenticator,
     )
@@ -339,16 +351,22 @@ test('two null recognition digests never recognise a changed copy', async () => 
 
 test('a valid swapped named-entry blob uses the receiver reference predicate', async () => {
   const f = await fixture(true)
-  const swapped = sealEntries(f.key, encodeLedgerEntries(['unrelated extra body', f.token]))
+  const swapped = sealEntries({
+    key: f.key,
+    entries: encodeLedgerEntries(['unrelated extra body', f.token]),
+  })
   expect(swapped).not.toEqual(f.blob)
   f.rows.push(f.frame(swapped))
   expect(await f.validate(f.frame(swapped))).toMatchObject({ kind: 'valid', own: true })
   const receiver = f.group.members[0]
   if (receiver === undefined) throw new Error('missing receiver')
   receiver.slot.install(
-    createLedgerEntryResolver(swapped, async (blob) => openEntries(f.key, blob)),
+    createLedgerEntryResolver({
+      sealedEntries: swapped,
+      openEntries: async (blob) => openEntries({ key: f.key, sealed: blob }),
+    }),
   )
-  await receiver.handle.processMessage(f.prepared.commitMessage)
+  await receiver.handle.processMessage({ message: f.prepared.commitMessage })
   expect(
     receiver.handle.ledgerTokens.filter(
       (token) => ledgerEntryDigest(token) === ledgerEntryDigest(f.token),
@@ -363,7 +381,7 @@ test.each(['tag', 'reference', 'version'] as const)(
   'a failed named-entry %s copy is refused while a later exact occurrence validates',
   async (fault) => {
     const f = await fixture(true)
-    let bad = sealEntries(f.key, encodeLedgerEntries([]))
+    let bad = sealEntries({ key: f.key, entries: encodeLedgerEntries([]) })
     if (fault === 'tag') {
       bad = f.blob.slice()
       bad[bad.length - 1] = (bad[bad.length - 1] ?? 0) ^ 1
@@ -380,10 +398,13 @@ test.each(['tag', 'reference', 'version'] as const)(
     for (const payload of f.rows) {
       const copy = decodeCommitFrame(decodeHandshakeFrame(payload).payload)
       receiver.slot.install(
-        createLedgerEntryResolver(copy.sealedEntries, async (blob) => openEntries(f.key, blob)),
+        createLedgerEntryResolver({
+          sealedEntries: copy.sealedEntries,
+          openEntries: async (blob) => openEntries({ key: f.key, sealed: blob }),
+        }),
       )
       try {
-        await receiver.handle.processMessage(copy.commit)
+        await receiver.handle.processMessage({ message: copy.commit })
       } catch {}
     }
     expect(receiver.handle.epoch).toBe(f.prepared.newGroup.epoch)

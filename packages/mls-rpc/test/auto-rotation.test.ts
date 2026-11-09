@@ -103,7 +103,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
         reason: 'No host candidate',
       }),
       validation: { restoreValidation: async () => null },
-      readEvidence: () => fixture.device.groups.readEvidence(f.key),
+      readEvidence: async () => fixture.device.groups.readEvidence(f.key),
       adopt: async () => {
         throw new Error('No candidate to adopt')
       },
@@ -438,7 +438,7 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
               options: fixture.environment.options,
               restoreCandidate: restore,
             }),
-            readEvidence: () => fixture.device.groups.readEvidence(key),
+            readEvidence: async () => fixture.device.groups.readEvidence(key),
             adopt: api.createControlAdoptionPort({
               access,
               control: ports.control,

@@ -195,7 +195,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const before = await h.fixture.inspectRows()
           const access = await h.fixture.registry.access(h.key.groupID)
           const ephemeral = createGroupCrypto({ access })
-          await ephemeral.wrap(new Uint8Array([1]), { aad: new Uint8Array() })
+          await ephemeral.wrap({ bytes: new Uint8Array([1]), aad: new Uint8Array() })
           expect(await h.fixture.inspectRows()).toEqual(before)
         } finally {
           await h.fixture.close()
@@ -550,7 +550,7 @@ test('authenticated MLS replay after rollback completion and restart never recou
       }),
       { packageUse: await fixture.packageUse() },
     )
-    const payload = await real.committer.handle.encrypt(new Uint8Array([42]))
+    const payload = await real.committer.handle.encrypt({ plaintext: new Uint8Array([42]) })
     const receive = async (frameID: string, rollback = false) => {
       const groups = fixture.device.groups
       const record = await groups.loadState(key)
@@ -567,27 +567,31 @@ test('authenticated MLS replay after rollback completion and restart never recou
       await groups.transition(
         await nextChange(groups, key.groupID, crypto.randomUUID()),
         async (stores) => {
-          await handle.decryptStaged(payload, {}, async (staged, opened) => {
-            await stores
-              .incarnation(1)
-              .state.save({ ...record, version: record.version + 1, state: staged })
-            await stores.incarnation(1).pending.put([
-              {
-                frame: {
-                  ...key,
-                  id: frameID,
-                  protocol: 'chat',
-                  procedure: 'posted',
-                  topicID: 'chat',
-                  segment: record.epoch,
-                  position: '1',
+          await handle.decryptStaged({
+            message: payload,
+            opts: {},
+            persist: async (staged, opened) => {
+              await stores
+                .incarnation(1)
+                .state.save({ ...record, version: record.version + 1, state: staged })
+              await stores.incarnation(1).pending.put([
+                {
+                  frame: {
+                    ...key,
+                    id: frameID,
+                    protocol: 'chat',
+                    procedure: 'posted',
+                    topicID: 'chat',
+                    segment: record.epoch,
+                    position: '1',
+                  },
+                  payload: opened.payload,
+                  senderDID: opened.senderDID,
+                  epoch: record.epoch,
+                  idempotencyKey: frameID,
                 },
-                payload: opened.payload,
-                senderDID: opened.senderDID,
-                epoch: record.epoch,
-                idempotencyKey: frameID,
-              },
-            ])
+              ])
+            },
           })
           if (rollback) throw new Error('rollback authenticated receive')
         },

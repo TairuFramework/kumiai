@@ -1,5 +1,6 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import type { ControllerBinding } from '@kumiai/mls'
-import { nobleCryptoProvider } from '@kumiai/mls'
+import { createNobleCryptoProvider } from '@kumiai/mls'
 import type {
   AdoptionWriteFactory,
   CapturedPendingRecovery,
@@ -87,6 +88,10 @@ export type RecoveryCommands = RecoveryValidationCommands & {
   'recovery.sealVerdict': CommandFor<GroupMLS['sealRecoveryVerdict']>
   'recovery.confirmation': CommandFor<GroupMLS['confirmationKey']>
   'recovery.prepare': CommandFor<GroupMLS['prepareRecovery']>
+  'recovery.candidateVerdict': SourceCommand<
+    { id: string; opened: Parameters<CapturedPendingRecovery['judgeVerdict']>[0] },
+    Awaited<ReturnType<CapturedPendingRecovery['judgeVerdict']>>
+  >
   'recovery.candidateReplay': SourceCommand<{ id: string }, ManagedRecoveryCandidate>
   'recovery.candidateKey': SourceCommand<
     { id: string; args: Parameters<CapturedPendingRecovery['confirmationKey']> },
@@ -120,6 +125,7 @@ const names = new Set<string>([
   'recovery.confirmation',
   'recovery.prepare',
   'recovery.candidateKey',
+  'recovery.candidateVerdict',
   'recovery.candidateReplay',
 ] satisfies Array<keyof RecoveryCommands>)
 export const isRecoveryCommand = (name: string): name is keyof RecoveryCommands => names.has(name)
@@ -324,13 +330,12 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   if (command === 'recovery.inspect') {
     const [reply] = input as RecoveryCommands['recovery.inspect']['input']
     reply.requestKey = await resolveKey(reply.requestKey, reply.requestID)
-  } else if (
-    ['recovery.build', 'recovery.legacyBuild', 'recovery.absence', 'recovery.openVerdict'].includes(
-      command,
-    )
-  ) {
+  } else if (['recovery.build', 'recovery.absence'].includes(command)) {
     const args = input as [Uint8Array, string, Uint8Array]
     args[2] = await resolveKey(args[2], args[1])
+  } else if (command === 'recovery.legacyBuild' || command === 'recovery.openVerdict') {
+    const [request] = input as RecoveryCommands['recovery.legacyBuild']['input']
+    request.requestKey = await resolveKey(request.requestKey, request.requestID)
   } else if (command === 'recovery.restore' || command === 'recovery.legacyRestore') {
     const args = input as [Uint8Array, Uint8Array]
     const resolved = await recoveryCandidateRequestKey(
@@ -369,7 +374,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         requestKey: retainRecoveryRequest(
           params.reads,
           binding,
-          args[0],
+          args[0].requestID,
           held.requestKey,
           params.executor,
         ),
@@ -445,6 +450,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
       result = await port.prepareRecovery()
       break
     case 'recovery.candidateReplay':
+    case 'recovery.candidateVerdict':
     case 'recovery.candidateKey': {
       const { id, args } = input as RecoveryCommands['recovery.candidateKey']['input']
       const saved = candidates.get(registration)?.get(id)
@@ -483,7 +489,12 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
       const pending = saved.legacy
         ? ((await port.restoreRecovery(saved.envelope, copyStoredValue(key))) as RecoveryCandidate)
         : await restoreCandidate(saved.envelope, copyStoredValue(key))
-      result = await pending.confirmationKey(...args)
+      result =
+        command === 'recovery.candidateVerdict'
+          ? await pending.judgeVerdict(
+              (input as RecoveryCommands['recovery.candidateVerdict']['input']).opened,
+            )
+          : await pending.confirmationKey(...args)
       scope.assertLive()
       saved.envelope = pending.serialize()
       saved.pending = pending
@@ -507,9 +518,11 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     const id = crypto.randomUUID()
     const legacy = command === 'recovery.legacyBuild' || command === 'recovery.legacyRestore'
     const key =
-      command === 'recovery.build' || command === 'recovery.legacyBuild'
-        ? (params.input as RecoveryCommands['recovery.build']['input'])[2]
-        : (params.input as RecoveryCommands['recovery.restore']['input'])[1]
+      command === 'recovery.legacyBuild'
+        ? (params.input as RecoveryCommands['recovery.legacyBuild']['input'])[0].requestKey
+        : command === 'recovery.build'
+          ? (params.input as RecoveryCommands['recovery.build']['input'])[2]
+          : (params.input as RecoveryCommands['recovery.restore']['input'])[1]
     const envelope = pending.serialize()
     const saved: Candidate = {
       binding: copyStoredValue(binding),
@@ -554,10 +567,8 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
         registration.assertCurrent()
         saved.pending.markBindingUnusable()
       },
-      judgeVerdict: (opened: Parameters<CapturedPendingRecovery['judgeVerdict']>[0]) => {
-        registration.assertCurrent()
-        return saved.pending.judgeVerdict(opened)
-      },
+      judgeVerdict: (opened: Parameters<CapturedPendingRecovery['judgeVerdict']>[0]) =>
+        registration.execute('recovery.candidateVerdict', { id, opened }),
     }
     if (legacy) {
       result = {
@@ -651,12 +662,14 @@ export function scopedRecoveryEnvironment(
   environment: RecoveryEnvironment,
   scope: SourceCryptoScope,
 ): RecoveryEnvironment {
-  const provider = environment.options.cryptoProvider ?? nobleCryptoProvider
+  const crypto = scope.authority(environment.options.crypto ?? nobleCrypto)
+  const provider = environment.options.cryptoProvider ?? createNobleCryptoProvider({ crypto })
   return {
     ...environment,
     identity: scope.authority(environment.identity),
     options: {
       ...environment.options,
+      crypto,
       cryptoProvider: {
         async getCiphersuiteImpl(id) {
           const suite = await scope.call(() => provider.getCiphersuiteImpl(id))

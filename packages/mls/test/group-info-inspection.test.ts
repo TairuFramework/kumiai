@@ -91,8 +91,12 @@ test.each([
     recipientDID: bob.id,
     permission: 'member',
   })
-  const bundle = await mls.createKeyPackageBundle(bob)
-  const added = await mls.commitInvite(fixture.group, bundle.publicPackage, invite.invite)
+  const bundle = await mls.createKeyPackageBundle({ identity: bob })
+  const added = await mls.commitInvite({
+    group: fixture.group,
+    keyPackage: bundle.publicPackage,
+    invite: invite.invite,
+  })
   fixture.group = added.newGroup
   const state = structuredClone(fixture.group.state)
   const own = state.ratchetTree[0]

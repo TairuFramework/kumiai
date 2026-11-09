@@ -23,8 +23,18 @@ export function recoveryTrustInputs(trust: GroupRecoveryTrust): RecoveryTrustInp
 export function recoveryTrustFor(
   handle: GroupHandle,
   key: GroupKey,
+  retained: null,
+): GroupRecoveryTrust
+export function recoveryTrustFor(
+  handle: GroupHandle,
+  key: GroupKey,
   retained: GroupRecoveryTrust | null,
-): GroupRecoveryTrust {
+): GroupRecoveryTrust | Promise<GroupRecoveryTrust>
+export function recoveryTrustFor(
+  handle: GroupHandle,
+  key: GroupKey,
+  retained: GroupRecoveryTrust | null,
+): GroupRecoveryTrust | Promise<GroupRecoveryTrust> {
   const anchor = readGroupAnchorExtension(handle)?.extensionData
   const suite = Object.entries(ciphersuites).find(([, id]) => id === handle.context.cipherSuite.id)
   if (
@@ -111,6 +121,6 @@ export function recoveryTrustFor(
     spentEpochAuthenticators: retained?.spentEpochAuthenticators ?? [],
   }
   const trust = decodeStoredValue(encodeStoredValue(value)) as GroupRecoveryTrust
-  assertTrustTransition(retained, trust)
-  return trust
+  const checked = assertTrustTransition(retained, trust, { crypto: handle.crypto })
+  return checked instanceof Promise ? checked.then(() => trust) : trust
 }

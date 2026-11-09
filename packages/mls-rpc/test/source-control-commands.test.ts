@@ -68,15 +68,18 @@ test.each(
       const author = group.group.committer
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing local member')
-      const token = await Mls.signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'Buffer admission',
+      const token = await Mls.signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'Buffer admission',
+        },
       })
       const commit = Buffer.from(
         mode === 'real-mls'
-          ? (await Mls.commitLedgerEntries(author.handle, [token])).commitMessage
+          ? (await Mls.commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
           : memoryModel(author.handle).buildCommit([token]),
       )
       const sender = cryptoCommands.createGroupCrypto({
@@ -95,7 +98,9 @@ test.each(
       })
       const apply = () => {
         const pending =
-          path === 'ordinary' ? mls.processCommit(commit, { sealedEntries }) : undefined
+          path === 'ordinary'
+            ? mls.processCommit({ commit, context: { sealedEntries } })
+            : undefined
         if (pending !== undefined) {
           const admitted = { commit, sealedEntries }
           admitted[field].fill(0)
@@ -107,7 +112,7 @@ test.each(
           .run({
             source: 'buffer-admission',
             prepare: (scope) => {
-              const pending = scope.prepareCommit(commit, { sealedEntries })
+              const pending = scope.prepareCommit({ commit, context: { sealedEntries } })
               const admitted = { commit, sealedEntries }
               admitted[field].fill(0)
               return pending
@@ -177,11 +182,11 @@ test.each(
       if (batch === undefined) throw new Error('Missing control batch')
       const pending =
         path === 'ordinary'
-          ? mls.processCommit(commit, input)
+          ? mls.processCommit({ commit, context: input })
           : batch
               .run({
                 source: 'adoption-getters',
-                prepare: (scope) => scope.prepareCommit(commit, input),
+                prepare: (scope) => scope.prepareCommit({ commit, context: input }),
               })
               .then((result) => result.value)
       await expect(pending).resolves.toMatchObject({ applied: true, advanced: false })
@@ -211,7 +216,10 @@ function assertPublicData(value: unknown): void {
 
 function frame(commit: Uint8Array, sealed: Uint8Array) {
   return {
-    payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, sealed)),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries: sealed }),
+    }),
     publishID: 'contained-control',
     expectedHead: null,
   }
@@ -229,7 +237,7 @@ test('managed invitation creation needs no raw source handle', async () => {
       recipientDID: recipient.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle(recipient)
+    const bundle = await createKeyPackageBundle({ identity: recipient })
     const intent = { ...rotationIntent, id: 'invite', kind: 'invite' as const }
     await f.control().apply({ putOperations: [intent] }, 'enqueue-invite')
     const build = createControlBuildPort({
@@ -373,25 +381,28 @@ async function terminalFixture(context: boolean, mode: 'real-mls' | 'double' = '
       prepare: async (scope) => {
         const epoch = await scope.readEpoch()
         const snapshot = scope.control()
-        return scope.prepareCommit(commit, {
-          adoption: (staged) => ({
-            mutationID: crypto.randomUUID(),
-            changes: {
-              commitOnce: null,
-              deleteOperations: snapshot.operations.map((op) => op.id),
-              cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
-              putApplied: [
-                {
-                  epoch,
-                  digest: digestAppliedCommit(commit),
-                  payloadDigest: 'removed',
-                  sequenceID: asLogPosition('01'),
-                  opID: null,
-                  removed: staged.removed,
-                },
-              ],
-            },
-          }),
+        return scope.prepareCommit({
+          commit,
+          context: {
+            adoption: (staged) => ({
+              mutationID: crypto.randomUUID(),
+              changes: {
+                commitOnce: null,
+                deleteOperations: snapshot.operations.map((op) => op.id),
+                cursor: { position: asLogPosition('01'), epoch: staged.epochAfter },
+                putApplied: [
+                  {
+                    epoch,
+                    digest: digestAppliedCommit(commit),
+                    payloadDigest: 'removed',
+                    sequenceID: asLogPosition('01'),
+                    opID: null,
+                    removed: staged.removed,
+                  },
+                ],
+              },
+            }),
+          },
         })
       },
     })
@@ -547,7 +558,7 @@ test.each(['real-mls', 'double'] as const)(
         recipientDID: recipient.id,
         permission: 'member',
       })
-      const bundle = await createKeyPackageBundle(recipient)
+      const bundle = await createKeyPackageBundle({ identity: recipient })
       const control = f.device.groups.ports(raw.key).control
       const op = { ...rotationIntent, id: 'public-invite', kind: 'invite' as const }
       await control.apply({ putOperations: [op] }, 'enqueue-public-invite')
@@ -1037,14 +1048,19 @@ test.each(
       const author = group.group.committer
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing local')
-      const token = await Mls.signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'owned delivery',
+      const token = await Mls.signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'owned delivery',
+        },
       })
       const authored =
-        mode === 'real-mls' ? await Mls.commitLedgerEntries(author.handle, [token]) : undefined
+        mode === 'real-mls'
+          ? await Mls.commitLedgerEntries({ group: author.handle, tokens: [token] })
+          : undefined
       const commit = authored?.commitMessage ?? memoryModel(author.handle).buildCommit([token])
       const sender = cryptoCommands.createGroupCrypto({
         access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
@@ -1055,7 +1071,10 @@ test.each(
       let removalCommit: Uint8Array
       if (authored !== undefined) {
         removalCommit = (
-          await Mls.removeMember(authored.newGroup, local.handle.state.privatePath.leafIndex)
+          await Mls.removeMember({
+            group: authored.newGroup,
+            leafIndex: local.handle.state.privatePath.leafIndex,
+          })
         ).commitMessage
       } else {
         const model = memoryModel(author.handle)
@@ -1083,7 +1102,7 @@ test.each(
       registryFixtureObserveRestoredControl(f, (handle) => {
         const native = handle.exportSecret.bind(handle)
         handle.exportSecret = async (...args) => {
-          if (args[0] === label) {
+          if (args[0].label === label) {
             expect(
               () => capability.assertRoot(),
               'private entry callbacks must refuse executor roots',
@@ -1105,13 +1124,13 @@ test.each(
       let retained: ReadyControlScope | undefined
       work =
         path === 'ordinary'
-          ? mls.processCommit(commit, input)
+          ? mls.processCommit({ commit, context: input })
           : controlBatch(mls)?.run({
               source: 'owned-delivery',
               prepare: async (scope) => {
                 retained = scope
-                await scope.exportSecret('batch-topic')
-                return scope.prepareCommit(commit, input)
+                await scope.exportSecret({ label: 'batch-topic' })
+                return scope.prepareCommit({ commit, context: input })
               },
             })
       const milestone = await Promise.race([
@@ -1132,24 +1151,27 @@ test.each(
       let admitted = false
       const restores = f.restores()
       competitor = mls
-        .processCommit(removalCommit, {
-          adoption: (staged) => ({
-            mutationID: crypto.randomUUID(),
-            changes: {
-              commitOnce: null,
-              cursor: { position: asLogPosition('02'), epoch: staged.epochAfter },
-              putApplied: [
-                {
-                  epoch: staged.epochAfter,
-                  digest: digestAppliedCommit(removalCommit),
-                  payloadDigest: 'removal',
-                  sequenceID: asLogPosition('02'),
-                  opID: null,
-                  removed: staged.removed,
-                },
-              ],
-            },
-          }),
+        .processCommit({
+          commit: removalCommit,
+          context: {
+            adoption: (staged) => ({
+              mutationID: crypto.randomUUID(),
+              changes: {
+                commitOnce: null,
+                cursor: { position: asLogPosition('02'), epoch: staged.epochAfter },
+                putApplied: [
+                  {
+                    epoch: staged.epochAfter,
+                    digest: digestAppliedCommit(removalCommit),
+                    payloadDigest: 'removal',
+                    sequenceID: asLogPosition('02'),
+                    opID: null,
+                    removed: staged.removed,
+                  },
+                ],
+              },
+            }),
+          },
         })
         .then((result) => {
           admitted = true
@@ -1176,10 +1198,10 @@ test.each(
       if (path === 'batched') {
         const before = derives
         if (retained === undefined) throw new Error('Missing retained scope')
-        await expect(retained.exportSecret(label)).rejects.toThrow('scope has ended')
-        await expect(retained.prepareCommit(new Uint8Array(), {})).rejects.toThrow(
-          'scope has ended',
-        )
+        await expect(retained.exportSecret({ label })).rejects.toThrow('scope has ended')
+        await expect(
+          retained.prepareCommit({ commit: new Uint8Array(), context: {} }),
+        ).rejects.toThrow('scope has ended')
         expect(derives).toBe(before)
       }
     } finally {
@@ -1213,19 +1235,24 @@ test.each(
       if (local === undefined) throw new Error('Missing local')
       const removed = group.group.members[1]
       if (removed === undefined) throw new Error('Missing removal target')
-      const token = await Mls.signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'peer delivery',
+      const token = await Mls.signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'peer delivery',
+        },
       })
       const commit =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token], { removes: [removed.identity.id] })
           : (
-              await Mls.removeMember(author.handle, removed.handle.state.privatePath.leafIndex, [
-                token,
-              ])
+              await Mls.removeMember({
+                group: author.handle,
+                leafIndex: removed.handle.state.privatePath.leafIndex,
+                ledgerEntries: [token],
+              })
             ).commitMessage
       const cryptoPort = cryptoCommands.createGroupCrypto({
         access: group.access(),
@@ -1294,7 +1321,10 @@ test.each(
         senderDID: author.identity.id,
         topicID: (await import('@kumiai/rpc')).commitTopic(await mls.exportRecoverySecret()),
         retain: 'log',
-        payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, sealed)),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit, sealedEntries: sealed }),
+        }),
       })
       await peer.replay()
       expect(await f.device.groups.loadState(group.key)).toMatchObject({

@@ -880,8 +880,12 @@ for (const producer of ['app-report', 'internal', 'legacy'] as const) {
       ).rejects.toBeInstanceOf(GroupSafetyHeldError)
       const crypto = requester.cryptos[0]
       if (crypto === undefined) throw new Error('Missing source crypto')
-      await expect(crypto.wrap(new Uint8Array([1]))).rejects.toBeInstanceOf(GroupSafetyHeldError)
-      await expect(crypto.unwrap(new Uint8Array([1]))).rejects.toBeInstanceOf(GroupSafetyHeldError)
+      await expect(crypto.wrap({ bytes: new Uint8Array([1]) })).rejects.toBeInstanceOf(
+        GroupSafetyHeldError,
+      )
+      await expect(crypto.unwrap({ bytes: new Uint8Array([1]) })).rejects.toBeInstanceOf(
+        GroupSafetyHeldError,
+      )
       const result = requester.owner.runManualRecovery(saved)
       void result.catch(() => {})
       const remote = await liveManualPeer(
@@ -1148,7 +1152,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
                 epoch: Number(handle.epoch),
                 epochAuthenticator: handle.state.keySchedule.epochAuthenticator,
               },
-              trust: recoveryTrustFor(
+              trust: await recoveryTrustFor(
                 handle,
                 key,
                 await local.device.groups.loadTrust(key.groupID),
@@ -1367,14 +1371,14 @@ for (const lane of ['ordinary', 'roster'] as const) {
       await vi.waitFor(() => expect(ownRequests()).toBeGreaterThan(0))
       const count = ownRequests()
       const requestID = crypto.randomUUID()
-      const request = await requester.createRecoveryRequest(requestID)
+      const request = await requester.createRecoveryRequest({ requestID })
       await hub.publish({
         senderDID: requesterDID,
         topicID: rendezvousTopic(await requester.exportRecoverySecret()),
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryRequest,
-          encodeRecoveryRequest(requestID, request.request),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryRequest,
+          payload: encodeRecoveryRequest({ requestID, request: request.request }),
+        }),
       })
       await vi.waitFor(() => expect(ownRequests()).toBeGreaterThan(count), { timeout: 5000 })
       expect(
@@ -1467,9 +1471,9 @@ test('authenticated refusal preserves manual source and halt', async () => {
     if (pending == null || 'renewalRequired' in pending) throw new Error('Missing manual candidate')
     const position = asLogPosition('refused-position')
     const built = capturedRecord(pending, reply.request, reply.requestKey, reply.requestID)
-    await pending.confirmationKey(position, built.digest)
+    await pending.confirmationKey({ position, commitDigest: built.digest })
     const responder = await fixture.remote().restoreHostSender(key.groupID)
-    await responder.processMessage(pending.commit)
+    await responder.processMessage({ message: pending.commit })
     const verdict = await sealRecoveryVerdict({
       group: responder,
       identity: fixture.responderIdentity,
@@ -1484,9 +1488,13 @@ test('authenticated refusal preserves manual source and halt', async () => {
         refusalAuthority: 'authenticated-commit',
       },
     })
-    expect(await mls.openRecoveryVerdict(verdict, reply.requestID, reply.requestKey)).toMatchObject(
-      { verdict: { verdict: 'refused', reason: 'policy' } },
-    )
+    expect(
+      await mls.openRecoveryVerdict({
+        sealed: verdict,
+        requestID: reply.requestID,
+        requestKey: reply.requestKey,
+      }),
+    ).toMatchObject({ verdict: { verdict: 'refused', reason: 'policy' } })
     const record = {
       ...built,
       stage: 'confirmed' as const,
@@ -1664,7 +1672,7 @@ test('older authenticated capture stays target-behind when saved source has adva
         epochAuthenticator: next.state.keySchedule.epochAuthenticator,
         state: encodeClientState(next.state),
       },
-      trust: recoveryTrustFor(next, key, await local.device.groups.loadTrust(key.groupID)),
+      trust: await recoveryTrustFor(next, key, await local.device.groups.loadTrust(key.groupID)),
     })
     const reply = await fixture.reply()
     await expect(
@@ -1737,7 +1745,7 @@ test('hard control held MLS responders refuse public group captures', async () =
       recovery: remote.environment,
       entrySlot: api.createLedgerEntrySlot(),
     })
-    const held = await responder.createRecoveryRequest('ordinary-held-request')
+    const held = await responder.createRecoveryRequest({ requestID: 'ordinary-held-request' })
     await expect(
       fixture.requester().capturedRecovery?.sealGroupInfo(held.request, null),
     ).resolves.toBeInstanceOf(Uint8Array)

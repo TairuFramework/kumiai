@@ -52,14 +52,14 @@ function sameLedger(left: Array<string>, right: Array<string>): boolean {
   return left.length === right.length && left.every((token, index) => token === right[index])
 }
 
-export function validateRegistryHandle(params: {
+export async function validateRegistryHandle(params: {
   handle: GroupHandle
   key: GroupKey
   record?: GroupStateRecord
   trust: GroupRecoveryTrust | null
   environment: RecoveryEnvironment
   ownerDID: string
-}): void {
+}): Promise<void> {
   const { handle, key, record, trust, environment, ownerDID } = params
   const options = registryOptions(environment.options)
   const owner = normalizeDID(environment.identity.id)
@@ -128,7 +128,7 @@ export function validateRegistryHandle(params: {
     )
   }
   // Candidate installation uses retained immutable trust, not the source's installed identity.
-  recoveryTrustFor(handle, key, trust)
+  await recoveryTrustFor(handle, key, trust)
   if (record === undefined) return
   requireCondition(!record.deleted && record.state !== null, 'Registry private state unavailable')
   requireCondition(trust !== null, 'Registry surviving recovery trust unavailable')

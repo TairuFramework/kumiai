@@ -183,8 +183,12 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
                 let opened: Awaited<ReturnType<GroupHandle['decryptStaged']>>
                 try {
                   opened = await scope.call(() =>
-                    handle.decryptStaged(ciphertext, { expectedAAD }, async (_state, opened) => {
-                      decoded.value = decodeAppEventPlaintext(opened.payload)
+                    handle.decryptStaged({
+                      message: ciphertext,
+                      opts: { expectedAAD },
+                      persist: async (_state, opened) => {
+                        decoded.value = decodeAppEventPlaintext(opened.payload)
+                      },
                     }),
                   )
                   scope.assertLive()

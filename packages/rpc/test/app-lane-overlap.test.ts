@@ -13,7 +13,7 @@ import { chat } from './fixtures/peer.js'
 test('overlapping drains keep later arrivals behind the owned topic suffix', async () => {
   const key = { groupID: 'group', incarnation: 1 }
   const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-  const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+  const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
   const records = new Map<string, PendingAppFrame>()
   const reader = createFakeCrypto({
     epoch: 1,
@@ -33,7 +33,8 @@ test('overlapping drains keep later arrivals behind the owned topic suffix', asy
   const append = async (sequenceID: string) => {
     messages.push({
       sequenceID,
-      payload: await sender.wrap(encodeEventFrame('chat/posted', { sequenceID }), {
+      payload: await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { sequenceID } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -75,7 +76,11 @@ test('overlapping drains keep later arrivals behind the owned topic suffix', asy
         started.resolve()
         await release.promise
       }
-      await reader.unwrap(input.ciphertext, { frame: input.frame, expectedAAD: input.expectedAAD })
+      await reader.unwrap({
+        bytes: input.ciphertext,
+        frame: input.frame,
+        expectedAAD: input.expectedAAD,
+      })
       const record = records.get(input.frame.id)
       if (record === undefined) throw new Error('Missing saved record')
       return { consumed: 1, results: [{ kind: 'opened', record, handleEpoch: 1 }] }

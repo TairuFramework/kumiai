@@ -235,7 +235,10 @@ export class MLSEncryptor implements Encryptor {
           try {
             if (outcome.kind !== 'opened') {
               if (outcome.reason === 'past-epoch' || outcome.reason === 'future-epoch')
-                throw new FrameEpochError(outcome.frameEpoch, outcome.handleEpoch)
+                throw new FrameEpochError({
+                  frameEpoch: outcome.frameEpoch,
+                  handleEpoch: outcome.handleEpoch,
+                })
               throw new Error(`MLS receive refused: ${outcome.reason}`, { cause: outcome })
             }
             const { payload, senderDID, frameEpoch, handleEpoch } = outcome

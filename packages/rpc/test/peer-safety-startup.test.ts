@@ -442,7 +442,7 @@ test.each(reasons.flatMap((reason) => [false, true].map((restart) => [reason, re
           segment: 1,
           position: '000001',
         },
-        payload: encodeEventFrame('chat/posted', { text: 'owed plaintext' }),
+        payload: encodeEventFrame({ prc: 'chat/posted', data: { text: 'owed plaintext' } }),
         senderDID: 'bob',
       },
       { groupID: 'memory-group', incarnation: 1 },

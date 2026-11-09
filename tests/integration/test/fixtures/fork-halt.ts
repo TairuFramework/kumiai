@@ -91,16 +91,20 @@ export async function createCapturedRecoveryFixture(
   const real = await createRealGroup(2, `captured-recovery-${crypto.randomUUID()}`)
   const admin = real.members[0]
   if (admin === undefined) throw new Error('Missing recovery administrator')
-  const role = await signLedgerEntry(real.committer.identity, {
-    type: 'kumiai.role',
-    groupID: admin.handle.groupID,
-    subject: admin.identity.id,
-    value: 'admin',
+  const role = await signLedgerEntry({
+    identity: real.committer.identity,
+    entry: {
+      type: 'kumiai.role',
+      groupID: admin.handle.groupID,
+      subject: admin.identity.id,
+      value: 'admin',
+    },
   })
   real.bodies.set(ledgerEntryDigest(role), role)
-  const promoted = await commitLedgerEntries(real.committer.handle, [role])
+  const promoted = await commitLedgerEntries({ group: real.committer.handle, tokens: [role] })
   real.committer.handle = promoted.newGroup
-  for (const member of real.members) await member.handle.processMessage(promoted.commitMessage)
+  for (const member of real.members)
+    await member.handle.processMessage({ message: promoted.commitMessage })
   const hub = new FakeHub()
   const groupID = real.committer.handle.groupID
   const target = {
@@ -434,7 +438,7 @@ export async function makeCheckpointPeer(
             expected: await reads.lifetime(),
             value: {
               record,
-              trust: recoveryTrustFor(next, key, trust),
+              trust: await recoveryTrustFor(next, key, trust),
               checkpoint:
                 record.epoch === previous.epoch &&
                 sameStoredValue(record.epochAuthenticator, previous.epochAuthenticator)
@@ -652,13 +656,16 @@ export async function createForkFixture(recovery?: Parameters<typeof makeCheckpo
       senderDID: real.committer.identity.id,
       retain: 'log',
       ...(expectedHead === undefined ? {} : { expectedHead }),
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.commit,
-        encodeCommitFrame(
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({
           commit,
-          sealEntries(await deriveEntryKey(source), encodeLedgerEntries([])),
-        ),
-      ),
+          sealedEntries: sealEntries({
+            key: await deriveEntryKey({ handle: source }),
+            entries: encodeLedgerEntries([]),
+          }),
+        }),
+      }),
     })
   }
   const fixture = {

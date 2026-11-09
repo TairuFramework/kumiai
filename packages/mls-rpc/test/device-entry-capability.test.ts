@@ -273,7 +273,7 @@ for (const context of [false, true])
         await expect(
           capability.runCombined(
             request,
-            () => {
+            async () => {
               throw failure
             },
             work,

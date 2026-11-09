@@ -82,14 +82,18 @@ for (const mode of ['real-mls', 'double'] as const) {
         ledgerEntries: input.ledgerTokens,
         options: fixture.environment.options,
       })
-      const ciphertext = await sender.encrypt(new Uint8Array([7]))
+      const ciphertext = await sender.encrypt({ plaintext: new Uint8Array([7]) })
       const entered = deferred<void>()
       const released = deferred<void>()
       // Refusing staged persistence rolls the receive back before acceptance captures it.
-      const decrypting = input.decryptStaged(ciphertext, {}, async () => {
-        entered.resolve()
-        await released.promise
-        throw new Error('receive rollback')
+      const decrypting = input.decryptStaged({
+        message: ciphertext,
+        opts: {},
+        persist: async () => {
+          entered.resolve()
+          await released.promise
+          throw new Error('receive rollback')
+        },
       })
       const rolledBack = expect(decrypting).rejects.toThrow('receive rollback')
       await entered.promise
@@ -154,7 +158,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       expect(saved.record.senderHWM).toBe(16)
       expect(fixture.restoreCount('reservation') - before).toBe(1)
       expect(ownApplicationGeneration(input.state)).toBe(0)
-      await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+      await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
       expect(() => bindSendCeiling(input, () => 100)).toThrow(TypeError)
@@ -212,7 +216,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       expect((await stored(fixture, 2)).generation).toBe(16)
       expect((await stored(fixture, 2)).record.senderHWM).toBe(16)
-      expect(await recovery.candidate.encrypt(new Uint8Array([1]))).toBeInstanceOf(Uint8Array)
+      expect(await recovery.candidate.encrypt({ plaintext: new Uint8Array([1]) })).toBeInstanceOf(
+        Uint8Array,
+      )
     })
 
     test('ordinary adoption reserves the new epoch from zero despite the old ceiling', async () => {
@@ -233,7 +239,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('seed drains an unrelated serializer before capturing, and refuses later sends', async () => {
       const fixture = await setup(mode)
       const input = await fixture.makeHandle(0)
-      await input.encrypt(new Uint8Array([0]))
+      await input.encrypt({ plaintext: new Uint8Array([0]) })
       const started = deferred<void>()
       const release = deferred<void>()
       const holding = serializeHandle(input, async () => {
@@ -254,7 +260,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       await holding
       await install
       expect((await stored(fixture)).generation).toBe(23)
-      await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+      await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
     })
@@ -264,7 +270,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       async (generation) => {
         const fixture = await setup(mode)
         const input = await fixture.makeHandle(0)
-        await input.encrypt(new Uint8Array([1]))
+        await input.encrypt({ plaintext: new Uint8Array([1]) })
         const ratchet = input.state.secretTree.leafNodes[0]?.application
         if (ratchet === undefined) throw new Error('Missing sender')
         ratchet.generation = generation
@@ -294,7 +300,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (kind === 'proposal') {
           const { createGroup } = await import('@kumiai/mls')
           const source = (
-            await createGroup(fixture.identity, 'reservation', fixture.environment.options)
+            await createGroup({
+              identity: fixture.identity,
+              groupID: 'reservation',
+              ...fixture.environment.options,
+            })
           ).group
           await source.proposeSelfRemoval()
           input.state.unappliedProposals = structuredClone(source.state.unappliedProposals)
@@ -344,15 +354,20 @@ for (const mode of ['real-mls', 'double'] as const) {
       vi.spyOn(Date, 'now').mockReturnValue(150_000)
       const fixture = await setup(mode)
       const binding = await timedBinding({ identity: fixture.identity, iat: 100, exp: 200 })
-      const { group } = await createGroup(fixture.identity, 'reservation', {
+      const { group } = await createGroup({
+        identity: fixture.identity,
+        groupID: 'reservation',
         controllerLog: { chain: binding.prefix, events: [] },
         controller: binding,
       })
-      const token = await signLedgerEntry(fixture.identity, {
-        type: DEVICE_ENTRY_TYPE,
-        groupID: group.groupID,
-        subject: binding.id,
-        value: { op: 'clock', time: 201 },
+      const token = await signLedgerEntry({
+        identity: fixture.identity,
+        entry: {
+          type: DEVICE_ENTRY_TYPE,
+          groupID: group.groupID,
+          subject: binding.id,
+          value: { op: 'clock', time: 201 },
+        },
       })
       const committed = await rawCommit({ group, tokens: [token] })
       const canonical = await restoreGroup({
@@ -401,7 +416,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           () => false,
         )
         await barrier.started
-        await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+        await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
           ApplicationSendRefusedError,
         )
         barrier.release()
@@ -410,7 +425,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await pending.finish('rollback')
         }
         expect(await installed).toBe(outcome === 'commit')
-        await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+        await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
           ApplicationSendRefusedError,
         )
       },
@@ -439,7 +454,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const reserve = vi.spyOn(reservations, 'reserveFromBytes')
       const applying =
         mode === 'real-mls'
-          ? mls.processCommit(commit, {})
+          ? mls.processCommit({ commit, context: {} })
           : applyManagedCommit(group.fixture(), group.access(), commit)
       const bounded = new Promise<never>((_resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('Persist token deadlock')), 2000)
@@ -477,7 +492,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       ).rejects.toThrow('Restricted registry switch write required')
       expect(source).not.toHaveBeenCalled()
       expect(await fixture.inspectRows()).toEqual(before)
-      expect(await input.encrypt(new Uint8Array([1]))).toBeInstanceOf(Uint8Array)
+      expect(await input.encrypt({ plaintext: new Uint8Array([1]) })).toBeInstanceOf(Uint8Array)
     })
 
     test.each(['reject', 'noncanonical'] as const)(
@@ -563,7 +578,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         mode === 'real-mls'
           ? (await commitKeyRotation(group.group.committer.handle)).commitMessage
           : memoryModel(group.group.committer.handle).buildCommit([])
-      await input.processMessage(commit)
+      await input.processMessage({ message: commit })
       expect(Number(input.epoch)).toBe(sourceEpoch + 1)
       restore.release()
       const key = await installing
@@ -577,7 +592,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       expect(trust?.installed).toMatchObject({ epoch: sourceEpoch, authenticator })
       const checkpoint = await fixture.registry.access(key.groupID)
       expect(checkpoint.runtime.snapshot()?.epoch).toBe(sourceEpoch)
-      await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+      await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
     })
@@ -636,12 +651,16 @@ for (const mode of ['real-mls', 'double'] as const) {
         options: group.fixture().environment.options,
       })
       fixtures.push(fixture)
-      const frame = await group.sender.handle.encrypt(new Uint8Array([7]))
+      const frame = await group.sender.handle.encrypt({ plaintext: new Uint8Array([7]) })
       const entered = deferred<void>()
       const released = deferred<void>()
-      const decrypting = input.decryptStaged(frame, {}, async () => {
-        entered.resolve()
-        await released.promise
+      const decrypting = input.decryptStaged({
+        message: frame,
+        opts: {},
+        persist: async () => {
+          entered.resolve()
+          await released.promise
+        },
       })
       await entered.promise
       let settled = false
@@ -708,10 +727,10 @@ for (const mode of ['real-mls', 'double'] as const) {
         return handle
       })
       const aad = encodeAppAAD({ topicID: 'open-topic', intent: 'log' })
-      const ciphertext = await group.sender.handle.encrypt(
-        encodeEventFrame('posted', { text: 'capture' }),
-        { aad },
-      )
+      const ciphertext = await group.sender.handle.encrypt({
+        plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'capture' } }),
+        aad,
+      })
       expect(
         await group.access().openBatch([
           {
@@ -737,10 +756,10 @@ for (const mode of ['real-mls', 'double'] as const) {
       fixtures.push(fixture)
       const access = group.access()
       const aad = encodeAppAAD({ topicID: 'open-topic', intent: 'log' })
-      const ciphertext = await group.sender.handle.encrypt(
-        encodeEventFrame('posted', { text: 'capture' }),
-        { aad },
-      )
+      const ciphertext = await group.sender.handle.encrypt({
+        plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'capture' } }),
+        aad,
+      })
       const restore = unmodifiedRestore(fixture, mode)
       let restores = 0
       let input: GroupHandle | undefined
@@ -772,7 +791,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         name: 'DisplacedGroupHandleError',
       })
       if (input === undefined) throw new Error('Missing open input')
-      await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+      await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
       const reopened = await fixture.reopen()
@@ -810,10 +829,10 @@ for (const mode of ['real-mls', 'double'] as const) {
         return handle
       })
       const aad = encodeAppAAD({ topicID: 'open-topic', intent: 'log' })
-      const ciphertext = await group.sender.handle.encrypt(
-        encodeEventFrame('posted', { text: 'capture' }),
-        { aad },
-      )
+      const ciphertext = await group.sender.handle.encrypt({
+        plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'capture' } }),
+        aad,
+      })
       let settled = false
       const opening = group
         .access()
@@ -861,7 +880,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const state = decodeClientState(record.state)
       if (state === undefined) throw new Error('Invalid open state')
       expect(ownApplicationGeneration(state)).toBe(16)
-      await expect(input.encrypt(new Uint8Array([2]))).rejects.toBeInstanceOf(
+      await expect(input.encrypt({ plaintext: new Uint8Array([2]) })).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
       expect(() => bindSendCeiling(input, () => 32)).toThrow(TypeError)
@@ -879,7 +898,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       expect(
         await fixture.device.groups.loadState({ groupID: 'reservation', incarnation: 1 }),
       ).toBeNull()
-      await expect(input.encrypt(new Uint8Array([1]))).rejects.toBeInstanceOf(
+      await expect(input.encrypt({ plaintext: new Uint8Array([1]) })).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
     })

@@ -29,6 +29,16 @@ export type KeyPackageRecord = {
   notAfter: number
 }
 
+export type KeyPackagePoolStorePutParams = {
+  ownerDID: string
+  record: KeyPackageRecord
+}
+
+export type KeyPackagePoolStoreDeleteParams = {
+  ownerDID: string
+  ref: string
+}
+
 /**
  * Durable storage for retained ordinary key packages, implemented by the host.
  *
@@ -59,9 +69,9 @@ export type KeyPackageRecord = {
  */
 export type KeyPackagePoolStore = {
   list(ownerDID: string): Promise<Array<KeyPackageRecord>>
-  put(ownerDID: string, record: KeyPackageRecord): Promise<void>
+  put(params: KeyPackagePoolStorePutParams): Promise<void>
   /** Remove private material, retaining owner/ref metadata for a saved join's later consume. */
-  delete(ownerDID: string, ref: string): Promise<void>
+  delete(params: KeyPackagePoolStoreDeleteParams): Promise<void>
   /** Source-scoped transaction: package deletion and receipt, all or nothing. */
   consume(ref: string, groupID: string): Promise<void>
   receipt(ref: string): Promise<{ groupID: string } | null>

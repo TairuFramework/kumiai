@@ -263,7 +263,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const preparation = vi.spyOn(checkpointCapture, 'prepareCheckpointInstallation')
           try {
             await host.access.mutate(async (current) => {
-              await current.encrypt(new Uint8Array([7]))
+              await current.encrypt({ plaintext: new Uint8Array([7]) })
             })
             expect(preparation).not.toHaveBeenCalled()
           } finally {

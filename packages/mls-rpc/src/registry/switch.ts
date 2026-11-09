@@ -757,7 +757,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 )
               )
                 throw new GroupStateConflictError('Epoch authenticator already spent')
-              validateRegistryHandle({
+              await validateRegistryHandle({
                 handle: candidate,
                 key: destination,
                 trust: current.trust,
@@ -781,12 +781,16 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 ledger: captured.ledgerTokens,
                 senderHWM: reserved.senderHWM,
               }
-              const trust = recoveryTrustFor(candidate, destination, current.trust)
+              const trust = await recoveryTrustFor(candidate, destination, current.trust)
               assertSafety(await reads.control(source.key.incarnation))
               const anchor = {
                 anchor: {
                   epoch: Number(candidate.epoch),
-                  secret: await candidate.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
+                  secret: await candidate.exportSecret({
+                    label: APP_TOPIC_LABEL,
+                    context: new Uint8Array(),
+                    length: 32,
+                  }),
                 },
               }
               const nextLifetime = {

@@ -83,28 +83,28 @@ async function responderRequest(
     recoverySecret: secret,
   })
   const requestID = `safety-${kind}`
-  const { request } = await alice.createRecoveryRequest(requestID)
+  const { request } = await alice.createRecoveryRequest({ requestID })
   const payload =
     kind === 'groupInfo'
-      ? encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryRequest,
-          encodeRecoveryRequest(requestID, request),
-        )
+      ? encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryRequest,
+          payload: encodeRecoveryRequest({ requestID, request }),
+        })
       : kind === 'ledger'
-        ? encodeHandshakeFrame(
-            HANDSHAKE_KIND.ledgerRequest,
-            encodeLedgerRequest(requestID, request),
-          )
-        : encodeHandshakeFrame(
-            HANDSHAKE_KIND.recoveryConfirmRequest,
-            await encodeSignedRecoveryConfirmation(alice, {
+        ? encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.ledgerRequest,
+            payload: encodeLedgerRequest({ requestID, request }),
+          })
+        : encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+            payload: await encodeSignedRecoveryConfirmation(alice, {
               requestID,
               request,
               position,
               commitDigest: digest,
               commit: publishedCommitBytes(hub, position),
             }),
-          )
+          })
   return () => hub.publish({ senderDID: 'alice', topicID: rendezvousTopic(secret), payload })
 }
 
@@ -453,10 +453,14 @@ test.each(reasons)('queued confirmation opens and repeat sends stop (%s)', async
   const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
   const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
   const requestID = 'held-confirmation'
-  const { request, requestKey } = await bob.createRecoveryRequest(requestID)
-  const pending = await bob.applyRecovery(await alice.sealGroupInfo(request), requestID, requestKey)
+  const { request, requestKey } = await bob.createRecoveryRequest({ requestID })
+  const pending = await bob.applyRecovery({
+    sealed: await alice.sealGroupInfo(request),
+    requestID,
+    requestKey,
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-  const key = await pending.confirmationKey('000000000001', 'commit')
+  const key = await pending.confirmationKey({ position: '000000000001', commitDigest: 'commit' })
   const waiters = new Map<string, ConfirmationWaiter>()
   let safety: SafetyHold = null
   const send = vi.fn(async () => {})
@@ -492,8 +496,9 @@ test.each(reasons)('automatic recovery stops after a reply wait (%s)', async (re
   const { member, hub } = await fixture()
   const created = Promise.withResolvers<{ requestID: string; request: Uint8Array }>()
   const create = member.mls.createRecoveryRequest.bind(member.mls)
-  vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation(async (requestID, ...args) => {
-    const result = await create(requestID, ...args)
+  vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation(async (params) => {
+    const { requestID } = params
+    const result = await create(params)
     created.resolve({ requestID, request: result.request })
     return result
   })
@@ -519,10 +524,10 @@ test.each(reasons)('automatic recovery stops after a reply wait (%s)', async (re
   await hub.publish({
     senderDID: 'alice',
     topicID: rendezvousTopic(secret),
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.recoveryReply,
-      encodeRecoveryReply(requestID, reply),
-    ),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryReply,
+      payload: encodeRecoveryReply({ requestID, groupInfo: reply }),
+    }),
   })
   await new Promise((resolve) => setTimeout(resolve, 40))
   expect(apply).not.toHaveBeenCalled()
@@ -558,23 +563,26 @@ test.each(reasons)(
     const alice = createMemoryGroupMLS({ ...options, localDID: 'alice' })
     const bob = createMemoryGroupMLS({ ...options, localDID: 'bob' })
     const requestID = 'in-flight-confirmation'
-    const { request, requestKey } = await bob.createRecoveryRequest(requestID)
-    const pending = await bob.applyRecovery(
-      await alice.sealGroupInfo(request),
+    const { request, requestKey } = await bob.createRecoveryRequest({ requestID })
+    const pending = await bob.applyRecovery({
+      sealed: await alice.sealGroupInfo(request),
       requestID,
       requestKey,
-    )
+    })
     if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-    const key = await pending.confirmationKey('000000000001', 'commit')
+    const key = await pending.confirmationKey({ position: '000000000001', commitDigest: 'commit' })
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     let safety: SafetyHold = null
-    const sealed = await alice.sealRecoveryVerdict(request, {
-      groupID: 'in-flight-confirmation-group',
-      requestID,
-      position: '000000000001',
-      commitDigest: 'commit',
-      verdict: 'superseded',
+    const sealed = await alice.sealRecoveryVerdict({
+      request,
+      verdict: {
+        groupID: 'in-flight-confirmation-group',
+        requestID,
+        position: '000000000001',
+        commitDigest: 'commit',
+        verdict: 'superseded',
+      },
     })
     const open = bob.openRecoveryVerdict.bind(bob)
     vi.spyOn(bob, 'openRecoveryVerdict').mockImplementation(async (...args) => {
@@ -648,10 +656,10 @@ test.each(reasons)(
           await publish({
             senderDID: 'alice',
             topicID: rendezvousTopic(secret),
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.recoveryReply,
-              encodeRecoveryReply(requestID, reply),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.recoveryReply,
+              payload: encodeRecoveryReply({ requestID, groupInfo: reply }),
+            }),
           })
         }
       }
@@ -727,9 +735,9 @@ test.each(reasons)(
     vi.spyOn(member.mls, 'isLedgerComplete').mockResolvedValue(false)
     let requestID: string | undefined
     const create = member.mls.createRecoveryRequest.bind(member.mls)
-    vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation((id, ...args) => {
-      requestID = id
-      return create(id, ...args)
+    vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation((params) => {
+      requestID = params.requestID
+      return create(params)
     })
     const open = vi
       .spyOn(member.mls, 'openSealedLedger')
@@ -753,10 +761,10 @@ test.each(reasons)(
       await hub.publish({
         senderDID: 'alice',
         topicID: rendezvousTopic(secret),
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.ledgerReply,
-          encodeLedgerReply(requestID, new Uint8Array([byte])),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.ledgerReply,
+          payload: encodeLedgerReply({ requestID, sealed: new Uint8Array([byte]) }),
+        }),
       })
       if (byte === 1) {
         await replay

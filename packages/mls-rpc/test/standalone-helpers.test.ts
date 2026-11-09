@@ -34,9 +34,9 @@ test('standalone entry helpers preserve the factory blob format in both directio
   oldSealed.set(nonce, 1)
   oldSealed.set(xchacha20poly1305(key, nonce).encrypt(entries), 25)
 
-  expect(sealEntries(key, entries, runtime)).toEqual(oldSealed)
-  expect(openEntries(key, oldSealed)).toEqual(entries)
-  expect(openEntries(key, sealEntries(key, entries, runtime))).toEqual(entries)
+  expect(sealEntries({ key, entries, runtime })).toEqual(oldSealed)
+  expect(openEntries({ key, sealed: oldSealed })).toEqual(entries)
+  expect(openEntries({ key, sealed: sealEntries({ key, entries, runtime }) })).toEqual(entries)
   expect(key).toEqual(Uint8Array.from({ length: 32 }, (_, index) => index))
   expect(oldSealed.length).toBe(1 + 24 + entries.length + 16)
 
@@ -50,18 +50,22 @@ test('standalone entry helpers preserve the factory blob format in both directio
     runtime,
   })
   expect((await crypto.sealEntries(entries)).sealed).toEqual(oldSealed)
-  expect(await crypto.openEntries(sealEntries(key, entries, runtime))).toEqual(entries)
+  expect(await crypto.openEntries(sealEntries({ key, entries, runtime }))).toEqual(entries)
 })
 
 test('standalone open distinguishes malformed blobs from unsupported versions', () => {
   const key = new Uint8Array(32)
-  expect(() => openEntries(key, new Uint8Array([1]))).toThrow('openEntries: not a sealed blob')
+  expect(() => openEntries({ key, sealed: new Uint8Array([1]) })).toThrow(
+    'openEntries: not a sealed blob',
+  )
   const future = new Uint8Array(26)
   future[0] = 2
-  expect(() => openEntries(key, future)).toThrow('openEntries: unsupported blob version 2')
-  const sealed = sealEntries(key, new Uint8Array([1]))
+  expect(() => openEntries({ key, sealed: future })).toThrow(
+    'openEntries: unsupported blob version 2',
+  )
+  const sealed = sealEntries({ key, entries: new Uint8Array([1]) })
   sealed[sealed.length - 1] = (sealed[sealed.length - 1] as number) ^ 1
-  expect(() => openEntries(key, sealed)).toThrow()
+  expect(() => openEntries({ key, sealed })).toThrow()
 })
 
 test('factory seals after releasing access and wipes the derived key on a seal error', async () => {
@@ -109,11 +113,15 @@ test('factory seals after releasing access and wipes the derived key on a seal e
 test('entry and recovery derivation use the existing labels, context and bytes', async () => {
   const group = await createRealGroup(1, 'standalone-derivation')
   const handle = group.committer.handle
-  const expected = await handle.exportSecret(ENTRY_SEAL_LABEL, new Uint8Array(), 32)
-  expect(await deriveEntryKey(handle)).toEqual(expected)
+  const expected = await handle.exportSecret({
+    label: ENTRY_SEAL_LABEL,
+    context: new Uint8Array(),
+    length: 32,
+  })
+  expect(await deriveEntryKey({ handle })).toEqual(expected)
   const label = 'custom-entry-label'
-  expect(await deriveEntryKey(handle, label)).toEqual(
-    await handle.exportSecret(label, new Uint8Array(), 32),
+  expect(await deriveEntryKey({ handle, label })).toEqual(
+    await handle.exportSecret({ label, context: new Uint8Array(), length: 32 }),
   )
   const recovery = await deriveRecoverySecret(handle)
   const { cipherSuite } = handle.context

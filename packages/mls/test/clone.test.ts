@@ -90,7 +90,7 @@ describe('cloneData', () => {
 
   test('clones an expanded MLS secret tree without sharing application secrets', async () => {
     const { deviceGroup } = await joinBoundDevice()
-    await deviceGroup.encrypt(utf8.encode('expand sender secrets'))
+    await deviceGroup.encrypt({ plaintext: utf8.encode('expand sender secrets') })
     const tree = deviceGroup.state.secretTree
     const index = deviceGroup.state.privatePath.leafIndex * 2
     const original = tree.leafNodes[index]
@@ -133,8 +133,10 @@ test('carried current and earlier epoch secrets survive zeroing the live buffers
   const { aliceGroup, candidate, earlierSender } = await carryReceiveFixture('clone-history')
   const index = aliceGroup.state.privatePath.leafIndex * 2
   const earlier = earlierSender.epoch
-  await aliceGroup.encrypt(utf8.encode('current'))
-  await aliceGroup.decrypt(await earlierSender.encrypt(utf8.encode('earlier')))
+  await aliceGroup.encrypt({ plaintext: utf8.encode('current') })
+  await aliceGroup.decrypt({
+    message: await earlierSender.encrypt({ plaintext: utf8.encode('earlier') }),
+  })
   vi.stubGlobal('structuredClone', undefined)
   await aliceGroup.carryReceiveProgress(candidate)
 
@@ -175,7 +177,7 @@ test('renews a leaf without structuredClone or mutating the original tree node',
   const snapshot = structuredClone(original)
   const binding = await timedBinding({ identity, iat: 150, exp: 250 })
   vi.stubGlobal('structuredClone', undefined)
-  const result = await renewLeaf(group, binding)
+  const result = await renewLeaf({ group, binding })
   expect(result.epoch).toBe(group.epoch + 1n)
   expect(group.state.ratchetTree[index]).toBe(original)
   expect(original).toEqual(snapshot)

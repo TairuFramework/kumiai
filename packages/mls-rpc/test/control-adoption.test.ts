@@ -105,10 +105,10 @@ async function liveRotation(size = 1) {
     expect(
       (
         await prepare.prepareBuild(intent, async (built, seal) => ({
-          payload: encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(built.commit, seal.sealed),
-          ),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit: built.commit, sealedEntries: seal.sealed }),
+          }),
           publishID: 'rotation-publish',
           expectedHead: null,
         }))
@@ -187,11 +187,11 @@ test.each(['generation', 'source-message', 'retained-history', 'eviction'] as co
     }
     const evictedSender = await copySender()
     await f.host.access.mutate(async (handle) =>
-      handle.processMessage(await buildRealCommit(f.group)),
+      handle.processMessage({ message: await buildRealCommit(f.group) }),
     )
     const olderSender = await copySender()
     await f.host.access.mutate(async (handle) =>
-      handle.processMessage(await buildRealCommit(f.group)),
+      handle.processMessage({ message: await buildRealCommit(f.group) }),
     )
     // A null cursor is only valid at the retained installation identity.
     await f.store.control.apply({ cursor: { position: asLogPosition('000000'), epoch: 3 } }, 'walk')
@@ -204,14 +204,18 @@ test.each(['generation', 'source-message', 'retained-history', 'eviction'] as co
     const generationAtBuild =
       candidate.state.historicalReceiverData.get(sourceEpoch)?.secretTree.leafNodes[ownLeaf]
         ?.application.generation ?? 0
-    const message = await f.group.committer.handle.encrypt(new TextEncoder().encode('source'))
-    const olderMessage = await olderSender.encrypt(new TextEncoder().encode('older'))
-    const evictedMessage = await evictedSender.encrypt(new TextEncoder().encode('evicted'))
+    const message = await f.group.committer.handle.encrypt({
+      plaintext: new TextEncoder().encode('source'),
+    })
+    const olderMessage = await olderSender.encrypt({ plaintext: new TextEncoder().encode('older') })
+    const evictedMessage = await evictedSender.encrypt({
+      plaintext: new TextEncoder().encode('evicted'),
+    })
     await f.host.access.mutate(async (handle) => {
-      await handle.decrypt(message)
-      await handle.decrypt(olderMessage)
-      await handle.encrypt(new TextEncoder().encode('one'))
-      await handle.encrypt(new TextEncoder().encode('two'))
+      await handle.decrypt({ message })
+      await handle.decrypt({ message: olderMessage })
+      await handle.encrypt({ plaintext: new TextEncoder().encode('one') })
+      await handle.encrypt({ plaintext: new TextEncoder().encode('two') })
       handle.state.historicalReceiverData.delete(1n)
     })
     const currentOwnGenerationAtSourceEpoch =
@@ -245,15 +249,15 @@ test.each(['generation', 'source-message', 'retained-history', 'eviction'] as co
     }
     if (check === 'eviction') {
       expect(adopted.state.historicalReceiverData.has(1n)).toBe(false)
-      await expect(adopted.decrypt(evictedMessage)).rejects.toThrow()
+      await expect(adopted.decrypt({ message: evictedMessage })).rejects.toThrow()
     }
     if (check === 'retained-history') {
       expect(adopted.state.historicalReceiverData.has(2n)).toBe(true)
-      await expect(adopted.decrypt(olderMessage)).rejects.toThrow()
+      await expect(adopted.decrypt({ message: olderMessage })).rejects.toThrow()
     }
     expect(adopted.state.keySchedule.epochAuthenticator).toEqual(originalCandidateAuthenticator)
     expect(adopted.state.secretTree).toEqual(nextTree)
-    if (check === 'source-message') await expect(adopted.decrypt(message)).rejects.toThrow()
+    if (check === 'source-message') await expect(adopted.decrypt({ message })).rejects.toThrow()
     expect(f.builds.mock.calls.length).toBe(0)
   },
 )
@@ -264,7 +268,7 @@ test('extra proposal is omitted cleared and requires reproposal', async () => {
   const proposer = f.group.members[1]
   if (proposer === undefined) throw new Error('Missing proposer')
   const proposal = await proposer.handle.proposeSelfRemoval()
-  await f.host.access.mutate(async (handle) => handle.processMessage(proposal.frame))
+  await f.host.access.mutate(async (handle) => handle.processMessage({ message: proposal.frame }))
   expect(Object.keys(f.host.live().state.unappliedProposals)).toHaveLength(1)
   const { proof, write } = await f.accept(f.store, slot)
   const port = createControlAdoptionPort({
@@ -287,14 +291,14 @@ test('extra proposal is omitted cleared and requires reproposal', async () => {
     await f.restoreCandidate(encodeClientState(adopted.state)),
   )
   expect(omitted.newGroup.listMembers().map((member) => member.id)).toContain(targetDID)
-  await proposer.handle.processMessage(
-    decodeCommitFrame(decodeHandshakeFrame(slot.payload).payload).commit,
-  )
-  await proposer.handle.processMessage(omitted.commitMessage)
+  await proposer.handle.processMessage({
+    message: decodeCommitFrame(decodeHandshakeFrame(slot.payload).payload).commit,
+  })
+  await proposer.handle.processMessage({ message: omitted.commitMessage })
   await f.host.access.replace(omitted.newGroup)
   const later = f.host.live()
   const reproposed = await proposer.handle.proposeSelfRemoval()
-  await later.processMessage(reproposed.frame)
+  await later.processMessage({ message: reproposed.frame })
   expect(Object.keys(later.state.unappliedProposals)).toHaveLength(1)
   const enacted = await commitSelfRemovals(await f.restoreCandidate(encodeClientState(later.state)))
   expect(enacted).not.toBeNull()

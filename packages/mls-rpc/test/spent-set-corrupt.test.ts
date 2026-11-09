@@ -234,12 +234,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           )
             throw new Error('Missing readable projection')
           expect(
-            accountedRuntime({
-              observation: { ...observation, condition: 'spent-set-corrupt' },
-              groupID,
-              ownerDID: f.identity.id,
-              previous: null,
-            })?.admission,
+            (
+              await accountedRuntime({
+                observation: { ...observation, condition: 'spent-set-corrupt' },
+                groupID,
+                ownerDID: f.identity.id,
+                previous: null,
+              })
+            )?.admission,
           ).toMatchObject({ admissible: false, reason: 'spent-set-corrupt' })
           expect(
             admissionFor(
@@ -431,15 +433,15 @@ test('total key and database loss permits fresh same group invite', async () => 
   const options = {
     keyRetention: { retainKeysForGenerations: 1000, maximumForwardRatchetSteps: 1000 },
   }
-  const base = (await createGroup(author, groupID, options)).group
+  const base = (await createGroup({ identity: author, groupID, ...options })).group
   const { invite } = await createInvite({
     group: base,
     identity: author,
     recipientDID: identity.id,
     permission: 'member',
   })
-  const oldBundle = await createKeyPackageBundle(identity, options)
-  const old = await commitInvite(base, oldBundle.publicPackage, invite)
+  const oldBundle = await createKeyPackageBundle({ identity, ...options })
+  const old = await commitInvite({ group: base, keyPackage: oldBundle.publicPackage, invite })
   const joined = (
     await processWelcome({
       identity,
@@ -465,7 +467,7 @@ test('total key and database loss permits fresh same group invite', async () => 
     await previous.close()
   }
   // Only the signing identity survives. Package keys and all persistence are new.
-  const freshBundle = await createKeyPackageBundle(identity, options)
+  const freshBundle = await createKeyPackageBundle({ identity, ...options })
   await expect(
     processWelcome({
       identity,
@@ -476,7 +478,7 @@ test('total key and database loss permits fresh same group invite', async () => 
       options,
     }),
   ).rejects.toThrow()
-  const fresh = await commitInvite(base, freshBundle.publicPackage, invite)
+  const fresh = await commitInvite({ group: base, keyPackage: freshBundle.publicPackage, invite })
   const rejoined = (
     await processWelcome({
       identity,

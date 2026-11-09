@@ -276,14 +276,19 @@ test.each(reasons)(
     const { alice, source } = member(hub, safetySource(), reader)
     await alice.peer.replay()
     hub.detach('alice')
-    const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     const sender = createFakeCrypto({ localDID: 'bob' })
     for (const text of ['first', 'second'])
       await hub.publish({
         senderDID: 'bob',
         topicID,
         retain: 'log',
-        payload: await sender.wrap(encodeEventFrame('chat/posted', { text }), {
+        payload: await sender.wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })
@@ -321,7 +326,7 @@ test.each(reasons.flatMap((reason) => ['group', 'ledger'].map((kind) => [reason,
       members: ['alice', 'bob'],
       recoverySecret: secret,
     })
-    const { request } = await bob.createRecoveryRequest('suspended-reply')
+    const { request } = await bob.createRecoveryRequest({ requestID: 'suspended-reply' })
     const entered = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const method = kind === 'group' ? 'sealGroupInfo' : 'sealLedger'
@@ -335,13 +340,13 @@ test.each(reasons.flatMap((reason) => ['group', 'ledger'].map((kind) => [reason,
     await hub.publish({
       senderDID: 'bob',
       topicID: rendezvousTopic(secret),
-      payload: encodeHandshakeFrame(
-        kind === 'group' ? HANDSHAKE_KIND.recoveryRequest : HANDSHAKE_KIND.ledgerRequest,
-        (kind === 'group' ? encodeRecoveryRequest : encodeLedgerRequest)(
-          'suspended-reply',
+      payload: encodeHandshakeFrame({
+        kind: kind === 'group' ? HANDSHAKE_KIND.recoveryRequest : HANDSHAKE_KIND.ledgerRequest,
+        payload: (kind === 'group' ? encodeRecoveryRequest : encodeLedgerRequest)({
+          requestID: 'suspended-reply',
           request,
-        ),
-      ),
+        }),
+      }),
     })
     try {
       await entered.promise
@@ -385,17 +390,17 @@ test.each([
       validated = true
       return { epoch: 1, refusal: 'policy', refusalAuthority: 'authenticated-commit' }
     })
-    const { request } = await bob.createRecoveryRequest('confirmation-hold')
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.recoveryConfirmRequest,
-      await encodeSignedRecoveryConfirmation(bob, {
+    const { request } = await bob.createRecoveryRequest({ requestID: 'confirmation-hold' })
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+      payload: await encodeSignedRecoveryConfirmation(bob, {
         requestID: 'confirmation-hold',
         request,
         position: 'candidate',
         commitDigest: digestAppliedCommit(commit),
         commit,
       }),
-    )
+    })
     const seal = vi.spyOn(alice.mls, 'sealRecoveryVerdict')
     const read = alice.mls.readEpoch.bind(alice.mls)
     const epoch = vi.spyOn(alice.mls, 'readEpoch')

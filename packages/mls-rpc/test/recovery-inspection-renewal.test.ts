@@ -48,12 +48,15 @@ test.each([
     const now = Math.floor(Date.now() / 1000)
     const cached = await lifecycle.timedBinding({ identity, iat: now - 20, exp: now + 1000 })
     const renewed = await lifecycle.timedBinding({ identity, iat: now - 10, exp: now + 1000 })
-    let { group } = await createGroup(identity, 'inspection-renewal', {
+    let { group } = await createGroup({
+      identity,
+      groupID: 'inspection-renewal',
       controllerLog: { chain: cached.prefix, events: [] },
       controller: cached,
     })
     const companion = lifecycle.agent(83)
-    const bundle = await createKeyPackageBundle(companion, {
+    const bundle = await createKeyPackageBundle({
+      identity: companion,
       controller: await lifecycle.timedBinding({
         identity: companion,
         iat: now - 20,
@@ -61,8 +64,8 @@ test.each([
       }),
     })
     const { invite } = await createInvite({ group, identity, recipientDID: companion.id })
-    group = (await commitInvite(group, bundle.publicPackage, invite)).newGroup
-    const advanced = (await renewLeaf(group, renewed)).newGroup
+    group = (await commitInvite({ group, keyPackage: bundle.publicPackage, invite })).newGroup
+    const advanced = (await renewLeaf({ group, binding: renewed })).newGroup
     const prepared = await commitKeyRotation(group)
     const store = createTransactionalStore(group)
     const access = testHandleAccess({
@@ -74,10 +77,13 @@ test.each([
     })
     const source = await access.readControl(async ({ source }) => source)
     if (source.identity === null) throw new Error('Missing source identity')
-    const payload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(prepared.commitMessage, new Uint8Array()),
-    )
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: prepared.commitMessage,
+        sealedEntries: new Uint8Array(),
+      }),
+    })
     const intent: Operation = {
       id: 'live-build',
       kind: 'ledger',
@@ -125,7 +131,7 @@ test.each([
       ),
     ).toBe('saved')
     const failure = new Error('local renewal provider unavailable')
-    const wrong = await createGroup(randomIdentity(), 'other-controller')
+    const wrong = await createGroup({ identity: randomIdentity(), groupID: 'other-controller' })
     let failProvider = false
     const host = vi.fn(async () => {
       if (replacement === 'host-error') throw failure
@@ -167,7 +173,7 @@ test.each([
     })
     const captured = port.capturedRecovery
     if (captured === undefined) throw new Error('Missing captured recovery')
-    const { request, requestKey } = await port.createRecoveryRequest('renewal')
+    const { request, requestKey } = await port.createRecoveryRequest({ requestID: 'renewal' })
     const sealed = await sealCapturedGroupInfo({
       group: advanced,
       identity,

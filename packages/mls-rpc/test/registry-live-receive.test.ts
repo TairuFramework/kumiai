@@ -40,7 +40,8 @@ async function setup(mode: 'real-mls' | 'double') {
 async function frame(fixture: Fixture, intent: 'ephemeral' | 'log' = 'ephemeral') {
   if (fixture.group === null) throw new Error('Missing peer')
   const expectedAAD = fixture.aad(intent)
-  const ciphertext = await fixture.group.sender.handle.encrypt(new Uint8Array([7]), {
+  const ciphertext = await fixture.group.sender.handle.encrypt({
+    plaintext: new Uint8Array([7]),
     aad: expectedAAD,
   })
   return { ciphertext, expectedAAD }
@@ -88,24 +89,27 @@ for (const mode of ['real-mls', 'double'] as const) {
           source: 'removal',
           prepare: async (scope) => {
             const epoch = await scope.readEpoch()
-            return scope.prepareCommit(commit, {
-              adoption: (staged) => ({
-                mutationID: crypto.randomUUID(),
-                changes: {
-                  commitOnce: null,
-                  cursor: { position, epoch: staged.epochAfter },
-                  putApplied: [
-                    {
-                      epoch,
-                      digest: digestAppliedCommit(commit),
-                      payloadDigest: 'removal-payload',
-                      sequenceID: position,
-                      opID: null,
-                      removed: staged.removed,
-                    },
-                  ],
-                },
-              }),
+            return scope.prepareCommit({
+              commit,
+              context: {
+                adoption: (staged) => ({
+                  mutationID: crypto.randomUUID(),
+                  changes: {
+                    commitOnce: null,
+                    cursor: { position, epoch: staged.epochAfter },
+                    putApplied: [
+                      {
+                        epoch,
+                        digest: digestAppliedCommit(commit),
+                        payloadDigest: 'removal-payload',
+                        sequenceID: position,
+                        opID: null,
+                        removed: staged.removed,
+                      },
+                    ],
+                  },
+                }),
+              },
             })
           },
         })
@@ -294,7 +298,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               ? {
                   ciphertext: await (
                     await fixture.fixture().restoreHostSender(fixture.key.groupID)
-                  ).encrypt(new Uint8Array([7]), { aad: fixture.aad('ephemeral') }),
+                  ).encrypt({ plaintext: new Uint8Array([7]), aad: fixture.aad('ephemeral') }),
                   expectedAAD: fixture.aad('ephemeral'),
                 }
               : await frame(fixture)

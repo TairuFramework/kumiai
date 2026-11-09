@@ -151,7 +151,11 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const landed = deferred<void>()
     const acknowledge = deferred<void>()
     const publish = hub.publish.bind(hub)
-    const appTopic = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+    const appTopic = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
     vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
       if (params.senderDID !== 'alice' || params.topicID !== appTopic) return publish(params)
       submitted.resolve()
@@ -176,7 +180,9 @@ describe('app frames outlive the commits that leave their epoch', () => {
 
     const commits = hub.published.filter((m) => m.topicID === commitTopic(recoverySecret))
     const posted = hub.published.filter(
-      (m) => m.topicID === protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat'),
+      (m) =>
+        m.topicID ===
+        protocolTopic({ secret: fakeEpochSecret(1, APP_TOPIC_LABEL), epoch: 1, protocol: 'chat' }),
     )
     expect(commits).toHaveLength(1)
     expect(posted).toHaveLength(1)

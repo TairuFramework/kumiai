@@ -1,4 +1,4 @@
-import { decodeSignedToken, normalizeDID } from '@kokuin/token'
+import { type CryptoOptions, decodeSignedToken, normalizeDID } from '@kokuin/token'
 import {
   type ClientState,
   type DeviceRegistry,
@@ -15,25 +15,29 @@ import { assertTrustTransition } from '../persistence-guards.js'
 import type { GroupKey, GroupRecoveryTrust } from '../persistence-types.js'
 import type { GroupRuntimeSnapshot } from './types.js'
 
-export function publicRuntimeFacts(params: {
-  tree: ClientState['ratchetTree']
-  anchor: GroupAnchor
-  registry: DeviceRegistry
-  ownerDID: string
-}): PublicRuntimeFacts {
-  return publicMembershipFacts(params)
+export async function publicRuntimeFacts(
+  params: {
+    tree: ClientState['ratchetTree']
+    anchor: GroupAnchor
+    registry: DeviceRegistry
+    ownerDID: string
+  } & CryptoOptions,
+): Promise<PublicRuntimeFacts> {
+  return await publicMembershipFacts(params)
 }
 
-export function accountedRuntime(params: {
-  observation: AccountedGroupObservation
-  groupID: string
-  ownerDID: string
-  previous: GroupRecoveryTrust | null
-}): {
+export async function accountedRuntime(
+  params: {
+    observation: AccountedGroupObservation
+    groupID: string
+    ownerDID: string
+    previous: GroupRecoveryTrust | null
+  } & CryptoOptions,
+): Promise<{
   snapshot: GroupRuntimeSnapshot
   admission: SendAdmission
   baseAdmission: SendAdmission
-} | null {
+} | null> {
   const { observation: value, groupID, ownerDID } = params
   if (
     value.lifetimeStatus !== 'readable' ||
@@ -61,7 +65,7 @@ export function accountedRuntime(params: {
   )
     return null
   try {
-    assertTrustTransition(params.previous, trust)
+    await assertTrustTransition(params.previous, trust, { crypto: params.crypto })
     const anchor = decodeGroupAnchor(trust.genesisAnchor)
     if (
       anchor === null ||
@@ -107,11 +111,12 @@ export function accountedRuntime(params: {
         if (typeof time !== 'number' || !Number.isFinite(time)) return null
       }
     }
-    const facts = publicRuntimeFacts({
+    const facts = await publicRuntimeFacts({
       tree: trust.signerTree,
       anchor,
       registry: trust.registry,
       ownerDID,
+      crypto: params.crypto,
     })
     const epoch = trust.installed.epoch
     const safety = controlSafetyHeld(control, value.condition)

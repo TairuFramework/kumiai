@@ -522,7 +522,7 @@ test.each(['commit', 'rollback'] as const)(
             stores.tx.onRollback(() => {
               hooks.push('rollback')
             })
-            await stores.ordinary('source-1').put(ownerDID, ordinary)
+            await stores.ordinary('source-1').put({ ownerDID, record: ordinary })
             await stores.ordinary('source-1').consume(ordinary.ref, 'group-A')
             await stores.restore.save({
               id: 'restore-first',

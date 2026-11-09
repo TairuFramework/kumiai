@@ -67,10 +67,15 @@ export type ConformanceGroupProcedureHandlers<
     : ConformanceMetadataHandler<THandlers[TProcedure]>
 }
 
+export type PendingCryptoUnwrapParams = {
+  bytes: Uint8Array
+  expectedAAD?: Uint8Array
+  frame?: ConformancePreOpenAppFrameRef
+}
+
 export type PendingCrypto = Omit<ConformanceGroupCrypto, 'unwrap'> & {
   unwrap(
-    bytes: Uint8Array,
-    opts?: { expectedAAD?: Uint8Array; frame?: ConformancePreOpenAppFrameRef },
+    params: PendingCryptoUnwrapParams,
   ): ConformanceUnwrapResult | Promise<ConformanceUnwrapResult>
   pending: {
     list(): Promise<Array<ConformancePendingAppFrame>>
@@ -91,7 +96,10 @@ export type PendingCryptoFixture = {
   encode?(text: string): Uint8Array
   frame?(ciphertext: Uint8Array, ref: ConformancePreOpenAppFrameRef): ConformancePreOpenAppFrameRef
   probeRestored?(): Promise<{
-    unwrap(bytes: Uint8Array, opts?: { expectedAAD?: Uint8Array }): Promise<ConformanceUnwrapResult>
+    unwrap(params: {
+      bytes: Uint8Array
+      expectedAAD?: Uint8Array
+    }): Promise<ConformanceUnwrapResult>
   }>
   /** Verify that staging did not replace the receiver's live context owner. */
   liveContextOwned(): boolean
@@ -169,10 +177,13 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       'malformed authenticated plaintext is a dead-frame refusal, not a storage fault: %s',
       async (text) => {
         const fixture = await createFixture('malformed-plaintext')
-        const sealed = await fixture.sender.wrap(bytes.encode(text))
+        const sealed = await fixture.sender.wrap({ bytes: bytes.encode(text) })
         const error = await Promise.resolve()
           .then(() =>
-            fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'malformed') }),
+            fixture.receiver.unwrap({
+              bytes: sealed,
+              frame: reference(fixture, sealed, 'malformed'),
+            }),
           )
           .then(
             () => undefined,
@@ -182,15 +193,18 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         expect(isStorageError(error)).toBe(false)
         expect(error).toMatchObject({ message: 'unwrap: malformed app event plaintext' })
         expect(await fixture.receiver.pending.list()).toEqual([])
-        const valid = await fixture.sender.wrap(encode(fixture, 'valid sibling'))
-        await fixture.receiver.unwrap(valid, { frame: reference(fixture, valid, 'valid', 1, '2') })
+        const valid = await fixture.sender.wrap({ bytes: encode(fixture, 'valid sibling') })
+        await fixture.receiver.unwrap({
+          bytes: valid,
+          frame: reference(fixture, valid, 'valid', 1, '2'),
+        })
         expect(await fixture.receiver.pending.list()).toHaveLength(1)
       },
     )
 
     test('a past frame is refused before a durable open or store write', async () => {
       const fixture = await createFixture('epoch-refusal')
-      const sealed = await fixture.sender.wrap(encode(fixture, 'old frame'))
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'old frame') })
       const frameEpoch = fixture.sender.frameEpoch(sealed)
       if (frameEpoch == null) throw new Error('sender did not frame an epoch')
       const advances = (fixture.retainedEpochs ?? 4) + 1
@@ -198,7 +212,7 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const calls = fixture.persistCalls()
       await expect(
         Promise.resolve().then(() =>
-          fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'old') }),
+          fixture.receiver.unwrap({ bytes: sealed, frame: reference(fixture, sealed, 'old') }),
         ),
       ).rejects.toMatchObject({
         name: 'FrameEpochError',
@@ -212,13 +226,13 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
     test('a retained past-epoch durable unwrap saves one record', async () => {
       const fixture = await createFixture('retained-success')
       const payload = encode(fixture, 'retained')
-      const sealed = await fixture.sender.wrap(payload)
+      const sealed = await fixture.sender.wrap({ bytes: payload })
       const from = fixture.receiver.epoch()
       const advances = fixture.retainedEpochs ?? 4
       for (let i = 0; i < advances; i++) await fixture.advance()
       const calls = fixture.persistCalls()
       const ref = reference(fixture, sealed, 'retained')
-      const first = await fixture.receiver.unwrap(sealed, { frame: ref })
+      const first = await fixture.receiver.unwrap({ bytes: sealed, frame: ref })
       expect(first).toEqual({
         payload,
         senderDID: fixture.senderDID,
@@ -229,9 +243,9 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const records = await fixture.receiver.pending.list()
       expect(records).toHaveLength(1)
       expect(records[0]).toMatchObject({ frame: ref, payload, senderDID: fixture.senderDID })
-      await replay(fixture, () => fixture.receiver.unwrap(sealed, { frame: ref }), first)
+      await replay(fixture, () => fixture.receiver.unwrap({ bytes: sealed, frame: ref }), first)
       const restarted = await fixture.restore()
-      await replay(fixture, () => restarted.unwrap(sealed, { frame: ref }), first)
+      await replay(fixture, () => restarted.unwrap({ bytes: sealed, frame: ref }), first)
       expect(fixture.persistCalls()).toBe(calls + 1)
       const restoredRecords = await restarted.pending.list()
       expect(restoredRecords).toHaveLength(1)
@@ -247,10 +261,10 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const { sender, senderDID, receiver, restore, saveHandle } = fixture
       const payload = encode(fixture, 'first')
       const aad = bytes.encode('topic AAD')
-      const sealed = await sender.wrap(payload, { aad })
+      const sealed = await sender.wrap({ bytes: payload, aad })
       const ref = reference(fixture, sealed, 'first')
       const epoch = receiver.epoch()
-      const first = await receiver.unwrap(sealed, { expectedAAD: aad, frame: ref })
+      const first = await receiver.unwrap({ bytes: sealed, expectedAAD: aad, frame: ref })
       expect(first).toMatchObject({
         payload,
         senderDID,
@@ -259,13 +273,21 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const records = await receiver.pending.list()
       expect(records).toHaveLength(1)
       expect(records[0]).toMatchObject({ frame: ref, payload, senderDID })
-      await replay(fixture, () => receiver.unwrap(sealed, { expectedAAD: aad, frame: ref }), first)
+      await replay(
+        fixture,
+        () => receiver.unwrap({ bytes: sealed, expectedAAD: aad, frame: ref }),
+        first,
+      )
       expect(await receiver.pending.list()).toHaveLength(1)
-      await receiver.wrap(encode(fixture, 'later send'))
+      await receiver.wrap({ bytes: encode(fixture, 'later send') })
       await saveHandle()
       const restarted = await restore()
       expect(await restarted.pending.list()).toHaveLength(1)
-      await replay(fixture, () => restarted.unwrap(sealed, { expectedAAD: aad, frame: ref }), first)
+      await replay(
+        fixture,
+        () => restarted.unwrap({ bytes: sealed, expectedAAD: aad, frame: ref }),
+        first,
+      )
       expect(await restarted.pending.list()).toHaveLength(1)
     })
 
@@ -273,11 +295,12 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const fixture = await createFixture('wrong-aad')
       const payload = encode(fixture, 'aad retry')
       const aad = bytes.encode('correct AAD')
-      const sealed = await fixture.sender.wrap(payload, { aad })
+      const sealed = await fixture.sender.wrap({ bytes: payload, aad })
       const before = fixture.liveState()
       const calls = fixture.persistCalls()
       await refuses(() =>
-        fixture.receiver.unwrap(sealed, {
+        fixture.receiver.unwrap({
+          bytes: sealed,
           expectedAAD: bytes.encode('wrong AAD'),
           frame: reference(fixture, sealed, 'wrong-aad'),
         }),
@@ -286,7 +309,8 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       expect(fixture.liveState()).toEqual(before)
       expect(await fixture.receiver.pending.list()).toEqual([])
       expect(
-        await fixture.receiver.unwrap(sealed, {
+        await fixture.receiver.unwrap({
+          bytes: sealed,
           expectedAAD: aad,
           frame: reference(fixture, sealed, 'wrong-aad'),
         }),
@@ -296,11 +320,11 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
 
     test('failed storage leaves live and stored ratchets able to open the frame', async () => {
       const fixture = await createFixture('storage-failure')
-      const sealed = await fixture.sender.wrap(encode(fixture, 'retry'))
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'retry') })
       fixture.failPersist(true)
       let failure: unknown
       try {
-        await fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'retry') })
+        await fixture.receiver.unwrap({ bytes: sealed, frame: reference(fixture, sealed, 'retry') })
       } catch (error) {
         failure = error
       }
@@ -310,10 +334,15 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const restarted = fixture.probeRestored
         ? await fixture.probeRestored()
         : await fixture.restore()
-      expect(await restarted.unwrap(sealed)).toMatchObject({ payload: encode(fixture, 'retry') })
+      expect(await restarted.unwrap({ bytes: sealed })).toMatchObject({
+        payload: encode(fixture, 'retry'),
+      })
       fixture.failPersist(false)
       expect(
-        await fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'retry') }),
+        await fixture.receiver.unwrap({
+          bytes: sealed,
+          frame: reference(fixture, sealed, 'retry'),
+        }),
       ).toMatchObject({
         payload: encode(fixture, 'retry'),
       })
@@ -330,11 +359,11 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         )
         return
       }
-      const sealed = await fixture.sender.wrap(encode(fixture, 'unnamed'))
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'unnamed') })
       const undo = fixture.unnamedSender()
       try {
         await refuses(() =>
-          fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'unnamed') }),
+          fixture.receiver.unwrap({ bytes: sealed, frame: reference(fixture, sealed, 'unnamed') }),
         )
         expect(await fixture.receiver.pending.list()).toEqual([])
         expect(fixture.liveContextOwned()).toBe(true)
@@ -342,9 +371,14 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         undo()
       }
       const restarted = await fixture.restore()
-      expect(await restarted.unwrap(sealed)).toMatchObject({ payload: encode(fixture, 'unnamed') })
+      expect(await restarted.unwrap({ bytes: sealed })).toMatchObject({
+        payload: encode(fixture, 'unnamed'),
+      })
       expect(
-        await fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'unnamed') }),
+        await fixture.receiver.unwrap({
+          bytes: sealed,
+          frame: reference(fixture, sealed, 'unnamed'),
+        }),
       ).toMatchObject({
         payload: encode(fixture, 'unnamed'),
       })
@@ -358,10 +392,10 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         ['first', 1, '000000000002'],
         ['middle', 2, '000000000003'],
       ] as const) {
-        const sealed = await fixture.sender.wrap(encode(fixture, id))
+        const sealed = await fixture.sender.wrap({ bytes: encode(fixture, id) })
         const ref = reference(fixture, sealed, id, segment, position)
         refs.set(id, ref)
-        await fixture.receiver.unwrap(sealed, { frame: ref })
+        await fixture.receiver.unwrap({ bytes: sealed, frame: ref })
       }
       const saved = await fixture.receiver.pending.list()
       const restarted = await fixture.restore()
@@ -388,8 +422,9 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
     ])('pending positions use code-unit order: $positions', async ({ positions, expected }) => {
       const fixture = await createFixture(`positions-${positions.join('-')}`)
       for (const position of positions) {
-        const sealed = await fixture.sender.wrap(encode(fixture, position))
-        await fixture.receiver.unwrap(sealed, {
+        const sealed = await fixture.sender.wrap({ bytes: encode(fixture, position) })
+        await fixture.receiver.unwrap({
+          bytes: sealed,
           frame: reference(fixture, sealed, position, 1, position),
         })
       }
@@ -404,7 +439,8 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       const fixture = await createFixture('dead')
       let failure: unknown
       try {
-        await fixture.receiver.unwrap(new Uint8Array([0xff]), {
+        await fixture.receiver.unwrap({
+          bytes: new Uint8Array([0xff]),
           frame: reference(fixture, new Uint8Array([0xff]), 'dead'),
         })
       } catch (error) {
@@ -417,7 +453,7 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
 
     test('a below-epoch frame fails closed without persisting or changing live state', async () => {
       const fixture = await createFixture('past-epoch')
-      const sealed = await fixture.sender.wrap(encode(fixture, 'past'))
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'past') })
       const frameEpoch = fixture.sender.frameEpoch(sealed)
       if (frameEpoch == null) throw new Error('sender did not frame an epoch')
       const advances = (fixture.retainedEpochs ?? 4) + 1
@@ -427,7 +463,10 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       for (let attempt = 0; attempt < 2; attempt++) {
         let failure: unknown
         try {
-          await fixture.receiver.unwrap(sealed, { frame: reference(fixture, sealed, 'past') })
+          await fixture.receiver.unwrap({
+            bytes: sealed,
+            frame: reference(fixture, sealed, 'past'),
+          })
         } catch (error) {
           failure = error
         }

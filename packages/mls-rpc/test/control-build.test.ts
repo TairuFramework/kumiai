@@ -431,11 +431,13 @@ test.each([
         ledgerEntries: stored.ledger,
       })
       if (row.progress === 'app receive') {
-        const opened = await bare.decrypt(await real.committer.handle.encrypt(new Uint8Array([42])))
+        const opened = await bare.decrypt({
+          message: await real.committer.handle.encrypt({ plaintext: new Uint8Array([42]) }),
+        })
         expect(opened.payload).toEqual(new Uint8Array([42]))
       } else {
         const rotation = await commitKeyRotation(real.committer.handle)
-        await bare.processMessage(rotation.commitMessage)
+        await bare.processMessage({ message: rotation.commitMessage })
         expect(bare.epoch).toBe(BigInt(stored.epoch + 1))
       }
       const next = {
@@ -1163,7 +1165,7 @@ test('build retry ignores an unreferenced source proposal', async () => {
     ledgerEntries: host.handle.ledgerTokens,
   })
   const proposal = await proposer.handle.proposeSelfRemoval()
-  await bare.processMessage(proposal.frame)
+  await bare.processMessage({ message: proposal.frame })
   const saveState = async () => {
     const stored = await host.groups.loadState(host.key)
     if (stored === null || stored.deleted) throw new Error('Missing source')
@@ -1189,7 +1191,7 @@ test('build retry ignores an unreferenced source proposal', async () => {
   await saveState()
   const before = structuredClone(bare.state)
   const newcomer = randomIdentity()
-  const bundle = await createKeyPackageBundle(newcomer)
+  const bundle = await createKeyPackageBundle({ identity: newcomer })
   const { invite } = await createInvite({
     group: bare,
     identity: real.committer.identity,
@@ -1200,7 +1202,9 @@ test('build retry ignores an unreferenced source proposal', async () => {
   const port = host.make(
     async (op, slot, expected, id) => {
       if (++attempts === 1) {
-        await bare.decrypt(await real.committer.handle.encrypt(new Uint8Array([42])))
+        await bare.decrypt({
+          message: await real.committer.handle.encrypt({ plaintext: new Uint8Array([42]) }),
+        })
         bare.state.unappliedProposals = {}
         expect(controlCompatible(before, bare.state)).toBe(false)
         expect(controlCompatible(before, bare.state, [])).toBe(true)
@@ -1210,7 +1214,11 @@ test('build retry ignores an unreferenced source proposal', async () => {
     },
     () => 10,
     async (_op, supplied) => {
-      const result = await commitInvite(supplied, bundle.publicPackage, invite)
+      const result = await commitInvite({
+        group: supplied,
+        keyPackage: bundle.publicPackage,
+        invite,
+      })
       return {
         commit: result.commitMessage,
         digest: digestAppliedCommit(result.commitMessage),

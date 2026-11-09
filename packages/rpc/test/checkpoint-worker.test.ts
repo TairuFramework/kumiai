@@ -277,7 +277,7 @@ test('checkpoint traffic never moves commit head', async () => {
   const f = setup()
   await f.create().start()
   expect(checkpointTopic(recoverySecret)).toBe(
-    deriveTopicID(recoverySecret, 0, 'kumiai/checkpoint/v1', ''),
+    deriveTopicID({ secret: recoverySecret, epoch: 0, label: 'kumiai/checkpoint/v1', scope: '' }),
   )
   expect(f.mux.onInbound).toHaveBeenCalledWith(
     checkpointTopic(recoverySecret),

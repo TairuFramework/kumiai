@@ -91,7 +91,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               openResult,
               'known safety hold refuses without waiting for owner proof',
             ).toBeInstanceOf(GroupSafetyHeldError)
-            await expect(cryptoPort.unwrap(new Uint8Array())).rejects.toBeInstanceOf(
+            await expect(cryptoPort.unwrap({ bytes: new Uint8Array() })).rejects.toBeInstanceOf(
               GroupSafetyHeldError,
             )
             await expect(cryptoPort.unwrapBatch([])).rejects.toBeInstanceOf(GroupSafetyHeldError)

@@ -508,7 +508,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const before = await fixture.device.groups.loadState(key)
         if (before === null || before.deleted) throw new Error('Missing installed state')
         const commit = await buildRealCommit(real, { removes: 1 })
-        await local.handle.processMessage(commit)
+        await local.handle.processMessage({ message: commit })
         const handle = await registryHandle({
           mode,
           handle: await restoreGroup({
@@ -531,7 +531,11 @@ for (const mode of ['real-mls', 'double'] as const) {
             epochAuthenticator: handle.state.keySchedule.epochAuthenticator.slice(),
             ledger: handle.ledgerTokens,
           },
-          trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+          trust: await recoveryTrustFor(
+            handle,
+            key,
+            await fixture.device.groups.loadTrust(key.groupID),
+          ),
         })
         const factBytes = await port.checkpointFact(key, Number(handle.epoch))
         if (factBytes === null) throw new Error('Missing divergent fact')

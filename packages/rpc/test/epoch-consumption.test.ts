@@ -226,7 +226,7 @@ test('an unknown handshake kind cannot preserve complete source coverage', async
   try {
     await member.peer.replay()
     const saved = await seedBuiltOperation(member, buildLedgerCommit(member, ['saved']))
-    const payload = encodeHandshakeFrame(0, new Uint8Array())
+    const payload = encodeHandshakeFrame({ kind: 0, payload: new Uint8Array() })
     payload[3] = 255
     const occurrence = await hub.publish({
       senderDID: 'replayer',

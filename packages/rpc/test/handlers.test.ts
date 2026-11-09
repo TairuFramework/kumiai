@@ -48,7 +48,9 @@ describe('adaptBusHandlers', () => {
     )
     const { compute } = requestHandlers
     if (compute === undefined) throw new Error('compute handler missing')
-    await expect(Promise.resolve(compute('not-a-number', { epoch: 7 } as never))).rejects.toThrow()
+    await expect(
+      Promise.resolve(compute({ prm: 'not-a-number', context: { epoch: 7 } as never })),
+    ).rejects.toThrow()
   })
 
   test('accepts a request whose param passes validation', async () => {
@@ -61,7 +63,9 @@ describe('adaptBusHandlers', () => {
     )
     const { compute } = requestHandlers
     if (compute === undefined) throw new Error('compute handler missing')
-    await expect(Promise.resolve(compute(41, { epoch: 7 } as never))).resolves.toBe(42)
+    await expect(
+      Promise.resolve(compute({ prm: 41, context: { epoch: 7 } as never })),
+    ).resolves.toBe(42)
   })
 
   test('drops an event whose data fails validation and never calls the handler', async () => {
@@ -109,7 +113,9 @@ describe('adaptBusHandlers', () => {
     )
     const { compute } = requestHandlers
     if (compute === undefined) throw new Error('compute handler missing')
-    await Promise.resolve(compute(1, { signal: controller.signal, epoch: 7 } as never))
+    await Promise.resolve(
+      compute({ prm: 1, context: { signal: controller.signal, epoch: 7 } as never }),
+    )
     expect(seen).toBe(controller.signal)
   })
 
@@ -213,7 +219,7 @@ test('ephemeral handlers never invoke completion', async () => {
     idempotencyKey: 'forged',
     tx: {},
   } as never)
-  await requestHandlers.ask?.({}, { epoch: 7, frame: {}, tx: {} } as never)
+  await requestHandlers.ask?.({ prm: {}, context: { epoch: 7, frame: {}, tx: {} } as never })
   await expect(events.emit('posted', { data: {}, epoch: 7 } as never)).rejects.toThrow(
     'Retained handler requires a saved frame',
   )
@@ -241,11 +247,13 @@ test('handler adapter projects authenticated event and request transit', async (
     completion,
   })
   await maps.events.emit('typing', { data: {}, epoch: 7, incarnation: 99 } as never)
-  await maps.requestHandlers.ask?.({}, { epoch: 7, incarnation: 99 } as never)
+  await maps.requestHandlers.ask?.({ prm: {}, context: { epoch: 7, incarnation: 99 } as never })
   expect(event.mock.calls[0]?.[0]).toMatchObject({ epoch: 7, incarnation: 3 })
   expect(request.mock.calls[0]?.[0]).toMatchObject({ epoch: 7, incarnation: 3 })
   await expect(maps.events.emit('typing', { data: {} })).rejects.toThrow()
-  await expect(Promise.resolve(maps.requestHandlers.ask?.({}, {}))).rejects.toThrow()
+  await expect(
+    Promise.resolve(maps.requestHandlers.ask?.({ prm: {}, context: {} })),
+  ).rejects.toThrow()
   expect(event).toHaveBeenCalledOnce()
   expect(request).toHaveBeenCalledOnce()
 })

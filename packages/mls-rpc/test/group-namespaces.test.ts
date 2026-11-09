@@ -1548,7 +1548,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       memoryFaults(db).commitThenReject()
       await ports.control.apply({ putOutcomes: [outcome] }, 'control-apply')
       expect(await ports.control.lastMutation()).toBe('control-apply')
-      await ports.cursor.save(topicID, '10')
+      await ports.cursor.save({ topicID, position: '10' })
       expect(await ports.control.lastMutation()).toBe('control-apply')
       expect((await ports.control.load()).outcomes).toEqual([outcome])
       memoryFaults(db).commitThenReject()
@@ -1867,7 +1867,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       await ports.outbox.ackEvent('unknown')
       await ports.outbox.clear()
       expect(db.snapshot()).toEqual(before)
-      await expect(ports.cursor.save(topicID, '10')).rejects.toThrow('after-first-write')
+      await expect(ports.cursor.save({ topicID, position: '10' })).rejects.toThrow(
+        'after-first-write',
+      )
       expect(db.snapshot()).toEqual(before)
     })
 
@@ -1926,7 +1928,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       await expect(old.anchor.save(anchor)).rejects.toMatchObject({
         name: 'DisplacedGroupHandleError',
       })
-      await expect(old.cursor.save(topicID, '10')).rejects.toMatchObject({
+      await expect(old.cursor.save({ topicID, position: '10' })).rejects.toMatchObject({
         name: 'DisplacedGroupHandleError',
       })
       await expect(
@@ -2021,7 +2023,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await fault.barrierWaiting
         expect(returned).toBe(false)
         expect(hooks).toEqual([])
-        const competing = groups.ports(key).cursor.save(topicID, '20')
+        const competing = groups.ports(key).cursor.save({ topicID, position: '20' })
         const other = createMemoryGroupPersistence({
           owners: ownerQueues(db),
           db,

@@ -149,10 +149,10 @@ for (const winner of ['historical', 'malformed', 'policy-refused', 'applied'] as
               senderDID: remote.identity.id,
               topicID: params.topicID,
               retain: 'log',
-              payload: encodeHandshakeFrame(
-                HANDSHAKE_KIND.commit,
-                encodeCommitFrame(competitor, new Uint8Array()),
-              ),
+              payload: encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.commit,
+                payload: encodeCommitFrame({ commit: competitor, sealedEntries: new Uint8Array() }),
+              }),
             })
           }
           return publish(params)

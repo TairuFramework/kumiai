@@ -107,7 +107,9 @@ export async function createRegistryCryptoGroup(
     }
     for (const [index, memberAccess] of memberAccesses.entries()) {
       if (memberAccess === undefined || index === removed) continue
-      await memberAccess.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+      await memberAccess.mutate((handle, persist) =>
+        handle.processMessage({ message: commit, persist }),
+      )
     }
     return commit
   }
@@ -140,12 +142,12 @@ export async function createRegistryCryptoGroup(
     }),
     async sealFuture(plaintext: Uint8Array, steps: number, aad: Uint8Array) {
       for (let i = 0; i < steps; i++) await rotate()
-      return sender.handle.encrypt(plaintext, { aad })
+      return sender.handle.encrypt({ plaintext, aad })
     },
     async sealAhead(plaintext: Uint8Array) {
       if (outstanding !== undefined) throw new Error('Outstanding registry rotation')
       outstanding = await rotate()
-      return sender.handle.encrypt(plaintext)
+      return sender.handle.encrypt({ plaintext })
     },
     prepareCommit: (removed?: number) => rotate(removed),
     async advance(removed?: number, applied?: (commit: Uint8Array) => Promise<void>) {
@@ -175,7 +177,7 @@ export async function createRegistryCryptoFixture(
     senderDID: group.sender.identity.id,
     access: async () => group.access(),
     crypto: async () => group.receiver(),
-    seal: (plaintext, aad) => group.sender.handle.encrypt(plaintext, { aad }),
+    seal: (plaintext, aad) => group.sender.handle.encrypt({ plaintext, aad }),
     sealAhead: group.sealAhead,
     advanceRegistry: () => group.advance(),
     frame: (ciphertext, position) => ({
@@ -222,20 +224,20 @@ export async function createRegistryPendingCryptoFixture(
     const crypto = group.receiver()
     return {
       ...crypto,
-      async wrap(bytes: Uint8Array, opts?: Parameters<typeof crypto.wrap>[1]) {
+      async wrap({ bytes, ...opts }: Parameters<typeof crypto.wrap>[0]) {
         try {
-          return await crypto.wrap(bytes, opts)
+          return await crypto.wrap({ bytes, ...opts })
         } finally {
           await update()
         }
       },
-      async unwrap(bytes: Uint8Array, opts?: Parameters<typeof crypto.unwrap>[1]) {
+      async unwrap({ bytes, ...opts }: Parameters<typeof crypto.unwrap>[0]) {
         const fault =
           fail && opts?.frame !== undefined && isAppLogPosition(opts.frame.position)
             ? group.fixture().armNextWorkFault('after-first-write')
             : undefined
         try {
-          return await crypto.unwrap(bytes, opts)
+          return await crypto.unwrap({ bytes, ...opts })
         } finally {
           // Saved replay and refused frames can finish without entering work.
           fault?.disarm()
@@ -287,9 +289,9 @@ export async function createRegistryPendingCryptoFixture(
       })
       const crypto = createGroupCrypto({ access: await registry.access(group.key.groupID) })
       return {
-        async unwrap(bytes, opts) {
+        async unwrap({ bytes, ...opts }) {
           try {
-            return await crypto.unwrap(bytes, opts)
+            return await crypto.unwrap({ bytes, ...opts })
           } finally {
             await registry.dispose()
             await storage.close()

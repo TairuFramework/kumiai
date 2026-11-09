@@ -161,8 +161,8 @@ export type ConformanceLegacyPendingRecovery = {
   candidateIdentity: ConformanceEpochIdentity
   epoch: number
   markBindingUnusable: () => void
-  confirmationKey: (position: string, commitDigest: string) => Promise<Uint8Array>
-  judgeVerdict: (opened: ConformanceOpenedRecoveryVerdict) => 'authoritative' | 'advisory'
+  confirmationKey: (params: ConformanceGroupMLSConfirmationKeyParams) => Promise<Uint8Array>
+  judgeVerdict: (opened: ConformanceOpenedRecoveryVerdict) => Promise<'authoritative' | 'advisory'>
   commit: Uint8Array
   serialize: () => Uint8Array
   onAccepted(write: NonNullable<ConformanceCommitContext['adoption']>): Promise<void>
@@ -180,6 +180,47 @@ export type ConformanceRosterEntry = {
   leafIndex: number
   longForm: string
   admission?: string
+}
+
+export type ConformanceConfirmationTagParams = { key: Uint8Array; requestID: string }
+
+export type ConformanceGroupMLSConfirmationKeyParams = {
+  position: string
+  commitDigest: string
+}
+
+export type ConformanceGroupMLSSealRecoveryVerdictParams = {
+  request: Uint8Array
+  verdict: ConformanceRecoveryVerdict
+}
+
+export type ConformanceGroupMLSOpenRecoveryVerdictParams = {
+  requestKey: Uint8Array
+  sealed: Uint8Array
+  requestID: string
+}
+
+export type ConformanceGroupMLSProcessCommitParams = {
+  commit: Uint8Array
+  context: ConformanceCommitContext
+}
+
+export type ConformanceGroupMLSCreateRecoveryRequestParams = {
+  comparisonEpoch?: number
+  requestID: string
+  deadlineMs?: number
+}
+
+export type ConformanceGroupMLSApplyRecoveryParams = {
+  requestKey: Uint8Array
+  sealed: Uint8Array
+  requestID: string
+}
+
+export type ConformanceGroupMLSOpenSealedLedgerParams = {
+  requestKey: Uint8Array
+  sealed: Uint8Array
+  requestID: string
 }
 
 /**
@@ -213,15 +254,12 @@ export type ConformanceGroupMLS<Position extends string = string> = {
     requesterDID: string,
   ) => Promise<boolean>
   verifyRecoveryRequest: (request: Uint8Array) => Promise<ConformanceVerifiedRecoveryRequest | null>
-  confirmationKey: (position: string, commitDigest: string) => Promise<ConformanceConfirmationKey>
-  sealRecoveryVerdict: (
-    request: Uint8Array,
-    verdict: ConformanceRecoveryVerdict,
-  ) => Promise<Uint8Array>
+  confirmationKey: (
+    params: ConformanceGroupMLSConfirmationKeyParams,
+  ) => Promise<ConformanceConfirmationKey>
+  sealRecoveryVerdict: (params: ConformanceGroupMLSSealRecoveryVerdictParams) => Promise<Uint8Array>
   openRecoveryVerdict: (
-    sealed: Uint8Array,
-    requestID: string,
-    requestKey: Uint8Array,
+    params: ConformanceGroupMLSOpenRecoveryVerdictParams,
   ) => Promise<ConformanceOpenedRecoveryVerdict | null>
   sendAdmission: () => ConformanceSendAdmission
   validateRecoveryCommit: (commit: Uint8Array) => Promise<{
@@ -235,25 +273,20 @@ export type ConformanceGroupMLS<Position extends string = string> = {
   rosterEntries: () => Promise<Array<ConformanceRosterEntry>>
   readCommitHeader: (commit: Uint8Array) => Promise<ConformanceCommitHeader | null>
   processCommit: (
-    commit: Uint8Array,
-    context: ConformanceCommitContext,
+    params: ConformanceGroupMLSProcessCommitParams,
   ) => Promise<ConformanceProcessCommitResult>
   exportRecoverySecret: () => Uint8Array | Promise<Uint8Array>
   prepareRecovery: () => Promise<'ready' | 'renewal-required'>
   releaseRecoveryRequest(requestKey: Uint8Array): void
   createRecoveryRequest: (
-    requestID: string,
-    deadlineMs?: number,
-    comparisonEpoch?: number,
+    params: ConformanceGroupMLSCreateRecoveryRequestParams,
   ) => Promise<{ request: Uint8Array; requestKey: Uint8Array }>
   sealGroupInfo: {
     (request: Uint8Array): Promise<Uint8Array>
     (request: Uint8Array, captureHead: Position | null): Promise<Uint8Array>
   }
   applyRecovery: (
-    sealed: Uint8Array,
-    requestID: string,
-    requestKey: Uint8Array,
+    params: ConformanceGroupMLSApplyRecoveryParams,
   ) => Promise<ConformanceAppliedRecovery>
   restoreRecovery: (
     candidate: Uint8Array,
@@ -264,9 +297,7 @@ export type ConformanceGroupMLS<Position extends string = string> = {
   getRecoveryLedger?: () => Promise<Array<string>>
   sealLedger: (request: Uint8Array) => Promise<Uint8Array>
   openSealedLedger: (
-    sealed: Uint8Array,
-    requestID: string,
-    requestKey: Uint8Array,
+    params: ConformanceGroupMLSOpenSealedLedgerParams,
   ) => Promise<Array<string> | null>
   bootstrapLedger: (tokens: Array<string>) => Promise<void>
 }
@@ -280,6 +311,12 @@ export type ConformanceMLSMember = {
 export type ConformanceCommit = {
   commit: Uint8Array
   context: ConformanceCommitContext
+}
+
+export type ConformanceMLSGroupSealVerdictPayloadParams = {
+  member: number
+  request: Uint8Array
+  verdict: Record<string, unknown>
 }
 
 export type ConformanceMLSGroup = {
@@ -296,13 +333,9 @@ export type ConformanceMLSGroup = {
   otherGroupMember: (member: number) => Promise<ConformanceMLSMember>
   /** Build an empty rotation without adopting it or changing membership. */
   buildRotation: (member: number) => Promise<Uint8Array>
-  confirmationTag: (key: Uint8Array, requestID: string) => string
+  confirmationTag: (params: ConformanceConfirmationTagParams) => string
   /** Authenticated malformed payloads bypass the sender port's shape guard. */
-  sealVerdictPayload: (
-    member: number,
-    request: Uint8Array,
-    verdict: Record<string, unknown>,
-  ) => Promise<Uint8Array>
+  sealVerdictPayload: (params: ConformanceMLSGroupSealVerdictPayloadParams) => Promise<Uint8Array>
   /**
    * The ports under test. The regular committer is outside this list. Rotation clauses use
    * another listed member's commit, so `processCommit` still receives another member's frame.
@@ -345,11 +378,16 @@ export type ConformanceMLSGroup = {
   dispose?: () => void | Promise<void>
 }
 
+export type GroupMLSConformanceParamsCreateGroupParams = {
+  size: number
+  id: string
+}
+
 export type GroupMLSConformanceParams = {
   /** Prefix for the describe block, so a failure names the implementation it came from. */
   label: string
   /** A fresh group of `size` ports plus an outside committer. `id` is unique per case. */
-  createGroup: (size: number, id: string) => Promise<ConformanceMLSGroup>
+  createGroup: (params: GroupMLSConformanceParamsCreateGroupParams) => Promise<ConformanceMLSGroup>
   createBoundRecovery: (
     binding?: 'root' | 'mbr' | 'membership',
   ) => Promise<ConformanceBoundRecovery>
@@ -368,7 +406,7 @@ export type ConformanceCapturedRecoveryFixture = {
     requestKey: Uint8Array,
     requestID: string,
   ): ConformanceCapturedRejoinRecord
-  confirmationTag(key: Uint8Array, requestID: string): string
+  confirmationTag(params: ConformanceConfirmationTagParams): string
   accepted(): number
 }
 
@@ -397,7 +435,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     id: string,
     run: (group: ConformanceMLSGroup) => Promise<void>,
   ): Promise<void> => {
-    const group = await createGroup(size, id)
+    const group = await createGroup({ size, id })
     try {
       await run(group)
     } finally {
@@ -409,14 +447,17 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     test('recovery request disposal clears caller bytes before and after self removal', async () => {
       await withGroup(2, 'request-disposal', async (group) => {
         const port = memberAt(group.members, 0).mls
-        const first = await port.createRecoveryRequest('dispose-live')
+        const first = await port.createRecoveryRequest({ requestID: 'dispose-live' })
         port.releaseRecoveryRequest(first.requestKey)
         expect(first.requestKey.every((byte) => byte === 0)).toBe(true)
-        const terminal = await port.createRecoveryRequest('dispose-terminal')
+        const terminal = await port.createRecoveryRequest({ requestID: 'dispose-terminal' })
         const commit = await group.buildCommit({ removes: 0 })
-        await port.processCommit(commit.commit, {
-          ...commit.context,
-          senderDID: group.committerDID,
+        await port.processCommit({
+          commit: commit.commit,
+          context: {
+            ...commit.context,
+            senderDID: group.committerDID,
+          },
         })
         expect(() => port.releaseRecoveryRequest(terminal.requestKey)).not.toThrow()
         expect(terminal.requestKey.every((byte) => byte === 0)).toBe(true)
@@ -428,7 +469,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       const captured = fixture.requester.capturedRecovery
       if (captured === undefined) throw new Error('Missing captured ports')
       const requestID = 'inspect-capture'
-      const held = await fixture.requester.createRecoveryRequest(requestID)
+      const held = await fixture.requester.createRecoveryRequest({ requestID })
       const reply = {
         sealed: await fixture.responder.sealGroupInfo(held.request, null),
         requestID,
@@ -455,7 +496,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       const captured = fixture.requester.capturedRecovery
       if (captured === undefined) throw new Error('Missing captured port')
       const requestID = 'inspection-identity'
-      const held = await fixture.requester.createRecoveryRequest(requestID)
+      const held = await fixture.requester.createRecoveryRequest({ requestID })
       const reply = {
         sealed: await fixture.responder.sealGroupInfo(held.request, null),
         requestID,
@@ -481,7 +522,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         const port = fixture.requester.capturedRecovery
         if (port === undefined) throw new Error('Missing captured ports')
         const requestID = `ineligible-signer-${kind}`
-        const { request, requestKey } = await fixture.requester.createRecoveryRequest(requestID)
+        const { request, requestKey } = await fixture.requester.createRecoveryRequest({ requestID })
         const sealed = await fixture.responder.sealGroupInfo(request, null)
         fixture.invalidateRetainedSigner(kind)
         expect(
@@ -498,23 +539,26 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, `capture-cursor-${fault}`, async (group) => {
           const responder = memberAt(group.members, 0).mls
           const requester = memberAt(group.members, 1).mls
-          const { request } = await requester.createRecoveryRequest('capture-cursor')
+          const { request } = await requester.createRecoveryRequest({ requestID: 'capture-cursor' })
           const commit = await group.buildCommit()
           expect(
-            await responder.processCommit(commit.commit, {
-              ...commit.context,
-              adoption: (staged) => ({
-                mutationID: 'capture-cursor',
-                changes: {
-                  cursor: {
-                    epoch: staged.epochAfter + (fault === 'epoch' ? 1 : 0),
-                    position: null,
-                    ...(fault === 'stranded' ? { stranded: true } : {}),
-                    ...(fault === 'incomplete' ? { incomplete: true } : {}),
+            await responder.processCommit({
+              commit: commit.commit,
+              context: {
+                ...commit.context,
+                adoption: (staged) => ({
+                  mutationID: 'capture-cursor',
+                  changes: {
+                    cursor: {
+                      epoch: staged.epochAfter + (fault === 'epoch' ? 1 : 0),
+                      position: null,
+                      ...(fault === 'stranded' ? { stranded: true } : {}),
+                      ...(fault === 'incomplete' ? { incomplete: true } : {}),
+                    },
+                    ...(fault === 'strand' ? { strand: { reason: 'retention-gap' } } : {}),
                   },
-                  ...(fault === 'strand' ? { strand: { reason: 'retention-gap' } } : {}),
-                },
-              }),
+                }),
+              },
             }),
           ).toMatchObject({ applied: true, advanced: true })
           await expect(responder.sealGroupInfo(request, 'sampled-head')).rejects.toThrow()
@@ -529,7 +573,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       const s = await params.createCapturedRecovery()
       const port = s.requester.capturedRecovery
       if (port === undefined) throw new Error('Missing captured port')
-      const held = await s.requester.createRecoveryRequest('captured-X')
+      const held = await s.requester.createRecoveryRequest({ requestID: 'captured-X' })
       const sealed = await s.responder.sealGroupInfo(held.request, null)
       const first = await port.applyRecovery(sealed, 'captured-X', held.requestKey)
       const other = await port.applyRecovery(sealed, 'captured-X', held.requestKey)
@@ -542,9 +586,11 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         throw new Error('Missing captured candidates')
       expect(first.commit).not.toEqual(other.commit)
       const record = s.record(first, held.request, held.requestKey, 'captured-X')
-      expect((await s.responder.processCommit(other.commit, {})).advanced).toBe(true)
+      expect(
+        (await s.responder.processCommit({ commit: other.commit, context: {} })).advanced,
+      ).toBe(true)
       const restarted = await s.restartResponder()
-      const fresh = await s.requester.createRecoveryRequest('recapture')
+      const fresh = await s.requester.createRecoveryRequest({ requestID: 'recapture' })
       expect(
         await port.reconcileCapture(record, {
           sealed: await restarted.sealGroupInfo(fresh.request, null),
@@ -558,17 +604,19 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       const s = await params.createCapturedRecovery()
       const port = s.requester.capturedRecovery
       if (port === undefined) throw new Error('Missing captured port')
-      const fresh = await s.requester.createRecoveryRequest('old-recapture')
+      const fresh = await s.requester.createRecoveryRequest({ requestID: 'old-recapture' })
       const older = await s.responder.sealGroupInfo(fresh.request, null)
-      const first = await s.requester.createRecoveryRequest('prior')
+      const first = await s.requester.createRecoveryRequest({ requestID: 'prior' })
       const prior = await port.applyRecovery(
         await s.responder.sealGroupInfo(first.request, null),
         'prior',
         first.requestKey,
       )
       if (prior === null || 'renewalRequired' in prior) throw new Error('Missing prior candidate')
-      expect((await s.responder.processCommit(prior.commit, {})).advanced).toBe(true)
-      const held = await s.requester.createRecoveryRequest('X')
+      expect(
+        (await s.responder.processCommit({ commit: prior.commit, context: {} })).advanced,
+      ).toBe(true)
+      const held = await s.requester.createRecoveryRequest({ requestID: 'X' })
       const pending = await port.applyRecovery(
         await s.responder.sealGroupInfo(held.request, null),
         'X',
@@ -619,7 +667,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         const s = await params.createCapturedRecovery()
         const port = s.requester.capturedRecovery
         if (port === undefined) throw new Error('Missing captured port')
-        const held = await s.requester.createRecoveryRequest('captured-X')
+        const held = await s.requester.createRecoveryRequest({ requestID: 'captured-X' })
         const pending = await port.applyRecovery(
           await s.responder.sealGroupInfo(held.request, null),
           'captured-X',
@@ -628,8 +676,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         if (pending === null || 'renewalRequired' in pending)
           throw new Error('Missing captured candidate')
         const record = s.record(pending, held.request, held.requestKey, 'captured-X')
-        expect((await s.responder.processCommit(pending.commit, {})).advanced).toBe(true)
-        const fresh = await s.requester.createRecoveryRequest('recapture')
+        expect(
+          (await s.responder.processCommit({ commit: pending.commit, context: {} })).advanced,
+        ).toBe(true)
+        const fresh = await s.requester.createRecoveryRequest({ requestID: 'recapture' })
         const reply = {
           sealed: await s.responder.sealGroupInfo(fresh.request, null),
           requestID: 'recapture',
@@ -682,7 +732,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       const captured = s.requester.capturedRecovery
       if (captured === undefined) throw new Error('Missing captured recovery port')
       const requestID = 'captured-X'
-      const { request, requestKey } = await s.requester.createRecoveryRequest(requestID)
+      const { request, requestKey } = await s.requester.createRecoveryRequest({ requestID })
       const legacy = await s.responder.sealGroupInfo(request)
       expect(await captured.applyRecovery(legacy, requestID, requestKey)).toBeNull()
       const sealed = await s.responder.sealGroupInfo(request, null)
@@ -697,17 +747,24 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       expect(pending.source).toEqual(source)
       expect(pending.target).toEqual(target)
       const record = s.record(pending, request, requestKey, requestID)
-      const key = await pending.confirmationKey('accepted-X', record.digest)
+      const key = await pending.confirmationKey({
+        position: 'accepted-X',
+        commitDigest: record.digest,
+      })
       const restored = await captured.restoreRecovery(pending.serialize(), requestKey)
       expect(restored.commit).toEqual(pending.commit)
       expect(restored.source).toEqual(source)
       expect(restored.target).toEqual(target)
-      expect(await restored.confirmationKey('accepted-X', record.digest)).toEqual(key)
-      await expect(restored.confirmationKey('different', record.digest)).rejects.toThrow()
+      expect(
+        await restored.confirmationKey({ position: 'accepted-X', commitDigest: record.digest }),
+      ).toEqual(key)
+      await expect(
+        restored.confirmationKey({ position: 'different', commitDigest: record.digest }),
+      ).rejects.toThrow()
       await expect(
         captured.restoreRecovery(pending.serialize(), new Uint8Array(32)),
       ).rejects.toThrow()
-      const fresh = await s.requester.createRecoveryRequest('recapture')
+      const fresh = await s.requester.createRecoveryRequest({ requestID: 'recapture' })
       const recapture = {
         sealed: await s.responder.sealGroupInfo(fresh.request, null),
         requestID: 'recapture',
@@ -736,14 +793,17 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         { ...record, source: { ...record.source, stateVersion: record.source.stateVersion + 1 } },
       ])
         await expect(captured.reconcileCapture(changed, recapture)).rejects.toThrow()
-      const verdict = await s.responder.sealRecoveryVerdict(request, {
-        groupID: source.key.groupID,
-        requestID,
-        position: 'accepted-X',
-        commitDigest: record.digest,
-        verdict: 'confirmed',
-        epoch: pending.epoch,
-        tag: s.confirmationTag(key, requestID),
+      const verdict = await s.responder.sealRecoveryVerdict({
+        request,
+        verdict: {
+          groupID: source.key.groupID,
+          requestID,
+          position: 'accepted-X',
+          commitDigest: record.digest,
+          verdict: 'confirmed',
+          epoch: pending.epoch,
+          tag: s.confirmationTag({ key, requestID }),
+        },
       })
       const proof = {
         ...target,
@@ -756,7 +816,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       expect(s.accepted()).toBe(0)
       await restored.onAccepted(source, proof, write)
       expect(s.accepted()).toBe(1)
-      expect((await s.responder.processCommit(pending.commit, {})).advanced).toBe(true)
+      expect(
+        (await s.responder.processCommit({ commit: pending.commit, context: {} })).advanced,
+      ).toBe(true)
       const restarted = await s.restartResponder()
       const later = await restarted.sealGroupInfo(fresh.request, null)
       const accepted = await captured.reconcileCapture(record, { ...recapture, sealed: later })
@@ -793,7 +855,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           valid: true,
         })
         expect(await group.readEvidence(0)).toEqual(before)
-        expect(await receiver.mls.processCommit(genuine, {})).toMatchObject({
+        expect(await receiver.mls.processCommit({ commit: genuine, context: {} })).toMatchObject({
           applied: true,
           advanced: true,
         })
@@ -828,10 +890,13 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         const ledger = await member.mls.getLedger()
         let adoptions = 0
         await expect(
-          member.mls.processCommit(await group.buildUnavailableCommit(), {
-            adoption: () => {
-              adoptions++
-              return { mutationID: 'unavailable', changes: {} }
+          member.mls.processCommit({
+            commit: await group.buildUnavailableCommit(),
+            context: {
+              adoption: () => {
+                adoptions++
+                return { mutationID: 'unavailable', changes: {} }
+              },
             },
           }),
         ).rejects.toMatchObject({ name: 'DeliveredEntryCopyError' })
@@ -849,9 +914,12 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         if (before.source.identity === null) throw new Error('missing committed source identity')
         const commit = await group.buildCommit()
         expect(
-          await member.mls.processCommit(commit.commit, {
-            ...commit.context,
-            adoption: () => ({ mutationID: 'committed-evidence', changes: {} }),
+          await member.mls.processCommit({
+            commit: commit.commit,
+            context: {
+              ...commit.context,
+              adoption: () => ({ mutationID: 'committed-evidence', changes: {} }),
+            },
           }),
         ).toMatchObject({ applied: true, advanced: true })
         const source = await member.mls.readRecoverySource()
@@ -894,10 +962,13 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           [carol, aliceCommit],
         ] as const) {
           expect(
-            await member.mls.processCommit(commit, {
-              adoption: (staged) => {
-                stagedAuthenticators.push(staged.epochAuthenticator.slice())
-                return { mutationID: crypto.randomUUID(), changes: {} }
+            await member.mls.processCommit({
+              commit,
+              context: {
+                adoption: (staged) => {
+                  stagedAuthenticators.push(staged.epochAuthenticator.slice())
+                  return { mutationID: crypto.randomUUID(), changes: {} }
+                },
               },
             }),
           ).toMatchObject({ applied: true, epochAfter: sourceIdentity(before).epoch + 1 })
@@ -936,7 +1007,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           original,
         )
         const commit = await group.buildCommit()
-        await member.mls.processCommit(commit.commit, commit.context)
+        await member.mls.processCommit({ commit: commit.commit, context: commit.context })
         const next = await member.mls.readRecoverySource()
         expect(sourceIdentity(next).epoch).toBe(sourceIdentity(source).epoch + 1)
         expect(sourceIdentity(next).authenticator).not.toEqual(original)
@@ -962,18 +1033,27 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(staged.epochAuthenticator.length).toBeGreaterThan(0)
           return { mutationID: crypto.randomUUID(), changes: {} }
         }
-        await member.mls.processCommit(commit.commit, { ...commit.context, adoption })
+        await member.mls.processCommit({
+          commit: commit.commit,
+          context: { ...commit.context, adoption },
+        })
         expect(calls).toBe(1)
-        await member.mls.processCommit(commit.commit, { ...commit.context, adoption })
+        await member.mls.processCommit({
+          commit: commit.commit,
+          context: { ...commit.context, adoption },
+        })
         expect(calls).toBe(1)
         const removal = await group.buildCommit({ removes: 0 })
-        await member.mls.processCommit(removal.commit, {
-          ...removal.context,
-          adoption: (staged) => {
-            calls++
-            expect(staged.epochAfter).toBe(before + 1)
-            expect(staged.removed).toBe(true)
-            return { mutationID: crypto.randomUUID(), changes: {} }
+        await member.mls.processCommit({
+          commit: removal.commit,
+          context: {
+            ...removal.context,
+            adoption: (staged) => {
+              calls++
+              expect(staged.epochAfter).toBe(before + 1)
+              expect(staged.removed).toBe(true)
+              return { mutationID: crypto.randomUUID(), changes: {} }
+            },
           },
         })
         expect(calls).toBe(2)
@@ -983,17 +1063,23 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
       await withGroup(2, 'process-commit-applied', async (group) => {
         const member = memberAt(group.members, 0)
         const advance = await group.buildCommit()
-        expect(await member.mls.processCommit(advance.commit, advance.context)).toMatchObject({
+        expect(
+          await member.mls.processCommit({ commit: advance.commit, context: advance.context }),
+        ).toMatchObject({
           applied: true,
           advanced: true,
         })
-        expect(await member.mls.processCommit(advance.commit, advance.context)).toMatchObject({
+        expect(
+          await member.mls.processCommit({ commit: advance.commit, context: advance.context }),
+        ).toMatchObject({
           applied: false,
           advanced: false,
         })
         const removal = await group.buildCommit({ removes: 0 })
         const epoch = await member.mls.readEpoch()
-        expect(await member.mls.processCommit(removal.commit, removal.context)).toMatchObject({
+        expect(
+          await member.mls.processCommit({ commit: removal.commit, context: removal.context }),
+        ).toMatchObject({
           applied: true,
           advanced: false,
           epochBefore: epoch,
@@ -1009,9 +1095,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         expect(member.mls.sendAdmission()).toEqual({ epoch, admissible: true })
         const commit = await group.buildCommit()
         expect(member.mls.sendAdmission()).toEqual({ epoch, admissible: true })
-        await member.mls.processCommit(commit.commit, commit.context)
+        await member.mls.processCommit({ commit: commit.commit, context: commit.context })
         expect(member.mls.sendAdmission()).toEqual({ epoch: epoch + 1, admissible: true })
-        await member.mls.processCommit(commit.commit, commit.context)
+        await member.mls.processCommit({ commit: commit.commit, context: commit.context })
         expect(member.mls.sendAdmission()).toEqual({ epoch: epoch + 1, admissible: true })
       })
     })
@@ -1027,25 +1113,33 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           group.setEpochHintOffset(offset)
           const member = memberAt(group.members, index)
           expect(await member.mls.readEpoch()).toBe(epoch)
-          expect(await member.mls.processCommit(future.commit, future.context)).toEqual({
+          expect(
+            await member.mls.processCommit({ commit: future.commit, context: future.context }),
+          ).toEqual({
             applied: false,
             advanced: false,
             epochBefore: epoch,
             epochAfter: epoch,
           })
-          expect(await member.mls.processCommit(first.commit, first.context)).toEqual({
+          expect(
+            await member.mls.processCommit({ commit: first.commit, context: first.context }),
+          ).toEqual({
             applied: true,
             advanced: true,
             epochBefore: epoch,
             epochAfter: epoch + 1,
           })
-          expect(await member.mls.processCommit(first.commit, first.context)).toEqual({
+          expect(
+            await member.mls.processCommit({ commit: first.commit, context: first.context }),
+          ).toEqual({
             applied: false,
             advanced: false,
             epochBefore: epoch + 1,
             epochAfter: epoch + 1,
           })
-          expect(await member.mls.processCommit(new Uint8Array([0]), {})).toEqual({
+          expect(
+            await member.mls.processCommit({ commit: new Uint8Array([0]), context: {} }),
+          ).toEqual({
             applied: false,
             advanced: false,
             epochBefore: epoch + 1,
@@ -1077,7 +1171,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(atOwnEpoch?.committerDID).toBe(group.committerDID)
 
           // Alice applies it and is now one epoch ON from where that commit was framed.
-          expect(await alice.mls.processCommit(first.commit, first.context)).toMatchObject({
+          expect(
+            await alice.mls.processCommit({ commit: first.commit, context: first.context }),
+          ).toMatchObject({
             advanced: true,
           })
 
@@ -1130,7 +1226,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(dids(await alice.mls.rosterEntries())).toContain(carol.did)
 
           const removal = await group.buildCommit({ removes: 2 })
-          expect(await alice.mls.processCommit(removal.commit, removal.context)).toMatchObject({
+          expect(
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context }),
+          ).toMatchObject({
             advanced: true,
           })
           // Nothing was adopted, and the roster moved anyway.
@@ -1151,7 +1249,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const carol = memberAt(group.members, 2)
 
           const removal = await group.buildCommit({ removes: 2 })
-          expect(await carol.mls.processCommit(removal.commit, removal.context)).toMatchObject({
+          expect(
+            await carol.mls.processCommit({ commit: removal.commit, context: removal.context }),
+          ).toMatchObject({
             advanced: false,
           })
 
@@ -1169,7 +1269,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
 
           // And the commit is perfectly applicable by everyone else, so what refused it was the
           // removal and not the bytes.
-          expect(await bob.mls.processCommit(removal.commit, removal.context)).toMatchObject({
+          expect(
+            await bob.mls.processCommit({ commit: removal.commit, context: removal.context }),
+          ).toMatchObject({
             advanced: true,
           })
         })
@@ -1187,21 +1289,29 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const bob = memberAt(group.members, 1)
 
           const first = await group.buildCommit()
-          expect(await alice.mls.processCommit(first.commit, first.context)).toMatchObject({
+          expect(
+            await alice.mls.processCommit({ commit: first.commit, context: first.context }),
+          ).toMatchObject({
             advanced: true,
           })
           // BELOW: alice is past it now. Re-reading the frame she has already applied.
-          expect(await alice.mls.processCommit(first.commit, first.context)).toMatchObject({
+          expect(
+            await alice.mls.processCommit({ commit: first.commit, context: first.context }),
+          ).toMatchObject({
             advanced: false,
           })
 
           // ABOVE: bob never applied the first, so the second is framed an epoch ahead of him.
           const second = await group.buildCommit()
-          expect(await bob.mls.processCommit(second.commit, second.context)).toMatchObject({
+          expect(
+            await bob.mls.processCommit({ commit: second.commit, context: second.context }),
+          ).toMatchObject({
             advanced: false,
           })
           // Bob is exactly where he was: a refusal advances nothing.
-          expect(await bob.mls.processCommit(first.commit, first.context)).toMatchObject({
+          expect(
+            await bob.mls.processCommit({ commit: first.commit, context: first.context }),
+          ).toMatchObject({
             advanced: true,
           })
         })
@@ -1211,7 +1321,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(1, 'apply-garbage', async (group) => {
           const alice = memberAt(group.members, 0)
           for (const bytes of NOT_A_COMMIT) {
-            expect(await alice.mls.processCommit(bytes, {})).toMatchObject({ advanced: false })
+            expect(await alice.mls.processCommit({ commit: bytes, context: {} })).toMatchObject({
+              advanced: false,
+            })
           }
         })
       })
@@ -1239,7 +1351,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           // Merely BUILDING it changes nobody's roster: the group moves when a member applies.
           expect(new Set(dids(await alice.mls.rosterEntries()))).toEqual(new Set(before))
 
-          await alice.mls.processCommit(removal.commit, removal.context)
+          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
           expect(dids(await alice.mls.rosterEntries())).not.toContain(carol.did)
           // Bob was handed nothing, so his roster is untouched — the lane must be able to tell
           // "this member applied a remove" from "a remove happened somewhere".
@@ -1288,7 +1400,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const carol = memberAt(group.members, 2)
           expect(dids(entries)).toContain(carol.did)
           const removal = await group.buildCommit({ removes: 2 })
-          await alice.mls.processCommit(removal.commit, removal.context)
+          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
           const after = await alice.mls.rosterEntries()
           const aliceAfter = after.find((e) => e.did === alice.did)
           if (aliceAfter == null) {
@@ -1335,11 +1447,11 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const rightFreed = Math.max(bobEntry.leafIndex, daveEntry.leafIndex)
 
           const removeBob = await group.buildCommit({ removes: 1 })
-          await alice.mls.processCommit(removeBob.commit, removeBob.context)
+          await alice.mls.processCommit({ commit: removeBob.commit, context: removeBob.context })
           const removeDave = await group.buildCommit({ removes: 3 })
-          await alice.mls.processCommit(removeDave.commit, removeDave.context)
+          await alice.mls.processCommit({ commit: removeDave.commit, context: removeDave.context })
           const add = await group.buildCommit({ adds: true })
-          await alice.mls.processCommit(add.commit, add.context)
+          await alice.mls.processCommit({ commit: add.commit, context: add.context })
 
           const entries = await alice.mls.rosterEntries()
           const newcomer = entries.find(
@@ -1368,7 +1480,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
 
           const before = await alice.mls.rosterEntries()
           const add = await group.buildCommit({ adds: true })
-          await alice.mls.processCommit(add.commit, add.context)
+          await alice.mls.processCommit({ commit: add.commit, context: add.context })
           const added = await alice.mls.rosterEntries()
           const newcomer = added.find((e) => !dids(before).includes(e.did))
           if (newcomer == null) throw new Error('the harness reported no arriving leaf')
@@ -1376,7 +1488,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(admissions(before)).not.toContain(newcomer.admission)
 
           const removal = await group.buildCommit({ removes: 2 })
-          await alice.mls.processCommit(removal.commit, removal.context)
+          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
           const removed = await alice.mls.rosterEntries()
           expect(admissions(removed).filter((a) => !admissions(added).includes(a))).toEqual([])
         })
@@ -1397,7 +1509,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
 
           const before = await alice.mls.rosterEntries()
           const plain = await group.buildCommit()
-          expect(await alice.mls.processCommit(plain.commit, plain.context)).toMatchObject({
+          expect(
+            await alice.mls.processCommit({ commit: plain.commit, context: plain.context }),
+          ).toMatchObject({
             advanced: true,
           })
           const after = await alice.mls.rosterEntries()
@@ -1427,8 +1541,8 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(await bob.mls.exportRecoverySecret()).toEqual(before)
 
           const removal = await group.buildCommit({ removes: 2 })
-          await alice.mls.processCommit(removal.commit, removal.context)
-          await bob.mls.processCommit(removal.commit, removal.context)
+          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
+          await bob.mls.processCommit({ commit: removal.commit, context: removal.context })
 
           expect(await alice.mls.exportRecoverySecret()).toEqual(before)
           expect(await bob.mls.exportRecoverySecret()).toEqual(before)
@@ -1473,7 +1587,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           // And the committer is what a forger does not get to choose.
           expect(fake?.committerDID).toBeUndefined()
           const receiver = memberAt(group.members, 1)
-          expect(await receiver.mls.processCommit(forged, {})).toMatchObject({
+          expect(await receiver.mls.processCommit({ commit: forged, context: {} })).toMatchObject({
             advanced: false,
             refusal: 'invalid',
           })
@@ -1495,14 +1609,17 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
             const requestID = `self-verdict-${kind}`
-            const { request, requestKey } = await bob.mls.createRecoveryRequest(requestID)
-            const pending = await bob.mls.applyRecovery(
-              await alice.mls.sealGroupInfo(request),
+            const { request, requestKey } = await bob.mls.createRecoveryRequest({ requestID })
+            const pending = await bob.mls.applyRecovery({
+              sealed: await alice.mls.sealGroupInfo(request),
               requestID,
               requestKey,
-            )
+            })
             if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-            const key = await pending.confirmationKey('position', 'digest')
+            const key = await pending.confirmationKey({
+              position: 'position',
+              commitDigest: 'digest',
+            })
             const tuple = {
               groupID: group.groupID,
               requestID,
@@ -1515,7 +1632,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
                     ...tuple,
                     verdict: kind,
                     epoch: pending.epoch,
-                    tag: group.confirmationTag(key, requestID),
+                    tag: group.confirmationTag({ key, requestID }),
                   }
                 : kind === 'refused'
                   ? {
@@ -1525,24 +1642,24 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
                       refusalAuthority: 'authenticated-commit',
                     }
                   : { ...tuple, verdict: kind }
-            const self = await bob.mls.openRecoveryVerdict(
-              await bob.mls.sealRecoveryVerdict(request, verdict),
+            const self = await bob.mls.openRecoveryVerdict({
+              sealed: await bob.mls.sealRecoveryVerdict({ request, verdict }),
               requestID,
               requestKey,
-            )
-            const other = await bob.mls.openRecoveryVerdict(
-              await alice.mls.sealRecoveryVerdict(request, verdict),
+            })
+            const other = await bob.mls.openRecoveryVerdict({
+              sealed: await alice.mls.sealRecoveryVerdict({ request, verdict }),
               requestID,
               requestKey,
-            )
+            })
             if (self == null || other == null) throw new Error('No verdict')
             expect(self.signer).toBe(bob.did)
             const restored = await bob.mls.restoreRecovery(pending.serialize(), requestKey)
             for (const candidate of [pending, restored]) {
-              expect(candidate.judgeVerdict(other)).toBe(
+              expect(await candidate.judgeVerdict(other)).toBe(
                 kind === 'superseded' ? 'advisory' : 'authoritative',
               )
-              expect(candidate.judgeVerdict(self)).toBe('advisory')
+              expect(await candidate.judgeVerdict(self)).toBe('advisory')
             }
           })
         },
@@ -1551,7 +1668,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'verify-recovery-request', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request } = await bob.mls.createRecoveryRequest('verified-ask')
+          const { request } = await bob.mls.createRecoveryRequest({ requestID: 'verified-ask' })
           expect(await alice.mls.verifyRecoveryRequest(request)).toEqual({
             groupID: group.groupID,
             requestID: 'verified-ask',
@@ -1597,22 +1714,38 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const bob = memberAt(group.members, 1)
           const other = await group.otherGroupMember(1)
           expect(other.did).toBe(bob.did)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('cross-group')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'cross-group',
+          })
           const info = await alice.mls.sealGroupInfo(request)
           const ledger = await alice.mls.sealLedger(request)
-          expect(await bob.mls.applyRecovery(info, 'cross-group', requestKey)).not.toBeNull()
-          expect(await bob.mls.openSealedLedger(ledger, 'cross-group', requestKey)).toEqual(
-            await alice.mls.getLedger(),
-          )
-          expect(await other.mls.applyRecovery(info, 'cross-group', requestKey)).toBeNull()
-          expect(await other.mls.openSealedLedger(ledger, 'cross-group', requestKey)).toBeNull()
+          expect(
+            await bob.mls.applyRecovery({ sealed: info, requestID: 'cross-group', requestKey }),
+          ).not.toBeNull()
+          expect(
+            await bob.mls.openSealedLedger({
+              sealed: ledger,
+              requestID: 'cross-group',
+              requestKey,
+            }),
+          ).toEqual(await alice.mls.getLedger())
+          expect(
+            await other.mls.applyRecovery({ sealed: info, requestID: 'cross-group', requestKey }),
+          ).toBeNull()
+          expect(
+            await other.mls.openSealedLedger({
+              sealed: ledger,
+              requestID: 'cross-group',
+              requestKey,
+            }),
+          ).toBeNull()
         })
       })
       test('bootstrap and restart preserve the identity of an ordinary committed epoch', async () => {
         await withGroup(1, 'bootstrap-epoch-identity', async (group) => {
           const member = memberAt(group.members, 0)
           const { commit, context } = await group.buildCommit()
-          expect((await member.mls.processCommit(commit, context)).advanced).toBe(true)
+          expect((await member.mls.processCommit({ commit, context })).advanced).toBe(true)
           const before = await member.mls.readRecoverySource()
           const roster = await member.mls.rosterEntries()
           const ledger = await member.mls.getLedger()
@@ -1630,12 +1763,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'altered-request-key', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('altered-key')
-          const pending = await bob.mls.applyRecovery(
-            await alice.mls.sealGroupInfo(request),
-            'altered-key',
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'altered-key',
+          })
+          const pending = await bob.mls.applyRecovery({
+            sealed: await alice.mls.sealGroupInfo(request),
+            requestID: 'altered-key',
             requestKey,
-          )
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
           const bytes = pending.serialize()
           const altered = requestKey.slice()
@@ -1649,12 +1784,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'recovery-epoch-lock', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('locked-epoch')
-          const pending = await bob.mls.applyRecovery(
-            await alice.mls.sealGroupInfo(request),
-            'locked-epoch',
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'locked-epoch',
+          })
+          const pending = await bob.mls.applyRecovery({
+            sealed: await alice.mls.sealGroupInfo(request),
+            requestID: 'locked-epoch',
             requestKey,
-          )
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
           let entered!: () => void
           let release!: () => void
@@ -1690,12 +1827,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
           const before = await bob.mls.readRecoverySource()
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('locked-source')
-          const pending = await bob.mls.applyRecovery(
-            await alice.mls.sealGroupInfo(request),
-            'locked-source',
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'locked-source',
+          })
+          const pending = await bob.mls.applyRecovery({
+            sealed: await alice.mls.sealGroupInfo(request),
+            requestID: 'locked-source',
             requestKey,
-          )
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
           let entered!: () => void
           let release!: () => void
@@ -1738,11 +1877,17 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'restorable-recovery', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('restorable')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'restorable',
+          })
           const reply = await alice.mls.sealGroupInfo(request)
-          const pending = await bob.mls.applyRecovery(reply, 'restorable', requestKey)
+          const pending = await bob.mls.applyRecovery({
+            sealed: reply,
+            requestID: 'restorable',
+            requestKey,
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-          await pending.confirmationKey('position', 'digest')
+          await pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
           const verdict: ConformanceRecoveryVerdict = {
             groupID: group.groupID,
             requestID: 'restorable',
@@ -1752,8 +1897,12 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             reason: 'policy',
             refusalAuthority: 'authenticated-commit',
           }
-          const sealed = await alice.mls.sealRecoveryVerdict(request, verdict)
-          const opened = await bob.mls.openRecoveryVerdict(sealed, 'restorable', requestKey)
+          const sealed = await alice.mls.sealRecoveryVerdict({ request, verdict })
+          const opened = await bob.mls.openRecoveryVerdict({
+            sealed,
+            requestID: 'restorable',
+            requestKey,
+          })
           if (opened == null) throw new Error('No verdict')
           const before = await bob.mls.readEpoch()
           const bytes = pending.serialize()
@@ -1762,8 +1911,10 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const restored = await bob.mls.restoreRecovery(bytes, requestKey)
           expect(restored.commit).toEqual(pending.commit)
           expect(restored.epoch).toBe(pending.epoch)
-          expect(restored.judgeVerdict(opened)).toBe('authoritative')
-          await expect(restored.confirmationKey('other', 'digest')).rejects.toThrow()
+          expect(await restored.judgeVerdict(opened)).toBe('authoritative')
+          await expect(
+            restored.confirmationKey({ position: 'other', commitDigest: 'digest' }),
+          ).rejects.toThrow()
           expect(await bob.mls.readEpoch()).toBe(before)
           const write = () => ({
             mutationID: 'restored-adoption',
@@ -1779,9 +1930,15 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'restored-requires-write', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('required-write')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'required-write',
+          })
           const reply = await alice.mls.sealGroupInfo(request)
-          const pending = await bob.mls.applyRecovery(reply, 'required-write', requestKey)
+          const pending = await bob.mls.applyRecovery({
+            sealed: reply,
+            requestID: 'required-write',
+            requestKey,
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
           const bytes = pending.serialize()
           await expect(Reflect.apply(pending.onAccepted, pending, [])).rejects.toThrow()
@@ -1805,25 +1962,56 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'explicit-recovery-key', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('explicit')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'explicit',
+          })
           const info = await alice.mls.sealGroupInfo(request)
           const ledger = await alice.mls.sealLedger(request)
-          const verdict = await alice.mls.sealRecoveryVerdict(request, {
-            groupID: group.groupID,
-            requestID: 'explicit',
-            position: 'position',
-            commitDigest: 'digest',
-            verdict: 'superseded',
+          const verdict = await alice.mls.sealRecoveryVerdict({
+            request,
+            verdict: {
+              groupID: group.groupID,
+              requestID: 'explicit',
+              position: 'position',
+              commitDigest: 'digest',
+              verdict: 'superseded',
+            },
           })
-          const next = await bob.mls.createRecoveryRequest('explicit')
-          expect(await bob.mls.applyRecovery(info, 'explicit', next.requestKey)).toBeNull()
-          expect(await bob.mls.openSealedLedger(ledger, 'explicit', next.requestKey)).toBeNull()
-          expect(await bob.mls.openRecoveryVerdict(verdict, 'explicit', next.requestKey)).toBeNull()
-          expect(await bob.mls.applyRecovery(info, 'explicit', requestKey)).not.toBeNull()
-          expect(await bob.mls.openSealedLedger(ledger, 'explicit', requestKey)).toEqual(
-            await alice.mls.getLedger(),
-          )
-          expect(await bob.mls.openRecoveryVerdict(verdict, 'explicit', requestKey)).not.toBeNull()
+          const next = await bob.mls.createRecoveryRequest({ requestID: 'explicit' })
+          expect(
+            await bob.mls.applyRecovery({
+              sealed: info,
+              requestID: 'explicit',
+              requestKey: next.requestKey,
+            }),
+          ).toBeNull()
+          expect(
+            await bob.mls.openSealedLedger({
+              sealed: ledger,
+              requestID: 'explicit',
+              requestKey: next.requestKey,
+            }),
+          ).toBeNull()
+          expect(
+            await bob.mls.openRecoveryVerdict({
+              sealed: verdict,
+              requestID: 'explicit',
+              requestKey: next.requestKey,
+            }),
+          ).toBeNull()
+          expect(
+            await bob.mls.applyRecovery({ sealed: info, requestID: 'explicit', requestKey }),
+          ).not.toBeNull()
+          expect(
+            await bob.mls.openSealedLedger({ sealed: ledger, requestID: 'explicit', requestKey }),
+          ).toEqual(await alice.mls.getLedger())
+          expect(
+            await bob.mls.openRecoveryVerdict({
+              sealed: verdict,
+              requestID: 'explicit',
+              requestKey,
+            }),
+          ).not.toBeNull()
         })
       })
       // Recovery round trips exceed 5s on shared CI runners.
@@ -1833,12 +2021,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const { requester, responder, ratchet, replaceBinding } =
             await params.createBoundRecovery(binding)
           expect(await requester.prepareRecovery()).toBe('ready')
-          const { request, requestKey } = await requester.createRecoveryRequest('mark-binding')
-          const pending = await requester.applyRecovery(
-            await responder.sealGroupInfo(request),
-            'mark-binding',
+          const { request, requestKey } = await requester.createRecoveryRequest({
+            requestID: 'mark-binding',
+          })
+          const pending = await requester.applyRecovery({
+            sealed: await responder.sealGroupInfo(request),
+            requestID: 'mark-binding',
             requestKey,
-          )
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No bound candidate')
           const before = await requester.readEpoch()
           expect(pending.markBindingUnusable()).toBeUndefined()
@@ -1859,14 +2049,18 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const { requester, requesterDID, responder } = await params.createBoundRecovery(binding)
           expect(dids(await responder.rosterEntries())).toContain(requesterDID)
           expect(await requester.prepareRecovery()).toBe('ready')
-          const { request, requestKey } = await requester.createRecoveryRequest('member-binding')
-          const pending = await requester.applyRecovery(
-            await responder.sealGroupInfo(request),
-            'member-binding',
+          const { request, requestKey } = await requester.createRecoveryRequest({
+            requestID: 'member-binding',
+          })
+          const pending = await requester.applyRecovery({
+            sealed: await responder.sealGroupInfo(request),
+            requestID: 'member-binding',
             requestKey,
-          )
+          })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No bound candidate')
-          expect(await responder.processCommit(pending.commit, {})).toMatchObject({
+          expect(
+            await responder.processCommit({ commit: pending.commit, context: {} }),
+          ).toMatchObject({
             advanced: true,
           })
           await pending.onAccepted(() => ({ mutationID: 'member-binding', changes: {} }))
@@ -1884,7 +2078,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const before = await requester.readEpoch()
           const built = await buildManagementCommit(op)
           expect(built.entries.length).toBeGreaterThan(0)
-          expect(await requester.processCommit(built.commit, built.context)).toMatchObject({
+          expect(
+            await requester.processCommit({ commit: built.commit, context: built.context }),
+          ).toMatchObject({
             advanced: true,
             epochBefore: before,
             epochAfter: before + 1,
@@ -1892,7 +2088,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           expect(await requester.getLedger()).toEqual(await responder.getLedger())
           expect(await requester.getLedger()).toEqual(expect.arrayContaining(built.entries))
           const admission = await buildAdmission(op === 'log' ? 'unavailable' : 'effective')
-          expect(await requester.processCommit(admission.commit, admission.context)).toMatchObject(
+          expect(
+            await requester.processCommit({ commit: admission.commit, context: admission.context }),
+          ).toMatchObject(
             op === 'log' ? { advanced: true } : { advanced: false, refusal: 'invalid' },
           )
         },
@@ -1902,23 +2100,37 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         const { requester, responder, buildManagementCommit, buildAdmission } =
           await params.createBoundRecovery()
         expect(await requester.prepareRecovery()).toBe('ready')
-        const { request, requestKey } = await requester.createRecoveryRequest('retain-denial')
+        const { request, requestKey } = await requester.createRecoveryRequest({
+          requestID: 'retain-denial',
+        })
         const staleReply = await responder.sealGroupInfo(request)
         const denial = await buildManagementCommit('deny')
-        expect(await requester.processCommit(denial.commit, denial.context)).toMatchObject({
+        expect(
+          await requester.processCommit({ commit: denial.commit, context: denial.context }),
+        ).toMatchObject({
           advanced: true,
         })
         const epoch = await requester.readEpoch()
         const roster = await requester.rosterEntries()
         const ledger = await requester.getLedger()
         const admission = await buildAdmission('effective')
-        expect(await requester.processCommit(admission.commit, admission.context)).toMatchObject({
+        expect(
+          await requester.processCommit({ commit: admission.commit, context: admission.context }),
+        ).toMatchObject({
           advanced: false,
           refusal: 'invalid',
         })
 
-        expect(await requester.applyRecovery(staleReply, 'retain-denial', requestKey)).toBeNull()
-        expect(await requester.processCommit(admission.commit, admission.context)).toMatchObject({
+        expect(
+          await requester.applyRecovery({
+            sealed: staleReply,
+            requestID: 'retain-denial',
+            requestKey,
+          }),
+        ).toBeNull()
+        expect(
+          await requester.processCommit({ commit: admission.commit, context: admission.context }),
+        ).toMatchObject({
           advanced: false,
           refusal: 'invalid',
         })
@@ -1933,7 +2145,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         const roster = await requester.rosterEntries()
         const ledger = await requester.getLedger()
         const admission = await buildAdmission('foreign')
-        expect(await requester.processCommit(admission.commit, admission.context)).toMatchObject({
+        expect(
+          await requester.processCommit({ commit: admission.commit, context: admission.context }),
+        ).toMatchObject({
           advanced: false,
           refusal: 'binding',
         })
@@ -1948,14 +2162,18 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         expect(denialAliases.long).toMatch(/^did:peer:4/)
         expect(denialAliases.long.startsWith(`${denialAliases.short}:`)).toBe(true)
         const denial = await buildManagementCommit('deny-alias')
-        expect(await requester.processCommit(denial.commit, denial.context)).toMatchObject({
+        expect(
+          await requester.processCommit({ commit: denial.commit, context: denial.context }),
+        ).toMatchObject({
           advanced: true,
         })
         const epoch = await requester.readEpoch()
         const roster = await requester.rosterEntries()
         const ledger = await requester.getLedger()
         const admission = await buildAdmission('effective')
-        expect(await requester.processCommit(admission.commit, admission.context)).toMatchObject({
+        expect(
+          await requester.processCommit({ commit: admission.commit, context: admission.context }),
+        ).toMatchObject({
           advanced: false,
           refusal: 'invalid',
         })
@@ -1975,9 +2193,15 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const epoch = await requester.readEpoch()
           const roster = await requester.rosterEntries()
           const ledger = await requester.getLedger()
-          const { request, requestKey } = await requester.createRecoveryRequest('removed-root')
+          const { request, requestKey } = await requester.createRecoveryRequest({
+            requestID: 'removed-root',
+          })
           const sealed = await responder.sealGroupInfo(request)
-          const candidate = await requester.applyRecovery(sealed, 'removed-root', requestKey)
+          const candidate = await requester.applyRecovery({
+            sealed,
+            requestID: 'removed-root',
+            requestKey,
+          })
           expect(candidate == null || 'renewalRequired' in candidate).toBe(true)
           expect(await requester.readEpoch()).toBe(epoch)
           expect(await requester.rosterEntries()).toEqual(roster)
@@ -1995,7 +2219,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const roster = await responder.rosterEntries()
           const ledger = await responder.getLedger()
           const recovery = await buildRecoveryCommit()
-          expect(await responder.processCommit(recovery.commit, recovery.context)).toMatchObject({
+          expect(
+            await responder.processCommit({ commit: recovery.commit, context: recovery.context }),
+          ).toMatchObject({
             advanced: false,
             refusal: 'binding',
           })
@@ -2012,7 +2238,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             await params.createBoundRecovery()
           if (authority === 'removed') {
             const removal = await buildManagementCommit('remove')
-            expect(await requester.processCommit(removal.commit, removal.context)).toMatchObject({
+            expect(
+              await requester.processCommit({ commit: removal.commit, context: removal.context }),
+            ).toMatchObject({
               advanced: true,
             })
           }
@@ -2020,7 +2248,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const roster = await requester.rosterEntries()
           const ledger = await requester.getLedger()
           const admission = await buildAdmission(authority)
-          expect(await requester.processCommit(admission.commit, admission.context)).toMatchObject({
+          expect(
+            await requester.processCommit({ commit: admission.commit, context: admission.context }),
+          ).toMatchObject({
             advanced: false,
             refusal: 'binding',
           })
@@ -2034,30 +2264,40 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
           const before = await bob.mls.readEpoch()
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('confirm')
-          const pending = await bob.mls.applyRecovery(
-            await alice.mls.sealGroupInfo(request),
-            'confirm',
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'confirm',
+          })
+          const pending = await bob.mls.applyRecovery({
+            sealed: await alice.mls.sealGroupInfo(request),
+            requestID: 'confirm',
             requestKey,
-          )
+          })
           if (pending == null || 'renewalRequired' in pending)
             throw new Error('No pending recovery')
-          const deriving = pending.confirmationKey('position', 'digest')
+          const deriving = pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
           pending.markBindingUnusable()
           expect(await bob.mls.prepareRecovery()).toBe('ready')
-          await expect(pending.confirmationKey('other', 'digest')).rejects.toThrow()
+          await expect(
+            pending.confirmationKey({ position: 'other', commitDigest: 'digest' }),
+          ).rejects.toThrow()
           const key = await deriving
           expect(key).toHaveLength(32)
           expect(await bob.mls.readEpoch()).toBe(before)
           expect(pending.epoch).toBe((await alice.mls.readEpoch()) + 1)
-          const result = await alice.mls.processCommit(pending.commit, {})
+          const result = await alice.mls.processCommit({ commit: pending.commit, context: {} })
           expect(result.advanced).toBe(true)
-          expect(await alice.mls.confirmationKey('position', 'digest')).toEqual({
+          expect(
+            await alice.mls.confirmationKey({ position: 'position', commitDigest: 'digest' }),
+          ).toEqual({
             epoch: pending.epoch,
             key,
           })
-          expect((await alice.mls.confirmationKey('position', 'other')).key).not.toEqual(key)
-          expect((await alice.mls.confirmationKey('other', 'digest')).key).not.toEqual(key)
+          expect(
+            (await alice.mls.confirmationKey({ position: 'position', commitDigest: 'other' })).key,
+          ).not.toEqual(key)
+          expect(
+            (await alice.mls.confirmationKey({ position: 'other', commitDigest: 'digest' })).key,
+          ).not.toEqual(key)
           await pending.onAccepted(() => ({
             mutationID: crypto.randomUUID(),
             changes: { deleteRejoin: true },
@@ -2078,12 +2318,18 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           await withGroup(2, 'verdict-contract', async (group) => {
             const alice = memberAt(group.members, 0)
             const bob = memberAt(group.members, 1)
-            const { request, requestKey } = await bob.mls.createRecoveryRequest('verdict')
+            const { request, requestKey } = await bob.mls.createRecoveryRequest({
+              requestID: 'verdict',
+            })
             const reply = await alice.mls.sealGroupInfo(request)
-            const pending = await bob.mls.applyRecovery(reply, 'verdict', requestKey)
+            const pending = await bob.mls.applyRecovery({
+              sealed: reply,
+              requestID: 'verdict',
+              requestKey,
+            })
             if (pending == null || 'renewalRequired' in pending)
               throw new Error('No pending recovery')
-            await pending.confirmationKey('position', 'digest')
+            await pending.confirmationKey({ position: 'position', commitDigest: 'digest' })
             const verdict: ConformanceRecoveryVerdict = {
               groupID: group.groupID,
               requestID: 'verdict',
@@ -2093,23 +2339,41 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
               reason: 'policy',
               ...(refusalAuthority === undefined ? {} : { refusalAuthority }),
             }
-            const sealed = await alice.mls.sealRecoveryVerdict(request, verdict)
-            const opened = await bob.mls.openRecoveryVerdict(sealed, 'verdict', requestKey)
+            const sealed = await alice.mls.sealRecoveryVerdict({ request, verdict })
+            const opened = await bob.mls.openRecoveryVerdict({
+              sealed,
+              requestID: 'verdict',
+              requestKey,
+            })
             expect(opened).toEqual({ signer: alice.did, verdict })
-            expect(await bob.mls.openRecoveryVerdict(sealed, 'verdict', requestKey)).toEqual(opened)
-            expect(await bob.mls.openRecoveryVerdict(sealed, 'other', requestKey)).toBeNull()
-            expect(await bob.mls.openRecoveryVerdict(reply, 'verdict', requestKey)).toBeNull()
-            expect(await bob.mls.openSealedLedger(sealed, 'verdict', requestKey)).toBeNull()
+            expect(
+              await bob.mls.openRecoveryVerdict({ sealed, requestID: 'verdict', requestKey }),
+            ).toEqual(opened)
+            expect(
+              await bob.mls.openRecoveryVerdict({ sealed, requestID: 'other', requestKey }),
+            ).toBeNull()
+            expect(
+              await bob.mls.openRecoveryVerdict({
+                sealed: reply,
+                requestID: 'verdict',
+                requestKey,
+              }),
+            ).toBeNull()
+            expect(
+              await bob.mls.openSealedLedger({ sealed, requestID: 'verdict', requestKey }),
+            ).toBeNull()
             if (opened == null) throw new Error('No opened verdict')
             const restored = await bob.mls.restoreRecovery(pending.serialize(), requestKey)
             for (const candidate of [pending, restored]) {
-              expect(candidate.judgeVerdict(opened)).toBe(
+              expect(await candidate.judgeVerdict(opened)).toBe(
                 refusalAuthority === 'authenticated-commit' ? 'authoritative' : 'advisory',
               )
             }
-            expect(pending.judgeVerdict({ ...opened, signer: 'did:peer:unknown' })).toBe('advisory')
+            expect(await pending.judgeVerdict({ ...opened, signer: 'did:peer:unknown' })).toBe(
+              'advisory',
+            )
             expect(
-              pending.judgeVerdict({ ...opened, verdict: { ...verdict, position: 'other' } }),
+              await pending.judgeVerdict({ ...opened, verdict: { ...verdict, position: 'other' } }),
             ).toBe('advisory')
           })
         },
@@ -2128,7 +2392,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
         await withGroup(2, 'malformed-verdict', async (group) => {
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('malformed')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'malformed',
+          })
           const verdict = {
             groupID: group.groupID,
             requestID: 'malformed',
@@ -2136,10 +2402,15 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             commitDigest: 'digest',
             ...change,
           }
-          const sealed = await group.sealVerdictPayload(0, request, verdict)
-          expect(await bob.mls.openRecoveryVerdict(sealed, 'malformed', requestKey)).toBeNull()
+          const sealed = await group.sealVerdictPayload({ member: 0, request, verdict })
+          expect(
+            await bob.mls.openRecoveryVerdict({ sealed, requestID: 'malformed', requestKey }),
+          ).toBeNull()
           await expect(
-            alice.mls.sealRecoveryVerdict(request, verdict as ConformanceRecoveryVerdict),
+            alice.mls.sealRecoveryVerdict({
+              request,
+              verdict: verdict as ConformanceRecoveryVerdict,
+            }),
           ).rejects.toThrow()
         })
       })
@@ -2152,9 +2423,11 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const epochBefore = await bob.mls.readEpoch()
           expect(await bob.mls.prepareRecovery()).toBe('ready')
           expect(await bob.mls.readEpoch()).toBe(epochBefore)
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('req-1')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'req-1',
+          })
           const sealed = await alice.mls.sealGroupInfo(request)
-          const pending = await bob.mls.applyRecovery(sealed, 'req-1', requestKey)
+          const pending = await bob.mls.applyRecovery({ sealed, requestID: 'req-1', requestKey })
 
           // Narrowed rather than optional-chained: `expect` does not narrow, and a chain that
           // short-circuits would TypeError on `.length` instead of failing this assertion.
@@ -2183,12 +2456,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           // Bob is removed. Alice applies it; Bob cannot, so he still holds a live handle and the
           // rendezvous secret — exactly the position an evicted member is in.
           const removal = await group.buildCommit({ removes: 1 })
-          expect(await alice.mls.processCommit(removal.commit, removal.context)).toMatchObject({
+          expect(
+            await alice.mls.processCommit({ commit: removal.commit, context: removal.context }),
+          ).toMatchObject({
             advanced: true,
           })
           expect(dids(await alice.mls.rosterEntries())).not.toContain(bob.did)
 
-          const { request } = await bob.mls.createRecoveryRequest('req-removed')
+          const { request } = await bob.mls.createRecoveryRequest({ requestID: 'req-removed' })
           await expect(alice.mls.sealGroupInfo(request)).rejects.toThrow()
         })
       })
@@ -2198,13 +2473,15 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
 
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('req-a')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'req-a',
+          })
           const sealed = await alice.mls.sealGroupInfo(request)
 
           // The same bytes, opened against a different request's key. `null` or a throw — the lane
           // reads both the same way — but never a PendingRecovery.
           await expect(
-            bob.mls.applyRecovery(sealed, 'req-b', requestKey).catch(() => null),
+            bob.mls.applyRecovery({ sealed, requestID: 'req-b', requestKey }).catch(() => null),
           ).resolves.toBeNull()
         })
       })
@@ -2219,7 +2496,7 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const alice = memberAt(group.members, 0)
           const before = await alice.mls.exportRecoverySecret()
           const commit = await group.buildCommit()
-          await alice.mls.processCommit(commit.commit, commit.context)
+          await alice.mls.processCommit({ commit: commit.commit, context: commit.context })
           expect(await alice.mls.exportRecoverySecret()).toEqual(before)
         })
       })
@@ -2236,9 +2513,15 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
 
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('gather-1')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'gather-1',
+          })
           const sealed = await alice.mls.sealLedger(request)
-          const opened = await bob.mls.openSealedLedger(sealed, 'gather-1', requestKey)
+          const opened = await bob.mls.openSealedLedger({
+            sealed,
+            requestID: 'gather-1',
+            requestKey,
+          })
 
           expect(opened).toEqual(await alice.mls.getLedger())
         })
@@ -2256,9 +2539,9 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const bob = memberAt(group.members, 1)
 
           const removal = await group.buildCommit({ removes: 1 })
-          await alice.mls.processCommit(removal.commit, removal.context)
+          await alice.mls.processCommit({ commit: removal.commit, context: removal.context })
 
-          const { request } = await bob.mls.createRecoveryRequest('gather-removed')
+          const { request } = await bob.mls.createRecoveryRequest({ requestID: 'gather-removed' })
           await expect(alice.mls.sealLedger(request)).rejects.toThrow()
         })
       })
@@ -2275,15 +2558,25 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const bob = memberAt(group.members, 1)
           const carol = memberAt(group.members, 2)
 
-          const { request, requestKey } = await carol.mls.createRecoveryRequest('gather-many')
+          const { request, requestKey } = await carol.mls.createRecoveryRequest({
+            requestID: 'gather-many',
+          })
           const fromAlice = await alice.mls.sealLedger(request)
           const fromBob = await bob.mls.sealLedger(request)
 
           expect(
-            await carol.mls.openSealedLedger(fromAlice, 'gather-many', requestKey),
+            await carol.mls.openSealedLedger({
+              sealed: fromAlice,
+              requestID: 'gather-many',
+              requestKey,
+            }),
           ).not.toBeNull()
           expect(
-            await carol.mls.openSealedLedger(fromBob, 'gather-many', requestKey),
+            await carol.mls.openSealedLedger({
+              sealed: fromBob,
+              requestID: 'gather-many',
+              requestKey,
+            }),
           ).not.toBeNull()
         })
       })
@@ -2293,10 +2586,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
           const alice = memberAt(group.members, 0)
           const bob = memberAt(group.members, 1)
 
-          const { request, requestKey } = await bob.mls.createRecoveryRequest('gather-a')
+          const { request, requestKey } = await bob.mls.createRecoveryRequest({
+            requestID: 'gather-a',
+          })
           const sealed = await alice.mls.sealLedger(request)
           await expect(
-            bob.mls.openSealedLedger(sealed, 'gather-b', requestKey).catch(() => null),
+            bob.mls
+              .openSealedLedger({ sealed, requestID: 'gather-b', requestKey })
+              .catch(() => null),
           ).resolves.toBeNull()
         })
       })

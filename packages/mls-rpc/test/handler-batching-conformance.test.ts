@@ -49,7 +49,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     }
     const record = {
       frame,
-      payload: encodeEventFrame('posted', {}),
+      payload: encodeEventFrame({ prc: 'posted', data: {} }),
       senderDID: 'other',
       epoch: 3,
       idempotencyKey: appFrameIdempotencyKey(frame),

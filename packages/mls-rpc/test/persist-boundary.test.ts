@@ -27,7 +27,9 @@ test('a refused commit does not save unchanged state', async () => {
     rejoining: 0,
     forgeAs: 'did:key:forged',
   })
-  await expect(port.processCommit(forged, { senderDID: 'did:key:forged' })).resolves.toMatchObject({
+  await expect(
+    port.processCommit({ commit: forged, context: { senderDID: 'did:key:forged' } }),
+  ).resolves.toMatchObject({
     advanced: false,
   })
   expect(persist).not.toHaveBeenCalled()
@@ -54,13 +56,13 @@ test('processCommit keeps the handle at its old epoch on failed persist and retr
     senderDID: group.committer.identity.id,
     sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
   }
-  await expect(port.processCommit(commit, context)).rejects.toThrow('disk failed')
+  await expect(port.processCommit({ commit, context })).rejects.toThrow('disk failed')
   expect(member.handle.epoch).toBe(before.epoch)
   expect(access.epoch()).toBe(Number(before.epoch))
   expect(member.handle.ledgerTokens).toEqual(before.ledger)
   expect(adopt).not.toHaveBeenCalled()
   fail = false
-  await expect(port.processCommit(commit, context)).resolves.toMatchObject({ advanced: true })
+  await expect(port.processCommit({ commit, context })).resolves.toMatchObject({ advanced: true })
   expect(member.handle.epoch).toBe(before.epoch + 1n)
   expect(access.epoch()).toBe(Number(before.epoch + 1n))
   expect(persist).toHaveBeenCalledTimes(2)
@@ -89,21 +91,27 @@ test('processCommit reports an advance when a post-persist host callback throws'
     identity: member.identity,
     entrySlot: member.slot,
   })
-  const note = await signLedgerEntry(group.committer.identity, {
-    type: 'note',
-    groupID: member.handle.groupID,
-    subject: member.identity.id,
-    value: 'callback',
+  const note = await signLedgerEntry({
+    identity: group.committer.identity,
+    entry: {
+      type: 'note',
+      groupID: member.handle.groupID,
+      subject: member.identity.id,
+      value: 'callback',
+    },
   })
   group.bodies.set(ledgerEntryDigest(note), note)
-  const authored = await commitLedgerEntries(group.committer.handle, [note])
+  const authored = await commitLedgerEntries({ group: group.committer.handle, tokens: [note] })
   group.committer.handle = authored.newGroup
   const commit = authored.commitMessage
   const before = member.handle.epoch
   await expect(
-    port.processCommit(commit, {
-      senderDID: group.committer.identity.id,
-      sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
+    port.processCommit({
+      commit,
+      context: {
+        senderDID: group.committer.identity.id,
+        sealedEntries: await sealDeliveredEntries(member.handle, [...group.bodies.values()]),
+      },
     }),
   ).resolves.toMatchObject({ advanced: true })
   expect(persist).toHaveBeenCalledOnce()
@@ -137,9 +145,9 @@ test('recovery persists before adoption and bootstrap retries after a failed per
     entrySlot: group.committer.slot,
   })
   const requestID = 'persist-recovery-request'
-  const { request, requestKey } = await requester.createRecoveryRequest(requestID)
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
   const sealed = await responder.sealGroupInfo(request)
-  const pending = await requester.applyRecovery(sealed, requestID, requestKey)
+  const pending = await requester.applyRecovery({ sealed, requestID, requestKey })
   if (pending == null || 'renewalRequired' in pending) throw new Error('expected recovery')
   await expect(
     pending.onAccepted(() => ({
@@ -197,10 +205,10 @@ test('an explicit recovery key remains usable after the former retention deadlin
   vi.useFakeTimers()
   try {
     const requestID = 'expires-without-sweep'
-    const { request, requestKey } = await requester.createRecoveryRequest(requestID)
+    const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
     const sealed = await responder.sealGroupInfo(request)
     await vi.advanceTimersByTimeAsync(120_001)
-    const pending = await requester.applyRecovery(sealed, requestID, requestKey)
+    const pending = await requester.applyRecovery({ sealed, requestID, requestKey })
     expect(pending).not.toBeNull()
     expect(pending).not.toHaveProperty('renewalRequired')
   } finally {
@@ -232,20 +240,28 @@ test('accepting an older recovery cannot delete a replacement request key', asyn
     entrySlot: group.committer.slot,
   })
   const id = 'reused-request-id'
-  const { request: first, requestKey: firstKey } = await requester.createRecoveryRequest(id)
-  const firstPending = await requester.applyRecovery(
-    await responder.sealGroupInfo(first),
-    id,
-    firstKey,
-  )
+  const { request: first, requestKey: firstKey } = await requester.createRecoveryRequest({
+    requestID: id,
+  })
+  const firstPending = await requester.applyRecovery({
+    sealed: await responder.sealGroupInfo(first),
+    requestID: id,
+    requestKey: firstKey,
+  })
   if (firstPending == null || 'renewalRequired' in firstPending)
     throw new Error('expected first recovery')
   const { request: replacement, requestKey: replacementKey } =
-    await requester.createRecoveryRequest(id)
+    await requester.createRecoveryRequest({ requestID: id })
   const replacementReply = await responder.sealGroupInfo(replacement)
   await firstPending.onAccepted(() => ({
     mutationID: crypto.randomUUID(),
     changes: { deleteRejoin: true },
   }))
-  expect(await requester.applyRecovery(replacementReply, id, replacementKey)).not.toBeNull()
+  expect(
+    await requester.applyRecovery({
+      sealed: replacementReply,
+      requestID: id,
+      requestKey: replacementKey,
+    }),
+  ).not.toBeNull()
 })

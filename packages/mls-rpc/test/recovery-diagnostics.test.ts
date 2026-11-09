@@ -46,7 +46,7 @@ async function setup() {
   })
   const captured = port.capturedRecovery
   if (captured === undefined) throw new Error('Missing captured port')
-  const held = await port.createRecoveryRequest('X')
+  const held = await port.createRecoveryRequest({ requestID: 'X' })
   const sealed = await sealCapturedGroupInfo({
     group: responder.handle,
     identity: responder.identity,

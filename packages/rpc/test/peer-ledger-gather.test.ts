@@ -69,10 +69,10 @@ async function askForTheLedger(
   await hub.publish({
     senderDID,
     topicID: rendezvousTopic(rs),
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.ledgerRequest,
-      encodeLedgerRequest(requestID, request),
-    ),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.ledgerRequest,
+      payload: encodeLedgerRequest({ requestID, request }),
+    }),
   })
 }
 
@@ -376,7 +376,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       'mallory',
       'anon-2',
-      (await mallory.createRecoveryRequest('anon-2')).request,
+      (await mallory.createRecoveryRequest({ requestID: 'anon-2' })).request,
     )
     await flush(120)
     expect(ledgerReplies(hub, rs, 'anon-2')).toHaveLength(0)
@@ -389,7 +389,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       'alice',
       'member-1',
-      (await aliceMLS.createRecoveryRequest('member-1')).request,
+      (await aliceMLS.createRecoveryRequest({ requestID: 'member-1' })).request,
     )
     await vi.waitFor(() => expect(ledgerReplies(hub, rs, 'member-1')).toHaveLength(2), {
       timeout: 10_000,
@@ -414,7 +414,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       'carol',
       'carol-1',
-      (await carol.createRecoveryRequest('carol-1')).request,
+      (await carol.createRecoveryRequest({ requestID: 'carol-1' })).request,
     )
     await vi.waitFor(() => expect(ledgerReplies(hub, rs, 'carol-1')).toHaveLength(1), {
       timeout: 10_000,
@@ -432,7 +432,7 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       rs,
       'carol',
       'carol-2',
-      (await carol.createRecoveryRequest('carol-2')).request,
+      (await carol.createRecoveryRequest({ requestID: 'carol-2' })).request,
     )
     await flush(120)
     expect(ledgerReplies(hub, rs, 'carol-2')).toHaveLength(0)

@@ -10,7 +10,9 @@ import {
 } from '../src/index.js'
 
 test('decodes the canonical event frame', () => {
-  expect(decodeAppEventPlaintext(encodeEventFrame('posted', { text: 'hi' }))).toEqual({
+  expect(
+    decodeAppEventPlaintext(encodeEventFrame({ prc: 'posted', data: { text: 'hi' } })),
+  ).toEqual({
     procedure: 'posted',
     data: { text: 'hi' },
   })

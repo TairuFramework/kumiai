@@ -25,7 +25,9 @@ import {
 } from './app-lane-e2e.js'
 
 test('durable access creation propagates an initial save failure', async () => {
-  const member = (await createGroup(randomIdentity(), 'initial-save-failure')).group
+  const member = (
+    await createGroup({ identity: randomIdentity(), groupID: 'initial-save-failure' })
+  ).group
   const failure = new Error('Initial state cannot be saved')
   const handle = new Proxy(member, {
     get(target, property) {
@@ -40,16 +42,19 @@ test('durable access creation propagates an initial save failure', async () => {
 
 test('restart reads the state co-committed with a landed outcome after an after-save crash', async () => {
   const identity = randomIdentity()
-  const current = (await createGroup(identity, 'adoption-crash-restart')).group
+  const current = (await createGroup({ identity, groupID: 'adoption-crash-restart' })).group
   const store = createMemoryStateStore()
   await store.save(current)
-  const token = await signLedgerEntry(identity, {
-    groupID: current.groupID,
-    type: 'note',
-    subject: identity.id,
-    value: 'crash-safe',
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      groupID: current.groupID,
+      type: 'note',
+      subject: identity.id,
+      value: 'crash-safe',
+    },
   })
-  const committed = await commitLedgerEntries(current, [token])
+  const committed = await commitLedgerEntries({ group: current, tokens: [token] })
   const next = committed.newGroup
   const outcome = {
     id: 'landed-op',
@@ -77,7 +82,7 @@ test('restart reads the state co-committed with a landed outcome after an after-
 
 test('standalone operation adoption co-commits the anchor landed mark with control', async () => {
   const identity = randomIdentity()
-  let current = (await createGroup(identity, 'standalone-operation-host')).group
+  let current = (await createGroup({ identity, groupID: 'standalone-operation-host' })).group
   const access = await createDurableHandleAccess({
     handle: () => current,
     adopt: (next) => {
@@ -85,17 +90,20 @@ test('standalone operation adoption co-commits the anchor landed mark with contr
     },
   })
   const host = createOperationHost(access, identity)
-  const token = await signLedgerEntry(identity, {
-    groupID: current.groupID,
-    type: 'note',
-    subject: identity.id,
-    value: 'atomic',
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      groupID: current.groupID,
+      type: 'note',
+      subject: identity.id,
+      value: 'atomic',
+    },
   })
   let next: GroupHandle | undefined
   const epochBefore = Number(current.epoch)
   const op = operationIntent(operationRequest('ledger', {}))
   host.builders.set(op.id, async (_op, supplied) => {
-    const committed = await commitLedgerEntries(supplied, [token])
+    const committed = await commitLedgerEntries({ group: supplied, tokens: [token] })
     next = committed.newGroup
     return {
       commit: committed.commitMessage,
@@ -110,10 +118,10 @@ test('standalone operation adoption co-commits the anchor landed mark with contr
   })
   await host.control.apply({ putOperations: [op] }, 'intent')
   const prepared = await host.prepareBuild(op, async (built, seal) => ({
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(built.commit, seal.sealed),
-    ),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit: built.commit, sealedEntries: seal.sealed }),
+    }),
     publishID: 'own-publish',
     expectedHead: null,
   }))

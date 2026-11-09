@@ -57,11 +57,11 @@ export function testRosterAbsenceConformance(params: {
     }
     async function proof(fixture: RosterAbsenceFixture, comparisonEpoch = 1) {
       const requestID = 'roster-absence'
-      const held = await fixture.requester.createRecoveryRequest(
+      const held = await fixture.requester.createRecoveryRequest({
         requestID,
-        undefined,
+        deadlineMs: undefined,
         comparisonEpoch,
-      )
+      })
       const sealed = await fixture.responder.capturedRecovery?.sealRosterAbsence?.(
         held.request,
         null,
@@ -100,19 +100,31 @@ export function testRosterAbsenceConformance(params: {
       run(async (fixture) => {
         const held = await proof(fixture)
         expect(await held.check(held.sealed, 'another-request', held.requestKey)).toBeNull()
-        const another = await fixture.requester.createRecoveryRequest(held.requestID, undefined, 1)
+        const another = await fixture.requester.createRecoveryRequest({
+          requestID: held.requestID,
+          deadlineMs: undefined,
+          comparisonEpoch: 1,
+        })
         expect(await held.check(held.sealed, held.requestID, another.requestKey)).toBeNull()
       }))
     test('changed leaf for present DID never means removed', () =>
       run(async (fixture) => {
-        const held = await fixture.requester.createRecoveryRequest('changed-leaf', undefined, 1)
+        const held = await fixture.requester.createRecoveryRequest({
+          requestID: 'changed-leaf',
+          deadlineMs: undefined,
+          comparisonEpoch: 1,
+        })
         const seal = fixture.responder.capturedRecovery?.sealRosterAbsence
         if (seal === undefined) throw new Error('Missing roster absence sealer')
         expect(await seal(held.request, null)).toBeNull()
       }, 'present'))
     test('roster disclosure requires the complete captured head', () =>
       run(async (fixture) => {
-        const held = await fixture.requester.createRecoveryRequest('wrong-head', undefined, 1)
+        const held = await fixture.requester.createRecoveryRequest({
+          requestID: 'wrong-head',
+          deadlineMs: undefined,
+          comparisonEpoch: 1,
+        })
         const seal = fixture.responder.capturedRecovery?.sealRosterAbsence
         if (seal === undefined) throw new Error('Missing roster absence sealer')
         expect(await seal(held.request, 'different-head')).toBeNull()
@@ -121,7 +133,11 @@ export function testRosterAbsenceConformance(params: {
       'roster disclosure refuses an unsafe responder: %s',
       (reason) =>
         run(async (fixture) => {
-          const held = await fixture.requester.createRecoveryRequest('unsafe-roster', undefined, 1)
+          const held = await fixture.requester.createRecoveryRequest({
+            requestID: 'unsafe-roster',
+            deadlineMs: undefined,
+            comparisonEpoch: 1,
+          })
           await fixture.refuseResponder(reason)
           const seal = fixture.responder.capturedRecovery?.sealRosterAbsence
           if (seal === undefined) throw new Error('Missing roster absence sealer')
@@ -130,7 +146,7 @@ export function testRosterAbsenceConformance(params: {
     )
     test('legacy requests grant no roster disclosure', () =>
       run(async (fixture) => {
-        const held = await fixture.requester.createRecoveryRequest('legacy-roster')
+        const held = await fixture.requester.createRecoveryRequest({ requestID: 'legacy-roster' })
         const seal = fixture.responder.capturedRecovery?.sealRosterAbsence
         if (seal === undefined) throw new Error('Missing roster absence sealer')
         expect(await seal(held.request, null)).toBeNull()
@@ -148,7 +164,11 @@ export function testRosterAbsenceConformance(params: {
       'former member disclosure requires responder local DID and key history: %s',
       (scenario) =>
         run(async (fixture) => {
-          const held = await fixture.requester.createRecoveryRequest('no-history', undefined, 1)
+          const held = await fixture.requester.createRecoveryRequest({
+            requestID: 'no-history',
+            deadlineMs: undefined,
+            comparisonEpoch: 1,
+          })
           const seal = fixture.responder.capturedRecovery?.sealRosterAbsence
           if (seal === undefined) throw new Error('Missing roster absence sealer')
           expect(await seal(held.request, null)).toBeNull()

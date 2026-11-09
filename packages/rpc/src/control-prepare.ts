@@ -179,7 +179,7 @@ export async function prepareControlOccurrence(params: {
         anchor: slot.anchor,
         ...(slot.departing === undefined ? {} : { departing: slot.departing }),
       }
-    const captured = await scope.exportSecret(APP_TOPIC_LABEL)
+    const captured = await scope.exportSecret({ label: APP_TOPIC_LABEL })
     const departing = [
       ...(slot.departing ?? []),
       { anchor: slot.anchor, departedAt: captured.epoch },
@@ -194,12 +194,12 @@ export async function prepareControlOccurrence(params: {
     const changed =
       pending.landed === true &&
       (pending.forced ||
-        detectRosterChange(
-          pending.rosterBefore,
-          before.map((entry) => normalizeDID(entry.did)),
-        ) ||
+        detectRosterChange({
+          before: pending.rosterBefore,
+          after: before.map((entry) => normalizeDID(entry.did)),
+        }) ||
         (pending.admissionsBefore !== undefined &&
-          detectLeafAdmission(pending.admissionsBefore, admissions(before))))
+          detectLeafAdmission({ before: pending.admissionsBefore, after: admissions(before) })))
     originalAnchor = await resolveAnchor(originalAnchor, changed)
   }
   if (originalAnchor !== null)
@@ -260,19 +260,22 @@ export async function prepareControlOccurrence(params: {
     })
     let result: Awaited<ReturnType<ReadyControlScope['prepareCommit']>>
     try {
-      result = await scope.prepareCommit(commitFrame.commit, {
-        senderDID: message.senderDID,
-        adoption: (staged) => {
-          const write = adoption(staged)
-          if (
-            page.result.gap &&
-            write.changes.cursor !== undefined &&
-            write.changes.cursor !== null
-          )
-            write.changes.cursor = { ...write.changes.cursor, incomplete: true }
-          return write
+      result = await scope.prepareCommit({
+        commit: commitFrame.commit,
+        context: {
+          senderDID: message.senderDID,
+          adoption: (staged) => {
+            const write = adoption(staged)
+            if (
+              page.result.gap &&
+              write.changes.cursor !== undefined &&
+              write.changes.cursor !== null
+            )
+              write.changes.cursor = { ...write.changes.cursor, incomplete: true }
+            return write
+          },
+          sealedEntries: commitFrame.sealedEntries,
         },
-        sealedEntries: commitFrame.sealedEntries,
       })
     } catch (error) {
       if (
@@ -316,13 +319,14 @@ export async function prepareControlOccurrence(params: {
     const rotate =
       header?.external === true ||
       pending?.forced === true ||
-      detectRosterChange(
-        rosterBefore,
-        after.map((entry) => normalizeDID(entry.did)),
-      ) ||
-      (admissionsBefore !== undefined && detectLeafAdmission(admissionsBefore, admissions(after)))
+      detectRosterChange({
+        before: rosterBefore,
+        after: after.map((entry) => normalizeDID(entry.did)),
+      }) ||
+      (admissionsBefore !== undefined &&
+        detectLeafAdmission({ before: admissionsBefore, after: admissions(after) }))
     if (rotate || originalAnchor === null) {
-      const captured = await scope.exportSecret(APP_TOPIC_LABEL)
+      const captured = await scope.exportSecret({ label: APP_TOPIC_LABEL })
       const departing =
         originalAnchor === null
           ? []

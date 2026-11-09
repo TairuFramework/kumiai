@@ -38,16 +38,19 @@ for (const mode of ['real-mls', 'double'] as const) {
       const author = group.group.committer
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing local member')
-      const token = await signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'custom label',
+      const token = await signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'custom label',
+        },
       })
       const commit =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token])
-          : (await commitLedgerEntries(author.handle, [token])).commitMessage
+          : (await commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
       const sender = createGroupCrypto({
         access: testHandleAccess({ handle: () => author.handle, adopt: async () => {} }),
         entryLabel,
@@ -71,12 +74,15 @@ for (const mode of ['real-mls', 'double'] as const) {
         binding.run({
           source: 'custom-entry-label',
           prepare: async (scope) =>
-            scope.prepareCommit(commit, {
-              sealedEntries: sealed,
-              adoption: (staged) => ({
-                mutationID: crypto.randomUUID(),
-                changes: { cursor: { position: asLogPosition('01'), epoch: staged.epochAfter } },
-              }),
+            scope.prepareCommit({
+              commit,
+              context: {
+                sealedEntries: sealed,
+                adoption: (staged) => ({
+                  mutationID: crypto.randomUUID(),
+                  changes: { cursor: { position: asLogPosition('01'), epoch: staged.epochAfter } },
+                }),
+              },
             }),
         }),
       ).resolves.toMatchObject({ value: { applied: true } })
@@ -100,16 +106,19 @@ for (const mode of ['real-mls', 'double'] as const) {
         const author = group.group.committer
         const local = group.group.members[0]
         if (local === undefined) throw new Error('Missing local member')
-        const token = await signLedgerEntry(author.identity, {
-          type: 'note',
-          groupID: group.key.groupID,
-          subject: author.identity.id,
-          value: 'versioned',
+        const token = await signLedgerEntry({
+          identity: author.identity,
+          entry: {
+            type: 'note',
+            groupID: group.key.groupID,
+            subject: author.identity.id,
+            value: 'versioned',
+          },
         })
         const commit =
           mode === 'double'
             ? memoryModel(author.handle).buildCommit([token])
-            : (await commitLedgerEntries(author.handle, [token])).commitMessage
+            : (await commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
         const cryptoPort = createGroupCrypto({
           access: testHandleAccess({
             handle: () => author.handle,
@@ -120,9 +129,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (kind === 'entries-inner') entries[0] = 255
         const { sealed } = await cryptoPort.sealEntries(entries)
         if (kind === 'entries-outer') sealed[0] = 255
-        const inner = encodeCommitFrame(commit, sealed)
+        const inner = encodeCommitFrame({ commit, sealedEntries: sealed })
         if (kind === 'commit') inner[0] = 255
-        const payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, inner)
+        const payload = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: inner })
         const mls = await createRegistryGroupMLS({
           registry: f.registry,
           key: group.key,
@@ -189,16 +198,19 @@ for (const mode of ['real-mls', 'double'] as const) {
       const author = group.group.committer
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing local member')
-      const token = await signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'buffer me',
+      const token = await signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'buffer me',
+        },
       })
       const commit =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token])
-          : (await commitLedgerEntries(author.handle, [token])).commitMessage
+          : (await commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
       const mls = await createRegistryGroupMLS({
         registry: f.registry,
         key: group.key,
@@ -217,8 +229,11 @@ for (const mode of ['real-mls', 'double'] as const) {
           source: 'failed-notification',
           prepare: async (scope) => {
             expect(
-              await scope.prepareCommit(commit, {
-                sealedEntries: await sealDeliveredEntries(author.handle, [token]),
+              await scope.prepareCommit({
+                commit,
+                context: {
+                  sealedEntries: await sealDeliveredEntries(author.handle, [token]),
+                },
               }),
             ).toMatchObject({ applied: true })
             throw new Error('after processCommit')
@@ -245,16 +260,19 @@ for (const mode of ['real-mls', 'double'] as const) {
       const author = group.group.committer
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing local member')
-      const token = await signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'prove me',
+      const token = await signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'prove me',
+        },
       })
       const commit =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token])
-          : (await commitLedgerEntries(author.handle, [token])).commitMessage
+          : (await commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
       const mls = await createRegistryGroupMLS({
         registry: f.registry,
         key: group.key,
@@ -278,12 +296,15 @@ for (const mode of ['real-mls', 'double'] as const) {
       const applied = binding.run({
         source: 'proven-notification',
         prepare: async (scope) => {
-          const result = await scope.prepareCommit(commit, {
-            sealedEntries: await sealDeliveredEntries(author.handle, [token]),
-            adoption: (staged) => ({
-              mutationID: 'notification-proof',
-              changes: { cursor: { position: asLogPosition('01'), epoch: staged.epochAfter } },
-            }),
+          const result = await scope.prepareCommit({
+            commit,
+            context: {
+              sealedEntries: await sealDeliveredEntries(author.handle, [token]),
+              adoption: (staged) => ({
+                mutationID: 'notification-proof',
+                changes: { cursor: { position: asLogPosition('01'), epoch: staged.epochAfter } },
+              }),
+            },
           })
           expect(result.applied).toBe(true)
           return result
@@ -355,16 +376,19 @@ test.each(['real-mls', 'double'] as const)(
       const author = group.group.committer
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing member')
-      const token = await signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'lazy',
+      const token = await signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'lazy',
+        },
       })
       const foreign =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([token])
-          : (await commitLedgerEntries(author.handle, [token])).commitMessage
+          : (await commitLedgerEntries({ group: author.handle, tokens: [token] })).commitMessage
       const own =
         mode === 'double'
           ? memoryModel(local.handle).buildCommit([])
@@ -391,7 +415,7 @@ test.each(['real-mls', 'double'] as const)(
       registryFixtureObserveRestoredControl(f, (handle) => {
         const native = handle.exportSecret.bind(handle)
         handle.exportSecret = async (...args) => {
-          if (args[0] === 'kumiai/ledger-entries/v1') {
+          if (args[0].label === 'kumiai/ledger-entries/v1') {
             derives++
             if (failure !== undefined) throw failure
           }
@@ -406,7 +430,9 @@ test.each(['real-mls', 'double'] as const)(
           .run({
             source: 'lazy-trial',
             prepare: async (scope) => {
-              expect(await scope.prepareCommit(commit, { sealedEntries: blob })).toMatchObject({
+              expect(
+                await scope.prepareCommit({ commit, context: { sealedEntries: blob } }),
+              ).toMatchObject({
                 applied,
               })
               throw rollback
@@ -428,38 +454,49 @@ test.each(['real-mls', 'double'] as const)(
       const satisfied =
         mode === 'double'
           ? memoryModel(author.handle).buildCommit([held])
-          : (await commitLedgerEntries(await bareTestHandle(author.handle), [held])).commitMessage
+          : (
+              await commitLedgerEntries({
+                group: await bareTestHandle(author.handle),
+                tokens: [held],
+              })
+            ).commitMessage
       await trial(satisfied, new Uint8Array([255]))
       expect(opens).not.toHaveBeenCalled()
       expect(derives, 'own-policy and no-entry commits never derive').toBe(0)
       const before = await f.device.groups.loadState(group.key)
-      await expect(mls.processCommit(foreign, {})).rejects.toMatchObject({
+      await expect(mls.processCommit({ commit: foreign, context: {} })).rejects.toMatchObject({
         name: 'MissingLedgerEntriesError',
       })
       const wrong = await sender.sealEntries(encodeLedgerEntries(['not-the-named-token']))
       await expect(
-        mls.processCommit(foreign, { sealedEntries: wrong.sealed }),
+        mls.processCommit({ commit: foreign, context: { sealedEntries: wrong.sealed } }),
       ).rejects.toMatchObject({ name: 'MissingLedgerEntriesError' })
       await expect(
-        mls.processCommit(foreign, { sealedEntries: new Uint8Array([1]) }),
+        mls.processCommit({ commit: foreign, context: { sealedEntries: new Uint8Array([1]) } }),
       ).rejects.toMatchObject({ name: 'MissingLedgerEntriesError' })
       const version = sealed.slice()
       version[0] = 255
-      await expect(mls.processCommit(foreign, { sealedEntries: version })).rejects.toBeInstanceOf(
-        UnsupportedLedgerEntriesVersionError,
-      )
+      await expect(
+        mls.processCommit({ commit: foreign, context: { sealedEntries: version } }),
+      ).rejects.toBeInstanceOf(UnsupportedLedgerEntriesVersionError)
       failure = new Error('provider identity')
-      await expect(mls.processCommit(foreign, { sealedEntries: sealed })).rejects.toBe(failure)
+      await expect(
+        mls.processCommit({ commit: foreign, context: { sealedEntries: sealed } }),
+      ).rejects.toBe(failure)
       failure = undefined
       expect(await f.device.groups.loadState(group.key)).toEqual(before)
       const control = await f.device.groups.ports(group.key).control.load()
       expect(control.strand).toBeNull()
       expect(control.controlHold).toBeNull()
-      await expect(mls.processCommit(foreign, { sealedEntries: sealed })).resolves.toMatchObject({
+      await expect(
+        mls.processCommit({ commit: foreign, context: { sealedEntries: sealed } }),
+      ).resolves.toMatchObject({
         applied: true,
       })
       derives = 0
-      await expect(mls.processCommit(foreign, { sealedEntries: sealed })).resolves.toMatchObject({
+      await expect(
+        mls.processCommit({ commit: foreign, context: { sealedEntries: sealed } }),
+      ).resolves.toMatchObject({
         applied: false,
       })
       expect(derives, 'wrong-epoch copies never derive').toBe(0)
@@ -495,13 +532,17 @@ test.each([false, true])(
       const local = group.group.members[0]
       if (local === undefined) throw new Error('Missing local')
       const author = group.group.committer
-      const token = await signLedgerEntry(author.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: author.identity.id,
-        value: 'post-commit provider',
+      const token = await signLedgerEntry({
+        identity: author.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: author.identity.id,
+          value: 'post-commit provider',
+        },
       })
-      const commit = (await commitLedgerEntries(author.handle, [token])).commitMessage
+      const commit = (await commitLedgerEntries({ group: author.handle, tokens: [token] }))
+        .commitMessage
       const sealedEntries = await sealDeliveredEntries(author.handle, [token])
       const mls = await createRegistryGroupMLS({
         registry: f.registry,
@@ -539,12 +580,12 @@ test.each([false, true])(
       await batch.run({
         source: 'post-commit-export',
         prepare: async (scope) => {
-          expect(await scope.prepareCommit(commit, { sealedEntries })).toMatchObject({
+          expect(await scope.prepareCommit({ commit, context: { sealedEntries } })).toMatchObject({
             applied: true,
           })
           exporting = true
           try {
-            expect(await scope.exportSecret('post-commit-topic')).toMatchObject({
+            expect(await scope.exportSecret({ label: 'post-commit-topic' })).toMatchObject({
               secret: expect.any(Uint8Array),
             })
           } finally {

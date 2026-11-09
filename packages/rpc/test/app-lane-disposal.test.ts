@@ -48,7 +48,7 @@ test('an in-flight handler completes after disposal without advancing an unbound
   const record = completeTestRecord(
     {
       frame: { id: 'saved', topicID: 'chat', protocol: 'chat', segment: 1, position: '01' },
-      payload: encodeEventFrame('posted', {}),
+      payload: encodeEventFrame({ prc: 'posted', data: {} }),
       senderDID: 'alice',
     },
     key,

@@ -143,7 +143,8 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       }),
   )
   try {
-    await handle.processMessage(commit, {
+    await handle.processMessage({
+      message: commit,
       deferNotifications: params.deferNotifications,
       ...(persist != null && {
         persist: async (current: GroupHandle, ctx) => {
@@ -278,20 +279,22 @@ export async function processOwnedCommit(params: {
         handle: group,
         deferNotifications,
         commit,
-        resolveLedgerEntries: createLedgerEntryResolver(
-          context.sealedEntries ?? new Uint8Array(),
-          async (blob) => {
+        resolveLedgerEntries: createLedgerEntryResolver({
+          sealedEntries: context.sealedEntries ?? new Uint8Array(),
+          openEntries: async (blob) => {
             params.sourceScope?.assertLive()
             assertSealedEntryBlob(blob)
-            const key = await call(() => deriveEntryKey(group, params.entryLabel))
+            const key = await call(() =>
+              deriveEntryKey({ handle: group, label: params.entryLabel }),
+            )
             try {
               params.sourceScope?.assertLive()
-              return call(() => openEntries(key, blob))
+              return call(() => openEntries({ key, sealed: blob }))
             } finally {
               key.fill(0)
             }
           },
-        ),
+        }),
         entrySlot,
         ownDID: identity.id,
         persist: (candidate, ctx) =>

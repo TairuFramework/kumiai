@@ -47,7 +47,10 @@ const restoreCandidate = async (): Promise<never> => {
 }
 function frame(commit: Uint8Array, sealed: Uint8Array) {
   return {
-    payload: encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, sealed)),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit, sealedEntries: sealed }),
+    }),
     publishID: 'source-control-regression',
     expectedHead: null,
   }
@@ -165,18 +168,21 @@ test.each(
     try {
       const built = await build()
       const foreign = group.group.committer
-      const token = await signLedgerEntry(foreign.identity, {
-        type: 'note',
-        groupID: group.key.groupID,
-        subject: foreign.identity.id,
-        value: 'delivered',
+      const token = await signLedgerEntry({
+        identity: foreign.identity,
+        entry: {
+          type: 'note',
+          groupID: group.key.groupID,
+          subject: foreign.identity.id,
+          value: 'delivered',
+        },
       })
       const commit =
         mode === 'real-mls'
-          ? (await commitLedgerEntries(foreign.handle, [token])).commitMessage
+          ? (await commitLedgerEntries({ group: foreign.handle, tokens: [token] })).commitMessage
           : memoryModel(foreign.handle).buildCommit([token])
-      const key = await deriveEntryKey(foreign.handle, entryLabel)
-      const sealed = sealEntries(key, encodeLedgerEntries([token]))
+      const key = await deriveEntryKey({ handle: foreign.handle, label: entryLabel })
+      const sealed = sealEntries({ key, entries: encodeLedgerEntries([token]) })
       key.fill(0)
       // A tempting host resolver must never compensate for a withheld delivered blob.
       group.group.members[0]?.slot.install(async () => (withheld ? [token] : []))

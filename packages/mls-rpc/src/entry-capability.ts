@@ -112,6 +112,8 @@ export type EntryCapability<TTx extends GroupTransaction> = {
     groupID: string,
     onProof: (observation: AccountedGroupObservation) => void,
     afterRelease?: (observation: AccountedGroupObservation) => void,
+    // Prepare receives the same owned observation later delivered at proof and release.
+    prepare?: (observation: AccountedGroupObservation) => Promise<void>,
   ): () => void
 
   read<T>(groupID: string, fn: (reads: EntryReads) => Promise<T>): Promise<T>

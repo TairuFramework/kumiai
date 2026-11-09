@@ -2271,7 +2271,7 @@ function testCommitObservation<TTx extends ConformanceGroupTransaction>(
           'control-observed',
         )
         await ports.anchor.save({ anchor: { epoch: 3, secret: new Uint8Array(32).fill(98) } })
-        await ports.cursor.save('observed-topic', '000000000001')
+        await ports.cursor.save({ topicID: 'observed-topic', position: '000000000001' })
         await ports.outbox.put({ ...entry, seq: 8 })
         expect(observations).toHaveLength(4)
         expect(observations.map((value) => value.activeVersion)).toEqual([
@@ -2294,7 +2294,7 @@ function testCommitObservation<TTx extends ConformanceGroupTransaction>(
         }
         expect(await ports.cursor.load('observed-topic')).toBe('000000000001')
         unsubscribe()
-        await ports.cursor.save('observed-topic', '000000000002')
+        await ports.cursor.save({ topicID: 'observed-topic', position: '000000000002' })
         expect(observations).toHaveLength(4)
       } finally {
         await fixture.close()
@@ -2447,7 +2447,7 @@ function testCommitObservation<TTx extends ConformanceGroupTransaction>(
             (value) => observations.push(value),
             (value) => released.push(value),
           )
-          await groups.ports(key).cursor.save('prior', '1')
+          await groups.ports(key).cursor.save({ topicID: 'prior', position: '1' })
           await turn()
           const prior = observations[0]
           const change = await storageChange(groups, groupID, 'pending-observed')

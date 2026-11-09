@@ -70,12 +70,15 @@ const { tagMemoryCommit, verifyMemoryCommitTag } = (await import(
 
 async function setup(options: GroupOptions = {}) {
   const identity = randomIdentity()
-  const { group } = await createGroup(identity, 'registry-double', options)
-  const token = await signLedgerEntry(identity, {
-    type: 'kumiai.role',
-    groupID: group.groupID,
-    subject: identity.id,
-    value: 'admin',
+  const { group } = await createGroup({ identity, groupID: 'registry-double', ...options })
+  const token = await signLedgerEntry({
+    identity,
+    entry: {
+      type: 'kumiai.role',
+      groupID: group.groupID,
+      subject: identity.id,
+      value: 'admin',
+    },
   })
   const state = seedMemoryControlState(group.state, group.credential, [token, token])
   const handle = await restoreMemoryControlHandle({
@@ -127,34 +130,40 @@ describe('independent registry handle', () => {
       }
       const identity = randomIdentity()
       const binding = await bindingFor(identity)
-      const { group } = await createGroup(
+      const { group } = await createGroup({
         identity,
-        'signed-model-ledger',
-        mode === 'bound'
+        groupID: 'signed-model-ledger',
+        ...(mode === 'bound'
           ? { controller: binding, controllerLog: { chain: binding.prefix, events: [] } }
-          : {},
-      )
+          : {}),
+      })
       const handle = await restoreMemoryControlHandle({
         state: seedMemoryControlState(group.state, group.credential),
         credential: group.credential,
         ledgerEntries: [],
       })
       const subject = randomIdentity().id
-      const beacon = await signLedgerEntry(identity, {
-        type: 'kumiai.device',
-        groupID: group.groupID,
-        subject: binding.id,
-        value: {
-          op: 'beacon',
-          logLength: binding.prefix.length,
-          headDigest: 'signed-model-beacon',
+      const beacon = await signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.device',
+          groupID: group.groupID,
+          subject: binding.id,
+          value: {
+            op: 'beacon',
+            logLength: binding.prefix.length,
+            headDigest: 'signed-model-beacon',
+          },
         },
       })
-      const role = await signLedgerEntry(identity, {
-        type: 'kumiai.role',
-        groupID: group.groupID,
-        subject,
-        value: 'admin',
+      const role = await signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: group.groupID,
+          subject,
+          value: 'admin',
+        },
       })
       const tokens = mode === 'bound' ? [beacon, beacon] : [role, role]
       const mls = memoryModel(handle)
@@ -164,7 +173,7 @@ describe('independent registry handle', () => {
         expect(current.ledgerTokens).toEqual(tokens)
         expect(current.ledger.map(({ entryID }) => entryID)).toEqual(tokens.map(ledgerEntryDigest))
         expect(readLedgerHead(current)?.head).toEqual(
-          computeHead(current.groupID, tokens.map(ledgerEntryDigest)),
+          computeHead({ groupID: current.groupID, entryIDs: tokens.map(ledgerEntryDigest) }),
         )
         expect(await current.isLedgerComplete()).toBe(true)
         expect(await memoryModel(current).isLedgerComplete()).toBe(true)
@@ -208,9 +217,10 @@ describe('independent registry handle', () => {
       expect(await restored.isLedgerComplete()).toBe(false)
       expect(await memoryModel(restored).isLedgerComplete()).toBe(false)
       expect(readLedgerHead(restored)?.head).toEqual(readLedgerHead(handle)?.head)
-      await expect(restored.bootstrapLedger(tokens.slice(1))).rejects.toThrow()
+      await expect(restored.bootstrapLedger({ tokens: tokens.slice(1) })).rejects.toThrow()
       await expect(
-        restored.bootstrapLedger(tokens, {
+        restored.bootstrapLedger({
+          tokens,
           persist: () => {
             throw new Error('bootstrap persistence refused')
           },
@@ -218,24 +228,27 @@ describe('independent registry handle', () => {
       ).rejects.toThrow('bootstrap persistence refused')
       expect(restored.ledgerTokens).toEqual([])
       expect(await restored.isLedgerComplete()).toBe(false)
-      await restored.bootstrapLedger(tokens)
+      await restored.bootstrapLedger({ tokens })
       expect(await assertProjection(restored)).toEqual(facts)
     },
   )
 
   test('double reconstruction refuses a signed body substituted under an enacted ID', async () => {
     const identity = randomIdentity()
-    const { group } = await createGroup(identity, 'restored-ledger-body')
+    const { group } = await createGroup({ identity, groupID: 'restored-ledger-body' })
     const handle = await restoreMemoryControlHandle({
       state: seedMemoryControlState(group.state, group.credential),
       credential: group.credential,
     })
     const signed = (subject: string) => {
-      return signLedgerEntry(identity, {
-        type: 'kumiai.role',
-        groupID: handle.groupID,
-        subject,
-        value: 'admin',
+      return signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: handle.groupID,
+          subject,
+          value: 'admin',
+        },
       })
     }
     const original = await signed(randomIdentity().id)
@@ -258,7 +271,7 @@ describe('independent registry handle', () => {
     })
     expect(real.ledger.map(({ entryID }) => entryID)).toEqual([ledgerEntryDigest(substituted)])
     expect(await real.isLedgerComplete()).toBe(false)
-    await expect(real.bootstrapLedger([substituted])).rejects.toThrow()
+    await expect(real.bootstrapLedger({ tokens: [substituted] })).rejects.toThrow()
     await expect(
       restoreMemoryControlHandle({ state, credential: handle.credential }),
     ).rejects.toThrow('Memory ledger body ID mismatch')
@@ -268,11 +281,14 @@ describe('independent registry handle', () => {
     'double reconstruction preserves an incomplete ledger with %s bodies missing',
     async (missing) => {
       const { handle, identity, token } = await setup()
-      const enacted = await signLedgerEntry(identity, {
-        type: 'kumiai.role',
-        groupID: handle.groupID,
-        subject: randomIdentity().id,
-        value: 'admin',
+      const enacted = await signLedgerEntry({
+        identity,
+        entry: {
+          type: 'kumiai.role',
+          groupID: handle.groupID,
+          subject: randomIdentity().id,
+          value: 'admin',
+        },
       })
       const mls = memoryModel(handle)
       await mls.adopt(mls.buildCommit([enacted]))
@@ -294,8 +310,8 @@ describe('independent registry handle', () => {
         ledgerEntries: held,
       })
       expect(await real.isLedgerComplete()).toBe(false)
-      await expect(restored.bootstrapLedger(held)).rejects.toThrow()
-      await restored.bootstrapLedger([token, token, enacted])
+      await expect(restored.bootstrapLedger({ tokens: held })).rejects.toThrow()
+      await restored.bootstrapLedger({ tokens: [token, token, enacted] })
       expect(await restored.isLedgerComplete()).toBe(true)
       expect(await memoryModel(restored).isLedgerComplete()).toBe(true)
       expect(restored.ledgerTokens).toEqual([token, token, enacted])
@@ -313,15 +329,21 @@ describe('independent registry handle', () => {
     }
     const invalid = [
       'invalid-token',
-      await signLedgerEntry(identity, { ...claim, groupID: 'other-group' }),
-      await signLedgerEntry(outsider, claim),
-      await signLedgerEntry(identity, { ...claim, type: 'kumiai.unknown' }),
-      await signLedgerEntry(identity, { ...claim, subject: identity.id, value: 'member' }),
-      await signLedgerEntry(identity, {
-        ...claim,
-        type: 'kumiai.device',
-        subject: identity.id,
-        value: { op: 'register', controller: outsider.id },
+      await signLedgerEntry({ identity, entry: { ...claim, groupID: 'other-group' } }),
+      await signLedgerEntry({ identity: outsider, entry: claim }),
+      await signLedgerEntry({ identity, entry: { ...claim, type: 'kumiai.unknown' } }),
+      await signLedgerEntry({
+        identity,
+        entry: { ...claim, subject: identity.id, value: 'member' },
+      }),
+      await signLedgerEntry({
+        identity,
+        entry: {
+          ...claim,
+          type: 'kumiai.device',
+          subject: identity.id,
+          value: { op: 'register', controller: outsider.id },
+        },
       }),
     ]
     const mls = memoryModel(handle)
@@ -385,7 +407,7 @@ describe('independent registry handle', () => {
     expect(s.handle.findMemberLeafIndex(s.identity.id)).toBe(0)
     expect(s.handle.bindingOfDID(s.identity.id)?.leafKey).toEqual(s.identity.publicKey)
     expect(s.handle.sendAdmission()).toEqual({ epoch: 0, admissible: true })
-    expect(() =>
+    await expect(
       validateRegistryHandle({
         handle: s.handle,
         key: { groupID: s.handle.groupID, incarnation: 1 },
@@ -393,7 +415,7 @@ describe('independent registry handle', () => {
         environment: { identity: s.identity, options },
         ownerDID: s.identity.id,
       }),
-    ).not.toThrow()
+    ).resolves.not.toThrow()
   })
 
   test('double membership and binding follow independent adds and removes', async () => {
@@ -449,22 +471,30 @@ describe('independent registry handle', () => {
   test('double exporter binds context', async () => {
     const { handle } = await setup()
     const context = new TextEncoder().encode('request/position/digest')
-    const secret = await handle.exportSecret('confirmation', context, 32)
+    const secret = await handle.exportSecret({ label: 'confirmation', context, length: 32 })
     for (const value of [
       'wrong/position/digest',
       'request/wrong/digest',
       'request/position/wrong',
     ]) {
       expect(
-        await handle.exportSecret('confirmation', new TextEncoder().encode(value), 32),
+        await handle.exportSecret({
+          label: 'confirmation',
+          context: new TextEncoder().encode(value),
+          length: 32,
+        }),
       ).not.toEqual(secret)
     }
-    expect(await handle.exportSecret('other', context, 32)).not.toEqual(secret)
-    expect(await handle.exportSecret('confirmation', context, 32)).toEqual(secret)
+    expect(await handle.exportSecret({ label: 'other', context, length: 32 })).not.toEqual(secret)
+    expect(await handle.exportSecret({ label: 'confirmation', context, length: 32 })).toEqual(
+      secret,
+    )
     for (const length of [0, 1, 31, 32, 65]) {
-      expect(await handle.exportSecret('confirmation', context, length)).toHaveLength(length)
+      expect(await handle.exportSecret({ label: 'confirmation', context, length })).toHaveLength(
+        length,
+      )
     }
-    expect(await handle.exportSecret('confirmation', context, 65)).not.toEqual(
+    expect(await handle.exportSecret({ label: 'confirmation', context, length: 65 })).not.toEqual(
       new Uint8Array([...secret, ...secret, 0]),
     )
   })
@@ -473,10 +503,12 @@ describe('independent registry handle', () => {
     const { handle } = await setup()
     for (const length of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 8161]) {
       expect(
-        await handle.exportSecret('confirmation', new Uint8Array(), length).then(
-          () => 'accepted',
-          () => 'refused',
-        ),
+        await handle
+          .exportSecret({ label: 'confirmation', context: new Uint8Array(), length })
+          .then(
+            () => 'accepted',
+            () => 'refused',
+          ),
       ).toBe('refused')
     }
   })
@@ -499,12 +531,12 @@ describe('independent registry handle', () => {
     const responder = await candidate(requester)
     const mls = memoryModel(requester)
     expect(mls.receiveHistory()).toHaveLength(1)
-    const { request, requestKey } = await mls.createRecoveryRequest('fresh-progress')
-    const pending = await mls.applyRecovery(
-      await memoryModel(responder).sealGroupInfo(request),
-      'fresh-progress',
+    const { request, requestKey } = await mls.createRecoveryRequest({ requestID: 'fresh-progress' })
+    const pending = await mls.applyRecovery({
+      sealed: await memoryModel(responder).sealGroupInfo(request),
+      requestID: 'fresh-progress',
       requestKey,
-    )
+    })
     if (pending == null || 'renewalRequired' in pending)
       throw new Error('Missing recovery candidate')
     await pending.onAccepted(() => ({ mutationID: 'fresh-progress-adoption', changes: {} }))
@@ -520,7 +552,9 @@ describe('independent registry handle', () => {
     }
     const identity = randomIdentity()
     const binding = await bindingFor(identity)
-    const { group } = await createGroup(identity, 'bound-double', {
+    const { group } = await createGroup({
+      identity,
+      groupID: 'bound-double',
       controllerLog: { chain: binding.prefix, events: [] },
       controller: binding,
     })
@@ -579,8 +613,14 @@ describe('independent registry handle', () => {
     expect(restored.epoch).toBe(1n)
     expect(restored.state.historicalReceiverData.has(0n)).toBe(true)
     expect(restored.state.keySchedule.epochAuthenticator).toEqual(memoryModel(next).authenticator())
-    expect(await restored.exportSecret('confirmation', new Uint8Array([1]), 32)).toEqual(
-      await next.exportSecret('confirmation', new Uint8Array([1]), 32),
+    expect(
+      await restored.exportSecret({
+        label: 'confirmation',
+        context: new Uint8Array([1]),
+        length: 32,
+      }),
+    ).toEqual(
+      await next.exportSecret({ label: 'confirmation', context: new Uint8Array([1]), length: 32 }),
     )
     expect(memoryModel(restored)).not.toBe(memoryModel(next))
   })
@@ -594,8 +634,14 @@ describe('independent registry handle', () => {
     expect(first.state.keySchedule.epochAuthenticator).not.toEqual(
       second.state.keySchedule.epochAuthenticator,
     )
-    expect(await first.exportSecret('confirmation', new Uint8Array([1]), 32)).not.toEqual(
-      await second.exportSecret('confirmation', new Uint8Array([1]), 32),
+    expect(
+      await first.exportSecret({ label: 'confirmation', context: new Uint8Array([1]), length: 32 }),
+    ).not.toEqual(
+      await second.exportSecret({
+        label: 'confirmation',
+        context: new Uint8Array([1]),
+        length: 32,
+      }),
     )
     expect(handle.epoch).toBe(0n)
   })
@@ -713,9 +759,12 @@ async function appGroup(
         await memoryModel(committer).adopt(commit)
         expect(
           (
-            await memoryModel(receiver).processCommit(commit, {
-              senderDID: committer.credential.id,
-              sealedEntries: undefined,
+            await memoryModel(receiver).processCommit({
+              commit,
+              context: {
+                senderDID: committer.credential.id,
+                sealedEntries: undefined,
+              },
             })
           ).applied,
         ).toBe(true)
@@ -723,7 +772,7 @@ async function appGroup(
         const rotated = await commitKeyRotation(committer)
         if (author === 'sender') sender = rotated.newGroup
         else local = rotated.newGroup
-        await receiver.processMessage(rotated.commitMessage)
+        await receiver.processMessage({ message: rotated.commitMessage })
       }
     },
   }
@@ -839,7 +888,7 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
           const first = source.buildCommit()
           const second = source.buildCommit()
           expect(first).not.toEqual(second)
-          await local.processMessage(first)
+          await local.processMessage({ message: first })
           await source.adopt(second)
         }
         commit = source.buildCommit()
@@ -858,7 +907,7 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
         if (scenario === 'sibling branch') {
           const first = await rotate()
           const second = await rotate()
-          await local.processMessage(encode(mlsMessageEncoder, first.commit))
+          await local.processMessage({ message: encode(mlsMessageEncoder, first.commit) })
           author = await restoreGroup({
             state: second.newState,
             credential: author.credential,
@@ -890,7 +939,7 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
       const modelBefore = model?.serializeState()
       const process = model === undefined ? undefined : vi.spyOn(model, 'processCommit')
       const persist = vi.fn()
-      await expect(local.processMessage(commit, { persist })).rejects.toThrow(
+      await expect(local.processMessage({ message: commit, persist })).rejects.toThrow(
         mode === 'real-mls' ? /invalid tag/ : /Invalid memory commit/,
       )
       expect(encodeClientState(local.state)).toEqual(before)
@@ -965,7 +1014,7 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
       const epoch = local.epoch
       const modelBefore = mode === 'double' ? memoryModel(local).serializeState() : undefined
       const persist = vi.fn()
-      await expect(local.processMessage(commit, { persist })).rejects.toThrow()
+      await expect(local.processMessage({ message: commit, persist })).rejects.toThrow()
       expect(persist).not.toHaveBeenCalled()
       expect(encodeClientState(local.state)).toEqual(before)
       expect(local.epoch).toBe(epoch)
@@ -1048,9 +1097,9 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
     } else {
       const bundle =
         scenario === 'duplicate additions' || scenario === 'existing member addition'
-          ? await createKeyPackageBundle(
-              scenario === 'duplicate additions' ? stranger : target.identity,
-            )
+          ? await createKeyPackageBundle({
+              identity: scenario === 'duplicate additions' ? stranger : target.identity,
+            })
           : undefined
       commit = await receivedPublicCommit(author, (message) => {
         if (message.content.contentType !== contentTypes.commit)
@@ -1168,7 +1217,7 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
     const modelBefore = model?.serializeState()
     const process = model === undefined ? undefined : vi.spyOn(model, 'processCommit')
     const persist = vi.fn()
-    await expect(local.processMessage(commit, { persist })).rejects.toThrow(
+    await expect(local.processMessage({ message: commit, persist })).rejects.toThrow(
       mode === 'real-mls'
         ? realError
         : (proposalErrors[scenario] ?? /Unsupported memory commit effects/),
@@ -1187,7 +1236,7 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
 async function appFrames(sender: GroupHandle, count: number) {
   const frames: Array<Uint8Array> = []
   for (let index = 0; index < count; index++)
-    frames.push(await sender.encrypt(new Uint8Array([index])))
+    frames.push(await sender.encrypt({ plaintext: new Uint8Array([index]) }))
   return frames
 }
 
@@ -1197,7 +1246,7 @@ describe('double application frames', () => {
     async (rejection) => {
       const { local, sender } = await appGroup()
       const payload = new Uint8Array([4, 5, 6])
-      const retained = await sender.encrypt(payload)
+      const retained = await sender.encrypt({ plaintext: payload })
       const before = encodeClientState(local.state)
       const model = memoryModel(local)
       const modelBefore = model.serializeState()
@@ -1216,15 +1265,17 @@ describe('double application frames', () => {
         if (rejection === 'async') return Promise.reject(failure)
         throw failure
       }
-      await expect(local.processMessage(commit, { persist })).rejects.toBe(failure)
+      await expect(local.processMessage({ message: commit, persist })).rejects.toBe(failure)
       expect(calls).toBe(1)
       expect(encodeClientState(local.state)).toEqual(before)
       expect(model.serializeState()).toEqual(modelBefore)
       expect(local.epoch).toBe(epoch)
-      expect(await local.processMessage(commit, { persist: () => {} })).toBeNull()
+      expect(await local.processMessage({ message: commit, persist: () => {} })).toBeNull()
       expect(local.epoch).toBe(epoch + 1n)
-      expect((await local.decrypt(retained)).payload).toEqual(payload)
-      expect((await local.decrypt(await sender.encrypt(payload))).payload).toEqual(payload)
+      expect((await local.decrypt({ message: retained })).payload).toEqual(payload)
+      expect(
+        (await local.decrypt({ message: await sender.encrypt({ plaintext: payload }) })).payload,
+      ).toEqual(payload)
     },
   )
 
@@ -1278,7 +1329,7 @@ describe('double application frames', () => {
   test('double frames parse as MLS private messages', async () => {
     const { local, sender } = await appGroup()
     const aad = new Uint8Array([8, 9])
-    const frame = await sender.encrypt(new Uint8Array([42]), { aad })
+    const frame = await sender.encrypt({ plaintext: new Uint8Array([42]), aad })
     expect(readMessageEpoch(frame)).toBe(local.epoch)
     expect(readMessageAAD(frame)).toEqual(aad)
     expect(privateFrame(frame).groupId).toEqual(local.state.groupContext.groupId)
@@ -1288,32 +1339,39 @@ describe('double application frames', () => {
 
   test('double opens a member frame once', async () => {
     const { local, sender } = await appGroup()
-    const frame = await sender.encrypt(new Uint8Array([42]))
-    expect(await local.decrypt(frame)).toEqual({
+    const frame = await sender.encrypt({ plaintext: new Uint8Array([42]) })
+    expect(await local.decrypt({ message: frame })).toEqual({
       payload: new Uint8Array([42]),
       senderDID: sender.credential.id,
       aad: new Uint8Array(),
     })
-    await expect(local.decrypt(frame)).rejects.toThrow('Desired gen in the past')
+    await expect(local.decrypt({ message: frame })).rejects.toThrow('Desired gen in the past')
     await expect(commitKeyRotation(local)).rejects.toBeInstanceOf(CommitAuthoringRefusedError)
   })
 
   test('double compares AAD before consuming', async () => {
     const { local, sender } = await appGroup()
-    const frame = await sender.encrypt(new Uint8Array([42]), { aad: new Uint8Array([7]) })
+    const frame = await sender.encrypt({
+      plaintext: new Uint8Array([42]),
+      aad: new Uint8Array([7]),
+    })
     const before = encodeClientState(local.state)
-    await expect(local.decrypt(frame, { expectedAAD: new Uint8Array([8]) })).rejects.toThrow(
-      'expected AAD',
-    )
     await expect(
-      local.decryptStaged(frame, { expectedAAD: new Uint8Array([8]) }, async () => {
-        throw new Error('Persistence must not run')
+      local.decrypt({ message: frame, expectedAAD: new Uint8Array([8]) }),
+    ).rejects.toThrow('expected AAD')
+    await expect(
+      local.decryptStaged({
+        message: frame,
+        opts: { expectedAAD: new Uint8Array([8]) },
+        persist: async () => {
+          throw new Error('Persistence must not run')
+        },
       }),
     ).rejects.toThrow('expected AAD')
     expect(encodeClientState(local.state)).toEqual(before)
-    expect((await local.decrypt(frame, { expectedAAD: new Uint8Array([7]) })).payload).toEqual(
-      new Uint8Array([42]),
-    )
+    expect(
+      (await local.decrypt({ message: frame, expectedAAD: new Uint8Array([7]) })).payload,
+    ).toEqual(new Uint8Array([42]))
   })
 
   test.each(['decrypt', 'decryptStaged'] as const)(
@@ -1321,8 +1379,13 @@ describe('double application frames', () => {
     async (method) => {
       const { local, sender } = await appGroup()
       const open = (bytes: Uint8Array) =>
-        method === 'decrypt' ? local.decrypt(bytes) : local.decryptStaged(bytes, {}, async () => {})
-      const frame = await sender.encrypt(new Uint8Array([42]), { aad: new Uint8Array([7]) })
+        method === 'decrypt'
+          ? local.decrypt({ message: bytes })
+          : local.decryptStaged({ message: bytes, opts: {}, persist: async () => {} })
+      const frame = await sender.encrypt({
+        plaintext: new Uint8Array([42]),
+        aad: new Uint8Array([7]),
+      })
       await (async () => {
         const source = memoryModel(local)
         const commit = source.buildCommit()
@@ -1401,48 +1464,56 @@ describe('double application frames', () => {
 
   test('double staged failure keeps the key', async () => {
     const { local, sender } = await appGroup()
-    const frame = await sender.encrypt(new Uint8Array([42]))
+    const frame = await sender.encrypt({ plaintext: new Uint8Array([42]) })
     const before = encodeClientState(local.state)
     await expect(
-      local.decryptStaged(frame, {}, async () => {
-        throw new Error('Disk refused')
+      local.decryptStaged({
+        message: frame,
+        opts: {},
+        persist: async () => {
+          throw new Error('Disk refused')
+        },
       }),
     ).rejects.toThrow('Disk refused')
     expect(encodeClientState(local.state)).toEqual(before)
     let saved: Uint8Array | undefined
     const gate = Promise.withResolvers<void>()
     const entered = Promise.withResolvers<void>()
-    const opening = local.decryptStaged(frame, {}, async (bytes) => {
-      saved = bytes
-      entered.resolve()
-      await gate.promise
+    const opening = local.decryptStaged({
+      message: frame,
+      opts: {},
+      persist: async (bytes) => {
+        saved = bytes
+        entered.resolve()
+        await gate.promise
+      },
     })
     await entered.promise
     expect(encodeClientState(local.state)).toEqual(before)
     gate.resolve()
     expect((await opening).payload).toEqual(new Uint8Array([42]))
     expect(encodeClientState(local.state)).toEqual(saved)
-    await expect(local.decrypt(frame)).rejects.toThrow('Desired gen in the past')
+    await expect(local.decrypt({ message: frame })).rejects.toThrow('Desired gen in the past')
   })
 
   test('double unnamed sender refuses', async () => {
     const { local, sender } = await appGroup()
-    const frame = await sender.encrypt(new Uint8Array([42]))
+    const frame = await sender.encrypt({ plaintext: new Uint8Array([42]) })
     const index = sender.state.privatePath.leafIndex * 2
     const leaf = local.state.ratchetTree[index]
     local.state.ratchetTree[index] = undefined
-    await expect(local.decrypt(frame)).rejects.toThrow('Unnamed memory sender')
-    await expect(local.decryptStaged(frame, {}, async () => {})).rejects.toThrow(
-      'Unnamed memory sender',
-    )
+    await expect(local.decrypt({ message: frame })).rejects.toThrow('Unnamed memory sender')
+    await expect(
+      local.decryptStaged({ message: frame, opts: {}, persist: async () => {} }),
+    ).rejects.toThrow('Unnamed memory sender')
     local.state.ratchetTree[index] = leaf
-    expect((await local.decrypt(frame)).senderDID).toBe(sender.credential.id)
+    expect((await local.decrypt({ message: frame })).senderDID).toBe(sender.credential.id)
   })
 
   test('double progress survives encode and restore', async () => {
     const { local, sender } = await appGroup()
     const frames = await appFrames(sender, 4)
-    await local.decrypt(frames[3] as Uint8Array)
+    await local.decrypt({ message: frames[3] as Uint8Array })
     const state = decodeClientState(encodeClientState(local.state))
     if (state === undefined) throw new Error('Missing state')
     const durable = JSON.parse(new TextDecoder().decode(state.confirmationTag))
@@ -1454,26 +1525,34 @@ describe('double application frames', () => {
       ledgerEntries: local.ledgerTokens,
       options: appOptions,
     })
-    await expect(restored.decrypt(frames[3] as Uint8Array)).rejects.toThrow(
+    await expect(restored.decrypt({ message: frames[3] as Uint8Array })).rejects.toThrow(
       'Desired gen in the past',
     )
-    await expect(restored.decrypt(frames[0] as Uint8Array)).rejects.toThrow(
+    await expect(restored.decrypt({ message: frames[0] as Uint8Array })).rejects.toThrow(
       'Desired gen in the past',
     )
-    expect((await restored.decrypt(frames[1] as Uint8Array)).payload).toEqual(new Uint8Array([1]))
-    expect((await restored.decrypt(frames[2] as Uint8Array)).payload).toEqual(new Uint8Array([2]))
-    const own = await restored.encrypt(new Uint8Array([9]))
-    expect((await sender.decrypt(own)).payload).toEqual(new Uint8Array([9]))
+    expect((await restored.decrypt({ message: frames[1] as Uint8Array })).payload).toEqual(
+      new Uint8Array([1]),
+    )
+    expect((await restored.decrypt({ message: frames[2] as Uint8Array })).payload).toEqual(
+      new Uint8Array([2]),
+    )
+    const own = await restored.encrypt({ plaintext: new Uint8Array([9]) })
+    expect((await sender.decrypt({ message: own })).payload).toEqual(new Uint8Array([9]))
   })
 
   test('double opens across an epoch transition', async () => {
     const f = await appGroup()
     await f.advance()
-    const own = await f.local.encrypt(new Uint8Array([9]))
-    expect((await f.sender.decrypt(own)).payload).toEqual(new Uint8Array([9]))
-    expect((await f.local.decrypt(await f.sender.encrypt(new Uint8Array([42])))).payload).toEqual(
-      new Uint8Array([42]),
-    )
+    const own = await f.local.encrypt({ plaintext: new Uint8Array([9]) })
+    expect((await f.sender.decrypt({ message: own })).payload).toEqual(new Uint8Array([9]))
+    expect(
+      (
+        await f.local.decrypt({
+          message: await f.sender.encrypt({ plaintext: new Uint8Array([42]) }),
+        })
+      ).payload,
+    ).toEqual(new Uint8Array([42]))
   })
 
   for (const method of ['decrypt', 'decryptStaged'] as const) {
@@ -1492,13 +1571,13 @@ describe('double application frames', () => {
           })
           const open = (handle: GroupHandle, bytes: Uint8Array) =>
             method === 'decrypt'
-              ? handle.decrypt(bytes)
-              : handle.decryptStaged(bytes, {}, async () => {})
-          const frame = await f.sender.encrypt(new Uint8Array([42]))
+              ? handle.decrypt({ message: bytes })
+              : handle.decryptStaged({ message: bytes, opts: {}, persist: async () => {} })
+          const frame = await f.sender.encrypt({ plaintext: new Uint8Array([42]) })
           if (epoch === 'retained') await f.advance()
           const sourceEpoch = f.local.epoch
           const consume = async (handle: GroupHandle) => {
-            const own = await handle.encrypt(new Uint8Array([9]))
+            const own = await handle.encrypt({ plaintext: new Uint8Array([9]) })
             expect((await open(f.sender, own)).payload).toEqual(new Uint8Array([9]))
             expect((await open(handle, frame)).payload).toEqual(new Uint8Array([42]))
             return own
@@ -1559,8 +1638,12 @@ describe('double application frames', () => {
             const peer = memoryModel(f.sender)
             await peer.adopt(peer.buildCommit())
             expect(advanced.epoch).toBe(sourceEpoch + 1n)
-            await expect(advanced.decrypt(frame)).rejects.toThrow('Desired gen in the past')
-            await expect(f.sender.decrypt(own)).rejects.toThrow('Desired gen in the past')
+            await expect(advanced.decrypt({ message: frame })).rejects.toThrow(
+              'Desired gen in the past',
+            )
+            await expect(f.sender.decrypt({ message: own })).rejects.toThrow(
+              'Desired gen in the past',
+            )
             expect(
               advanced.state.historicalReceiverData.get(sourceEpoch)?.secretTree.leafNodes[2]
                 ?.application.generation,
@@ -1580,10 +1663,10 @@ for (const mode of ['real-mls', 'double'] as const) {
       'own encrypt keeps consumed generations across direct %s commit adoption',
       async (author) => {
         const f = await appGroup(mode)
-        const own = await f.local.encrypt(new Uint8Array([9]))
-        expect((await f.sender.decrypt(own)).payload).toEqual(new Uint8Array([9]))
+        const own = await f.local.encrypt({ plaintext: new Uint8Array([9]) })
+        expect((await f.sender.decrypt({ message: own })).payload).toEqual(new Uint8Array([9]))
         await f.advance(author)
-        await expect(f.sender.decrypt(own)).rejects.toThrow('Desired gen in the past')
+        await expect(f.sender.decrypt({ message: own })).rejects.toThrow('Desired gen in the past')
         expect(
           f.local.state.historicalReceiverData.get(1n)?.secretTree.leafNodes[2]?.application
             .generation,
@@ -1596,25 +1679,35 @@ for (const mode of ['real-mls', 'double'] as const) {
         `${method} keeps consumed generations across direct %s commit adoption`,
         async (author) => {
           const f = await appGroup(mode)
-          const own = await f.local.encrypt(new Uint8Array([9]))
-          const frame = await f.sender.encrypt(new Uint8Array([42]))
-          const retained = await f.sender.encrypt(new Uint8Array([43]))
+          const own = await f.local.encrypt({ plaintext: new Uint8Array([9]) })
+          const frame = await f.sender.encrypt({ plaintext: new Uint8Array([42]) })
+          const retained = await f.sender.encrypt({ plaintext: new Uint8Array([43]) })
           const open = (handle: GroupHandle, bytes: Uint8Array) =>
             method === 'decrypt'
-              ? handle.decrypt(bytes)
-              : handle.decryptStaged(bytes, {}, async () => {})
+              ? handle.decrypt({ message: bytes })
+              : handle.decryptStaged({ message: bytes, opts: {}, persist: async () => {} })
           expect((await open(f.sender, own)).payload).toEqual(new Uint8Array([9]))
           expect((await open(f.local, frame)).payload).toEqual(new Uint8Array([42]))
           // No state getter may refresh the receive snapshot before advancing.
           await f.advance(author)
-          await expect(f.local.decrypt(frame)).rejects.toThrow('Desired gen in the past')
-          await expect(f.sender.decrypt(own)).rejects.toThrow('Desired gen in the past')
+          await expect(f.local.decrypt({ message: frame })).rejects.toThrow(
+            'Desired gen in the past',
+          )
+          await expect(f.sender.decrypt({ message: own })).rejects.toThrow(
+            'Desired gen in the past',
+          )
           expect(
-            (await f.sender.decrypt(await f.local.encrypt(new Uint8Array([10])))).payload,
+            (
+              await f.sender.decrypt({
+                message: await f.local.encrypt({ plaintext: new Uint8Array([10]) }),
+              })
+            ).payload,
           ).toEqual(new Uint8Array([10]))
           expect((await open(f.local, retained)).payload).toEqual(new Uint8Array([43]))
           await f.advance(author)
-          await expect(f.local.decrypt(retained)).rejects.toThrow('Desired gen in the past')
+          await expect(f.local.decrypt({ message: retained })).rejects.toThrow(
+            'Desired gen in the past',
+          )
         },
       )
     }
@@ -1623,11 +1716,11 @@ for (const mode of ['real-mls', 'double'] as const) {
       const { local, sender } = await appGroup(mode)
       const frames = await appFrames(sender, 502)
       const before = encodeClientState(local.state)
-      await expect(local.decrypt(frames[501] as Uint8Array)).rejects.toThrow(
+      await expect(local.decrypt({ message: frames[501] as Uint8Array })).rejects.toThrow(
         'Desired generation too far in the future',
       )
       expect(encodeClientState(local.state)).toEqual(before)
-      expect((await local.decrypt(frames[500] as Uint8Array)).payload).toEqual(
+      expect((await local.decrypt({ message: frames[500] as Uint8Array })).payload).toEqual(
         new Uint8Array([244]),
       )
     })
@@ -1635,12 +1728,14 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('evicted skipped generation refuses', async () => {
       const { local, sender } = await appGroup(mode)
       const frames = await appFrames(sender, 4)
-      await local.decrypt(frames[3] as Uint8Array)
-      await expect(local.decrypt(frames[0] as Uint8Array)).rejects.toThrow(
+      await local.decrypt({ message: frames[3] as Uint8Array })
+      await expect(local.decrypt({ message: frames[0] as Uint8Array })).rejects.toThrow(
         'Desired gen in the past',
       )
-      expect((await local.decrypt(frames[1] as Uint8Array)).payload).toEqual(new Uint8Array([1]))
-      await expect(local.decrypt(frames[1] as Uint8Array)).rejects.toThrow(
+      expect((await local.decrypt({ message: frames[1] as Uint8Array })).payload).toEqual(
+        new Uint8Array([1]),
+      )
+      await expect(local.decrypt({ message: frames[1] as Uint8Array })).rejects.toThrow(
         'Desired gen in the past',
       )
     })
@@ -1650,13 +1745,15 @@ for (const mode of ['real-mls', 'double'] as const) {
       const frames = await appFrames(f.sender, 2)
       await f.advance()
       await f.advance()
-      expect((await f.local.decrypt(frames[0] as Uint8Array)).payload).toEqual(new Uint8Array([0]))
-      await expect(f.local.decrypt(frames[0] as Uint8Array)).rejects.toThrow(
+      expect((await f.local.decrypt({ message: frames[0] as Uint8Array })).payload).toEqual(
+        new Uint8Array([0]),
+      )
+      await expect(f.local.decrypt({ message: frames[0] as Uint8Array })).rejects.toThrow(
         'Desired gen in the past',
       )
       await f.advance()
       expect(f.local.state.historicalReceiverData.size).toBe(2)
-      await expect(f.local.decrypt(frames[1] as Uint8Array)).rejects.toThrow()
+      await expect(f.local.decrypt({ message: frames[1] as Uint8Array })).rejects.toThrow()
     })
 
     test('lapsed sender refuses', async () => {
@@ -1699,7 +1796,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const local = await convert(pair.joined)
         const sender = await convert(pair.author)
         expect(local.state.privatePath.leafIndex).toBe(1)
-        const frame = await sender.encrypt(new Uint8Array([42]))
+        const frame = await sender.encrypt({ plaintext: new Uint8Array([42]) })
         const clockLeaf = local.state.ratchetTree[2]
         if (clockLeaf?.nodeType !== 1 || !('identity' in clockLeaf.leaf.credential))
           throw new Error('Missing clock leaf')
@@ -1711,15 +1808,19 @@ for (const mode of ['real-mls', 'double'] as const) {
           }),
         )
         const before = encodeClientState(local.state)
-        await expect(local.decrypt(frame)).rejects.toMatchObject({ reason: 'lapsed' })
+        await expect(local.decrypt({ message: frame })).rejects.toMatchObject({ reason: 'lapsed' })
         await expect(
-          local.decryptStaged(frame, {}, async () => {
-            throw new Error('Persistence must not run')
+          local.decryptStaged({
+            message: frame,
+            opts: {},
+            persist: async () => {
+              throw new Error('Persistence must not run')
+            },
           }),
         ).rejects.toMatchObject({ reason: 'lapsed' })
         expect(encodeClientState(local.state)).toEqual(before)
         clockLeaf.leaf.credential.identity = original
-        expect((await local.decrypt(frame)).payload).toEqual(new Uint8Array([42]))
+        expect((await local.decrypt({ message: frame })).payload).toEqual(new Uint8Array([42]))
       } finally {
         clock.mockRestore()
       }

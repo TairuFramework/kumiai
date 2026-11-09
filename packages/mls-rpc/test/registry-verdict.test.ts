@@ -44,7 +44,7 @@ async function setup(mode: 'real-mls' | 'double', bound = true) {
       ? {}
       : { controller, controllerLog: { chain: controller.prefix, events: [] } }),
   })
-  let source = (await createGroup(identity, 'registry-verdict', options)).group
+  let source = (await createGroup({ identity, groupID: 'registry-verdict', ...options })).group
   let responder: { identity: OwnIdentity; group: GroupHandle } | undefined
   if (bound) {
     // A chained signer exercises retained revocation of its capability issuer as well.
@@ -52,9 +52,9 @@ async function setup(mode: 'real-mls' | 'double', bound = true) {
       identity,
       parent: await lifecycle.trustedGrant(identity),
     })
-    const bundle = await createKeyPackageBundle(signer, { controller: binding })
+    const bundle = await createKeyPackageBundle({ identity: signer, controller: binding })
     const { invite } = await createInvite({ group: source, identity, recipientDID: signer.id })
-    const added = await commitInvite(source, bundle.publicPackage, invite)
+    const added = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
     source = added.newGroup
     responder = {
       identity: signer,

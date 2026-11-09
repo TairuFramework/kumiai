@@ -533,7 +533,7 @@ export function createUnlockedGroupStateStores(params: {
       assertMemoryWrite(tx, 'domain')
       assertPersistedSpentSet(value)
       const previous = await loadTrust()
-      assertTrustTransition(previous, value)
+      await assertTrustTransition(previous, value)
       await trustRow.save(copyTrust(value))
       if (previous === null) {
         const groups = bootstrapTrusts.get(tx.rows) ?? new Set<string>()

@@ -51,7 +51,11 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
         if (token == null) throw new Error(`Missing ledger entry ${id}`)
         return token
       })
-    let { group } = await createGroup(inviter, 'welcome-readmission', { resolveLedgerEntries })
+    let { group } = await createGroup({
+      identity: inviter,
+      groupID: 'welcome-readmission',
+      resolveLedgerEntries,
+    })
     const invite = async (recipientDID: string) => {
       const { invite } = await createInvite({
         group,
@@ -63,7 +67,11 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
       return invite
     }
     const firstInvite = await invite(hub.identity.id)
-    const first = await commitInvite(group, bundle.publicPackage, firstInvite)
+    const first = await commitInvite({
+      group,
+      keyPackage: bundle.publicPackage,
+      invite: firstInvite,
+    })
     group = first.newGroup
     const firstWelcome = {
       identity: hub.identity,
@@ -78,19 +86,26 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
     const held = opened.joined.group
     const spentEpochAuthenticators = [held.state.keySchedule.epochAuthenticator.slice()]
     const oldBranchMember = randomIdentity()
-    const oldBundle = await createKeyPackageBundle(oldBranchMember)
+    const oldBundle = await createKeyPackageBundle({ identity: oldBranchMember })
     const oldInvite = await invite(oldBranchMember.id)
     const oldEpoch = Number(group.epoch)
-    const oldCommit = await commitInvite(group, oldBundle.publicPackage, oldInvite)
-    const oldPayload = encodeHandshakeFrame(
-      HANDSHAKE_KIND.commit,
-      encodeCommitFrame(
-        oldCommit.commitMessage,
-        sealEntries(await deriveEntryKey(group), encodeLedgerEntries(oldInvite.ledgerEntries)),
-      ),
-    )
+    const oldCommit = await commitInvite({
+      group,
+      keyPackage: oldBundle.publicPackage,
+      invite: oldInvite,
+    })
+    const oldPayload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({
+        commit: oldCommit.commitMessage,
+        sealedEntries: sealEntries({
+          key: await deriveEntryKey({ handle: group }),
+          entries: encodeLedgerEntries(oldInvite.ledgerEntries),
+        }),
+      }),
+    })
     group = oldCommit.newGroup
-    await held.processMessage(oldCommit.commitMessage)
+    await held.processMessage({ message: oldCommit.commitMessage })
     spentEpochAuthenticators.push(held.state.keySchedule.epochAuthenticator.slice())
     const epoch = Number(held.epoch)
     const db = createMemoryHostDatabase()
@@ -141,12 +156,22 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
 
     const leaf = group.findMemberLeafIndex(hub.identity.id)
     if (leaf == null) throw new Error('Missing invitee leaf')
-    group = (await removeMember(group, leaf)).newGroup
+    group = (await removeMember({ group, leafIndex: leaf })).newGroup
     const other = randomIdentity()
-    const otherBundle = await createKeyPackageBundle(other)
-    group = (await commitInvite(group, otherBundle.publicPackage, await invite(other.id))).newGroup
+    const otherBundle = await createKeyPackageBundle({ identity: other })
+    group = (
+      await commitInvite({
+        group,
+        keyPackage: otherBundle.publicPackage,
+        invite: await invite(other.id),
+      })
+    ).newGroup
     const laterInvite = await invite(hub.identity.id)
-    const later = await commitInvite(group, bundle.publicPackage, laterInvite)
+    const later = await commitInvite({
+      group,
+      keyPackage: bundle.publicPackage,
+      invite: laterInvite,
+    })
     group = later.newGroup
     const laterWelcome = {
       identity: hub.identity,
@@ -296,7 +321,11 @@ test('an unused older Welcome is alreadyJoined after removal and readmission', a
         if (token == null) throw new Error(`Missing ledger entry ${id}`)
         return token
       })
-    let { group } = await createGroup(inviter, 'unused-welcome', { resolveLedgerEntries })
+    let { group } = await createGroup({
+      identity: inviter,
+      groupID: 'unused-welcome',
+      resolveLedgerEntries,
+    })
     const add = async (recipientDID: string, publicPackage: typeof bundle.publicPackage) => {
       const { invite } = await createInvite({
         group,
@@ -305,7 +334,7 @@ test('an unused older Welcome is alreadyJoined after removal and readmission', a
         permission: 'member',
       })
       for (const token of invite.ledgerEntries) tokens.set(ledgerEntryDigest(token), token)
-      const added = await commitInvite(group, publicPackage, invite)
+      const added = await commitInvite({ group, keyPackage: publicPackage, invite })
       group = added.newGroup
       return {
         identity: hub.identity,
@@ -316,7 +345,7 @@ test('an unused older Welcome is alreadyJoined after removal and readmission', a
     }
     for (let index = 0; index < 2; index++) {
       const other = randomIdentity()
-      await add(other.id, (await createKeyPackageBundle(other)).publicPackage)
+      await add(other.id, (await createKeyPackageBundle({ identity: other })).publicPackage)
     }
     // W3 is authenticated but never installed by this host.
     const w3 = await add(hub.identity.id, bundle.publicPackage)
@@ -325,7 +354,7 @@ test('an unused older Welcome is alreadyJoined after removal and readmission', a
     expect(Number(unused.joined.group.epoch)).toBe(3)
     const leaf = group.findMemberLeafIndex(hub.identity.id)
     if (leaf == null) throw new Error('Missing invitee leaf')
-    group = (await removeMember(group, leaf)).newGroup
+    group = (await removeMember({ group, leafIndex: leaf })).newGroup
     expect(Number(group.epoch)).toBe(4)
     const w5 = await add(hub.identity.id, bundle.publicPackage)
     const installed = await openWelcome([source], w5)

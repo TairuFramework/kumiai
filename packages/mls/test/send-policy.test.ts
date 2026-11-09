@@ -38,7 +38,7 @@ import {
 const payload = new Uint8Array([1])
 const range = { floor: 0, size: 16, cap: 500 }
 async function fresh() {
-  return (await createGroup(randomIdentity(), 'send-policy')).group
+  return (await createGroup({ identity: randomIdentity(), groupID: 'send-policy' })).group
 }
 async function restore(handle: GroupHandle, bytes: Uint8Array) {
   const state = decodeClientState(bytes)
@@ -49,12 +49,14 @@ async function restore(handle: GroupHandle, bytes: Uint8Array) {
 describe('application send policy', () => {
   test('no policy sends; denied refuses before consuming and cannot be rebound', async () => {
     const handle = await fresh()
-    await expect(handle.encrypt(payload)).resolves.toBeInstanceOf(Uint8Array)
+    await expect(handle.encrypt({ plaintext: payload })).resolves.toBeInstanceOf(Uint8Array)
     expect(ownApplicationGeneration(handle.state)).toBe(1)
     expect(denyApplicationSend(handle)).toBe(handle)
     denyApplicationSend(handle)
     const before = encodeClientState(handle.state)
-    await expect(handle.encrypt(payload)).rejects.toBeInstanceOf(ApplicationSendRefusedError)
+    await expect(handle.encrypt({ plaintext: payload })).rejects.toBeInstanceOf(
+      ApplicationSendRefusedError,
+    )
     expect(encodeClientState(handle.state)).toEqual(before)
     expect(() => bindSendCeiling(handle, () => 3)).toThrow(TypeError)
     expect(
@@ -69,27 +71,33 @@ describe('application send policy', () => {
     let limit = 1
     bindSendCeiling(handle, () => limit)
     expect(() => bindSendCeiling(handle, () => 100)).toThrow(TypeError)
-    await handle.encrypt(payload)
+    await handle.encrypt({ plaintext: payload })
     await expect(handle.encryptApplication(payload)).rejects.toBeInstanceOf(
       ApplicationSendRefusedError,
     )
     expect(ownApplicationGeneration(handle.state)).toBe(1)
     limit = 2
-    await handle.encrypt(payload)
+    await handle.encrypt({ plaintext: payload })
     denyApplicationSend(handle)
-    await expect(handle.encrypt(payload)).rejects.toBeInstanceOf(ApplicationSendRefusedError)
+    await expect(handle.encrypt({ plaintext: payload })).rejects.toBeInstanceOf(
+      ApplicationSendRefusedError,
+    )
   })
 
   test.each(['denied', 'bound'] as const)('derived handles of %s handles refuse', async (kind) => {
     const handle = await fresh()
     if (kind === 'denied') denyApplicationSend(handle)
     else bindSendCeiling(handle, () => 100)
-    const derived = deriveGroup(handle, structuredClone(handle.state))
+    const derived = await deriveGroup(handle, structuredClone(handle.state))
     expect(isApplicationSendDenied(derived)).toBe(true)
-    await expect(derived.encrypt(payload)).rejects.toBeInstanceOf(ApplicationSendRefusedError)
+    await expect(derived.encrypt({ plaintext: payload })).rejects.toBeInstanceOf(
+      ApplicationSendRefusedError,
+    )
     const cloned = handle.clone()
     expect(isApplicationSendDenied(cloned)).toBe(true)
-    await expect(cloned.encrypt(payload)).rejects.toBeInstanceOf(ApplicationSendRefusedError)
+    await expect(cloned.encrypt({ plaintext: payload })).rejects.toBeInstanceOf(
+      ApplicationSendRefusedError,
+    )
   })
 
   test('concurrent encryptApplication reports the wire generation', async () => {
@@ -122,7 +130,9 @@ describe('owned application reservation', () => {
     const advanced = await restore(handle, reserved.advanced)
     expect((await pre.encryptApplication(payload)).generation).toBe(0)
     expect((await advanced.encryptApplication(payload)).generation).toBe(16)
-    await expect(handle.encrypt(payload)).rejects.toBeInstanceOf(ApplicationSendRefusedError)
+    await expect(handle.encrypt({ plaintext: payload })).rejects.toBeInstanceOf(
+      ApplicationSendRefusedError,
+    )
   })
 
   test('last generation reserves [499, 500)', async () => {
@@ -375,7 +385,7 @@ test.each([undefined, 100])(
           resolveLedgerEntries: setup.group.resolveLedgerEntries,
         },
       })
-      await receiver.decrypt(await author.encrypt(payload))
+      await receiver.decrypt({ message: await author.encrypt({ plaintext: payload }) })
       const privateHandle = denyApplicationSend(
         await restore(author, encodeClientState(author.state)),
       )
@@ -384,12 +394,12 @@ test.each([undefined, 100])(
       const sender = await restore(author, reserved.pre)
       const frame = await sender.encryptApplication(payload)
       expect(frame.generation).toBe(490)
-      expect((await receiver.decrypt(frame.ciphertext)).payload).toEqual(payload)
+      expect((await receiver.decrypt({ message: frame.ciphertext })).payload).toEqual(payload)
       expect(receiver.context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(
         maximumForwardRatchetSteps === undefined ? 512 : 500,
       )
       expect(
-        createMlsContext(receiver.context.cipherSuite, undefined, {
+        createMlsContext(receiver.context.cipherSuite, undefined, undefined, {
           keyRetention: { maximumForwardRatchetSteps: 600 },
         }).clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps,
       ).toBe(600)
@@ -426,7 +436,8 @@ test('an unconsumed persist token for another handle waits without consuming aut
   let borrowed!: Promise<unknown>
   let settled = false
   try {
-    await input.bootstrapLedger(input.ledgerTokens, {
+    await input.bootstrapLedger({
+      tokens: input.ledgerTokens,
       persist: async (candidate, ctx) => {
         borrowed = relinquishSend(other, ctx).then(
           (value) => {
@@ -459,7 +470,8 @@ test('an unconsumed persist token for another handle waits without consuming aut
 test('an expired unconsumed persist token waits for the current holder', async () => {
   const input = await fresh()
   let context: { holding?: HoldingToken } | undefined
-  await input.bootstrapLedger(input.ledgerTokens, {
+  await input.bootstrapLedger({
+    tokens: input.ledgerTokens,
     persist: async (_candidate, ctx) => {
       context = ctx
     },
@@ -496,7 +508,8 @@ test.each(['commit', 'rollback'] as const)(
     const release = Promise.withResolvers<void>()
     let borrowed!: Promise<Awaited<ReturnType<typeof relinquishSend>>>
     let captured = false
-    const holder = input.bootstrapLedger(input.ledgerTokens, {
+    const holder = input.bootstrapLedger({
+      tokens: input.ledgerTokens,
       persist: async (candidate, ctx) => {
         await relinquishSend(candidate, ctx)
         borrowed = relinquishSend(candidate, ctx).then((value) => {
@@ -548,7 +561,8 @@ test.each(['commit', 'rollback'] as const)(
     let captured = false
     let borrowed: Promise<Awaited<ReturnType<typeof relinquishSend>>> | undefined
     const holder = input
-      .processMessage(commitMessage, {
+      .processMessage({
+        message: commitMessage,
         persist: async (candidate, ctx) => {
           await relinquishSend(candidate, ctx)
           borrowed = relinquishSend(candidate, ctx).then((value) => {

@@ -25,9 +25,14 @@ test('ordinary handle request preserves its signed comparison lower bound', asyn
     identity: member.identity,
     entrySlot: member.slot,
   })
-  const held = await mls.createRecoveryRequest('ordinary-span', undefined, 0)
+  const held = await mls.createRecoveryRequest({
+    requestID: 'ordinary-span',
+    deadlineMs: undefined,
+    comparisonEpoch: 0,
+  })
   expect(
-    (await verifyRecoveryRequest(new TextDecoder().decode(held.request))).comparisonEpoch,
+    (await verifyRecoveryRequest({ token: new TextDecoder().decode(held.request) }))
+      .comparisonEpoch,
   ).toBe(0)
 })
 

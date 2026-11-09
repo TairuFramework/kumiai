@@ -166,7 +166,11 @@ async function setup(
   peer.retryAppDelivery()
   await vi.waitFor(() => {
     for (const name of names) {
-      const topic = protocolTopic(anchor.anchor.secret, anchor.anchor.epoch, name)
+      const topic = protocolTopic({
+        secret: anchor.anchor.secret,
+        epoch: anchor.anchor.epoch,
+        protocol: name,
+      })
       expect(fetch.mock.calls.some(([request]) => request.topicID === topic)).toBe(true)
     }
   })
@@ -176,9 +180,14 @@ async function setup(
     kind: 'accounting',
     run: async () => {},
   })
-  const topicID = protocolTopic(anchor.anchor.secret, anchor.anchor.epoch, 'chat')
+  const topicID = protocolTopic({
+    secret: anchor.anchor.secret,
+    epoch: anchor.anchor.epoch,
+    protocol: 'chat',
+  })
   const seal = async (position: string, data = {}) => {
-    const payload = await group.sender.handle.encrypt(encodeEventFrame('posted', data), {
+    const payload = await group.sender.handle.encrypt({
+      plaintext: encodeEventFrame({ prc: 'posted', data }),
       aad: encodeAppAAD({ topicID, intent: 'log' }),
     })
     return { sequenceID: position, payload }
@@ -223,10 +232,10 @@ for (const mode of ['real-mls', 'double'] as const)
         s.messages.set(topicID, [
           {
             sequenceID: '10',
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.commit,
-              encodeCommitFrame(commit, new Uint8Array()),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+            }),
           },
         ])
         const prefix = await s.controlWalk.reconcileCommitPrefix()
@@ -247,12 +256,15 @@ for (const mode of ['real-mls', 'double'] as const)
         let withheld = false
         try {
           const anchor = requireValue(await s.ports.anchor.load()).anchor
-          const [a, b] = ['A', 'B'].map((name) => protocolTopic(anchor.secret, anchor.epoch, name))
+          const [a, b] = ['A', 'B'].map((name) =>
+            protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: name }),
+          )
           if (a === undefined || b === undefined) throw new Error('Missing topics')
           s.messages.set(b, [
             {
               sequenceID: '01',
-              payload: await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+              payload: await s.group.sender.handle.encrypt({
+                plaintext: encodeEventFrame({ prc: 'posted' }),
                 aad: encodeAppAAD({ topicID: b, intent: 'log' }),
               }),
             },
@@ -262,7 +274,8 @@ for (const mode of ['real-mls', 'double'] as const)
               sequenceID: '01',
               payload: damaged
                 ? new Uint8Array([255])
-                : await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+                : await s.group.sender.handle.encrypt({
+                    plaintext: encodeEventFrame({ prc: 'posted' }),
                     aad: encodeAppAAD({ topicID: a, intent: 'log' }),
                   }),
             },
@@ -282,10 +295,10 @@ for (const mode of ['real-mls', 'double'] as const)
           s.messages.set(topic, [
             {
               sequenceID: '10',
-              payload: encodeHandshakeFrame(
-                HANDSHAKE_KIND.commit,
-                encodeCommitFrame(commit, new Uint8Array()),
-              ),
+              payload: encodeHandshakeFrame({
+                kind: HANDSHAKE_KIND.commit,
+                payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+              }),
             },
           ])
           await s.hub.publish({
@@ -340,7 +353,7 @@ for (const mode of ['real-mls', 'double'] as const)
         })
         await started.promise
         const anchor = requireValue(await s.ports.anchor.load()).anchor
-        const topicID = protocolTopic(anchor.secret, anchor.epoch, 'B')
+        const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'B' })
         const fetch = s.fetch.getMockImplementation()
         if (fetch === undefined) throw new Error('Missing fetch')
         s.fetch.mockImplementation(async (input) => {
@@ -353,7 +366,8 @@ for (const mode of ['real-mls', 'double'] as const)
         s.messages.set(topicID, [
           {
             sequenceID: '01',
-            payload: await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+            payload: await s.group.sender.handle.encrypt({
+              plaintext: encodeEventFrame({ prc: 'posted' }),
               aad: encodeAppAAD({ topicID, intent: 'log' }),
             }),
           },
@@ -420,12 +434,17 @@ for (const mode of ['real-mls', 'double'] as const)
               ? (capability) => {
                   const observe = capability.observe.bind(capability)
                   vi.spyOn(capability, 'observe').mockImplementation(
-                    (groupID, onProof, afterRelease) =>
-                      observe(groupID, (observation) => {
-                        onProof(observation)
-                        proofObserved?.()
-                        releases.push(() => afterRelease?.(observation))
-                      }),
+                    (groupID, onProof, afterRelease, prepare) =>
+                      observe(
+                        groupID,
+                        (observation) => {
+                          onProof(observation)
+                          proofObserved?.()
+                          releases.push(() => afterRelease?.(observation))
+                        },
+                        undefined,
+                        prepare,
+                      ),
                   )
                 }
               : undefined,
@@ -447,7 +466,7 @@ for (const mode of ['real-mls', 'double'] as const)
             const schedule = batch.scheduler.schedule.bind(batch.scheduler)
             const anchor = requireValue(await s.ports.anchor.load()).anchor
             const topics = ['A', 'B'].map((name) =>
-              protocolTopic(anchor.secret, anchor.epoch, name),
+              protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: name }),
             )
             // Source IDs use topic IDs, which are opaque hashes.
             const names = new Map(topics.map((topic, index) => [topic, index === 0 ? 'A' : 'B']))
@@ -475,7 +494,8 @@ for (const mode of ['real-mls', 'double'] as const)
               }),
             )
             for (const topicID of topics) {
-              const payload = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+              const payload = await s.group.sender.handle.encrypt({
+                plaintext: encodeEventFrame({ prc: 'posted' }),
                 aad: encodeAppAAD({ topicID, intent: 'log' }),
               })
               s.messages.set(topicID, [{ sequenceID: '01', payload }])
@@ -507,10 +527,10 @@ for (const mode of ['real-mls', 'double'] as const)
             s.messages.set(topic, [
               {
                 sequenceID: '10',
-                payload: encodeHandshakeFrame(
-                  HANDSHAKE_KIND.commit,
-                  encodeCommitFrame(commit, new Uint8Array()),
-                ),
+                payload: encodeHandshakeFrame({
+                  kind: HANDSHAKE_KIND.commit,
+                  payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+                }),
               },
             ])
             await s.hub.publish({
@@ -567,7 +587,7 @@ for (const mode of ['real-mls', 'double'] as const)
         vi.spyOn(s.ports.anchor, 'load'),
       ]
       for (const root of roots)
-        root.mockImplementation(() => {
+        root.mockImplementation(async () => {
           throw new Error('Root prerequisite admission during selected control')
         })
       try {
@@ -654,10 +674,10 @@ for (const mode of ['real-mls', 'double'] as const)
           ahead = encode(mlsMessageEncoder, parsed)
         }
         const topicID = s.controlTopicID
-        const payload = encodeHandshakeFrame(
-          HANDSHAKE_KIND.commit,
-          encodeCommitFrame(ahead, new Uint8Array()),
-        )
+        const payload = encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit: ahead, sealedEntries: new Uint8Array() }),
+        })
         const before = await s.ports.control.load()
         const state = await s.f.device.groups.loadState(s.key)
         const inspection = vi.spyOn(s.mls, 'createRecoveryRequest')
@@ -705,10 +725,10 @@ for (const mode of ['real-mls', 'double'] as const)
         s.messages.set(topicID, [
           {
             sequenceID: '11',
-            payload: encodeHandshakeFrame(
-              HANDSHAKE_KIND.commit,
-              encodeCommitFrame(valid, new Uint8Array()),
-            ),
+            payload: encodeHandshakeFrame({
+              kind: HANDSHAKE_KIND.commit,
+              payload: encodeCommitFrame({ commit: valid, sealedEntries: new Uint8Array() }),
+            }),
           },
         ])
         const next = timers.find((pending) => pending.delay === 60000)
@@ -740,7 +760,10 @@ for (const mode of ['real-mls', 'double'] as const)
       )
       try {
         const topicID = s.controlTopicID
-        const payload = encodeHandshakeFrame(HANDSHAKE_KIND.commit, new Uint8Array())
+        const payload = encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: new Uint8Array(),
+        })
         payload[2] = 255
         s.messages.set(topicID, [{ sequenceID: '10', payload }])
         await s.hub.publish({
@@ -812,9 +835,12 @@ for (const mode of ['real-mls', 'double'] as const)
           const topic = s.controlTopicID
           const anchor = (await s.ports.anchor.load())?.anchor
           if (anchor === undefined) throw new Error('Missing anchor')
-          const topics = ['A', 'B'].map((name) => protocolTopic(anchor.secret, anchor.epoch, name))
+          const topics = ['A', 'B'].map((name) =>
+            protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: name }),
+          )
           for (const topicID of topics) {
-            const payload = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+            const payload = await s.group.sender.handle.encrypt({
+              plaintext: encodeEventFrame({ prc: 'posted' }),
               aad: encodeAppAAD({ topicID, intent: 'log' }),
             })
             s.messages.set(topicID, [{ sequenceID: '1', payload }])
@@ -1102,7 +1128,7 @@ for (const mode of ['real-mls', 'double'] as const)
             protocol: 'chat',
             procedure: 'posted',
           },
-          payload: encodeEventFrame('posted', {}),
+          payload: encodeEventFrame({ prc: 'posted', data: {} }),
           senderDID: s.f.identity.id,
           epoch: s.group.access().epoch(),
           idempotencyKey: appFrameIdempotencyKey({
@@ -1117,7 +1143,7 @@ for (const mode of ['real-mls', 'double'] as const)
           seq: 99,
           protocol: 'chat',
           prc: 'posted',
-          data: encodeEventFrame('posted', {}),
+          data: encodeEventFrame({ prc: 'posted', data: {} }),
           status: 'accepted' as const,
           lastAttempt: {
             incarnation: s.key.incarnation,
@@ -1355,8 +1381,13 @@ for (const mode of ['real-mls', 'double'] as const)
         const anchor = (await s.ports.anchor.load())?.anchor
         if (anchor === undefined) throw new Error('Missing anchor')
         for (const name of ['A', 'B']) {
-          const topicID = protocolTopic(anchor.secret, anchor.epoch, name)
-          const payload = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+          const topicID = protocolTopic({
+            secret: anchor.secret,
+            epoch: anchor.epoch,
+            protocol: name,
+          })
+          const payload = await s.group.sender.handle.encrypt({
+            plaintext: encodeEventFrame({ prc: 'posted' }),
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           })
           s.messages.set(topicID, [{ sequenceID: '1', payload }])
@@ -1496,7 +1527,7 @@ for (const mode of ['real-mls', 'double'] as const)
         await staged.promise
         expect(s.unwrap).not.toHaveBeenCalled()
         let dropped: unknown
-        void s.peer.dropAppFrame(s.topicID, '0001').then(
+        void s.peer.dropAppFrame({ topicID: s.topicID, position: '0001' }).then(
           () => {
             dropped = 'dropped'
           },
@@ -1542,7 +1573,7 @@ for (const mode of ['real-mls', 'double'] as const)
         const a = await s.seal('10')
         const bInput = await s.seal('2')
         const future = await s.group.sealFuture(
-          encodeEventFrame('posted'),
+          encodeEventFrame({ prc: 'posted' }),
           1,
           encodeAppAAD({ topicID: s.topicID, intent: 'log' }),
         )
@@ -1598,7 +1629,7 @@ for (const mode of ['real-mls', 'double'] as const)
             const first = earlierPending ? [await s.seal('1')] : []
             const b = await s.seal('2')
             const a = await s.group.sealFuture(
-              encodeEventFrame('posted'),
+              encodeEventFrame({ prc: 'posted' }),
               1,
               encodeAppAAD({ topicID: s.topicID, intent: 'log' }),
             )
@@ -1694,9 +1725,12 @@ for (const mode of ['real-mls', 'double'] as const)
       try {
         const anchor = (await s.ports.anchor.load())?.anchor
         if (anchor === undefined) throw new Error('Missing anchor')
-        const topics = ['A', 'B'].map((name) => protocolTopic(anchor.secret, anchor.epoch, name))
+        const topics = ['A', 'B'].map((name) =>
+          protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: name }),
+        )
         for (const topic of topics) {
-          const payload = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+          const payload = await s.group.sender.handle.encrypt({
+            plaintext: encodeEventFrame({ prc: 'posted' }),
             aad: encodeAppAAD({ topicID: topic, intent: 'log' }),
           })
           s.messages.set(topic, [{ sequenceID: '1', payload }])
@@ -1718,7 +1752,8 @@ for (const mode of ['real-mls', 'double'] as const)
           advertised.mock.calls.some(([work]) => work.source.includes(topics[1] as string)),
         ).toBe(true)
         const topicA = topics[0] as string
-        const more = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+        const more = await s.group.sender.handle.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted' }),
           aad: encodeAppAAD({ topicID: topicA, intent: 'log' }),
         })
         s.messages.get(topicA)?.push({ sequenceID: '2', payload: more })
@@ -1744,12 +1779,12 @@ for (const mode of ['real-mls', 'double'] as const)
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       try {
         const two = await s.group.sealFuture(
-          encodeEventFrame('posted'),
+          encodeEventFrame({ prc: 'posted' }),
           2,
           encodeAppAAD({ topicID: s.topicID, intent: 'log' }),
         )
         const three = await s.group.sealFuture(
-          encodeEventFrame('posted'),
+          encodeEventFrame({ prc: 'posted' }),
           1,
           encodeAppAAD({ topicID: s.topicID, intent: 'log' }),
         )
@@ -1778,7 +1813,8 @@ for (const mode of ['real-mls', 'double'] as const)
       const release = Promise.withResolvers<void>()
       const s = await setup(mode, async () => release.promise)
       try {
-        const malformed = await s.group.sender.handle.encrypt(new TextEncoder().encode('{}'), {
+        const malformed = await s.group.sender.handle.encrypt({
+          plaintext: new TextEncoder().encode('{}'),
           aad: encodeAppAAD({ topicID: s.topicID, intent: 'log' }),
         })
         s.messages.set(s.topicID, [{ sequenceID: '10', payload: malformed }, await s.seal('2')])
@@ -1830,7 +1866,8 @@ for (const mode of ['real-mls', 'double'] as const)
         const handler = vi.fn(async () => {})
         const s = await setup(mode, handler)
         try {
-          const wrong = await s.group.sender.handle.encrypt(encodeEventFrame('posted'), {
+          const wrong = await s.group.sender.handle.encrypt({
+            plaintext: encodeEventFrame({ prc: 'posted' }),
             aad: encodeAppAAD({ topicID: 'wrong-topic', intent: 'log' }),
           })
           s.messages.set(s.topicID, [

@@ -31,7 +31,8 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
   ] as const)(`${kind}: %s after built-save`, async (move) => {
     const f = await authoringAccessFixture(kind, 'member', 'gated')
     try {
-      const send = async (bytes: Uint8Array) => f.access.mutate((handle) => handle.encrypt(bytes))
+      const send = async (bytes: Uint8Array) =>
+        f.access.mutate((handle) => handle.encrypt({ plaintext: bytes }))
       if (move === 'own sends after capture') {
         await f.control().apply({ putOperations: [rotationIntent] }, 'intent')
         const port = f.port()
@@ -40,7 +41,7 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
             await port.prepareBuild(rotationIntent, async (host) => {
               const encrypted = await send(new Uint8Array([11]))
               expect(readMessageEpoch(encrypted)).toBe(BigInt(host.epoch))
-              await f.remote.handle.decrypt(encrypted)
+              await f.remote.handle.decrypt({ message: encrypted })
               return { payload: host.commit, publishID: 'own-send', expectedHead: null }
             })
           ).kind,
@@ -91,16 +92,16 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
         const prior = await f.stored()
         const bare = await f.restoreStored(prior.state)
         const proposal = await bare.proposeSelfRemoval()
-        await f.remote.handle.processMessage(proposal.frame)
+        await f.remote.handle.processMessage({ message: proposal.frame })
         await f.rawSave(bare, prior.version)
-        await expect(f.remote.handle.processMessage(slot.payload)).rejects.toThrow(
+        await expect(f.remote.handle.processMessage({ message: slot.payload })).rejects.toThrow(
           'Desired gen in the past',
         )
       } else if (move.startsWith('foreign proposal')) {
         const proposer = f.real.members[1]
         if (proposer === undefined) throw new Error('Missing proposer')
         const proposal = await proposer.handle.proposeSelfRemoval()
-        await f.access.mutate((handle) => handle.processMessage(proposal.frame))
+        await f.access.mutate((handle) => handle.processMessage({ message: proposal.frame }))
         if (move.endsWith('reconstruction')) await f.reconstruct()
       } else if (move.startsWith('history eviction')) {
         await f.access.mutate(async (handle) => {
@@ -110,11 +111,11 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
         if (move.endsWith('reconstruction')) await f.reconstruct()
       } else if (move === 'own sends after capture') {
         const message = await send(new Uint8Array([12]))
-        await f.remote.handle.decrypt(message)
-        await f.remote.handle.processMessage(slot.payload)
+        await f.remote.handle.decrypt({ message })
+        await f.remote.handle.processMessage({ message: slot.payload })
       } else {
-        const message = await f.remote.handle.encrypt(new Uint8Array([42]))
-        await f.access.mutate((handle) => handle.decrypt(message))
+        const message = await f.remote.handle.encrypt({ plaintext: new Uint8Array([42]) })
+        await f.access.mutate((handle) => handle.decrypt({ message }))
       }
       const before = await f.stored()
       const port = createControlAdoptionPort({
@@ -142,7 +143,7 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
           const priorHistory = structuredClone(retained)
           const message = await send(new Uint8Array([13]))
           expect(readMessageEpoch(message)).toBe(BigInt(slot.epoch + 1))
-          expect((await f.remote.handle.decrypt(message)).payload).toEqual(new Uint8Array([13]))
+          expect((await f.remote.handle.decrypt({ message })).payload).toEqual(new Uint8Array([13]))
           await f.access.read((handle) => {
             expect(handle.state.secretTree.leafNodes[leaf]?.application.generation).toBe(1)
             expect(handle.state.historicalReceiverData.get(BigInt(slot.epoch))).toEqual(
@@ -189,7 +190,7 @@ for (const move of [
               const sent = await send(new Uint8Array([11]))
               lastGeneration = sent.generation
               expect(readMessageEpoch(sent.ciphertext)).toBe(BigInt(host.epoch))
-              await f.remote.handle.decrypt(sent.ciphertext)
+              await f.remote.handle.decrypt({ message: sent.ciphertext })
               return { payload: host.commit, publishID: 'own-send', expectedHead: null }
             })
           ).kind,
@@ -237,9 +238,9 @@ for (const move of [
         const prior = await f.stored()
         const bare = await f.restoreStored(prior.state)
         const proposal = await bare.proposeSelfRemoval()
-        await f.remote.handle.processMessage(proposal.frame)
+        await f.remote.handle.processMessage({ message: proposal.frame })
         await f.rawSave(bare, prior.version)
-        await expect(f.remote.handle.processMessage(slot.payload)).rejects.toThrow(
+        await expect(f.remote.handle.processMessage({ message: slot.payload })).rejects.toThrow(
           'Desired gen in the past',
         )
       } else if (move.startsWith('foreign proposal')) {
@@ -248,7 +249,7 @@ for (const move of [
         const proposal = await proposer.handle.proposeSelfRemoval()
         const prior = await f.stored()
         const host = await f.restoreStored(prior.state)
-        await host.processMessage(proposal.frame)
+        await host.processMessage({ message: proposal.frame })
         await f.rawSave(host, prior.version)
         if (move.endsWith('reconstruction')) await f.reconstruct()
       } else if (move.startsWith('history eviction')) {
@@ -262,10 +263,10 @@ for (const move of [
         const sent = await send(new Uint8Array([12]))
         expect(sent.generation).toBe(lastGeneration + 1)
         lastGeneration = sent.generation
-        await f.remote.handle.decrypt(sent.ciphertext)
-        await f.remote.handle.processMessage(slot.payload)
+        await f.remote.handle.decrypt({ message: sent.ciphertext })
+        await f.remote.handle.processMessage({ message: slot.payload })
       } else {
-        const message = await f.remote.handle.encrypt(new Uint8Array([42]))
+        const message = await f.remote.handle.encrypt({ plaintext: new Uint8Array([42]) })
         expect(
           await f.access.receive([{ ciphertext: message, expectedAAD: new Uint8Array() }]),
         ).toMatchObject([{ kind: 'opened', payload: new Uint8Array([42]) }])
@@ -301,7 +302,7 @@ for (const move of [
           await drainRegistryMaintenance(f.access)
           const sent = await send(new Uint8Array([13]))
           expect(readMessageEpoch(sent.ciphertext)).toBe(BigInt(slot.epoch + 1))
-          expect((await f.remote.handle.decrypt(sent.ciphertext)).payload).toEqual(
+          expect((await f.remote.handle.decrypt({ message: sent.ciphertext })).payload).toEqual(
             new Uint8Array([13]),
           )
           expect(registryLeaseSnapshot(f.access)?.own).toBe(sent.generation + 1)

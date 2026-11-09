@@ -144,6 +144,17 @@ export {
   type GroupCryptoConformanceParams,
   testGroupCryptoConformance,
 } from './group-crypto.js'
+export type {
+  ConformanceGroupMLSApplyRecoveryParams,
+  ConformanceGroupMLSConfirmationKeyParams,
+  ConformanceGroupMLSCreateRecoveryRequestParams,
+  ConformanceGroupMLSOpenRecoveryVerdictParams,
+  ConformanceGroupMLSOpenSealedLedgerParams,
+  ConformanceGroupMLSProcessCommitParams,
+  ConformanceGroupMLSSealRecoveryVerdictParams,
+  ConformanceMLSGroupSealVerdictPayloadParams,
+  GroupMLSConformanceParamsCreateGroupParams,
+} from './group-mls.js'
 export {
   type ConformanceAdoptionWriteFactory,
   type ConformanceAuthenticatedRosterAbsence,

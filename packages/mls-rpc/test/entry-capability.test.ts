@@ -148,7 +148,7 @@ test('prepare reads app frames by id', async () => {
         ])
     },
   )
-  await fixture.groups.ports(key).cursor.save(topicID, 'B')
+  await fixture.groups.ports(key).cursor.save({ topicID, position: 'B' })
   await fixture.capability.run(
     { groupID: key.groupID, mutationID: 'read-app-frames' },
     async (reads) => {

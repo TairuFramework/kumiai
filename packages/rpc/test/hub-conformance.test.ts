@@ -26,7 +26,11 @@ for (const Hub of [FakeHub, DurableFakeHub]) {
       const hub = new Hub({ maxRetention: MAX_RETENTION, maxDepth: MAX_DEPTH })
       return {
         subscribe: async (params) => {
-          hub.subscribe(params.subscriberDID, params.topicID, { retention: params.retention })
+          hub.subscribe({
+            subscriberDID: params.subscriberDID,
+            topicID: params.topicID,
+            retention: params.retention,
+          })
         },
         publish: (params) => hub.publish(params),
         fetchTopic: (params) => hub.fetchTopic(params),
@@ -34,7 +38,7 @@ for (const Hub of [FakeHub, DurableFakeHub]) {
         ack:
           hub instanceof DurableFakeHub
             ? async (params) => {
-                const subscription = hub.receive(params.recipientDID)
+                const subscription = hub.receive({ subscriberDID: params.recipientDID })
                 for (const sequenceID of params.sequenceIDs) await subscription.ack?.(sequenceID)
                 subscription.return?.()
               }
@@ -78,7 +82,7 @@ testAckConformance({
   maxDepth: MAX_DEPTH,
   // DurableFakeHub's own receive() never replays backlog — only this does — so this is the only
   // way the suite can observe the redelivery its ack suppresses.
-  redeliver: (hub, subscriberDID) => hub.redeliver(subscriberDID),
+  redeliver: ({ hub, subscriberDID }) => hub.redeliver(subscriberDID),
 })
 
 /**
@@ -131,5 +135,5 @@ testMailboxAckConformance({
   createHub: (options) => createMuxMailboxHub(options),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
-  redeliver: (hub) => hub.redeliver(),
+  redeliver: ({ hub }) => hub.redeliver(),
 })

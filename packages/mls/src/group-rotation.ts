@@ -20,7 +20,7 @@ export async function commitKeyRotation(group: GroupHandle): Promise<CommitKeyRo
       enacted: [],
       requireAdmin: false,
     })
-    const newGroup = deriveGroup(group, result.newState)
+    const newGroup = await deriveGroup(group, result.newState)
     return {
       commitMessage: encode(mlsMessageEncoder, result.commit),
       newGroup,

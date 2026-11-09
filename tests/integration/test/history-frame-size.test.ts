@@ -41,7 +41,7 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
   const topicID = commitTopic(new Uint8Array(32).fill(53))
   const seen: Array<number> = []
   try {
-    await connection.subscribe(identity.id, topicID, { retention: 3600 })
+    await connection.subscribe({ subscriberDID: identity.id, topicID, retention: 3600 })
     expect(
       await probe.frameMeasurements({
         onlyHorizon: true,
@@ -72,7 +72,7 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
 test('a final frame one byte above the hub cap settles rejected before publishing', async () => {
   const hub = createWireHub()
   const identity = randomIdentity()
-  let group = (await createGroup(identity, 'frame-cap-side-effects')).group
+  let group = (await createGroup({ identity, groupID: 'frame-cap-side-effects' })).group
   const access = await createDurableHandleAccess({
     handle: () => group,
     adopt: (next) => {
@@ -111,16 +111,19 @@ test('a final frame one byte above the hub cap settles rejected before publishin
   })
   try {
     await peer.resync()
-    const token = await signLedgerEntry(identity, {
-      groupID: group.groupID,
-      type: 'note',
-      subject: identity.id,
-      value: 'cap',
+    const token = await signLedgerEntry({
+      identity,
+      entry: {
+        groupID: group.groupID,
+        type: 'note',
+        subject: identity.id,
+        value: 'cap',
+      },
     })
     const before = publish.mock.calls.length
     const request = operationRequest('ledger', { tokens: [token] })
     host.builders.set(request.id, async (_op, supplied) => {
-      const built = await commitLedgerEntries(supplied, [token])
+      const built = await commitLedgerEntries({ group: supplied, tokens: [token] })
       return {
         commit: built.commitMessage,
         bodies: [token],

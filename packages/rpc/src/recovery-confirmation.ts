@@ -28,7 +28,10 @@ export async function responseOutcome(
   if (response.kind !== 'applied') return
   if ((await port.readEpoch()) !== response.epochAfter) return
   if (safetyHold() !== null) return
-  const derived = await port.confirmationKey(response.position, response.digest)
+  const derived = await port.confirmationKey({
+    position: response.position,
+    commitDigest: response.digest,
+  })
   if (safetyHold() !== null || derived.epoch !== response.epochAfter) {
     derived.key.fill(0)
     return
@@ -175,7 +178,7 @@ export function waitForRecoveryConfirmation(
               finish({ kind: 'error', error: new GroupSafetyHeldError(reason) })
               return
             }
-            const opened = await port.openRecoveryVerdict(sealed, requestID, requestKey)
+            const opened = await port.openRecoveryVerdict({ sealed, requestID, requestKey })
             if (finished || safetyHold() !== null || opened == null) return
             const verdict = opened.verdict
             const boundToAttempt =
@@ -193,8 +196,9 @@ export function waitForRecoveryConfirmation(
               verdict.verdict === 'superseded' ||
               (verdict.verdict === 'refused' &&
                 verdict.refusalAuthority !== 'authenticated-commit') ||
-              pending.judgeVerdict(opened) === 'advisory'
+              (await pending.judgeVerdict(opened)) === 'advisory'
             ) {
+              if (finished || safetyHold() !== null) return
               advisory.set(JSON.stringify(opened), opened)
               if (advisory.size > 1024) {
                 const oldest = advisory.keys().next().value

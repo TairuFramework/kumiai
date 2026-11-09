@@ -293,12 +293,12 @@ test('returned epoch exporter bytes remain host owned', async () => {
   onTestFinished(() => group.close())
   const f = group.fixture()
   const cryptoPort = createGroupCrypto({ access: group.access() })
-  const exported = await cryptoPort.exportSecret('host-owned-epoch')
+  const exported = await cryptoPort.exportSecret({ label: 'host-owned-epoch' })
   const before = new Uint8Array(exported.secret)
   const commit = await group.prepareCommit(0)
   await applyManagedCommit(f, group.access(), commit)
   expect(exported.secret).toEqual(before)
-  await expect(async () => cryptoPort.exportSecret('host-owned-epoch')).rejects.toThrow()
+  await expect(async () => cryptoPort.exportSecret({ label: 'host-owned-epoch' })).rejects.toThrow()
 })
 
 test('trust-only constructors restore nothing', async () => {

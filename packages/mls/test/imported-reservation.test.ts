@@ -59,7 +59,7 @@ async function imported(params: {
 }) {
   const creator = randomIdentity()
   const sender = randomIdentity()
-  const { group } = await createGroup(creator, 'imported-reservation')
+  const { group } = await createGroup({ identity: creator, groupID: 'imported-reservation' })
   let author = group
   for (let i = 0; i < (params.initialPeers ?? 0); i++) {
     const peer = randomIdentity()
@@ -69,8 +69,9 @@ async function imported(params: {
       recipientDID: peer.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle(peer)
-    author = (await commitInvite(author, bundle.publicPackage, invite)).newGroup
+    const bundle = await createKeyPackageBundle({ identity: peer })
+    author = (await commitInvite({ group: author, keyPackage: bundle.publicPackage, invite }))
+      .newGroup
   }
   const { invite } = await createInvite({
     group: author,
@@ -78,8 +79,8 @@ async function imported(params: {
     recipientDID: sender.id,
     permission: 'member',
   })
-  const bundle = await createKeyPackageBundle(sender)
-  const added = await commitInvite(author, bundle.publicPackage, invite)
+  const bundle = await createKeyPackageBundle({ identity: sender })
+  const added = await commitInvite({ group: author, keyPackage: bundle.publicPackage, invite })
   const { group: source } = await processWelcome({
     identity: sender,
     invite,
@@ -120,10 +121,10 @@ async function imported(params: {
       ledgerEntries: source.ledgerTokens,
     })
   }
-  const construct = () => {
+  const construct = async () => {
     const decoded = decodeClientState(bytes)
     if (decoded === undefined) throw new Error('Invalid imported state')
-    return new GroupHandle({
+    return await GroupHandle.create({
       state: decoded,
       credential: source.credential,
       context: source.context,
@@ -147,7 +148,7 @@ for (const path of ['restore', 'constructor'] as const) {
           if (kind === 'commit') {
             const built = await commitKeyRotation(restored)
             expect(await generation(restored, built.commitMessage)).toBe(want)
-            await f.receiver.processMessage(built.commitMessage)
+            await f.receiver.processMessage({ message: built.commitMessage })
             expect(f.receiver.epoch).toBe(f.epoch + 1n)
             expect(f.receiver.state.keySchedule.epochAuthenticator).toEqual(
               built.newGroup.state.keySchedule.epochAuthenticator,
@@ -155,7 +156,7 @@ for (const path of ['restore', 'constructor'] as const) {
           } else {
             const proposal = await restored.proposeSelfRemoval()
             expect(await generation(restored, proposal.frame)).toBe(want)
-            await f.receiver.processMessage(proposal.frame)
+            await f.receiver.processMessage({ message: proposal.frame })
             expect(f.receiver.epoch).toBe(f.epoch)
             expect(Object.values(f.receiver.state.unappliedProposals)).toEqual(
               Object.values(restored.state.unappliedProposals),
@@ -182,7 +183,7 @@ test.each([false, true])(
   'constructor, restore and permit advance only once (consumed: %s)',
   async (consumed) => {
     const f = await imported({ consumed, current: 3, reserved: 3, epochDelta: 0n })
-    const constructed = f.construct()
+    const constructed = await f.construct()
     expect(constructed.state.handshakeReservation).toBeUndefined()
     const normalised = encodeClientState(constructed.state)
     expect(normalised[1]).toBe(0)
@@ -195,7 +196,7 @@ test.each([false, true])(
         return result
       },
     )
-    await f.receiver.processMessage(built.commitMessage)
+    await f.receiver.processMessage({ message: built.commitMessage })
     expect(f.receiver.epoch).toBe(f.epoch + 1n)
     expect(f.receiver.state.keySchedule.epochAuthenticator).toEqual(
       built.newGroup.state.keySchedule.epochAuthenticator,
@@ -207,16 +208,18 @@ test.each([false, true])(
   'constructor expands an unexpanded leaf safely (consumed: %s)',
   async (consumed) => {
     const f = await imported({ consumed, current: 0, reserved: 0, epochDelta: 0n, initialPeers: 3 })
-    const handle = f.construct()
+    const handle = await f.construct()
     expect(handle.state.privatePath.leafIndex).toBe(4)
     expect(handle.state.secretTree.leafWidth).toBe(8)
     const application = new Uint8Array([42])
-    expect(await f.receiver.decrypt(await handle.encrypt(application))).toMatchObject({
+    expect(
+      await f.receiver.decrypt({ message: await handle.encrypt({ plaintext: application }) }),
+    ).toMatchObject({
       payload: application,
     })
     const proposal = await handle.proposeSelfRemoval()
     expect(await generation(handle, proposal.frame)).toBe(1)
-    await f.receiver.processMessage(proposal.frame)
+    await f.receiver.processMessage({ message: proposal.frame })
     expect(Object.values(f.receiver.state.unappliedProposals)).toEqual(
       Object.values(handle.state.unappliedProposals),
     )
@@ -263,7 +266,7 @@ test.each([
     },
   }
   const expected = await advanceSendingRatchet(context, leaf.handshake, 5)
-  const constructed = new GroupHandle({
+  const constructed = await GroupHandle.create({
     state,
     credential: base.credential,
     ledger: base.ledger,
@@ -291,7 +294,7 @@ test.each([
   })
   expect(encodeClientState(built.newGroup.state)[1]).toBe(0)
   expect(f.bytes).toEqual(original)
-  await f.receiver.processMessage(built.commitMessage)
+  await f.receiver.processMessage({ message: built.commitMessage })
   expect(f.receiver.epoch).toBe(f.epoch + 1n)
   expect(f.receiver.state.keySchedule.epochAuthenticator).toEqual(
     built.newGroup.state.keySchedule.epochAuthenticator,
@@ -320,7 +323,7 @@ test.each([false, true])(
     })
     expect(generations).toEqual([4, 4])
     expect(encodeClientState(built.newGroup.state)[1]).toBe(0)
-    await f.receiver.processMessage(built.commitMessage)
+    await f.receiver.processMessage({ message: built.commitMessage })
     expect(f.receiver.epoch).toBe(f.epoch + 1n)
     expect(f.receiver.state.keySchedule.epochAuthenticator).toEqual(
       built.newGroup.state.keySchedule.epochAuthenticator,

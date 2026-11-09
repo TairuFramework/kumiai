@@ -65,7 +65,11 @@ vi.mock('../src/app-lane.js', async (original) => {
 })
 
 const secret = new Uint8Array(32).fill(0xb3)
-const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+const topicID = protocolTopic({
+  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  epoch: 1,
+  protocol: 'chat',
+})
 const peers: Array<TestPeer> = []
 const lanes: Array<AppLane> = []
 const releases: Array<() => void> = []
@@ -158,10 +162,10 @@ async function append(hub: DurableFakeHub, epoch = 1, text = 'hello') {
     topicID,
     senderDID: 'alice',
     retain: 'log',
-    payload: await createFakeCrypto({ epoch, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted', { text }),
-      { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-    ),
+    payload: await createFakeCrypto({ epoch, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    }),
   })
 }
 
@@ -225,12 +229,10 @@ describe('app work leaves the commit queue', () => {
       await f.hub.publish({
         senderDID: 'alice',
         topicID,
-        payload: await createFakeCrypto({ localDID: 'alice' }).wrap(
-          encodeEventFrame('chat/changed', {}),
-          {
-            aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
-          },
-        ),
+        payload: await createFakeCrypto({ localDID: 'alice' }).wrap({
+          bytes: encodeEventFrame({ prc: 'chat/changed', data: {} }),
+          aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
+        }),
       })
     }
     const retry = track(f.params.scheduleDrain?.(() => f.lane.deliver()) ?? Promise.resolve())
@@ -250,9 +252,11 @@ describe('app work leaves the commit queue', () => {
     const drain = track(f.lane.deliver())
     await pause.entered.promise
     let dropped = false
-    const drop = track(f.bob.peer.dropAppFrame(topicID, frame.sequenceID)).then(() => {
-      dropped = true
-    })
+    const drop = track(f.bob.peer.dropAppFrame({ topicID, position: frame.sequenceID })).then(
+      () => {
+        dropped = true
+      },
+    )
     void drop.catch(() => {})
     await Promise.resolve()
     expect(dropped).toBe(false)
@@ -434,10 +438,12 @@ describe('app work leaves the commit queue', () => {
     const app = gate()
     f.hub.appGate = app
     const save = f.bob.appCursorStore.save.bind(f.bob.appCursorStore)
-    vi.spyOn(f.bob.appCursorStore, 'save').mockImplementation(async (topic, position) => {
-      await save(topic, position)
-      if (topic === topicID && seen.length === 0) outcome.resolve('skipped')
-    })
+    vi.spyOn(f.bob.appCursorStore, 'save').mockImplementation(
+      async ({ topicID: topic, position }) => {
+        await save({ topicID: topic, position })
+        if (topic === topicID && seen.length === 0) outcome.resolve('skipped')
+      },
+    )
     f.hub.reattach('bob')
     await append(f.hub, 4, 'epoch four')
     await app.entered.promise
@@ -463,9 +469,13 @@ describe('app work leaves the commit queue', () => {
     async (boundary) => {
       const pause = gate()
       let anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-      const newTopic = protocolTopic(fakeEpochSecret(2, APP_TOPIC_LABEL), 2, 'chat')
+      const newTopic = protocolTopic({
+        secret: fakeEpochSecret(2, APP_TOPIC_LABEL),
+        epoch: 2,
+        protocol: 'chat',
+      })
       const cursor = createMemoryAppCursorStore()
-      await cursor.save(topicID, '000000000009')
+      await cursor.save({ topicID, position: '000000000009' })
       const load = cursor.load.bind(cursor)
       vi.spyOn(cursor, 'load').mockImplementation(async (topic) => {
         const position = await load(topic)
@@ -495,8 +505,8 @@ describe('app work leaves the commit queue', () => {
         },
       })
       const unwrap = reader.unwrap.bind(reader)
-      vi.spyOn(reader, 'unwrap').mockImplementation(async (bytes, options) => {
-        const opened = await unwrap(bytes, options)
+      vi.spyOn(reader, 'unwrap').mockImplementation(async ({ bytes, ...options }) => {
+        const opened = await unwrap({ bytes, ...options })
         if (boundary === 'open' && options?.frame?.topicID === topicID) {
           pause.entered.resolve()
           await pause.release.promise
@@ -505,17 +515,17 @@ describe('app work leaves the commit queue', () => {
       })
       const oldFrame = {
         sequenceID: '000000000010',
-        payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(
-          encodeEventFrame('chat/posted', { text: 'old' }),
-          { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-        ),
+        payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'old' } }),
+          aad: encodeAppAAD({ topicID, intent: 'log' }),
+        }),
       }
       const newFrame = {
         sequenceID: '000000000001',
-        payload: await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap(
-          encodeEventFrame('chat/posted', { text: 'new' }),
-          { aad: encodeAppAAD({ topicID: newTopic, intent: 'log' }) },
-        ),
+        payload: await createFakeCrypto({ epoch: 2, localDID: 'alice' }).wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'new' } }),
+          aad: encodeAppAAD({ topicID: newTopic, intent: 'log' }),
+        }),
       }
       const seen: Array<string> = []
       const lane = createAppLane(
@@ -615,7 +625,8 @@ describe('app work leaves the commit queue', () => {
         topicID,
         senderDID: 'alice',
         retain: 'log',
-        payload: await writer.wrap(encodeEventFrame('chat/posted', {}), {
+        payload: await writer.wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })

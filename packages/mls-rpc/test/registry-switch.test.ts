@@ -422,7 +422,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const groups = s.fixture.device.groups
         const oldSecret = (
-          await createGroupCrypto({ access: s.access }).exportSecret(APP_TOPIC_LABEL)
+          await createGroupCrypto({ access: s.access }).exportSecret({ label: APP_TOPIC_LABEL })
         ).secret
         await s.fixture.installRows({
           key,
@@ -475,7 +475,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(anchor).toEqual({
           anchor: {
             epoch: Number(s.recovery.candidate.epoch),
-            secret: await s.recovery.candidate.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
+            secret: await s.recovery.candidate.exportSecret({
+              label: APP_TOPIC_LABEL,
+              context: new Uint8Array(),
+              length: 32,
+            }),
           },
         })
         expect(anchor?.anchor.secret).not.toEqual(oldSecret)
@@ -522,15 +526,20 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const options = fixture.environment.options
         const signer = randomIdentity()
-        const genesis = (await createGroup(fixture.identity, groupID, options)).group
-        const bundle = await createKeyPackageBundle(signer)
+        const genesis = (await createGroup({ identity: fixture.identity, groupID, ...options }))
+          .group
+        const bundle = await createKeyPackageBundle({ identity: signer })
         const { invite } = await createInvite({
           group: genesis,
           identity: fixture.identity,
           recipientDID: signer.id,
           permission: 'member',
         })
-        const added = await commitInvite(genesis, bundle.publicPackage, invite)
+        const added = await commitInvite({
+          group: genesis,
+          keyPackage: bundle.publicPackage,
+          invite,
+        })
         const remote = (
           await processWelcome({
             identity: signer,
@@ -556,7 +565,11 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         expect(handle.epoch).toBe(4n)
         expect(recovery.candidate.epoch).toBe(2n)
-        const secret = await handle.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32)
+        const secret = await handle.exportSecret({
+          label: APP_TOPIC_LABEL,
+          context: new Uint8Array(),
+          length: 32,
+        })
         await fixture.installRows({
           key,
           state: {
@@ -803,11 +816,14 @@ for (const mode of ['real-mls', 'double'] as const) {
       const s = await setup()
       let current = s.fixture
       try {
-        const missing = await signLedgerEntry(s.fixture.identity, {
-          type: 'kumiai.role',
-          groupID,
-          subject: s.fixture.identity.id,
-          value: 'member',
+        const missing = await signLedgerEntry({
+          identity: s.fixture.identity,
+          entry: {
+            type: 'kumiai.role',
+            groupID,
+            subject: s.fixture.identity.id,
+            value: 'member',
+          },
         })
         const state = await s.fixture.device.groups.loadState(key)
         const trust = await s.fixture.device.groups.loadTrust(groupID)

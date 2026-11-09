@@ -44,15 +44,16 @@ for (const mode of ['real-mls', 'double'] as const) {
           await ports.anchor.save({
             anchor: {
               epoch: 0,
-              secret: (await createGroupCrypto({ access: access }).exportSecret(APP_TOPIC_LABEL))
-                .secret,
+              secret: (
+                await createGroupCrypto({ access: access }).exportSecret({ label: APP_TOPIC_LABEL })
+              ).secret,
             },
           })
           const entry = {
             seq: 0,
             protocol: 'chat',
             prc: 'chat/posted',
-            data: encodeEventFrame('chat/posted', { text: 'hello' }),
+            data: encodeEventFrame({ prc: 'chat/posted', data: { text: 'hello' } }),
             status: 'accepted' as const,
             lastAttempt: null,
           }
@@ -118,15 +119,16 @@ for (const mode of ['real-mls', 'double'] as const) {
         await ports.anchor.save({
           anchor: {
             epoch: 0,
-            secret: (await createGroupCrypto({ access: access }).exportSecret(APP_TOPIC_LABEL))
-              .secret,
+            secret: (
+              await createGroupCrypto({ access: access }).exportSecret({ label: APP_TOPIC_LABEL })
+            ).secret,
           },
         })
         const entry = {
           seq: 0,
           protocol: 'chat',
           prc: 'posted',
-          data: encodeEventFrame('posted', {}),
+          data: encodeEventFrame({ prc: 'posted', data: {} }),
           status: 'accepted' as const,
           lastAttempt: null,
         }
@@ -753,7 +755,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   ledger: moved.ledgerTokens,
                   senderHWM: ownApplicationGeneration(moved.state),
                 },
-                trust: recoveryTrustFor(moved, f.key, originalTrust),
+                trust: await recoveryTrustFor(moved, f.key, originalTrust),
               })
             } else if (kind === 'incarnation') {
               if (candidate === null || switchParams === null)
@@ -774,12 +776,16 @@ for (const mode of ['real-mls', 'double'] as const) {
                   ledger: moved.ledgerTokens,
                   senderHWM: ownApplicationGeneration(moved.state),
                 },
-                trust: recoveryTrustFor(moved, f.key, originalTrust),
+                trust: await recoveryTrustFor(moved, f.key, originalTrust),
               })
               await f.ports.anchor.save({
                 anchor: {
                   epoch: Number(moved.epoch),
-                  secret: await moved.exportSecret(APP_TOPIC_LABEL, new Uint8Array(), 32),
+                  secret: await moved.exportSecret({
+                    label: APP_TOPIC_LABEL,
+                    context: new Uint8Array(),
+                    length: 32,
+                  }),
                 },
               })
             }

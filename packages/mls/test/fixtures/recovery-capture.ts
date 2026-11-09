@@ -13,13 +13,13 @@ export async function captureFixture(options: { standard?: boolean } = {}) {
   const binding = options.standard
     ? null
     : await timedBinding({ identity, iat: now, exp: now + 3600 })
-  const { group } = await createGroup(
+  const { group } = await createGroup({
     identity,
-    'captured-recovery',
-    binding == null
+    groupID: 'captured-recovery',
+    ...(binding == null
       ? {}
-      : { controller: binding, controllerLog: { chain: binding.prefix, events: [] } },
-  )
+      : { controller: binding, controllerLog: { chain: binding.prefix, events: [] } }),
+  })
   const extension = readGroupAnchorExtension(group)
   if (!(extension?.extensionData instanceof Uint8Array)) throw new Error('Missing anchor')
   const trust: mls.RecoveryTrustInputs = {
@@ -69,7 +69,9 @@ export async function signedCapture(params: {
     ...fields,
   }
   for (const key of omit) delete payload[key]
-  let token = stringifyToken(await fixture.identity.signToken(payload, { embedLongForm: true }))
+  let token = stringifyToken(
+    await fixture.identity.signToken({ payload: payload, ...{ embedLongForm: true } }),
+  )
   if (params.tamper) {
     const parts = token.split('.')
     const body = JSON.parse(Buffer.from(parts[1] as string, 'base64url').toString())

@@ -1,7 +1,7 @@
 const { snapshotForChain } = (await import(
   new URL('../../mls/test/fixtures/controller-chain.ts', import.meta.url).href
 )) as {
-  snapshotForChain(did: string, chain: ControllerBinding['prefix']): StateSnapshot
+  snapshotForChain(did: string, chain: ControllerBinding['prefix']): Promise<StateSnapshot>
 }
 
 import { createRotate, type StateSnapshot } from '@kokuin/controller'
@@ -218,18 +218,18 @@ async function recordFixture(members?: Array<RealMember>) {
     ),
   })
   const requestID = 'captured-request'
-  const { request, requestKey } = await requester.createRecoveryRequest(requestID)
-  const pending = await requester.applyRecovery(
-    await remote.sealGroupInfo(request),
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
+  const pending = await requester.applyRecovery({
+    sealed: await remote.sealGroupInfo(request),
     requestID,
     requestKey,
-  )
+  })
   if (pending == null || 'renewalRequired' in pending) throw new Error('Missing candidate')
   const heldTrust = recoveryTrustFor(member.handle, key, null)
-  const payload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(pending.commit, new Uint8Array()),
-  )
+  const payload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: pending.commit, sealedEntries: new Uint8Array() }),
+  })
   const legacy: LegacyRejoinRecord = {
     id: 'rejoin-id',
     publishID: 'publish-id',
@@ -319,27 +319,30 @@ describe('public trust JSON positions', () => {
     }
     const prefix = [
       lifecycle.inception,
-      createRotate({
+      await createRotate({
         seed: lifecycle.controllerSeed,
         profile: 0,
         did: lifecycle.controllerID,
         prior: lifecycle.inception.event,
-        snapshot: snapshotForChain(lifecycle.controllerID, [lifecycle.inception]),
+        snapshot: await snapshotForChain(lifecycle.controllerID, [lifecycle.inception]),
         seal: '100',
       }),
     ]
     const identity = randomIdentity()
     const responder = randomIdentity()
     const controller = await lifecycle.bindingFor(identity, prefix)
-    const { group } = await createGroup(identity, 'captured-bound-record', {
+    const { group } = await createGroup({
+      identity,
+      groupID: 'captured-bound-record',
       controller,
       controllerLog: { chain: controller.prefix, events: [] },
     })
     const { invite } = await createInvite({ group, identity, recipientDID: responder.id })
-    const bundle = await createKeyPackageBundle(responder, {
+    const bundle = await createKeyPackageBundle({
+      identity: responder,
       controller: await lifecycle.bindingFor(responder, prefix),
     })
-    const added = await commitInvite(group, bundle.publicPackage, invite)
+    const added = await commitInvite({ group, keyPackage: bundle.publicPackage, invite })
     const joined = await processWelcome({
       identity: responder,
       invite,
@@ -356,21 +359,23 @@ describe('public trust JSON positions', () => {
     const noSealIdentity = randomIdentity()
     const noSealPrefix = [
       lifecycle.inception,
-      createRotate({
+      await createRotate({
         seed: lifecycle.controllerSeed,
         profile: 0,
         did: lifecycle.controllerID,
         prior: lifecycle.inception.event,
-        snapshot: snapshotForChain(lifecycle.controllerID, [lifecycle.inception]),
+        snapshot: await snapshotForChain(lifecycle.controllerID, [lifecycle.inception]),
       }),
     ]
-    const noSeal = await createGroup(noSealIdentity, 'trust-no-seal', {
+    const noSeal = await createGroup({
+      identity: noSealIdentity,
+      groupID: 'trust-no-seal',
       controller: await lifecycle.bindingFor(noSealIdentity, noSealPrefix),
       controllerLog: { chain: noSealPrefix, events: [] },
     })
     producerTrusts = [
       structuredClone(held),
-      recoveryTrustFor(added.newGroup, fixture.record.source.key, retained),
+      await recoveryTrustFor(added.newGroup, fixture.record.source.key, retained),
       recoveryTrustFor(noSeal.group, { groupID: 'trust-no-seal', incarnation: 1 }, null),
     ]
     held.registry.devices = new Map([
@@ -950,10 +955,10 @@ test('candidate identity cannot be replaced by another source owner', async () =
   state.privatePath.leafIndex = next / 2
   expect(() => encodeCapturedRecoveryCandidate({ ...snapshot, state }, record.requestKey)).toThrow()
   expect(encodeClientState(snapshot.state)[0]).toBe(2)
-  const wrongPayload = encodeHandshakeFrame(
-    HANDSHAKE_KIND.commit,
-    encodeCommitFrame(new Uint8Array([9]), new Uint8Array()),
-  )
+  const wrongPayload = encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit: new Uint8Array([9]), sealedEntries: new Uint8Array() }),
+  })
   expect(() =>
     capturedRecoveryAssociation({
       ...record,

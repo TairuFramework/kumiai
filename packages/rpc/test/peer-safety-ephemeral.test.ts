@@ -103,10 +103,10 @@ test.each(reasons)('protocol and inbox inbound frames stay unopened (%s)', async
   const starts = member.crypto.starts
   const sender = createFakeCrypto({ localDID: 'alice' })
   const anchor = fakeEpochSecret(1, APP_TOPIC_LABEL)
-  const topic = protocolTopic(anchor, 1, 'chat')
-  const inbox = inboxTopic(anchor, 1, 'bob')
+  const topic = protocolTopic({ secret: anchor, epoch: 1, protocol: 'chat' })
+  const inbox = inboxTopic({ secret: anchor, epoch: 1, memberDID: 'bob' })
   for (const [topicID, bytes] of [
-    [topic, encodeEventFrame('chat/changed', {})],
+    [topic, encodeEventFrame({ prc: 'chat/changed', data: {} })],
     [
       inbox,
       encodeDirectedPayload(
@@ -127,7 +127,7 @@ test.each(reasons)('protocol and inbox inbound frames stay unopened (%s)', async
     await hub.publish({
       senderDID: 'alice',
       topicID,
-      payload: await sender.wrap(bytes, { aad: encodeAppAAD({ topicID, intent: 'ephemeral' }) }),
+      payload: await sender.wrap({ bytes, aad: encodeAppAAD({ topicID, intent: 'ephemeral' }) }),
     })
   }
   await new Promise((resolve) => setTimeout(resolve, 20))

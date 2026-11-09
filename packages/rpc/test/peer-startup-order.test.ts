@@ -104,7 +104,7 @@ test.each([false, true])(
     const exported = vi.spyOn(again.crypto, 'exportSecret')
     await again.peer.replay()
     expect((await again.anchorStore.load())?.pending).toBeUndefined()
-    expect(exported.mock.calls.filter(([label]) => label === APP_TOPIC_LABEL)).toHaveLength(
+    expect(exported.mock.calls.filter(([{ label }]) => label === APP_TOPIC_LABEL)).toHaveLength(
       landed ? 1 : 0,
     )
     await again.peer.protocol('chat').dispatch('chat/changed', { data: {} })
@@ -351,7 +351,7 @@ test('terminal clearing requires pending restoration when safety latches just af
         position: '000000000001',
       },
       senderDID: 'alice',
-      payload: encodeEventFrame('chat/posted', { restored: true }),
+      payload: encodeEventFrame({ prc: 'chat/posted', data: { restored: true } }),
     },
     { groupID: 'memory-group', incarnation: 1 },
     'chat/posted',
@@ -547,20 +547,20 @@ test.each(['published', 'confirmed'] as const)(
     peers.push(requester)
     for (const [index, response] of responses.entries()) {
       const requestID = `barrier-confirmation-${index}`
-      const { request } = await requester.mls.createRecoveryRequest(requestID)
+      const { request } = await requester.mls.createRecoveryRequest({ requestID })
       await hub.publish({
         senderDID: 'carol',
         topicID: rendezvousTopic(secret),
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryConfirmRequest,
-          await encodeSignedRecoveryConfirmation(requester.mls, {
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+          payload: await encodeSignedRecoveryConfirmation(requester.mls, {
             requestID,
             request,
             position: response.position,
             commitDigest: response.digest,
             commit: publishedCommitBytes(hub, response.position),
           }),
-        ),
+        }),
       })
     }
     await vi.advanceTimersByTimeAsync(100)
@@ -603,7 +603,7 @@ test.each(['handler', 'transaction'] as const)(
       {
         frame: { id: 'failed', topicID: 'old-topic', protocol: 'chat', segment: 1, position: 'Z' },
         senderDID: 'alice',
-        payload: encodeEventFrame('chat/posted', {}),
+        payload: encodeEventFrame({ prc: 'chat/posted', data: {} }),
       },
       seed.control.key,
       'chat/posted',

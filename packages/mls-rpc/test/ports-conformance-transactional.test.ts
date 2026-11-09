@@ -70,7 +70,7 @@ function hinted(access: UnmanagedHandleAccess, offset: () => number): UnmanagedH
 
 testGroupCryptoConformance({
   label: 'createGroupCrypto over a transactional UnmanagedHandleAccess',
-  createGroup: async (size, id) => {
+  createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `tx-crypto-conformance-${id}`)
     let hintOffset = 0
     const hosts = await Promise.all(
@@ -91,13 +91,17 @@ testGroupCryptoConformance({
       advance: async () => {
         const commit = await buildRealCommit(group, {})
         for (const access of accesses)
-          await access.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
       },
       removeMember: async (index) => {
         const commit = await buildRealCommit(group, { removes: index })
         for (const [at, access] of accesses.entries()) {
           if (at === index) continue
-          await access.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+          await access.mutate((handle, persist) =>
+            handle.processMessage({ message: commit, persist }),
+          )
         }
       },
     }
@@ -127,7 +131,7 @@ testPendingGroupCryptoConformance({
       await store.save(store.snapshot().revision, encodeClientState(live.state), live.ledgerTokens)
     }
     return {
-      encode: (text: string) => encodeEventFrame('posted', { text }),
+      encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),
       senderDID: group.committer.identity.id,
       sender: createGroupCrypto({
         access: testHandleAccess({
@@ -187,7 +191,9 @@ testPendingGroupCryptoConformance({
       },
       advance: async () => {
         const commit = await buildRealCommit(group, {})
-        await host.access.mutate((handle, persist) => handle.processMessage(commit, { persist }))
+        await host.access.mutate((handle, persist) =>
+          handle.processMessage({ message: commit, persist }),
+        )
       },
     }
   },
@@ -206,7 +212,7 @@ testGroupMLSConformance({
       binding,
     ),
   label: 'createGroupMLS over a transactional UnmanagedHandleAccess',
-  createGroup: async (size, id) => {
+  createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `tx-mls-conformance-${id}`)
     let hintOffset = 0
     const stores = group.members.map((member) => createTransactionalStore(member.handle))
@@ -271,7 +277,7 @@ testGroupMLSConformance({
           await pause()
         }
       },
-      sealVerdictPayload: async (index, request, verdict) => {
+      sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
         return await sealRealRecoveryVerdict(member, request, verdict)

@@ -189,7 +189,7 @@ test('advanced losing device removed on continuing branch surfaces not-member', 
   const local = await start(f.local(), hub, events, (options) => {
     const create = options.mls.createRecoveryRequest
     options.mls.createRecoveryRequest = async (...args) => {
-      comparisons.push(args[2])
+      comparisons.push(args[0].comparisonEpoch)
       return await create(...args)
     }
   })
@@ -258,7 +258,8 @@ test.each([
         options.mls.createRecoveryRequest = async (...args) => {
           const held = await create(...args)
           comparisons.push(
-            (await verifyRecoveryRequest(new TextDecoder().decode(held.request))).comparisonEpoch,
+            (await verifyRecoveryRequest({ token: new TextDecoder().decode(held.request) }))
+              .comparisonEpoch,
           )
           return held
         }
@@ -310,7 +311,8 @@ test.each([
         options.mls.createRecoveryRequest = async (...args) => {
           const held = await create(...args)
           comparisons.push(
-            (await verifyRecoveryRequest(new TextDecoder().decode(held.request))).comparisonEpoch,
+            (await verifyRecoveryRequest({ token: new TextDecoder().decode(held.request) }))
+              .comparisonEpoch,
           )
           return held
         }
@@ -507,7 +509,11 @@ test.each([
     )
       throw new Error('Missing saved captured recovery')
     const requestID = crypto.randomUUID()
-    const held = await port.createRecoveryRequest(requestID, undefined, 10)
+    const held = await port.createRecoveryRequest({
+      requestID,
+      deadlineMs: undefined,
+      comparisonEpoch: 10,
+    })
     const sealed = await responder.sealGroupInfo(held.request, null)
     const admission = port.sendAdmission()
     expect(
@@ -572,11 +578,11 @@ test.each([
     const captured = port.capturedRecovery
     if (responder === undefined || captured === undefined) throw new Error('Missing captured ports')
     const requestID = crypto.randomUUID()
-    const held = await port.createRecoveryRequest(
+    const held = await port.createRecoveryRequest({
       requestID,
-      undefined,
-      outcome === 'different-authenticator' ? undefined : 10,
-    )
+      deadlineMs: undefined,
+      comparisonEpoch: outcome === 'different-authenticator' ? undefined : 10,
+    })
     const sealed = await responder.sealGroupInfo(held.request, null)
     let pending: Awaited<ReturnType<typeof captured.applyRecovery>>
     if (outcome === 'different-authenticator') {
@@ -650,7 +656,11 @@ test.each([
     if (head === null) throw new Error('Missing retained head')
     const { asLogPosition } = await import('@kumiai/rpc')
     const freshID = crypto.randomUUID()
-    const fresh = await port.createRecoveryRequest(freshID, undefined, 10)
+    const fresh = await port.createRecoveryRequest({
+      requestID: freshID,
+      deadlineMs: undefined,
+      comparisonEpoch: 10,
+    })
     const reply = {
       sealed: await responder.sealGroupInfo(fresh.request, asLogPosition(head)),
       requestID: freshID,
@@ -820,14 +830,18 @@ test('roster reply flood shares bounded group admission', async () => {
     Array.from({ length: 24 }, async (_, index) => {
       const requestID = crypto.randomUUID()
       const requester = index % 2 === 0 ? f.mls() : f.remoteMLS
-      const held = await requester.createRecoveryRequest(requestID, undefined, 10)
+      const held = await requester.createRecoveryRequest({
+        requestID,
+        deadlineMs: undefined,
+        comparisonEpoch: 10,
+      })
       return {
         topicID,
         senderDID: f.local().identity.id,
-        payload: encodeHandshakeFrame(
-          HANDSHAKE_KIND.recoveryRequest,
-          encodeRecoveryRequest(requestID, held.request),
-        ),
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.recoveryRequest,
+          payload: encodeRecoveryRequest({ requestID, request: held.request }),
+        }),
       }
     }),
   )
@@ -892,10 +906,10 @@ test('silence and ineligible replies have distinct hints', async () => {
     await publish({
       topicID: params.topicID,
       senderDID: f.remote.identity.id,
-      payload: encodeHandshakeFrame(
-        HANDSHAKE_KIND.recoveryReply,
-        encodeRecoveryReply(requestID, new Uint8Array([0])),
-      ),
+      payload: encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.recoveryReply,
+        payload: encodeRecoveryReply({ requestID, groupInfo: new Uint8Array([0]) }),
+      }),
     })
     return accepted
   })
@@ -1045,15 +1059,17 @@ test('concurrent roster replay remains suppressed after completed-cache expiry',
     }
   })
   const requestID = crypto.randomUUID()
-  const held = await f.mls().createRecoveryRequest(requestID, undefined, 10)
+  const held = await f
+    .mls()
+    .createRecoveryRequest({ requestID, deadlineMs: undefined, comparisonEpoch: 10 })
   const topicID = rendezvousTopic(await f.mls().exportRecoverySecret())
   const frame = {
     topicID,
     senderDID: f.local().identity.id,
-    payload: encodeHandshakeFrame(
-      HANDSHAKE_KIND.recoveryRequest,
-      encodeRecoveryRequest(requestID, held.request),
-    ),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryRequest,
+      payload: encodeRecoveryRequest({ requestID, request: held.request }),
+    }),
   }
   try {
     await hub.publish(frame)

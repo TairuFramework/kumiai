@@ -93,7 +93,7 @@ test.each([1, 3])('allows genuine secret-tree expansion with %i other members', 
   }
   const before = decoded(previous)
   expect(Object.keys(before.secretTree.intermediateNodes)).toEqual([size === 1 ? '1' : '3'])
-  await handle.encrypt(new TextEncoder().encode('advance the application ratchet'))
+  await handle.encrypt({ plaintext: new TextEncoder().encode('advance the application ratchet') })
   const next = { ...previous, version: 2, state: encodeClientState(handle.state) }
   const after = decoded(next)
   expect(Object.keys(after.secretTree.intermediateNodes)).toEqual(size === 1 ? ['2'] : ['2', '5'])

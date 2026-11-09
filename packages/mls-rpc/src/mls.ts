@@ -48,12 +48,15 @@ import type {
   ForkRecoveryAuthorisation,
   GroupKey,
   GroupMLS,
+  GroupMLSApplyRecoveryParams,
+  GroupMLSCreateRecoveryRequestParams,
+  GroupMLSOpenRecoveryVerdictParams,
+  GroupMLSOpenSealedLedgerParams,
   LogPosition,
   OpenedRecoveryVerdict,
   ReadyControlScope,
   RecoveryConfirmationBinding,
   RecoveryReconciliation,
-  RecoveryVerdict,
   ResyncProof,
   RosterEntry,
   SafetyHold,
@@ -518,7 +521,7 @@ function createGroupMLSBase(
                 )
               )
                 return
-              await guardedReplace(access, data.group, write)
+              await guardedReplace({ access, next: data.group, adoption: write })
             })()
             accepting.set(id, adoption)
             void adoption.then(
@@ -749,17 +752,20 @@ function createGroupMLSBase(
       assertNotTerminal(access)
       return new TextEncoder().encode(
         stringifyToken(
-          await identity.signToken(
-            { ...binding, type: 'kumiai/recovery-confirmation/v1' },
-            { embedLongForm: true },
-          ),
+          await identity.signToken({
+            payload: { ...binding, type: 'kumiai/recovery-confirmation/v1' },
+            embedLongForm: true,
+          }),
         ),
       )
     },
     async verifyRecoveryConfirmation(binding, signature, requesterDID) {
       try {
-        const token = await verifyToken<RecoveryConfirmationBinding & { type: string }>(
-          new TextDecoder().decode(signature),
+        const token = await access.read((group) =>
+          verifyToken<RecoveryConfirmationBinding & { type: string }>({
+            token: new TextDecoder().decode(signature),
+            crypto: group.crypto,
+          }),
         )
         if (!isVerifiedToken(token)) return false
         const value = token.payload
@@ -778,7 +784,9 @@ function createGroupMLSBase(
     },
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
-        const verified = await verifyRecoveryRequest(new TextDecoder().decode(request))
+        const verified = await access.read((group) =>
+          verifyRecoveryRequest({ token: new TextDecoder().decode(request), crypto: group.crypto }),
+        )
         const groupID = publicGroupID
         return verified.groupID === groupID
           ? {
@@ -791,13 +799,13 @@ function createGroupMLSBase(
         return null
       }
     },
-    async confirmationKey(position: string, commitDigest: string) {
+    async confirmationKey({ position, commitDigest }) {
       return await access.read(async (group) => ({
         epoch: Number(group.epoch),
-        key: await confirmationKey(group, position, commitDigest),
+        key: await confirmationKey({ group, position, commitDigest }),
       }))
     },
-    async sealRecoveryVerdict(request: Uint8Array, verdict: RecoveryVerdict) {
+    async sealRecoveryVerdict({ request, verdict }) {
       return await access.read((group) =>
         sealRecoveryVerdict({
           group,
@@ -807,11 +815,11 @@ function createGroupMLSBase(
         }),
       )
     },
-    async openRecoveryVerdict(
-      sealed: Uint8Array,
-      requestID: string,
-      requestKey: Uint8Array,
-    ): Promise<OpenedRecoveryVerdict | null> {
+    async openRecoveryVerdict({
+      sealed,
+      requestID,
+      requestKey,
+    }: GroupMLSOpenRecoveryVerdictParams): Promise<OpenedRecoveryVerdict | null> {
       if (params.recoveryAdoption !== undefined) {
         const { trust } = await params.recoveryAdoption.readRecoverySource()
         assertNotTerminal(access)
@@ -876,7 +884,7 @@ function createGroupMLSBase(
       return access.read((group) => validateRecoveryCommit(group, commit, identity.id))
     },
 
-    processCommit(commit, context) {
+    processCommit({ commit, context }) {
       return processOwnedCommit({
         access,
         identity,
@@ -893,13 +901,18 @@ function createGroupMLSBase(
     releaseRecoveryRequest: (requestKey) => {
       requestKey.fill(0)
     },
-    async createRecoveryRequest(requestID: string, deadlineMs?: number, comparisonEpoch?: number) {
+    async createRecoveryRequest({
+      requestID,
+      deadlineMs,
+      comparisonEpoch,
+    }: GroupMLSCreateRecoveryRequestParams) {
       if (params.recoveryAdoption !== undefined) {
         const { trust } = await params.recoveryAdoption.readRecoverySource()
         assertNotTerminal(access)
         return await createRecoveryRequestFromTrust({
           trust,
           identity,
+          options: params.recoveryAdoption.environment.options,
           requestID,
           deadlineMs,
           comparisonEpoch,
@@ -921,7 +934,12 @@ function createGroupMLSBase(
       captureHead?: LogPosition | null,
     ): Promise<Uint8Array> {
       if (captureHead !== undefined) {
-        const verifiedRequest = await verifyRecoveryRequest(new TextDecoder().decode(request))
+        const verifiedRequest = await access.read((group) =>
+          verifyRecoveryRequest({
+            token: new TextDecoder().decode(request),
+            crypto: group.crypto,
+          }),
+        )
         const snapshot = await access.readControl(async (scope) => {
           const control = await scope.loadControl(params.control)
           const safety = controlSafetyHeld(control)
@@ -991,11 +1009,11 @@ function createGroupMLSBase(
       )
     },
 
-    async applyRecovery(
-      sealed: Uint8Array,
-      requestID: string,
-      requestKey: Uint8Array,
-    ): Promise<AppliedRecovery> {
+    async applyRecovery({
+      sealed,
+      requestID,
+      requestKey,
+    }: GroupMLSApplyRecoveryParams): Promise<AppliedRecovery> {
       let reply: RecoveryGroupInfo
       try {
         reply = await access.read((group) =>
@@ -1023,11 +1041,11 @@ function createGroupMLSBase(
       const rejoined = candidate
       if (
         rejoined.group.anchor.controller != null &&
-        !recoverySignerEligible({
+        !(await recoverySignerEligible({
           group: rejoined.group,
           registry: rejoined.knownRegistry,
           signer: reply.signer,
-        })
+        }))
       )
         return null
       return makeCandidate(
@@ -1090,10 +1108,10 @@ function createGroupMLSBase(
         snapshot.boundCommit,
       )
       if (snapshot.boundCommit?.tag != null) {
-        await candidate.confirmationKey(
-          snapshot.boundCommit.position,
-          snapshot.boundCommit.commitDigest,
-        )
+        await candidate.confirmationKey({
+          position: snapshot.boundCommit.position,
+          commitDigest: snapshot.boundCommit.commitDigest,
+        })
       }
       return candidate
     },
@@ -1112,11 +1130,11 @@ function createGroupMLSBase(
       )
     },
 
-    async openSealedLedger(
-      sealed: Uint8Array,
-      requestID: string,
-      requestKey: Uint8Array,
-    ): Promise<Array<string> | null> {
+    async openSealedLedger({
+      sealed,
+      requestID,
+      requestKey,
+    }: GroupMLSOpenSealedLedgerParams): Promise<Array<string> | null> {
       try {
         // The key is NOT consumed: every responder answers, and the requester must open the
         // next reply after dropping one.
@@ -1139,7 +1157,8 @@ function createGroupMLSBase(
       await access.mutate(async (group, persist) => {
         let persisted = false
         try {
-          await group.bootstrapLedger(tokens, {
+          await group.bootstrapLedger({
+            tokens,
             persist: async (current, ctx) => {
               await persist(current, ctx)
               persisted = true
@@ -1175,7 +1194,7 @@ function createGroupMLSBase(
   }
   const commands = controlCommands(access)
   if (commands !== undefined) {
-    port.processCommit = (commit, context) =>
+    port.processCommit = ({ commit, context }) =>
       commands.execute(
         'control.processCommit',
         {

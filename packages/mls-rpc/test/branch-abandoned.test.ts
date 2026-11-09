@@ -311,7 +311,9 @@ test.each(
         expect(
           (await f.service().forkNotices(source.groupID)).find((row) => row.id === f.noticeID),
         ).toMatchObject({ closedAt: null })
-        await groups.ports(source).cursor.save('post-rollback-completion', '1')
+        await groups
+          .ports(source)
+          .cursor.save({ topicID: 'post-rollback-completion', position: '1' })
         params.source = await f.local().registry.recoverySource(source.groupID)
         await expect(run()).rejects.toThrow('Closing rollback retry source or domain moved')
         expect(await f.local().safety().events(source)).toEqual([])
@@ -613,7 +615,7 @@ test.each([false, true])(
             epoch: Number(responder.epoch),
             epochAuthenticator: responder.state.keySchedule.epochAuthenticator,
           },
-          trust: recoveryTrustFor(
+          trust: await recoveryTrustFor(
             responder,
             remoteKey,
             await remote.device.groups.loadTrust(remoteKey.groupID),
@@ -780,7 +782,11 @@ test.each(['valid', 'invalid-signature', 'shared-addition', 'remote-removal'] as
             epoch: Number(handle.epoch),
             epochAuthenticator: handle.state.keySchedule.epochAuthenticator,
           },
-          trust: recoveryTrustFor(handle, key, await fixture.device.groups.loadTrust(key.groupID)),
+          trust: await recoveryTrustFor(
+            handle,
+            key,
+            await fixture.device.groups.loadTrust(key.groupID),
+          ),
         })
       }
       async function journal(id: string, count: number) {
@@ -805,7 +811,7 @@ test.each(['valid', 'invalid-signature', 'shared-addition', 'remote-removal'] as
       }
       await journal('common-own', 5)
       const addedIdentity = randomIdentity()
-      const bundle = await createKeyPackageBundle(addedIdentity)
+      const bundle = await createKeyPackageBundle({ identity: addedIdentity })
       const { invite } = await createInvite({
         group: losing,
         identity: real.committer.identity,
@@ -813,29 +819,31 @@ test.each(['valid', 'invalid-signature', 'shared-addition', 'remote-removal'] as
         permission: 'member',
       })
       for (const token of invite.ledgerEntries) real.bodies.set(ledgerEntryDigest(token), token)
-      const added = await commitInvite(losing, bundle.publicPackage, invite)
+      const added = await commitInvite({ group: losing, keyPackage: bundle.publicPackage, invite })
       losing = added.newGroup
-      await current.processMessage(added.commitMessage)
+      await current.processMessage({ message: added.commitMessage })
       await install(local, current)
       await journal('branch-own-3', 1)
       const leafIndex = losing.findMemberLeafIndex(
         lineageKind === 'remote-removal' ? addedIdentity.id : removed.identity.id,
       )
       if (leafIndex === undefined) throw new Error('Missing removed leaf')
-      const removal = await removeMember(losing, leafIndex)
+      const removal = await removeMember({ group: losing, leafIndex })
       losing = removal.newGroup
-      await current.processMessage(removal.commitMessage)
+      await current.processMessage({ message: removal.commitMessage })
       await install(local, current)
       await journal('branch-own-4', 2)
       if (lineageKind === 'shared-addition') {
-        continuing = (await commitInvite(continuing, bundle.publicPackage, invite)).newGroup
+        continuing = (
+          await commitInvite({ group: continuing, keyPackage: bundle.publicPackage, invite })
+        ).newGroup
         await install(remote, continuing)
       }
       while (Number(continuing.epoch) < 4) {
         if (lineageKind === 'remote-removal' && Number(continuing.epoch) === 3) {
           const leaf = continuing.findMemberLeafIndex(removed.identity.id)
           if (leaf === undefined) throw new Error('Missing continuing removal')
-          continuing = (await removeMember(continuing, leaf)).newGroup
+          continuing = (await removeMember({ group: continuing, leafIndex: leaf })).newGroup
         } else continuing = (await commitKeyRotation(continuing)).newGroup
         await install(remote, continuing)
       }

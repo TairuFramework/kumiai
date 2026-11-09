@@ -208,7 +208,11 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       if (s.record.verdict === undefined) throw new Error('Missing verdict')
       auth.mockClear()
       expect(
-        await port.openRecoveryVerdict(s.record.verdict, s.record.requestID, s.record.requestKey),
+        await port.openRecoveryVerdict({
+          sealed: s.record.verdict,
+          requestID: s.record.requestID,
+          requestKey: s.record.requestKey,
+        }),
       ).not.toBeNull()
       expect(
         await s.source.executor.execute({
@@ -234,7 +238,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       ).not.toHaveBeenCalled()
       expect(auth, 'record association refuses before reply authentication').not.toHaveBeenCalled()
       decode.mockRestore()
-      const forkRequest = await port.createRecoveryRequest('fork-route')
+      const forkRequest = await port.createRecoveryRequest({ requestID: 'fork-route' })
       if (!('sealCapture' in s.recovery)) throw new Error('Missing captured fixture')
       const forkReply = {
         sealed: await s.recovery.sealCapture(forkRequest.request),
@@ -409,18 +413,36 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       const pending = await captured(port).restoreRecovery(s.record.candidate, s.record.requestKey)
       if (s.record.position === undefined) throw new Error('Missing confirmation position')
       decode.mockClear()
-      const key = await pending.confirmationKey(s.record.position, s.record.digest)
+      const key = await pending.confirmationKey({
+        position: s.record.position,
+        commitDigest: s.record.digest,
+      })
       expect(key).toHaveLength(32)
       expect(decode, 'live candidate continuation reaches the real decoder').toHaveBeenCalled()
-      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
+      expect(
+        await pending.confirmationKey({
+          position: s.record.position,
+          commitDigest: s.record.digest,
+        }),
+      ).toEqual(key)
       await s.f.device.groups.ports(s.key).control.apply(
         {
           putRejoin: { ...s.record, candidate: pending.serialize() },
         },
         crypto.randomUUID(),
       )
-      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
-      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
+      expect(
+        await pending.confirmationKey({
+          position: s.record.position,
+          commitDigest: s.record.digest,
+        }),
+      ).toEqual(key)
+      expect(
+        await pending.confirmationKey({
+          position: s.record.position,
+          commitDigest: s.record.digest,
+        }),
+      ).toEqual(key)
       const manual = s.f.manualRecovery()
       const authority = await manual.authoriseManualRecovery(s.key, {
         mode: 'resync',
@@ -438,7 +460,10 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         crypto.randomUUID(),
       )
       expect(
-        await pending.confirmationKey(s.record.position, s.record.digest),
+        await pending.confirmationKey({
+          position: s.record.position,
+          commitDigest: s.record.digest,
+        }),
         'the live automatic candidate remains usable with an independent manual record',
       ).toEqual(key)
       const moved = new Uint8Array(s.record.candidate)
@@ -452,7 +477,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       if (s.record.position === undefined) throw new Error('Missing confirmation position')
       decode.mockClear()
       await expect(
-        pending.confirmationKey(s.record.position, s.record.digest),
+        pending.confirmationKey({ position: s.record.position, commitDigest: s.record.digest }),
         'a retained facade cannot use the key after its saved candidate changes',
       ).rejects.toBeInstanceOf(RecoveryCandidateError)
       expect(
@@ -469,16 +494,20 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
     const s = await sourceReplayFixture(mode)
     try {
       const port = await open(s)
-      const held = await port.createRecoveryRequest('ledger-request')
+      const held = await port.createRecoveryRequest({ requestID: 'ledger-request' })
       const sealed = await port.sealLedger(held.request)
       const expected = await port.getLedger()
-      expect(await port.openSealedLedger(sealed, 'ledger-request', held.requestKey)).toEqual(
-        expected,
-      )
+      expect(
+        await port.openSealedLedger({
+          sealed,
+          requestID: 'ledger-request',
+          requestKey: held.requestKey,
+        }),
+      ).toEqual(expected)
       const primitive = vi.spyOn(Mls, 'openSealedLedger')
       primitive.mockClear()
       await expect(
-        port.openSealedLedger(sealed, 'other-request', held.requestKey),
+        port.openSealedLedger({ sealed, requestID: 'other-request', requestKey: held.requestKey }),
       ).rejects.toThrow()
       expect(
         primitive,
@@ -506,7 +535,12 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         )
         if (s.record.position === undefined) throw new Error('Missing confirmation position')
         if (changed !== 'id-and-target')
-          expect(await pending.confirmationKey(s.record.position, s.record.digest)).toHaveLength(32)
+          expect(
+            await pending.confirmationKey({
+              position: s.record.position,
+              commitDigest: s.record.digest,
+            }),
+          ).toHaveLength(32)
         const replacement = {
           ...s.record,
           id: changed === 'target' ? s.record.id : 'replacement-record',
@@ -521,7 +555,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         decode.mockClear()
         restore.mockClear()
         await expect(
-          pending.confirmationKey(s.record.position, s.record.digest),
+          pending.confirmationKey({ position: s.record.position, commitDigest: s.record.digest }),
           'the retained facade refuses a replacement with the same reference and candidate',
         ).rejects.toBeInstanceOf(RecoveryCandidateError)
         expect(decode, 'record tuple is checked before candidate decoding').not.toHaveBeenCalled()
@@ -571,7 +605,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       if (!('sealCapture' in s.recovery)) throw new Error('Missing captured fixture')
       const port = await open(s)
       const requestID = 'live-association'
-      const held = await port.createRecoveryRequest(requestID)
+      const held = await port.createRecoveryRequest({ requestID })
       const sealed = await s.recovery.sealCapture(held.request)
       const pending = await captured(port).applyRecovery(sealed, requestID, held.requestKey)
       if (pending === null || 'renewalRequired' in pending)
@@ -589,7 +623,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       decode.mockClear()
       restore.mockClear()
       await expect(
-        pending.confirmationKey('001', built.digest),
+        pending.confirmationKey({ position: '001', commitDigest: built.digest }),
         'the first committed association must be pinned before the first derivation',
       ).rejects.toBeInstanceOf(RecoveryCandidateError)
       expect(decode, 'live replacement cannot decode').not.toHaveBeenCalled()
@@ -615,7 +649,10 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       const port = await open(s)
       const pending = await captured(port).restoreRecovery(built.candidate, built.requestKey)
       if (s.record.position === undefined) throw new Error('Missing confirmation position')
-      const key = await pending.confirmationKey(s.record.position, s.record.digest)
+      const key = await pending.confirmationKey({
+        position: s.record.position,
+        commitDigest: s.record.digest,
+      })
       expect(key).toHaveLength(32)
       const published = {
         ...built,
@@ -625,12 +662,22 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         candidate: pending.serialize(),
       }
       await control.apply({ putRejoin: published }, crypto.randomUUID())
-      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
+      expect(
+        await pending.confirmationKey({
+          position: s.record.position,
+          commitDigest: s.record.digest,
+        }),
+      ).toEqual(key)
       await control.apply(
         { putRejoin: { ...s.record, candidate: pending.serialize() } },
         crypto.randomUUID(),
       )
-      expect(await pending.confirmationKey(s.record.position, s.record.digest)).toEqual(key)
+      expect(
+        await pending.confirmationKey({
+          position: s.record.position,
+          commitDigest: s.record.digest,
+        }),
+      ).toEqual(key)
     } finally {
       await s.f.close()
     }
@@ -640,7 +687,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
     const s = await sourceReplayFixture(mode)
     try {
       const port = await open(s)
-      const held = await port.createRecoveryRequest('terminal-disposal')
+      const held = await port.createRecoveryRequest({ requestID: 'terminal-disposal' })
       const copy = new Uint8Array(held.requestKey)
       await s.entry.read(s.key.groupID, async (reads) => {
         expect(await Keys.recoveryRequestKey(reads, s.binding, copy)).toHaveLength(32)
@@ -655,7 +702,9 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         s.entry.read(s.key.groupID, (reads) => Keys.recoveryRequestKey(reads, s.binding, copy)),
         'terminal disposal removes the private flight entry, even though admission is closed',
       ).rejects.toBeInstanceOf(RecoveryCandidateError)
-      await expect(terminal.createRecoveryRequest('terminal-refused')).rejects.toMatchObject({
+      await expect(
+        terminal.createRecoveryRequest({ requestID: 'terminal-refused' }),
+      ).rejects.toMatchObject({
         name: 'PeerRemovedError',
       })
     } finally {
@@ -671,7 +720,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         typeof port.releaseRecoveryRequest,
         'managed ports expose transaction-free release',
       ).toBe('function')
-      const held = await port.createRecoveryRequest('release-me')
+      const held = await port.createRecoveryRequest({ requestID: 'release-me' })
       const verdict = {
         groupID: s.key.groupID,
         requestID: 'release-me',
@@ -687,7 +736,11 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         verdict,
       })
       expect(
-        await port.openRecoveryVerdict(sealed, 'release-me', held.requestKey),
+        await port.openRecoveryVerdict({
+          sealed,
+          requestID: 'release-me',
+          requestKey: held.requestKey,
+        }),
         'live request opens its verdict',
       ).not.toBeNull()
       await expect(
@@ -713,7 +766,9 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       expect(await s.f.inspectRows()).toEqual(before)
       const authenticate = vi.spyOn(Mls, 'openRecoveryVerdictFromTrust')
       authenticate.mockClear()
-      await expect(port.openRecoveryVerdict(sealed, 'release-me', copy)).rejects.toThrow()
+      await expect(
+        port.openRecoveryVerdict({ sealed, requestID: 'release-me', requestKey: copy }),
+      ).rejects.toThrow()
       expect(
         authenticate,
         'released reference reaches no private authentication',

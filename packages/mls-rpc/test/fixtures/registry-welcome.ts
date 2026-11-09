@@ -63,10 +63,11 @@ async function createRegistryWelcomeSetup(params: {
   permission?: 'member' | 'admin'
 }) {
   const author = randomIdentity()
-  const base = (await createGroup(author, params.groupID, params.options)).group
+  const base = (await createGroup({ identity: author, groupID: params.groupID, ...params.options }))
+    .group
   const bundle = await (params.kind === 'last-resort'
     ? createLastResortKeyPackageBundle
-    : createKeyPackageBundle)(params.identity, params.options)
+    : createKeyPackageBundle)({ identity: params.identity, ...params.options })
   const { invite } = await createInvite({
     group: base,
     identity: author,
@@ -93,17 +94,20 @@ export async function alternateWireWelcome(): Promise<{
     kind: 'ordinary',
   })
   const otherIdentity = randomIdentity()
-  const otherBundle = await createKeyPackageBundle(otherIdentity, options)
+  const otherBundle = await createKeyPackageBundle({ identity: otherIdentity, ...options })
   const { invite: otherInvite } = await createInvite({
     group: base,
     identity: author,
     recipientDID: otherIdentity.id,
     permission: 'member',
   })
-  const { newGroup: enacted } = await commitLedgerEntries(base, [
-    ...invite.ledgerEntries.slice(base.ledgerTokens.length),
-    ...otherInvite.ledgerEntries.slice(base.ledgerTokens.length),
-  ])
+  const { newGroup: enacted } = await commitLedgerEntries({
+    group: base,
+    tokens: [
+      ...invite.ledgerEntries.slice(base.ledgerTokens.length),
+      ...otherInvite.ledgerEntries.slice(base.ledgerTokens.length),
+    ],
+  })
   invite.ledgerEntries = enacted.ledgerTokens
   otherInvite.ledgerEntries = enacted.ledgerTokens
   const result = await createCommit({
@@ -149,7 +153,7 @@ export async function createRegistryWelcomeHistory(params: {
   async function at(epoch: number) {
     let source = base
     while (Number(source.epoch) < epoch) source = (await commitKeyRotation(source)).newGroup
-    const added = await commitInvite(source, bundle.publicPackage, invite)
+    const added = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
     const join = async () => {
       const { group } = await processWelcome({
         identity: params.identity,
@@ -187,7 +191,7 @@ export async function createRegistryWelcomeHistory(params: {
       unusedOlder,
       packageUse: {
         sourceID: params.kind === 'ordinary' ? 'registry-welcome' : 'registry-welcome-last-resort',
-        ref: await keyPackageRef(bundle.publicPackage),
+        ref: await keyPackageRef({ keyPackage: bundle.publicPackage }),
         kind: params.kind,
       },
     },

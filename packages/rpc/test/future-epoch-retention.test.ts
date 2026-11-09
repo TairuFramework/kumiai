@@ -15,7 +15,11 @@ import { memoryAuthenticator } from './fixtures/memory-group-mls.js'
 import { buildLedgerCommit, chat, makeMLSPeer } from './fixtures/peer.js'
 
 const secret = new Uint8Array(32).fill(0xa4)
-const topicID = protocolTopic(fakeEpochSecret(1, APP_TOPIC_LABEL), 1, 'chat')
+const topicID = protocolTopic({
+  secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+  epoch: 1,
+  protocol: 'chat',
+})
 
 function durableBob(hub: DurableFakeHub, options: Parameters<typeof makeMLSPeer>[3] = {}) {
   const rows = new Map<string, PendingAppFrame>()
@@ -104,7 +108,8 @@ describe('future-epoch app retention', () => {
       senderDID: 'mallory',
       topicID,
       retain: 'log',
-      payload: await forged.wrap(encodeEventFrame('chat/posted', { text: 'forged' }), {
+      payload: await forged.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'forged' } }),
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       }),
     })
@@ -142,10 +147,10 @@ test('a peer expires a near-future occurrence without later commit or app traffi
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap(
-        encodeEventFrame('chat/posted', {}),
-        { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-      ),
+      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
     })
     await bob.peer.replay()
     await vi.advanceTimersByTimeAsync(29_999)
@@ -197,10 +202,10 @@ test('an expiry gap observer can await resync without blocking later serial work
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap(
-        encodeEventFrame('chat/posted', {}),
-        { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-      ),
+      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
     })
     await bob.peer.replay()
     await vi.advanceTimersByTimeAsync(0)
@@ -247,7 +252,8 @@ test('replacement receives a retained event whose handler never started before d
         senderDID: 'alice',
         topicID,
         retain: 'log',
-        payload: await writer.wrap(encodeEventFrame('chat/posted', { text }), {
+        payload: await writer.wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })
@@ -294,7 +300,8 @@ test('a blocked retained handler serialises saved callbacks across batches and p
         senderDID: 'alice',
         topicID,
         retain: 'log',
-        payload: await writer.wrap(encodeEventFrame('chat/posted', {}), {
+        payload: await writer.wrap({
+          bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })
@@ -344,10 +351,10 @@ test('a peer starts hold age only when a paused commit walk catches up', async (
     senderDID: 'alice',
     topicID,
     retain: 'log',
-    payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted', {}),
-      { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-    ),
+    payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    }),
   })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const bob = makeMLSPeer(hub, 'bob', secret, { restartOf: first })
@@ -392,10 +399,10 @@ test('a local commit awaiting its publication acknowledgement suspends app expir
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap(
-        encodeEventFrame('chat/posted', {}),
-        { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-      ),
+      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
     })
     await bob.peer.replay()
     await vi.advanceTimersByTimeAsync(0)
@@ -450,10 +457,10 @@ test('a local commit restores catch-up so a quiet future occurrence still expire
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap(
-        encodeEventFrame('chat/posted', {}),
-        { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-      ),
+      payload: await createFakeCrypto({ epoch: 3, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
     })
     await bob.peer.replay()
     await vi.advanceTimersByTimeAsync(0)
@@ -480,10 +487,10 @@ test('live unsupported outer app versions complete without decrypting or a handl
       senderDID: 'alice',
       topicID,
       retain: 'log',
-      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap(
-        encodeEventFrame('chat/posted', {}),
-        { aad },
-      ),
+      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        aad,
+      }),
     })
     await vi.advanceTimersByTimeAsync(0)
     expect(bob.appCursorStore.stored(topicID)).toBeNull()
@@ -572,10 +579,10 @@ async function futureLane(
   }
   const append = async (epoch: number) => {
     const sequenceID = String(messages.length + 1).padStart(12, '0')
-    const payload = await createFakeCrypto({ epoch, localDID: 'alice' }).wrap(
-      encodeEventFrame('chat/posted', { epoch }),
-      { aad: encodeAppAAD({ topicID, intent: 'log' }) },
-    )
+    const payload = await createFakeCrypto({ epoch, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { epoch } }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    })
     const message = { sequenceID, payload }
     messages.push(message)
     return message
@@ -751,7 +758,7 @@ describe('caught-up future occurrence bounds', () => {
             'chat',
             topicID,
             { ...message, logPosition: message.sequenceID } as never,
-            new FrameEpochError(4, 1),
+            new FrameEpochError({ frameEpoch: 4, handleEpoch: 1 }),
           )
         }
         await vi.advanceTimersByTimeAsync(30_000)
@@ -928,7 +935,7 @@ describe('caught-up future occurrence bounds', () => {
       'chat',
       topicID,
       { ...message, logPosition: message.sequenceID } as never,
-      new FrameEpochError(3, 1),
+      new FrameEpochError({ frameEpoch: 3, handleEpoch: 1 }),
     )
     await fetched.promise
     await vi.advanceTimersByTimeAsync(20_000)
@@ -936,7 +943,7 @@ describe('caught-up future occurrence bounds', () => {
       'chat',
       topicID,
       { ...message, logPosition: message.sequenceID } as never,
-      new FrameEpochError(3, 1),
+      new FrameEpochError({ frameEpoch: 3, handleEpoch: 1 }),
     )
     release.resolve()
     await f.lane.deliver()
@@ -1015,7 +1022,7 @@ describe('caught-up future occurrence bounds', () => {
         payload: await createFakeCrypto({
           epoch: 1,
           localDID: 'alice',
-        }).wrap(encodeEventFrame('chat/posted', {}), { aad }),
+        }).wrap({ bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }), aad }),
       })
       const opens = vi.spyOn(f.reader, 'unwrap')
       await f.lane.deliver()

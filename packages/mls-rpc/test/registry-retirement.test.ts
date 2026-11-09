@@ -138,11 +138,11 @@ for (const mode of ['real-mls', 'double'] as const) {
           activeIncarnation: 1,
         })
         const groupIDB = `${groupID}-other`
-        const { group: handleB } = await createGroup(
-          fixture.identity,
-          groupIDB,
-          fixture.environment.options,
-        )
+        const { group: handleB } = await createGroup({
+          identity: fixture.identity,
+          groupID: groupIDB,
+          ...fixture.environment.options,
+        })
         const keyB = { groupID: groupIDB, incarnation: 1 }
         await expect(
           preparedTransition(

@@ -78,7 +78,7 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
       return epoch === null || epoch === undefined ? null : Number(epoch)
     },
     frameAAD: readMessageAAD,
-    exportSecret: (label, length) => {
+    exportSecret: ({ label, length }) => {
       managed.assertAvailable()
       try {
         assertCryptoSafety(access)
@@ -86,7 +86,7 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
         if (error instanceof GroupSafetyHeldError) return Promise.reject(error)
         throw error
       }
-      return managed.exportSecret(label, length)
+      return managed.exportSecret({ label, length })
     },
     sealEntries: async (bytes) => {
       managed.assertAvailable()
@@ -103,7 +103,7 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
      * Log intent waits once, bounded, for maintenance. Inadmissible admission throws
      * SendNotAdmissibleError (safety holds refuse separately).
      */
-    wrap: async (bytes, opts) => {
+    wrap: async ({ bytes, ...opts }) => {
       assertCryptoSafety(access)
       const aad = opts?.aad ?? new Uint8Array()
       return (await access.seal(bytes, { aad, intent: decodeAppAAD(aad)?.intent ?? 'ephemeral' }))
@@ -112,7 +112,7 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
     pending: access.pending,
     unwrapBatch,
     /** Frame-less receive checks intent, AAD, then epoch. Wrong AAD wins over future epoch. */
-    unwrap: async (bytes, opts) => {
+    unwrap: async ({ bytes, ...opts }) => {
       if (opts?.frame == null) {
         assertCryptoSafety(access)
         const [result] = await access.receive([
@@ -130,7 +130,10 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
           return { payload, senderDID, epoch: handleEpoch, frameEpoch }
         }
         if (result.reason === 'past-epoch' || result.reason === 'future-epoch') {
-          throw new FrameEpochError(result.frameEpoch, result.handleEpoch)
+          throw new FrameEpochError({
+            frameEpoch: result.frameEpoch,
+            handleEpoch: result.handleEpoch,
+          })
         }
         if (result.reason === 'invalid') {
           throw result.error ?? new Error('unwrap: invalid app frame')
@@ -153,7 +156,10 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
         return { payload, senderDID, epoch: result.handleEpoch, frameEpoch }
       }
       if (result.reason === 'past-epoch' || result.reason === 'future-epoch') {
-        throw new FrameEpochError(result.frameEpoch, result.handleEpoch)
+        throw new FrameEpochError({
+          frameEpoch: result.frameEpoch,
+          handleEpoch: result.handleEpoch,
+        })
       }
       if (result.reason === 'malformed-plaintext') {
         throw new InvalidAppEntryError('unwrap: malformed app event plaintext')

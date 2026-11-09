@@ -19,7 +19,7 @@ async function setup() {
   const port = fixture.requester.capturedRecovery
   if (port === undefined) throw new Error('Missing captured port')
   const requestID = 'saved-X'
-  const { request, requestKey } = await fixture.requester.createRecoveryRequest(requestID)
+  const { request, requestKey } = await fixture.requester.createRecoveryRequest({ requestID })
   const pending = await port.applyRecovery(
     await fixture.responder.sealGroupInfo(request, null),
     requestID,
@@ -407,7 +407,7 @@ test.each(['later-present', 'confirmed-absent'] as const)(
         const { publishCommit } = await import('./fixtures/commits.js')
         const captured = bob.mls.capturedRecovery
         if (captured === undefined) throw new Error('Missing captured recovery')
-        const otherRequest = await bob.mls.createRecoveryRequest('other-bob')
+        const otherRequest = await bob.mls.createRecoveryRequest({ requestID: 'other-bob' })
         const other = await captured.applyRecovery(
           await alice.mls.sealGroupInfo(otherRequest.request, alice.controlWalk.head()),
           'other-bob',
@@ -836,7 +836,7 @@ test.each(['lower', 'equal-different', 'no-reply', 'ineligible-reply'] as const)
       await bob.peer.replay()
       const captured = bob.mls.capturedRecovery
       if (captured === undefined) throw new Error('Missing captured port')
-      const held = await bob.mls.createRecoveryRequest('saved-X')
+      const held = await bob.mls.createRecoveryRequest({ requestID: 'saved-X' })
       const pending = await captured.applyRecovery(
         await alice.mls.sealGroupInfo(held.request, null),
         'saved-X',

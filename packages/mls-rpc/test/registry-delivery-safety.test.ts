@@ -64,7 +64,10 @@ const { createMemoryGroupMLS } = (await import(
 }
 
 const frame = (commit: Uint8Array) =>
-  encodeHandshakeFrame(HANDSHAKE_KIND.commit, encodeCommitFrame(commit, new Uint8Array()))
+  encodeHandshakeFrame({
+    kind: HANDSHAKE_KIND.commit,
+    payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+  })
 const { decodeMemoryCommit, tagMemoryCommit } = (await import(
   new URL('../../rpc/test/fixtures/memory-group-mls.ts', import.meta.url).href
 )) as {
@@ -175,7 +178,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             recoverySource: await registry.recoverySource(h.key.groupID),
             options: {},
             identity: {
-              ...createFullIdentity(source.state.signaturePrivateKey),
+              ...createFullIdentity({ privateKey: source.state.signaturePrivateKey }),
               privateKey: source.state.signaturePrivateKey,
             },
           })
@@ -258,17 +261,17 @@ for (const mode of ['real-mls', 'double'] as const) {
             sealed[sealed.length - 1] = requireValue(sealed[sealed.length - 1]) ^ 1
           if (fault === 'sealed-inner') {
             const handle = await h.restoreHostSender()
-            const key = await deriveEntryKey(handle)
+            const key = await deriveEntryKey({ handle })
             try {
-              sealed = sealEntries(key, new Uint8Array([255, 0, 0]))
+              sealed = sealEntries({ key, entries: new Uint8Array([255, 0, 0]) })
             } finally {
               key.fill(0)
             }
           }
-          payload = encodeHandshakeFrame(
-            HANDSHAKE_KIND.commit,
-            encodeCommitFrame(decoded.commit, sealed),
-          )
+          payload = encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit: decoded.commit, sealedEntries: sealed }),
+          })
         }
         if (fault === 'signature') {
           const commit = decoded.commit.slice()
@@ -470,7 +473,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   members: [f.identity.id],
                   recoverySecret: handle.state.keySchedule.exporterSecret,
                   entryDigest: ledgerEntryDigest,
-                  computeLedgerHead: (ids) => toB64U(computeHead(groupID, ids)),
+                  computeLedgerHead: (ids) => toB64U(computeHead({ groupID, entryIDs: ids })),
                   onSafetyHold: (latch) => capability.onSafetyHold(key, latch),
                 })
           if ('restoreState' in mls && typeof mls.restoreState === 'function')

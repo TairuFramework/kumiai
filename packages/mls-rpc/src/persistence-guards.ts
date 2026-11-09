@@ -1,3 +1,4 @@
+import type { CryptoOptions } from '@kokuin/token'
 import {
   assertRetainsKnownEffects,
   type ClientState,
@@ -268,9 +269,20 @@ export function assertPersistedSpentSet(trust: GroupRecoveryTrust): void {
 }
 
 export function assertTrustTransition(
+  previous: null,
+  next: GroupRecoveryTrust,
+  options?: CryptoOptions,
+): void
+export function assertTrustTransition(
   previous: GroupRecoveryTrust | null,
   next: GroupRecoveryTrust,
-): void {
+  options?: CryptoOptions,
+): void | Promise<void>
+export function assertTrustTransition(
+  previous: GroupRecoveryTrust | null,
+  next: GroupRecoveryTrust,
+  options?: CryptoOptions,
+): void | Promise<void> {
   requireCondition(
     typeof next.groupID === 'string' &&
       next.genesisAnchor instanceof Uint8Array &&
@@ -314,6 +326,13 @@ export function assertTrustTransition(
     ...previous.registry.controllers.keys(),
     ...Array.from(previous.registry.devices.values(), (record) => record.controller),
   ])
-  for (const controller of controllers)
-    assertRetainsKnownEffects(controller, previous.registry, next.registry)
+  return (async () => {
+    for (const controller of controllers)
+      await assertRetainsKnownEffects({
+        ...options,
+        controller,
+        known: previous.registry,
+        candidate: next.registry,
+      })
+  })()
 }

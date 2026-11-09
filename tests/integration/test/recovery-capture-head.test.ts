@@ -176,7 +176,7 @@ test.each(['present', 'absent'] as const)(
     await s.bob.restart()
     const again = s.bob
     const requestID = crypto.randomUUID()
-    const staleRequest = await again.mls.createRecoveryRequest(requestID)
+    const staleRequest = await again.mls.createRecoveryRequest({ requestID })
     const staleReply = await sealCapturedGroupInfo({
       group: origin,
       identity: s.alice.identity,

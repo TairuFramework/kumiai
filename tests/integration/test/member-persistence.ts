@@ -119,7 +119,7 @@ export function createMemberPersistence(base: StateStore, initial: GroupHandle):
           const handle = context?.handle
           const trust =
             handle !== undefined && (retained === null || retained.installed.epoch !== epoch)
-              ? recoveryTrustFor(handle, key, retained)
+              ? await recoveryTrustFor(handle, key, retained)
               : null
           let checkpoint: Plan['checkpoint'] = null
           if (previous === null || previous.epoch !== epoch) {

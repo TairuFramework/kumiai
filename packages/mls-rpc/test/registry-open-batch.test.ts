@@ -32,15 +32,17 @@ async function setup(mode: 'real-mls' | 'double') {
   let f = await createRegistryFixture({ mode, setup: 'empty', groupID: `open-batch-${mode}` })
   const remote = randomIdentity()
   const options = f.environment.options ?? {}
-  const base = (await createGroup(f.identity, `open-batch-${mode}`, options)).group
-  const bundle = await createKeyPackageBundle(remote, options)
+  const base = (
+    await createGroup({ identity: f.identity, groupID: `open-batch-${mode}`, ...options })
+  ).group
+  const bundle = await createKeyPackageBundle({ identity: remote, ...options })
   const { invite } = await createInvite({
     group: base,
     identity: f.identity,
     recipientDID: remote.id,
     permission: 'member',
   })
-  const added = await commitInvite(base, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: base, keyPackage: bundle.publicPackage, invite })
   const joined = (
     await processWelcome({
       identity: remote,
@@ -74,10 +76,11 @@ async function setup(mode: 'real-mls' | 'double') {
     entry,
     async seal(
       position: number | string,
-      payload = encodeEventFrame('posted', { text: 'hello' }),
+      payload = encodeEventFrame({ prc: 'posted', data: { text: 'hello' } }),
       topicID = 'app-X',
     ): Promise<OpenAppInput> {
-      const ciphertext = await sender.encrypt(payload, {
+      const ciphertext = await sender.encrypt({
+        plaintext: payload,
         aad: encodeAppAAD({ topicID, intent: 'log' }),
       })
       return {
@@ -313,7 +316,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         wrong.expectedAAD = encodeAppAAD({ topicID: 'wrong', intent: 'log' })
         const advanced = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
         const future = await s.seal('20')
-        future.ciphertext = await advanced.encrypt(encodeEventFrame('posted'), {
+        future.ciphertext = await advanced.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted' }),
           aad: future.expectedAAD,
         })
         future.frame.id = frameID(future.frame.topicID, future.ciphertext)
@@ -389,7 +393,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const future = await s.seal(3)
         // A sender ahead of the receiver supplies a real future-epoch frame.
         const advanced = await s.f.advance(await s.f.restoreHostSender(s.key.groupID))
-        future.ciphertext = await advanced.encrypt(encodeEventFrame('posted'), {
+        future.ciphertext = await advanced.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted' }),
           aad: future.expectedAAD,
         })
         future.frame.id = frameID(future.frame.topicID, future.ciphertext)
@@ -448,8 +453,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('substituted ciphertext cannot claim an unseen frame id or consume either key', () =>
       run(async (s) => {
-        const first = encodeEventFrame('posted', { text: 'first' })
-        const second = encodeEventFrame('posted', { text: 'second' })
+        const first = encodeEventFrame({ prc: 'posted', data: { text: 'first' } })
+        const second = encodeEventFrame({ prc: 'posted', data: { text: 'second' } })
         const c1 = await s.seal(1, first)
         const c2 = await s.seal(2, second)
         const substituted = { ...c1, ciphertext: c2.ciphertext }

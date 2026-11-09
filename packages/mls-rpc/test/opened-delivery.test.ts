@@ -75,7 +75,7 @@ async function setup(
       segment,
       position,
     },
-    payload: encodeEventFrame('posted', { text: id }),
+    payload: encodeEventFrame({ prc: 'posted', data: { text: id } }),
     senderDID: randomIdentity().id,
     epoch: 7,
     idempotencyKey: `original-${id}`,
@@ -1230,8 +1230,12 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
             complete: (id) => binding.complete(id),
           },
         })
-        const anchor = await receiver.exportSecret(APP_TOPIC_LABEL)
-        const topicID = protocolTopic(anchor.secret, anchor.epoch, 'chat')
+        const anchor = await receiver.exportSecret({ label: APP_TOPIC_LABEL })
+        const topicID = protocolTopic({
+          secret: anchor.secret,
+          epoch: anchor.epoch,
+          protocol: 'chat',
+        })
         const cursor = env.fixture.device.groups.ports(env.key).cursor
         const completion = createHandlerCompletion({
           persistence: env.fixture.device.groups,
@@ -1314,7 +1318,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         try {
           const senderDID = randomIdentity().id
           const sender = createFakeCrypto({ epoch: 1, localDID: senderDID })
-          const payload = await sender.wrap(encodeEventFrame('posted', { text: 'retained' }), {
+          const payload = await sender.wrap({
+            bytes: encodeEventFrame({ prc: 'posted', data: { text: 'retained' } }),
             aad: encodeAppAAD({ topicID, intent: 'log' }),
           })
           const published = await hub.publish({ topicID, senderDID, payload, retain: 'log' })
@@ -1643,7 +1648,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                       },
                       senderDID: randomIdentity().id,
                       epoch: 0,
-                      payload: encodeEventFrame('posted', { text: key.groupID }),
+                      payload: encodeEventFrame({ prc: 'posted', data: { text: key.groupID } }),
                       idempotencyKey: key.groupID,
                     },
                   ])
@@ -1756,7 +1761,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   },
                   senderDID: randomIdentity().id,
                   epoch: 0,
-                  payload: encodeEventFrame('posted', { text: 'context' }),
+                  payload: encodeEventFrame({ prc: 'posted', data: { text: 'context' } }),
                   idempotencyKey: 'context',
                 },
               ]),
@@ -1840,7 +1845,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                     },
                     senderDID: randomIdentity().id,
                     epoch: key.incarnation,
-                    payload: encodeEventFrame('posted', { text: 'switched' }),
+                    payload: encodeEventFrame({ prc: 'posted', data: { text: 'switched' } }),
                     idempotencyKey: `key-${key.incarnation}`,
                   },
                 ])

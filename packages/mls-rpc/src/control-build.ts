@@ -336,7 +336,7 @@ export function createStandaloneControlBuildPort(
             sourceState: encodeClientState(scope.handle.state),
             sourceCredential: { ...scope.handle.credential },
             sourceLedger: scope.handle.ledgerTokens,
-            key: await deriveEntryKey(scope.handle, params.entryLabel),
+            key: await deriveEntryKey({ handle: scope.handle, label: params.entryLabel }),
           }
         })
       }
@@ -437,7 +437,11 @@ export function createStandaloneControlBuildPort(
         const { journal: _privateJournal, ...publicBuilt } = host
         assertNotTerminal(params.access)
         const entries = {
-          sealed: sealEntries(key, encodeLedgerEntries(host.bodies), params.runtime),
+          sealed: sealEntries({
+            key,
+            entries: encodeLedgerEntries(host.bodies),
+            runtime: params.runtime,
+          }),
           epoch: identity.epoch,
         }
         const framed = await frame(publicBuilt, entries)

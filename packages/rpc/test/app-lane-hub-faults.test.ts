@@ -38,7 +38,7 @@ afterEach(() => {
 })
 
 const anchor = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-const topicID = protocolTopic(anchor.secret, 1, 'chat')
+const topicID = protocolTopic({ secret: anchor.secret, epoch: 1, protocol: 'chat' })
 const position = (n: number) => String(n).padStart(12, '0')
 const empty = (): HubFetchTopicResult => ({ messages: [], head: null, oldest: null, gap: false })
 const entry = (sequenceID: string, payload: Uint8Array = new Uint8Array([255])): StoredMessage => ({
@@ -149,10 +149,10 @@ function fixture(
   })
   const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
   const sealed = async (text: string, epoch = 1, topic = topicID) =>
-    (epoch === 1 ? sender : createFakeCrypto({ epoch, localDID: 'alice' })).wrap(
-      encodeEventFrame('chat/posted', { text }),
-      { aad: encodeAppAAD({ topicID: topic, intent: 'log' }) },
-    )
+    (epoch === 1 ? sender : createFakeCrypto({ epoch, localDID: 'alice' })).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
+      aad: encodeAppAAD({ topicID: topic, intent: 'log' }),
+    })
   return { lane, reader, rows, complete, seen, cursor, hub, mux, pruned, drains, sealed }
 }
 
@@ -208,7 +208,7 @@ describe('app pulls against a faulty hub', () => {
     await lane.deliver()
     hub.detach('bob')
     const at = params.anchor()
-    const appTopic = protocolTopic(at.secret, at.epoch, 'chat')
+    const appTopic = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: 'chat' })
     const fetch = hub.fetchTopic.bind(hub)
     let requests = 0
     vi.spyOn(hub, 'fetchTopic').mockImplementation(async (request) => {
@@ -326,7 +326,7 @@ describe('app pulls against a faulty hub', () => {
     if (capturedLane == null) throw new Error('missing peer lane')
     const { lane, params } = capturedLane
     const at = params.anchor()
-    const appTopic = protocolTopic(at.secret, at.epoch, 'chat')
+    const appTopic = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: 'chat' })
     await lane.deliver()
     hub.detach('bob')
     const observed = collections()
@@ -374,7 +374,7 @@ describe('app pulls against a faulty hub', () => {
   test('a fair pull fetches every populated topic before fetching another page', async () => {
     const f = fixture({ protocols: { chat, other: chat, third: chat, fourth: chat } })
     const topics = ['chat', 'other', 'third', 'fourth'].map((name) =>
-      protocolTopic(anchor.secret, 1, name),
+      protocolTopic({ secret: anchor.secret, epoch: 1, protocol: name }),
     )
     const fetched: Array<string> = []
     vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async ({ topicID: topic, after }) => {
@@ -415,7 +415,7 @@ describe('app pulls against a faulty hub', () => {
       vi.useFakeTimers()
       const f = fixture({ protocols: { chat, other: chat, third: chat, fourth: chat } })
       const topics = ['chat', 'other', 'third', 'fourth'].map((name) =>
-        protocolTopic(anchor.secret, 1, name),
+        protocolTopic({ secret: anchor.secret, epoch: 1, protocol: name }),
       )
       const messages = new Map(
         await Promise.all(
@@ -596,7 +596,7 @@ describe('app pulls against a faulty hub', () => {
     'replayed entries never move the next transport cursor backwards from %s',
     async (stored) => {
       const f = fixture()
-      if (stored != null) await f.cursor.save(topicID, stored)
+      if (stored != null) await f.cursor.save({ topicID, position: stored })
       const fetch = vi
         .spyOn(f.hub, 'fetchTopic')
         .mockResolvedValueOnce(page([entry('2'), ...Array.from({ length: 99 }, () => entry('1'))]))
@@ -640,7 +640,7 @@ describe('app pulls against a faulty hub', () => {
 
   test('protocol topics share the payload budget', async () => {
     const f = fixture({ protocols: { chat, other: chat } })
-    const otherTopic = protocolTopic(anchor.secret, 1, 'other')
+    const otherTopic = protocolTopic({ secret: anchor.secret, epoch: 1, protocol: 'other' })
     const bytes = new Uint8Array(1024 * 1024).fill(255)
     vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async ({ topicID: topic }) => {
       return page(
@@ -770,7 +770,12 @@ describe('app pulls against a faulty hub', () => {
     try {
       for (let i = 0; i < 50; i++) {
         f.lane.reset()
-        f.lane.note('chat', topicID, entry(position(i + 2)), new FrameEpochError(2, 1))
+        f.lane.note(
+          'chat',
+          topicID,
+          entry(position(i + 2)),
+          new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
+        )
         await flush()
       }
       Object.defineProperty(Promise.prototype, 'then', { value: then })
@@ -849,7 +854,12 @@ describe('app pulls against a faulty hub', () => {
     try {
       await entered.promise
       for (let i = 0; i < 10_000; i++) {
-        f.lane.note('chat', topicID, entry(position(i + 2)), new FrameEpochError(2, 1))
+        f.lane.note(
+          'chat',
+          topicID,
+          entry(position(i + 2)),
+          new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
+        )
         f.lane.kick()
       }
       await flush()
@@ -953,7 +963,7 @@ describe('app pulls against a faulty hub', () => {
       completeTestRecord(
         {
           frame: { id: `restored-${seq}`, topicID, protocol: 'chat', segment: 1, position: seq },
-          payload: encodeEventFrame('chat/posted', { text: seq }),
+          payload: encodeEventFrame({ prc: 'chat/posted', data: { text: seq } }),
           senderDID: 'alice',
         },
         { groupID: 'group', incarnation: 1 },

@@ -66,16 +66,18 @@ async function chainedRecovery() {
     holderGrant,
   }
   let source = (
-    await createGroup(alice, 'recovery-holder-evidence', {
+    await createGroup({
+      identity: alice,
+      groupID: 'recovery-holder-evidence',
       controller: await fixture.bindingFor(alice),
       controllerLog: { chain: binding.prefix, events: [] },
       leafLifetime: 604_800,
       trustedGrantLifetime: 31_536_000,
     })
   ).group
-  const bundle = await createKeyPackageBundle(bob, { controller: binding })
+  const bundle = await createKeyPackageBundle({ identity: bob, controller: binding })
   const { invite } = await createInvite({ group: source, identity: alice, recipientDID: bob.id })
-  const added = await commitInvite(source, bundle.publicPackage, invite)
+  const added = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
   source = added.newGroup
   let member = (
     await processWelcome({
@@ -86,7 +88,8 @@ async function chainedRecovery() {
     })
   ).group
   const newcomer = fixture.agent(81)
-  const nextBundle = await createKeyPackageBundle(newcomer, {
+  const nextBundle = await createKeyPackageBundle({
+    identity: newcomer,
     controller: await fixture.bindingFor(newcomer),
   })
   const nextInvite = await createInvite({
@@ -94,7 +97,13 @@ async function chainedRecovery() {
     identity: alice,
     recipientDID: newcomer.id,
   })
-  source = (await commitInvite(source, nextBundle.publicPackage, nextInvite.invite)).newGroup
+  source = (
+    await commitInvite({
+      group: source,
+      keyPackage: nextBundle.publicPackage,
+      invite: nextInvite.invite,
+    })
+  ).newGroup
   const store = createTransactionalStore(member)
   const requester = (recoveryBinding?: RecoveryBinding) =>
     createGroupMLS({
@@ -179,9 +188,9 @@ async function recover(
   requester: ReturnType<typeof createGroupMLS>,
   requestID: string,
 ) {
-  const { request, requestKey } = await requester.createRecoveryRequest(requestID)
+  const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
   const reply = await fixture.responder.sealGroupInfo(request)
-  const pending = await requester.applyRecovery(reply, requestID, requestKey)
+  const pending = await requester.applyRecovery({ sealed: reply, requestID, requestKey })
   expect(pending).not.toBeNull()
   expect(pending).not.toHaveProperty('renewalRequired')
   if (pending == null || 'renewalRequired' in pending)
@@ -195,7 +204,10 @@ async function acceptRecovery(
 ) {
   const { pending } = await recover(fixture, requester, 'chained-recovery')
   await expect(
-    fixture.responder.processCommit(pending.commit, { senderDID: fixture.bob.id }),
+    fixture.responder.processCommit({
+      commit: pending.commit,
+      context: { senderDID: fixture.bob.id },
+    }),
   ).resolves.toMatchObject({ advanced: true })
   await pending.onAccepted(() => ({
     mutationID: crypto.randomUUID(),
@@ -208,8 +220,8 @@ async function acceptRecovery(
     fixture.binding.holderGrant,
   )
   const plaintext = new TextEncoder().encode('recovered chained member')
-  const sealed = await fixture.member().encrypt(plaintext)
-  await expect(fixture.source().decrypt(sealed)).resolves.toMatchObject({
+  const sealed = await fixture.member().encrypt({ plaintext })
+  await expect(fixture.source().decrypt({ message: sealed })).resolves.toMatchObject({
     payload: plaintext,
     senderDID: fixture.bob.id,
   })
@@ -262,7 +274,10 @@ test('evidenceRefreshMakesNewBindingID', async () => {
   const restarted = fixture.requester(host)
   const refreshed = await restarted.restoreRecovery(pending.serialize(), requestKey)
   await expect(
-    fixture.responder.processCommit(refreshed.commit, { senderDID: fixture.bob.id }),
+    fixture.responder.processCommit({
+      commit: refreshed.commit,
+      context: { senderDID: fixture.bob.id },
+    }),
   ).resolves.toMatchObject({ advanced: true })
   await refreshed.onAccepted(() => ({
     mutationID: 'holder-evidence-adoption',
@@ -271,8 +286,10 @@ test('evidenceRefreshMakesNewBindingID', async () => {
   expect(fixture.member().bindingOfDID(fixture.bob.id)?.holderGrant).toBe(offered.holderGrant)
   await expect(restarted.prepareRecovery()).resolves.toBe('ready')
   const plaintext = new TextEncoder().encode('restored holder evidence')
-  const sealed = await fixture.member().encrypt(plaintext)
-  await expect(fixture.source().decrypt(sealed)).resolves.toMatchObject({ payload: plaintext })
+  const sealed = await fixture.member().encrypt({ plaintext })
+  await expect(fixture.source().decrypt({ message: sealed })).resolves.toMatchObject({
+    payload: plaintext,
+  })
   refreshed.markBindingUnusable()
   await expect(restarted.prepareRecovery()).resolves.toBe('renewal-required')
 })
@@ -307,7 +324,9 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
 test('recovery binding state carries a membership binding', async () => {
   const identity = fixture.agent(41)
   const capability = await fixture.bindingFor(identity)
-  const { group } = await createGroup(identity, 'membership-binding-state', {
+  const { group } = await createGroup({
+    identity,
+    groupID: 'membership-binding-state',
     controller: capability,
     controllerLog: { chain: capability.prefix, events: [] },
   })

@@ -116,7 +116,8 @@ export async function validateRecoveryCommit(
     if (state === undefined) return { epoch }
     const working = denyApplicationSend(
       restrictCommitAuthoring(
-        new GroupHandle({
+        await GroupHandle.create({
+          crypto: group.crypto,
           state,
           credential: decodeStoredValue(
             encodeStoredValue(group.credential),
@@ -131,9 +132,9 @@ export async function validateRecoveryCommit(
     let policyFault = false
     try {
       const policy = group.commitPolicy
-      await working.processMessage(
-        commit,
-        policy === undefined
+      await working.processMessage({
+        message: commit,
+        ...(policy === undefined
           ? undefined
           : {
               commitPolicy: (incoming) => {
@@ -144,8 +145,8 @@ export async function validateRecoveryCommit(
                   throw error
                 }
               },
-            },
-      )
+            }),
+      })
       return { epoch, valid: true }
     } catch (error) {
       if (policyFault) return { epoch }
@@ -399,12 +400,17 @@ export function createControlValidationPort(params: {
             const missing = readCommitEntryIDs(commit).filter((id) => !held.has(id))
             assertNotTerminal()
             const key =
-              missing.length === 0 ? null : await deriveEntryKey(working, params.entryLabel)
+              missing.length === 0
+                ? null
+                : await deriveEntryKey({ handle: working, label: params.entryLabel })
             try {
-              const resolve = createLedgerEntryResolver(sealedEntries, async (blob) => {
-                if (key === null) throw new Error('Unexpected no-entry resolution')
-                assertNotTerminal()
-                return openEntries(key, blob)
+              const resolve = createLedgerEntryResolver({
+                sealedEntries,
+                openEntries: async (blob) => {
+                  if (key === null) throw new Error('Unexpected no-entry resolution')
+                  assertNotTerminal()
+                  return openEntries({ key, sealed: blob })
+                },
               })
               let tokens: Array<string>
               try {
@@ -421,7 +427,7 @@ export function createControlValidationPort(params: {
                 if (
                   missing.includes(id) &&
                   !resolved.has(id) &&
-                  (await verifyLedgerEntry(token)) !== null
+                  (await verifyLedgerEntry({ token })) !== null
                 )
                   resolved.add(id)
               }
@@ -444,14 +450,14 @@ export function createControlValidationPort(params: {
             let key: Uint8Array
             try {
               assertNotTerminal()
-              key = await deriveEntryKey(working, params.entryLabel)
+              key = await deriveEntryKey({ handle: working, label: params.entryLabel })
             } catch (error) {
               localFailure = { error }
               throw error
             }
             try {
               assertNotTerminal()
-              const opened = openEntries(key, copyBytes(sealedEntries))
+              const opened = openEntries({ key, sealed: copyBytes(sealedEntries) })
               try {
                 return decodeLedgerEntries(opened)
               } catch (error) {
@@ -472,9 +478,9 @@ export function createControlValidationPort(params: {
             const before = working.epoch
             const policy = params.options.commitPolicy
             assertNotTerminal()
-            await working.processMessage(
-              commit,
-              policy === undefined
+            await working.processMessage({
+              message: commit,
+              ...(policy === undefined
                 ? undefined
                 : {
                     commitPolicy: (incoming) => {
@@ -485,8 +491,8 @@ export function createControlValidationPort(params: {
                         throw error
                       }
                     },
-                  },
-            )
+                  }),
+            })
             return {
               kind: 'valid',
               header: { ...header, epoch: Number(header.epoch) },

@@ -65,12 +65,12 @@ test.each(['seal', 'put', 'resend'] as const)(
       await queue.accept({
         protocol: 'chat',
         prc: 'posted',
-        data: encodeEventFrame('posted', { value: 1 }),
+        data: encodeEventFrame({ prc: 'posted', data: { value: 1 } }),
       })
       await queue.accept({
         protocol: 'chat',
         prc: 'posted',
-        data: encodeEventFrame('posted', { value: 2 }),
+        data: encodeEventFrame({ prc: 'posted', data: { value: 2 } }),
       })
       delivery.trigger()
       await vi.advanceTimersByTimeAsync(0)
@@ -91,7 +91,7 @@ test.each(['seal', 'put', 'resend'] as const)(
           queue.accept({
             protocol: 'chat',
             prc: 'posted',
-            data: encodeEventFrame('posted', { value: 3 }),
+            data: encodeEventFrame({ prc: 'posted', data: { value: 3 } }),
           }),
         ).rejects.toMatchObject({ reason: 'rotation-required' })
         await vi.advanceTimersByTimeAsync(1_000)
@@ -190,7 +190,7 @@ test.each([false, true])(
       await queue.accept({
         protocol: 'chat',
         prc: 'posted',
-        data: encodeEventFrame('posted', { value: 1 }),
+        data: encodeEventFrame({ prc: 'posted', data: { value: 1 } }),
       })
       delivery.trigger()
       await vi.advanceTimersByTimeAsync(0)

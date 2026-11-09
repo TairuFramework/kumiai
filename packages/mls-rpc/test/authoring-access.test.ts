@@ -81,7 +81,8 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
             return f.access.readControl(async (scope) =>
               commitKeyRotation((await scope.refresh()).handle),
             )
-          if (path === 'open') return f.openAccess().open(commitKeyRotation, async () => {})
+          if (path === 'open')
+            return f.openAccess().open({ fn: commitKeyRotation, persistOpened: async () => {} })
           if (path === 'prepare') {
             const candidate = await f.restoreStored(before.state)
             return f.access.replace(candidate, undefined, async (handle) => {
@@ -142,8 +143,8 @@ test('a cached Welcome is rejected before framing or persistence', async () => {
       recipientDID: recipient.id,
       permission: 'member',
     })
-    const bundle = await createKeyPackageBundle(recipient)
-    const cached = await commitInvite(source, bundle.publicPackage, invite)
+    const bundle = await createKeyPackageBundle({ identity: recipient })
+    const cached = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
     await f.control().apply({ putOperations: [rotationIntent] }, 'intent')
     const before = await f.control().load()
     const stored = await f.stored()
@@ -153,7 +154,11 @@ test('a cached Welcome is rejected before framing or persistence', async () => {
       expectedHead: null,
     }))
     const port = f.port(async (_op, permitted) => {
-      const actual = await commitInvite(permitted, bundle.publicPackage, invite)
+      const actual = await commitInvite({
+        group: permitted,
+        keyPackage: bundle.publicPackage,
+        invite,
+      })
       expect(actual.welcomeMessage).not.toEqual(cached.welcomeMessage)
       return {
         commit: actual.commitMessage,
@@ -324,13 +329,13 @@ function reachableObjects(value: unknown, found = new Set<object>()): Set<object
 test('the permit clone is independent and exact when the live handle receives after capture', async () => {
   const f = await authoringAccessFixture('simple')
   try {
-    const message = await f.remote.handle.encrypt(new Uint8Array([7]))
-    await f.access.mutate((handle) => handle.encrypt(new Uint8Array([8])))
+    const message = await f.remote.handle.encrypt({ plaintext: new Uint8Array([7]) })
+    await f.access.mutate((handle) => handle.encrypt({ plaintext: new Uint8Array([8]) }))
     await f.control().apply({ putOperations: [rotationIntent] }, 'intent')
     const captured = await f.stored()
     const live = await f.access.read((handle) => handle)
     const build = async (op: Operation, permitted: GroupHandle) => {
-      await f.access.mutate((handle) => handle.decrypt(message))
+      await f.access.mutate((handle) => handle.decrypt({ message }))
       expect(encodeClientState(live.state)).not.toEqual(captured.state)
       const objects = reachableObjects(live.state)
       for (const object of reachableObjects(permitted.state))
@@ -689,7 +694,7 @@ test.each(['commit', 'welcome', 'candidate'] as const)(
         recipientDID: recipient.id,
         permission: 'member',
       })
-      const bundle = await createKeyPackageBundle(recipient)
+      const bundle = await createKeyPackageBundle({ identity: recipient })
       await f.control().apply({ putOperations: [rotationIntent] }, 'intent')
       let output: Awaited<ReturnType<typeof f.build>> | undefined
       let validated: Uint8Array | undefined
@@ -697,7 +702,11 @@ test.each(['commit', 'welcome', 'candidate'] as const)(
         access: f.access,
         control: f.control(),
         build: async (_op, permitted) => {
-          const actual = await commitInvite(permitted, bundle.publicPackage, invite)
+          const actual = await commitInvite({
+            group: permitted,
+            keyPackage: bundle.publicPackage,
+            invite,
+          })
           output = {
             commit: actual.commitMessage,
             digest: digestAppliedCommit(actual.commitMessage),
