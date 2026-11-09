@@ -152,13 +152,16 @@ export async function deviceCleanupFixture() {
     let returned = false
     adapter = async () => {
       entered.resolve()
-      const result = await reply.promise
-      returned = true
-      return result
+      try {
+        return await reply.promise
+      } finally {
+        returned = true
+      }
     }
     return {
       entered: entered.promise,
       release: (result: CleanupReply = 'removed') => reply.resolve(result),
+      reject: (error: unknown) => reply.reject(error),
       get returned() {
         return returned
       },

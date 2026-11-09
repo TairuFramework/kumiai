@@ -362,6 +362,160 @@ test('live cleanup alias requests survive cancellation of the active worker', as
   }
 })
 
+test('cleanup aliases share device backoff parking and timer ownership', async () => {
+  for (const trigger of ['runOnce', 'kick'] as const) {
+    for (const response of ['retry', 'throw', 'unsupported'] as const) {
+      const fixture = await setup()
+      const debt = { ...fixture.debt, notAfter: Date.now() / 1000 + 120 }
+      await fixture.write((stores) => stores.cleanup.put(debt))
+      const workerA = fixture.worker()
+      const workerB = fixture.worker(fixture.alias())
+      const pause = fixture.pause()
+      const running = workerA.runOnce()
+      const pending: Array<Promise<void>> = [running]
+      const scenario = `${trigger}/${response}`
+      try {
+        await pause.entered
+        if (trigger === 'runOnce') pending.push(workerB.runOnce())
+        else workerB.kick()
+        if (response === 'throw') pause.reject(new Error('cleanup adapter rejected'))
+        else pause.release(response)
+        await Promise.all(pending)
+        expect(
+          fixture.calls,
+          `${scenario}: alias preserves the first attempt at constant time`,
+        ).toHaveLength(1)
+        expect(vi.getTimerCount(), `${scenario}: exactly one device timer`).toBe(1)
+        expect(await fixture.rows()).toEqual([debt])
+        if (response === 'unsupported') {
+          await vi.advanceTimersByTimeAsync(119_999)
+          await fixture.flushReady()
+          expect(
+            fixture.calls,
+            `${scenario}: unsupported remains parked before expiry`,
+          ).toHaveLength(1)
+          expect(await fixture.rows()).toEqual([debt])
+          await vi.advanceTimersByTimeAsync(1)
+          await fixture.flushReady()
+          expect(await fixture.rows(), `${scenario}: expiry deletes parked debt`).toEqual([])
+          expect(fixture.calls, `${scenario}: expiry invokes no adapter`).toHaveLength(1)
+          expect(vi.getTimerCount()).toBe(0)
+        } else {
+          await vi.advanceTimersByTimeAsync(999)
+          await fixture.flushReady()
+          expect(fixture.calls, `${scenario}: no retry before the shared deadline`).toHaveLength(1)
+          await vi.advanceTimersByTimeAsync(1)
+          await fixture.flushReady()
+          expect(
+            fixture.calls,
+            `${scenario}: exactly one retry at the shared deadline`,
+          ).toHaveLength(2)
+          expect(vi.getTimerCount()).toBe(1)
+          await vi.advanceTimersByTimeAsync(1999)
+          await fixture.flushReady()
+          expect(fixture.calls).toHaveLength(2)
+          await vi.advanceTimersByTimeAsync(1)
+          await fixture.flushReady()
+          expect(
+            fixture.calls,
+            `${scenario}: the shared attempt count doubles backoff`,
+          ).toHaveLength(3)
+          expect(vi.getTimerCount()).toBe(1)
+        }
+        expect(fixture.maxActive).toBe(1)
+      } finally {
+        pause.release()
+        await Promise.all(pending)
+        await workerA.stop()
+        await workerB.stop()
+      }
+    }
+  }
+})
+
+test('cleanup timer ownership follows live device requesters', async () => {
+  for (const response of ['retry', 'unsupported'] as const) {
+    for (const cancellation of ['stop', 'abort'] as const) {
+      const fixture = await setup()
+      const debt = { ...fixture.debt, notAfter: Date.now() / 1000 + 120 }
+      await fixture.write((stores) => stores.cleanup.put(debt))
+      fixture.reply(async () => response)
+      const workerA = fixture.worker()
+      const workerB = fixture.worker(fixture.alias())
+      const workers = [workerA, workerB]
+      const scenario = `${response}/${cancellation}`
+      try {
+        await workerA.runOnce()
+        await workerB.runOnce()
+        expect(fixture.calls).toHaveLength(1)
+        expect(vi.getTimerCount()).toBe(1)
+        if (cancellation === 'stop') await workerB.stop()
+        else workerB.controller.abort()
+        expect(vi.getTimerCount(), `${scenario}: timer rehomed to a live requester`).toBe(1)
+        if (response === 'retry') {
+          await vi.advanceTimersByTimeAsync(999)
+          await fixture.flushReady()
+          expect(fixture.calls).toHaveLength(1)
+          await vi.advanceTimersByTimeAsync(1)
+          await fixture.flushReady()
+          expect(workerA.calls, `${scenario}: live owner performs the due retry`).toHaveLength(2)
+          expect(workerB.calls, `${scenario}: stopped owner receives no adapter call`).toHaveLength(
+            0,
+          )
+          expect(vi.getTimerCount()).toBe(1)
+          await workerA.stop()
+          expect(vi.getTimerCount(), `${scenario}: no live requester clears the timer`).toBe(0)
+          const replacement = fixture.worker(fixture.alias())
+          workers.push(replacement)
+          await replacement.runOnce()
+          expect(
+            fixture.calls,
+            `${scenario}: same-slot reconstruction retains backoff`,
+          ).toHaveLength(2)
+          expect(vi.getTimerCount()).toBe(1)
+          await vi.advanceTimersByTimeAsync(1999)
+          await fixture.flushReady()
+          expect(fixture.calls).toHaveLength(2)
+          await vi.advanceTimersByTimeAsync(1)
+          await fixture.flushReady()
+          expect(replacement.calls).toHaveLength(1)
+          expect(fixture.calls, `${scenario}: deadline survives timer rehoming`).toHaveLength(3)
+        } else {
+          await vi.advanceTimersByTimeAsync(119_999)
+          await fixture.flushReady()
+          expect(fixture.calls).toHaveLength(1)
+          expect(await fixture.rows()).toEqual([debt])
+          await vi.advanceTimersByTimeAsync(1)
+          await fixture.flushReady()
+          expect(await fixture.rows(), `${scenario}: live owner expires parked debt`).toEqual([])
+          expect(fixture.calls).toHaveLength(1)
+          expect(vi.getTimerCount()).toBe(0)
+        }
+      } finally {
+        await Promise.all(workers.map((worker) => worker.stop()))
+      }
+    }
+  }
+
+  const fixture = await setup()
+  fixture.reply(async () => 'unsupported')
+  const first = fixture.worker()
+  await first.runOnce()
+  await first.stop()
+  expect(vi.getTimerCount(), 'last stopped owner leaves no timer').toBe(0)
+  const sameSlot = fixture.worker(fixture.alias())
+  await sameSlot.runOnce()
+  expect(fixture.calls, 'same coordinator retains unsupported parking').toHaveLength(1)
+  expect(vi.getTimerCount()).toBe(1)
+  await sameSlot.stop()
+  expect(vi.getTimerCount()).toBe(0)
+  const restarted = fixture.worker(fixture.reconstruct())
+  await restarted.runOnce()
+  expect(fixture.calls, 'new coordinator may retry unsupported immediately').toHaveLength(2)
+  await restarted.stop()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 test('cleanup completion cannot delete a replaced row', async () => {
   const fixture = await setup()
   const worker = fixture.worker()
