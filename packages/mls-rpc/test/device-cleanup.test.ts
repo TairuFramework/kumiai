@@ -1,0 +1,369 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+
+import { deviceEntryCapability } from '../src/device-entry-capability.js'
+import type { HubCleanupRow } from '../src/persistence-types.js'
+import { deviceCleanupFixture } from './fixtures/device-cleanup.js'
+import { installSeed, makeStorageSeed, nextChange } from './fixtures/storage-seed.js'
+
+const fixtures: Array<Awaited<ReturnType<typeof deviceCleanupFixture>>> = []
+async function setup() {
+  const fixture = await deviceCleanupFixture()
+  fixtures.push(fixture)
+  return fixture
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  vi.setSystemTime(2_000_000_000_000)
+})
+afterEach(async () => {
+  for (const fixture of fixtures.splice(0)) await fixture.close()
+  vi.useRealTimers()
+})
+
+test('cleanup retry and throws retain debt with capped backoff', async () => {
+  const fixture = await setup()
+  const worker = fixture.worker()
+  fixture.reply(async () => {
+    if (fixture.calls.length % 2 === 0) throw new Error('cleanup backend unavailable')
+    return 'retry'
+  })
+  await worker.runOnce()
+  expect(fixture.calls).toHaveLength(1)
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]) {
+    const count = fixture.calls.length
+    await vi.advanceTimersByTimeAsync(delay - 1)
+    await fixture.flushReady()
+    expect(fixture.calls, `no retry before ${delay} ms`).toHaveLength(count)
+    expect(await fixture.rows()).toEqual([fixture.debt])
+    await vi.advanceTimersByTimeAsync(1)
+    await fixture.flushReady()
+    expect(fixture.calls, `one retry at ${delay} ms`).toHaveLength(count + 1)
+    expect(await fixture.rows()).toEqual([fixture.debt])
+  }
+  await worker.stop()
+  await fixture.worker(fixture.reconstruct()).runOnce()
+  expect(fixture.calls).toHaveLength(10)
+})
+
+test('cleanup removes only confirmed removed or expired rows', async () => {
+  const fixture = await setup()
+  const debts: Array<HubCleanupRow> = ['removed', 'expired', 'retry', 'throw'].map((id) => ({
+    ...fixture.debt,
+    id,
+  }))
+  await fixture.write(async (stores) => {
+    await stores.cleanup.remove(fixture.debt.id)
+    for (const row of debts) await stores.cleanup.put(row)
+  })
+  const groupBefore = fixture.db.snapshot(fixture.seed.key.groupID)
+  const receiptBefore = fixture.db.snapshot()['device-receipt']
+  const keysBefore = fixture.db.snapshot()['device-package']
+  fixture.reply(async (row) => {
+    if (row.id === 'throw') throw new Error('adapter failed')
+    if (row.id === 'removed') row.ref = 'adapter mutated its input'
+    if (row.id === 'removed' || row.id === 'expired') return row.id
+    return 'retry'
+  })
+  const worker = fixture.worker()
+  await worker.runOnce()
+  expect(
+    await fixture.rows(),
+    'confirmed replies remove debt despite adapter input mutation',
+  ).toEqual(debts.filter((row) => ['retry', 'throw'].includes(row.id)))
+  await worker.runOnce()
+  expect(fixture.calls.map((row) => row.id)).toEqual(['expired', 'removed', 'retry', 'throw'])
+  expect(fixture.db.snapshot()['device-receipt']).toEqual(receiptBefore)
+  expect(fixture.db.snapshot()['device-package']).toEqual(keysBefore)
+  expect(await fixture.receipt()).toEqual({ groupID: fixture.seed.key.groupID })
+  expect(fixture.db.snapshot(fixture.seed.key.groupID)).toEqual(groupBefore)
+  expect(await fixture.persistence.groups.loadState(fixture.seed.key)).toMatchObject({
+    deleted: false,
+    terminal: false,
+  })
+})
+
+test('cleanup expiry uses seconds at the exact boundary', async () => {
+  const fixture = await setup()
+  const debt = { ...fixture.debt, notAfter: Date.now() / 1000 + 1 }
+  await fixture.write((stores) => stores.cleanup.put(debt))
+  const worker = fixture.worker()
+  vi.setSystemTime(debt.notAfter * 1000 - 1)
+  await worker.runOnce()
+  expect(await fixture.rows(), 'not expired one millisecond before boundary').toEqual([debt])
+  expect(fixture.calls).toHaveLength(1)
+  vi.setSystemTime(debt.notAfter * 1000)
+  await worker.runOnce()
+  expect(await fixture.rows(), 'expiry removes debt at the seconds boundary').toEqual([])
+  expect(fixture.calls, 'expiry needs no adapter invocation').toHaveLength(1)
+  expect(await fixture.receipt()).toEqual({ groupID: debt.groupID })
+
+  await fixture.write((stores) => stores.cleanup.put(debt))
+  const transition = vi.spyOn(fixture.persistence, 'transition')
+  transition.mockRejectedValueOnce(new Error('expired debt removal backend failure'))
+  await worker.runOnce()
+  expect(await fixture.rows()).toEqual([debt])
+  await worker.runOnce()
+  expect(transition, 'expired removal failures also respect backoff').toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(999)
+  await fixture.flushReady()
+  expect(transition).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  await fixture.flushReady()
+  expect(transition).toHaveBeenCalledTimes(2)
+  expect(await fixture.rows()).toEqual([])
+  expect(fixture.calls).toHaveLength(1)
+})
+
+test('unsupported cleanup parks until expiry or reconstruction', async () => {
+  const fixture = await setup()
+  const debt = { ...fixture.debt, notAfter: Date.now() / 1000 + 120 }
+  await fixture.write((stores) => stores.cleanup.put(debt))
+  fixture.reply(async () => 'unsupported')
+  const worker = fixture.worker()
+  await worker.runOnce()
+  expect(await fixture.rows(), 'unsupported retains the exact debt').toEqual([debt])
+  for (let round = 0; round < 3; round++) {
+    worker.kick()
+    await worker.runOnce()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await fixture.flushReady()
+  }
+  expect(fixture.calls, 'unsupported is parked before expiry').toHaveLength(1)
+  await worker.stop()
+  const reconstructed = fixture.reconstruct()
+  const restarted = fixture.worker(reconstructed)
+  await restarted.runOnce()
+  expect(fixture.calls, 'reconstruction retries unsupported once').toHaveLength(2)
+  await vi.advanceTimersByTimeAsync(90_000)
+  await fixture.flushReady()
+  const capability = deviceEntryCapability(reconstructed)
+  if (capability === null) throw new Error('Missing device Read')
+  expect(await capability.read((stores) => stores.cleanup.list())).toEqual([])
+  expect(fixture.calls).toHaveLength(2)
+})
+
+test('concurrent cleanup kicks coalesce per device', async () => {
+  const fixture = await setup()
+  const pause = fixture.pause()
+  const worker = fixture.worker()
+  const alias = fixture.worker(fixture.alias())
+  const pending: Array<Promise<void>> = [worker.runOnce()]
+  try {
+    await pause.entered
+    for (let count = 0; count < 20; count++) {
+      worker.kick()
+      alias.kick()
+      pending.push(worker.runOnce(), alias.runOnce())
+    }
+    await fixture.flushReady()
+    expect(fixture.calls, 'one invocation for the selected row').toHaveLength(1)
+    expect(fixture.maxActive, 'one active pass across coordinator aliases').toBe(1)
+  } finally {
+    pause.release()
+    await Promise.all(pending)
+  }
+  expect(fixture.calls).toHaveLength(1)
+  expect(await fixture.rows()).toEqual([])
+})
+
+test('cleanup completion cannot delete a replaced row', async () => {
+  const fixture = await setup()
+  const worker = fixture.worker()
+  const replacements: Array<Partial<HubCleanupRow>> = [
+    { sourceID: 'replacement-source' },
+    { ref: 'replacement-ref' },
+    { kind: 'last-resort' },
+    { groupID: null },
+    { notAfter: fixture.debt.notAfter + 1 },
+    { id: 'replacement-cleanup' },
+  ]
+  for (const fields of replacements) {
+    await fixture.write(async (stores) => {
+      for (const row of await stores.cleanup.list()) await stores.cleanup.remove(row.id)
+      await stores.cleanup.put(fixture.debt)
+    })
+    const pause = fixture.pause()
+    const running = worker.runOnce()
+    try {
+      await pause.entered
+      const replacement = { ...fixture.debt, ...fields }
+      await fixture.write(async (stores) => {
+        await stores.cleanup.remove(fixture.debt.id)
+        await stores.cleanup.put(replacement)
+      })
+      const sealed = fixture.db.snapshot()['device-cleanup']
+      pause.release()
+      await running
+      expect(await fixture.rows(), `replacement ${Object.keys(fields)[0]} survives`).toEqual([
+        replacement,
+      ])
+      expect(fixture.db.snapshot()['device-cleanup']).toEqual(sealed)
+      fixture.reply(async () => 'removed')
+      await worker.runOnce()
+      expect(await fixture.rows(), 'a fresh pass can remove the replacement').toEqual([])
+    } finally {
+      pause.release()
+      await running
+    }
+  }
+})
+
+test('cleanup stop cancels timers and joins started calls', async () => {
+  const fixture = await setup()
+  const retrying = fixture.worker()
+  await retrying.runOnce()
+  expect(vi.getTimerCount()).toBe(1)
+  await retrying.stop()
+  expect(vi.getTimerCount(), 'stop cancels the pending retry timer').toBe(0)
+  await vi.advanceTimersByTimeAsync(2000)
+  await fixture.flushReady()
+  expect(fixture.calls, 'stop clears scheduled retries').toHaveLength(1)
+  const worker = fixture.worker()
+  const pause = fixture.pause()
+  await fixture.write((stores) => stores.cleanup.put({ ...fixture.debt, id: 'second-row' }))
+  const running = worker.runOnce()
+  let stopped = false
+  let stopping: Promise<void> | undefined
+  try {
+    await pause.entered
+    worker.controller.abort()
+    stopping = worker.stop().then(() => {
+      stopped = true
+    })
+    await fixture.flushReady()
+    expect(stopped, 'stop joins the already-started adapter').toBe(false)
+    pause.release()
+    await running
+    await stopping
+    expect(stopped).toBe(true)
+    expect(await fixture.rows(), 'aborted completion deletes no debt').toHaveLength(2)
+    expect(fixture.calls, 'abort initiates no next adapter').toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(120_000)
+    worker.kick()
+    await worker.runOnce()
+    await fixture.flushReady()
+    expect(fixture.calls, 'no adapter after stop').toHaveLength(2)
+    expect(vi.getTimerCount(), 'stop leaves no cleanup timers').toBe(0)
+  } finally {
+    pause.release()
+    await running
+    await stopping
+  }
+
+  const abortOnly = await setup()
+  const abortedWorker = abortOnly.worker()
+  const abortedPause = abortOnly.pause()
+  const abortedRun = abortedWorker.runOnce()
+  try {
+    await abortedPause.entered
+    abortedWorker.controller.abort()
+    abortedPause.release()
+    await abortedRun
+    expect(await abortOnly.rows(), 'signal abort alone prevents late deletion').toEqual([
+      abortOnly.debt,
+    ])
+    await vi.advanceTimersByTimeAsync(120_000)
+    await abortOnly.flushReady()
+    expect(abortOnly.calls, 'signal abort schedules no retry').toHaveLength(1)
+  } finally {
+    abortedPause.release()
+    await abortedRun
+    await abortedWorker.stop()
+  }
+})
+
+test('device network refusal precedes cleanup adapter invocation', async () => {
+  for (const reason of ['declared', 'disposed', 'aborted']) {
+    const fixture = await setup()
+    const worker = fixture.worker()
+    if (reason === 'declared')
+      await fixture.write((stores) =>
+        stores.restore.save({ id: 'declared-restore', stage: 'invalidate', remainingGroups: [] }),
+      )
+    if (reason === 'aborted') worker.controller.abort()
+    else fixture.refuse(new Error(`device ${reason}`))
+    await worker.runOnce()
+    expect(fixture.calls, `${reason} refuses before adapter`).toHaveLength(0)
+    expect(await fixture.rows()).toEqual([fixture.debt])
+  }
+  const live = await setup()
+  live.reply(async () => 'removed')
+  await live.worker().runOnce()
+  expect(live.admissionCalls).toBe(1)
+  expect(live.calls, 'independent live device progresses').toHaveLength(1)
+  expect(await live.rows()).toEqual([])
+})
+
+test('cleanup survives source retirement and reconstruction', async () => {
+  const fixture = await setup()
+  const worker = fixture.worker()
+  await worker.runOnce()
+  await worker.stop()
+  await fixture.retire()
+  expect(await fixture.persistence.groups.load(fixture.seed.key.groupID)).toMatchObject({
+    activeIncarnation: null,
+  })
+  expect(await fixture.persistence.groups.loadState(fixture.seed.key)).toMatchObject({
+    deleted: true,
+  })
+  expect(await fixture.rows()).toEqual([fixture.debt])
+  const reopened = fixture.reconstruct()
+  const privateRead = vi.spyOn(reopened.groups, 'loadState')
+  const groupRead = vi.spyOn(reopened.groups, 'load')
+  const trustRead = vi.spyOn(reopened.groups, 'loadTrust')
+  fixture.reply(async () => 'removed')
+  await fixture.worker(reopened).runOnce()
+  const capability = deviceEntryCapability(reopened)
+  if (capability === null) throw new Error('Missing device Read')
+  expect(await capability.read((stores) => stores.cleanup.list())).toEqual([])
+  expect(privateRead).not.toHaveBeenCalled()
+  expect(groupRead).not.toHaveBeenCalled()
+  expect(trustRead).not.toHaveBeenCalled()
+  expect(
+    await capability.read((stores) => stores.ordinary(fixture.sourceID).receipt(fixture.debt.ref)),
+  ).toEqual({ groupID: fixture.seed.key.groupID })
+  expect(
+    await capability.read((stores) => stores.ordinary(fixture.sourceID).list(reopened.ownerDID)),
+  ).toEqual([])
+})
+
+test('cleanup adapter wait releases device ownership', async () => {
+  const fixture = await setup()
+  const seedB = await makeStorageSeed({ id: 'group-B', incarnation: 1, epoch: 2, mode: 'double' })
+  await installSeed(fixture.persistence.groups, seedB, 'install-independent-B')
+  const changeB = await nextChange(fixture.persistence.groups, 'group-B', 'independent-B')
+  const pause = fixture.pause()
+  const worker = fixture.worker()
+  expect(fixture.hasCanonicalPackage(fixture.freshRef)).toBe(false)
+  const running = worker.runOnce()
+  let provisioned = false
+  let committedB = false
+  const pending: Array<Promise<unknown>> = [running]
+  try {
+    await pause.entered
+    pending.push(
+      fixture.provision().then(() => {
+        provisioned = true
+      }),
+    )
+    pending.push(
+      fixture.persistence.groups.transition(changeB, async (stores) => {
+        stores.tx.onCommit(() => {
+          committedB = true
+        })
+      }),
+    )
+    await fixture.flushReady()
+    expect(provisioned, 'same-device provisioning completes while cleanup adapter is paused').toBe(
+      true,
+    )
+    expect(fixture.hasCanonicalPackage(fixture.freshRef), 'canonical package row exists').toBe(true)
+    expect(pause.returned, 'adapter has not returned at the provisioning milestone').toBe(false)
+    expect(committedB, 'independent group B commits during adapter wait').toBe(true)
+  } finally {
+    pause.release()
+    await Promise.all(pending)
+  }
+  expect(await fixture.rows()).toEqual([])
+})
