@@ -236,8 +236,10 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
       )
         throw new SeedAdmissionRefusedError({ reason: 'invalid-package-use' })
       const mutationID = crypto.randomUUID()
-      let captured!: Awaited<ReturnType<typeof relinquishSend>>
-      let base!: ReturnType<typeof capturedRecord>
+      // A host persistence callback may enter a root store while holding this serializer.
+      // Drain it after lifecycle admission, before acquiring either destination owner.
+      const captured = await relinquishSend(group)
+      const base = capturedRecord(captured, { groupID, incarnation: 1 }, 1)
       let installed!: GroupHandle
       let welcome!: { epoch: number; epochAuthenticator: Uint8Array }
       async function packageRecord(reads: Pick<DeviceEntryReads, 'ordinary' | 'lastResort'>) {
@@ -306,8 +308,6 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
       }
       const admission = await inspect(async (reads) => {
         const scope = sourceCryptoScope(entryReadsAttempt(reads), () => {})
-        captured = await scope.call(() => relinquishSend(group))
-        base = capturedRecord(captured, { groupID, incarnation: 1 }, 1)
         installed = scope.protect(
           await scope.call(() => restoreCaptured(params.environment, base, scope)),
         )
@@ -596,7 +596,7 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
     if (executor === undefined) throw new GroupStateConflictError('Missing destination executor')
     params.capability.assertRoot()
     deviceEntry.assertRoot()
-    // Sender revocation is synchronous. Capture still waits for destination admission.
+    // Sender revocation is synchronous. Capture waits for device lifecycle admission.
     denyApplicationSend(group)
     const key = await executeWelcomeInstall(executor, {
       command: 'welcome.install',

@@ -27,6 +27,7 @@ import {
 } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
+import { flushReady } from './fixtures/source-executor.js'
 
 const fixtures: Array<RegistryFixture> = []
 afterEach(async () => {
@@ -653,12 +654,21 @@ for (const mode of ['real-mls', 'double'] as const) {
       const frame = await group.sender.handle.encrypt({ plaintext: new Uint8Array([7]) })
       const entered = deferred<void>()
       const released = deferred<void>()
+      const cleanup = deferred<void>()
+      let rootReadDone = false
+      let rootRead: Promise<unknown> | undefined
       const decrypting = input.decryptStaged({
         message: frame,
         opts: {},
         persist: async () => {
           entered.resolve()
           await released.promise
+          rootRead = fixture.device.groups.load(input.groupID).then((record) => {
+            rootReadDone = true
+            return record
+          })
+          // The escape only releases a broken implementation during test cleanup.
+          await Promise.race([rootRead, cleanup.promise])
         },
       })
       await entered.promise
@@ -670,10 +680,17 @@ for (const mode of ['real-mls', 'double'] as const) {
           settled = true
         })
       try {
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await flushReady()
         expect(settled).toBe(false)
+        released.resolve()
+        await flushReady()
+        expect(rootReadDone, 'host persistence root read completes while seed drains input').toBe(
+          true,
+        )
       } finally {
         released.resolve()
+        cleanup.resolve()
+        await Promise.allSettled([decrypting, installing, rootRead])
       }
       await decrypting
       const key = await installing
