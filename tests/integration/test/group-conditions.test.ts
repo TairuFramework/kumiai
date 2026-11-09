@@ -400,7 +400,7 @@ test('not member device exits only through an explicit admitted successor', asyn
   await expect(
     device.registry.seed(await device.makeHandle(2, f.key.groupID), {
       replace: true,
-      packageUse: { sourceID: 'source', ref: 'old-welcome', kind: 'ordinary' },
+      packageUse: await device.packageUse(),
     }),
   ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'successor-tombstone' })
 })

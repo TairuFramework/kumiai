@@ -43,7 +43,8 @@ export async function sourceReplayFixture(
   })
   f.environment.recoveryBinding = configuration.recoveryBinding
   const welcome = welcomeSource ? await f.welcomeHistory('last-resort') : null
-  if (welcome !== null) await f.registry.seed(welcome.exact, { packageUse: welcome.packageUse })
+  if (welcome !== null)
+    await f.registry.seed(welcome.exact, { packageUse: welcome.packageUses.exact })
   const key = { groupID: 'replay', incarnation: 1 }
   if (configuration.source !== undefined) {
     const group = await registryHandle({

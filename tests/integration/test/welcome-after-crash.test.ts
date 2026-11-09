@@ -2,26 +2,24 @@ import { randomIdentity } from '@kokuin/token'
 import {
   commitInvite,
   createInvite,
-  decodeClientState,
-  decodeKeyPackage,
-  decodePrivateKeyPackage,
+  createKeyPackageBundle,
   encodeClientState,
-  encodeKeyPackage,
-  encodePrivateKeyPackage,
   type GroupHandle,
-  type KeyPackageBundle,
-  keyPackageRef,
   removeMember,
-  restoreGroup,
 } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { forkEventID, type WelcomeObligation } from '@kumiai/rpc'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { judgeWelcomeAdmission } from '../../../packages/mls-hub/src/admission.js'
 import { type BundleSource, openWelcome } from '../../../packages/mls-hub/src/join.js'
-import { createMemoryKeyPackagePoolStore } from '../../../packages/mls-hub/src/pool-store.js'
+import { createMemoryPackageStores } from '../../../packages/mls-rpc/src/memory-package-stores.js'
+import {
+  createDevicePackages,
+  provisionDevicePackage,
+} from '../../../packages/mls-rpc/test/fixtures/device-packages.js'
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
+import { createRegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import {
   buildInviteCommit,
   createEntryBodies,
@@ -49,33 +47,33 @@ async function setup() {
     invitee,
     bodies: createEntryBodies(),
   })
-  const store = createMemoryKeyPackagePoolStore()
-  const ref = await keyPackageRef({ keyPackage: material.bundle.publicPackage })
-  await store.put({
-    ownerDID: invitee.id,
-    record: {
-      kind: 'ordinary',
-      ref,
-      keyPackage: encodeKeyPackage(material.bundle.publicPackage),
-      privatePackage: encodePrivateKeyPackage(material.bundle.privatePackage),
-      notAfter: Number(material.bundle.publicPackage.leafNode.lifetime.notAfter),
-    },
+  const device = await createRegistryFixture({
+    mode: 'real-mls',
+    setup: 'empty',
+    groupID: 'welcome-crash',
+    identity: invitee,
+    options: { resolveLedgerEntries: entrySlot.resolve },
   })
-  const source: BundleSource = {
+  onTestFinished(() => device.close())
+  const use = await provisionDevicePackage({
+    device: device.device,
+    options: device.environment.options,
+    identity: invitee,
     sourceID: 'invitee-pool',
     kind: 'ordinary',
-    bundles: async () => {
-      return (await store.list(invitee.id)).map((row): KeyPackageBundle => {
-        const publicPackage = decodeKeyPackage(row.keyPackage)
-        const privatePackage = decodePrivateKeyPackage(row.privatePackage)
-        if (publicPackage == null || privatePackage == null) throw new Error('Invalid bundle')
-        return { publicPackage, privatePackage, ownerDID: invitee.id }
-      })
-    },
-    consume: store.consume,
-    receipt: store.receipt,
-  }
-  return { hub, member, material, invitee, source, store, ref, entrySlot }
+    bundle: material.bundle,
+  })
+  Object.assign(
+    device.packages,
+    createDevicePackages(device.device, [{ sourceID: 'invitee-pool', kind: 'ordinary' }]),
+  )
+  const source: BundleSource | undefined = device.packages.sources[0]
+  if (source === undefined) throw new Error('Missing package source')
+  const store = createMemoryPackageStores({
+    device: device.device,
+    sourceID: 'invitee-pool',
+  }).ordinary
+  return { hub, member, material, invitee, source, store, ref: use.ref, entrySlot, device }
 }
 
 function decodeArtifact(bytes: Uint8Array): {
@@ -169,6 +167,7 @@ test('Welcome after crash: restart delivers the complete invitation after instal
     if (artifact == null) throw new Error('No invitation after restart')
     const opened = await openWelcome([ctx.source], {
       identity: ctx.invitee,
+      options: ctx.device.environment.options,
       ...decodeArtifact(artifact),
     })
     if (!('joined' in opened)) throw new Error('Expected fresh join')
@@ -239,6 +238,7 @@ test('restart after handoff acknowledgement walks the own invite before Welcome 
     expect((await restarted.control.load()).welcomes).toEqual([])
     const opened = await openWelcome([ctx.source], {
       identity: ctx.invitee,
+      options: ctx.device.environment.options,
       ...decodeArtifact(speculative.bytes),
     })
     if (!('joined' in opened)) throw new Error('Expected fresh join')
@@ -252,107 +252,65 @@ test('restart after handoff acknowledgement walks the own invite before Welcome 
   }
 })
 
-test.each(['joined-before-consume', 'consume-mid-transaction', 'consumed-before-ack'] as const)(
+test.each(['before-install', 'mid-install', 'installed-before-ack'] as const)(
   'invitee crash boundary: %s',
   async (boundary) => {
     const ctx = await setup()
+    let cold: Awaited<ReturnType<typeof createRegistryFixture>> | undefined
     try {
       const artifact = await deliverArtifact(ctx)
-      const opened = await openWelcome([ctx.source], { identity: ctx.invitee, ...artifact })
-      if (!('joined' in opened)) throw new Error('Expected fresh join')
-      const database = createMemoryHostDatabase()
-      const groupID = opened.joined.group.groupID
-      await database.seed(groupID, encodeClientState(opened.joined.group.state))
-      const persisted = structuredClone({
-        control: await database.control(groupID, { groupID, incarnation: 1 }).load(),
-        state: encodeClientState(opened.joined.group.state),
-        ledger: opened.joined.group.ledgerTokens,
-        packageUse: opened.packageUse as typeof opened.packageUse | null,
-        spentEpochAuthenticators: [
-          opened.joined.group.state.keySchedule.epochAuthenticator.slice(),
-        ],
+      const opened = await openWelcome([ctx.source], {
+        identity: ctx.invitee,
+        options: ctx.device.environment.options,
+        ...artifact,
       })
-      const state = decodeClientState(persisted.state)
-      if (state == null) throw new Error('Invalid saved joined state')
-      const saved = {
-        group: await restoreGroup({
-          state,
-          credential: opened.joined.group.credential,
-          ledgerEntries: persisted.ledger,
-        }),
-        packageUse: persisted.packageUse,
-      }
-      if (boundary === 'consume-mid-transaction') {
-        const set = Map.prototype.set
-        const fault = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
-          this: Map<unknown, unknown>,
-          key,
-          value,
-        ) {
-          if (value?.groupID === saved.group.groupID) throw new Error('receipt write interrupted')
-          return set.call(this, key, value)
-        })
-        await expect(ctx.source.consume(ctx.ref, saved.group.groupID)).rejects.toThrow(
-          'receipt write interrupted',
-        )
-        fault.mockRestore()
-        expect(await ctx.store.list(ctx.invitee.id)).toHaveLength(1)
+      if (!('joined' in opened)) throw new Error('Expected fresh join')
+      const groupID = opened.joined.group.groupID
+      if (boundary === 'mid-install') {
+        ctx.device.armNextWorkFault('after-first-write')
+        await expect(
+          ctx.device.registry.seed(opened.joined.group, { packageUse: opened.packageUse }),
+        ).rejects.toThrow('Injected after-first-write failure')
+        expect(await ctx.device.device.groups.load(groupID)).toBeNull()
         expect(await ctx.source.receipt(ctx.ref)).toBeNull()
+        expect(await ctx.store.list(ctx.invitee.id)).toHaveLength(1)
       }
-      if (boundary === 'joined-before-consume') {
-        const repeated = await openWelcome([ctx.source], { identity: ctx.invitee, ...artifact })
-        if (!('joined' in repeated)) throw new Error('Package was consumed before the host saved')
-        expect(
-          judgeWelcomeAdmission({
-            held: {
-              incarnation: 1,
-              epoch: Number(saved.group.epoch),
-              deleted: false,
-              forkHalted: persisted.control.forkHalt !== null,
-            },
-            spentEpochAuthenticators: persisted.spentEpochAuthenticators,
-            welcome: {
-              epoch: Number(repeated.joined.group.epoch),
-              epochAuthenticator: repeated.joined.group.state.keySchedule.epochAuthenticator,
-            },
-          }),
-        ).toBe('refused')
+      if (boundary === 'installed-before-ack')
+        await ctx.device.registry.seed(opened.joined.group, { packageUse: opened.packageUse })
+      cold = await ctx.device.reopen()
+      Object.assign(
+        cold.packages,
+        createDevicePackages(cold.device, [{ sourceID: 'invitee-pool', kind: 'ordinary' }]),
+      )
+      const source = cold.packages.sources[0]
+      if (source === undefined) throw new Error('Missing reopened source')
+      if (boundary !== 'installed-before-ack') {
+        expect(await cold.device.groups.load(groupID)).toBeNull()
+        expect(await source.receipt(ctx.ref)).toBeNull()
+        const retry = await openWelcome([source], {
+          identity: ctx.invitee,
+          options: cold.environment.options,
+          ...artifact,
+        })
+        if (!('joined' in retry)) throw new Error('Rolled back package must remain usable')
+        await cold.registry.seed(retry.joined.group, { packageUse: retry.packageUse })
       }
-      if (boundary === 'consumed-before-ack') await ctx.source.consume(ctx.ref, saved.group.groupID)
-      // Startup finishes the saved packageUse before clearing it, including an already committed consume.
-      if (saved.packageUse != null) {
-        expect(saved.packageUse.sourceID).toBe(ctx.source.sourceID)
-        await ctx.source.consume(saved.packageUse.ref, saved.group.groupID)
-        saved.packageUse = null
-        persisted.packageUse = null
-      }
-      expect(persisted.packageUse).toBeNull()
-      expect(await ctx.store.list(ctx.invitee.id)).toEqual([])
-      expect(await ctx.source.receipt(ctx.ref)).toEqual({ groupID: saved.group.groupID })
+      expect(await cold.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
+      expect(await source.receipt(ctx.ref)).toEqual({ groupID })
+      expect(await source.bundles()).toEqual([])
+      expect((await cold.device.groups.loadTrust(groupID))?.spentEpochAuthenticators).toHaveLength(
+        1,
+      )
       const bundles = vi
-        .spyOn(ctx.source, 'bundles')
+        .spyOn(source, 'bundles')
         .mockRejectedValue(new Error('must not decrypt again'))
-      expect(await openWelcome([ctx.source], { identity: ctx.invitee, ...artifact })).toEqual({
+      expect(await openWelcome([source], { identity: ctx.invitee, ...artifact })).toEqual({
         refused: 'package-consumed',
         packageUse: { sourceID: 'invitee-pool', ref: ctx.ref, kind: 'ordinary' },
       })
       expect(bundles).not.toHaveBeenCalled()
-      expect(
-        judgeWelcomeAdmission({
-          held: {
-            incarnation: 1,
-            epoch: Number(saved.group.epoch),
-            deleted: false,
-            forkHalted: persisted.control.forkHalt !== null,
-          },
-          spentEpochAuthenticators: persisted.spentEpochAuthenticators,
-          welcome: {
-            epoch: Number(opened.joined.group.epoch),
-            epochAuthenticator: opened.joined.group.state.keySchedule.epochAuthenticator,
-          },
-        }),
-      ).toBe('refused')
     } finally {
+      await cold?.close()
       await ctx.member.peer.dispose()
       await ctx.member.peer.drained()
       await ctx.hub.dispose()
@@ -399,17 +357,29 @@ test('invitee restart refuses a fresh later Welcome from persisted fork halt', a
       recipientDID: ctx.invitee.id,
       permission: 'member',
     })
+    const freshBundle = await createKeyPackageBundle({
+      identity: ctx.invitee,
+      ...ctx.device.environment.options,
+    })
+    await provisionDevicePackage({
+      device: ctx.device.device,
+      options: ctx.device.environment.options,
+      identity: ctx.invitee,
+      sourceID: 'invitee-pool',
+      kind: 'ordinary',
+      bundle: freshBundle,
+    })
     const later = await commitInvite({
       group: removed.newGroup,
-      keyPackage: ctx.material.bundle.publicPackage,
+      keyPackage: freshBundle.publicPackage,
       invite: offered.invite,
     })
     const readmitted = await openWelcome([ctx.source], {
       identity: ctx.invitee,
+      options: ctx.device.environment.options,
       invite: offered.invite,
       welcome: later.welcomeMessage,
       ratchetTree: later.newGroup.state.ratchetTree,
-      options: { resolveLedgerEntries: ctx.entrySlot.resolve },
     })
     if (!('joined' in readmitted)) throw new Error('Expected later Welcome to open')
     const admission = {

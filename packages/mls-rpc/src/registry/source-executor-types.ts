@@ -1,6 +1,8 @@
+import type { GroupHandle } from '@kumiai/mls'
 import type { GroupKey, PublicControlSnapshot, SourceBinding } from '@kumiai/rpc'
 
 import type { GroupReadSnapshot } from '../access.js'
+import type { PackageUse } from '../persistence-types.js'
 import type { CheckpointCommands } from './source-checkpoint-commands.js'
 import type { ControlCommands } from './source-control-commands.js'
 import type { CryptoCommands } from './source-crypto-commands.js'
@@ -35,4 +37,11 @@ export type SourceExecutorControl = {
   admit(key: GroupKey, purpose: 'source' | 'recovery' | 'destination'): Promise<SourceBinding>
   invalidate(key: GroupKey, reason: Error): void
   assertCurrent(binding: SourceBinding): void
+}
+
+export type WelcomeCommands = {
+  'welcome.install': SourceCommand<
+    { candidate: GroupHandle; replace: boolean; packageUse: PackageUse | null },
+    GroupKey
+  >
 }

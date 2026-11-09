@@ -152,7 +152,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   const environment: ColdEnvironment = {
     ownerDID: persistence.ownerDID,
     recovery: { ...params.recovery, options: registryOptions(params.recovery.options) },
-    restore: (record) => restoreRegistryState(record, environment.recovery),
+    restore: (record, scope) => restoreRegistryState(record, environment.recovery, scope),
     withPrivateRestore: privateRestoreBoundary(),
   }
   const publicCrypto = environment.recovery.options.crypto
@@ -1114,6 +1114,8 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     return disposal
   }
   const seed = createRegistrySeed({
+    device: persistence,
+    packages,
     capability,
     retirement,
     environment,
@@ -1378,6 +1380,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       lifecycle: { beforeUse: start, assertCurrent: assertOpen },
     }),
   )
+  seed.configure(registrySourceExecutor(registry).executor)
   configureSwitch(registrySourceExecutor(registry).executor)
   configureRegistryRecoveryCommands(registry)
   registerSourceLoader(binding, async (key, reads) => {

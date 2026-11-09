@@ -487,6 +487,47 @@ export function createMemoryDevicePersistence(params: {
         }
       })
     },
+    readCombined(groupID, work) {
+      return owners.run('read', { ownerDID, groupID }, async (entry) => {
+        try {
+          await prepareBarrier(entry)
+          const tx = createMemoryPrepareTransaction({
+            rows: db.snapshot(),
+            entry,
+            owners,
+            groupID,
+            devicePackages: true,
+            providerID,
+          })
+          const result = await entry.callback(() =>
+            work({
+              device: memoryOperation(tx, () => load(tx)),
+              group: coordinator.prepareReads(entry, groupID),
+              ordinary: (sourceID) => {
+                const port = stores(tx, null).ordinary(sourceID)
+                return { list: port.list, receipt: port.receipt }
+              },
+              lastResort: (sourceID) => {
+                const port = stores(tx, null).lastResort(sourceID)
+                return { list: port.list, receipt: port.receipt }
+              },
+            }),
+          )
+          entry.attempt().assertLive()
+          await entry.enter('outcome')
+          return result
+        } catch (error) {
+          entry
+            .attempt()
+            .revoke(
+              owners.failure ??
+                new PersistencePhaseError('Destination read rejected', { cause: error }),
+            )
+          entry.release()
+          throw error
+        }
+      })
+    },
     runCombined(request, prepare, work) {
       // AbortSignal is a live capability, not stored data.
       const owned = { groupID: request.groupID, mutationID: request.mutationID }
@@ -520,6 +561,14 @@ export function createMemoryDevicePersistence(params: {
                     {
                       device: memoryOperation(tx, () => load(tx)),
                       group: coordinator.prepareReads(entry, owned.groupID),
+                      ordinary: (sourceID) => {
+                        const port = stores(tx, null).ordinary(sourceID)
+                        return { list: port.list, receipt: port.receipt }
+                      },
+                      lastResort: (sourceID) => {
+                        const port = stores(tx, null).lastResort(sourceID)
+                        return { list: port.list, receipt: port.receipt }
+                      },
                     },
                     closing.closing,
                   ),

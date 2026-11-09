@@ -14,7 +14,6 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
-import { GroupUnavailableError } from '../src/persistence-errors.js'
 import * as reservations from '../src/registry/reserve.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
@@ -116,7 +115,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       expect((await stored(fixture)).generation).toBe(16)
     })
 
-    test('seed reads host getters only during relinquishment', async () => {
+    test('seed reads destination identity before transferring private host state', async () => {
       const fixture = await setup(mode)
       const input = await fixture.makeHandle(0)
       const accept = () => fixture.registry.seed(input, { packageUse: null })
@@ -146,7 +145,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       armed = true
       await accept()
       armed = false
-      expect(reads).toEqual(['state', 'ledgerTokens', 'credential'])
+      expect(reads).toEqual(['groupID', 'state', 'ledgerTokens', 'credential'])
     })
     test('seed advances only the stored state and transfers ownership', async () => {
       const fixture = await setup(mode)
@@ -167,12 +166,12 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('later-incarnation seed keeps reservation identity, pre and envelope aligned', async () => {
       const fixture = await setup(mode)
       const welcome = await fixture.welcomeHistory('ordinary')
-      await fixture.registry.seed(welcome.exact, { packageUse: welcome.packageUse })
+      await fixture.registry.seed(welcome.exact, { packageUse: welcome.packageUses.exact })
       const reserve = vi.spyOn(reservations, 'reserveFromBytes')
       const envelopeFor = vi.spyOn(reservations, 'reservationEnvelope')
       const key = await fixture.registry.seed(welcome.newer, {
         replace: true,
-        packageUse: welcome.packageUse,
+        packageUse: welcome.packageUses.newer,
       })
       expect(key.incarnation).toBe(2)
       const result = await reserve.mock.results[0]?.value
@@ -188,7 +187,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('Welcome seed and recovery switch reserve in their installing write', async () => {
       const fixture = await setup(mode)
       const welcome = await fixture.welcomeHistory('ordinary')
-      await fixture.registry.seed(welcome.exact, { packageUse: welcome.packageUse })
+      await fixture.registry.seed(welcome.exact, { packageUse: welcome.packageUses.exact })
       expect((await stored(fixture)).generation).toBe(16)
       const recovery = await fixture.confirmedRecovery(
         { groupID: 'reservation', incarnation: 1 },
@@ -889,12 +888,11 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('private restore failure refuses seed without saving and leaves the input denied', async () => {
       const fixture = await setup(mode)
       const input = await fixture.makeHandle(0)
+      const failure = new Error('private restore fault')
       fixture.overrideRestore(async () => {
-        throw new Error('private restore fault')
+        throw failure
       })
-      await expect(fixture.registry.seed(input, { packageUse: null })).rejects.toBeInstanceOf(
-        GroupUnavailableError,
-      )
+      await expect(fixture.registry.seed(input, { packageUse: null })).rejects.toBe(failure)
       expect(
         await fixture.device.groups.loadState({ groupID: 'reservation', incarnation: 1 }),
       ).toBeNull()

@@ -16,6 +16,7 @@ import { controlProjection } from '../control-compat.js'
 import { GroupUnavailableError } from '../persistence-errors.js'
 import type { EpochIdentity, GroupKey } from '../persistence-types.js'
 import { type ColdEnvironment, copyRecord } from './cold.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
 import type { ReadableGroupState } from './types.js'
 
 export const LEASE_SIZE = 16
@@ -65,14 +66,15 @@ export function capturedRecord(
 export async function restoreCaptured(
   environment: ColdEnvironment,
   record: ReadableGroupState,
+  scope?: SourceCryptoScope,
 ): Promise<GroupHandle> {
   const restore = async () => {
     try {
       return denyApplicationSend(
-        restrictCommitAuthoring(await environment.restore(copyRecord(record))),
+        restrictCommitAuthoring(await environment.restore(copyRecord(record), scope)),
       )
     } catch (cause) {
-      if (cause instanceof PeerRemovedError) throw cause
+      if (scope !== undefined || cause instanceof PeerRemovedError) throw cause
       // biome-ignore lint/style/useErrorCause: The constructor forwards params.cause.
       throw new GroupUnavailableError({ reason: 'invalid', cause })
     }

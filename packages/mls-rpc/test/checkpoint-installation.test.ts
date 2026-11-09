@@ -103,7 +103,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const { fixture, facts } = await setup()
         try {
           const welcome = await fixture.welcomeHistory('ordinary')
-          await fixture.registry.seed(welcome.exact, { packageUse: welcome.packageUse })
+          await fixture.registry.seed(welcome.exact, { packageUse: welcome.packageUses.exact })
           const [fact] = await facts()
           expect(fact && decodeEpochRosterFact(fact.canonical).confirmedTranscriptHash).toBe(
             toB64U(welcome.exact.state.groupContext.confirmedTranscriptHash),

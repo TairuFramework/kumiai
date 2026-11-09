@@ -214,7 +214,7 @@ export function sourceCryptoScope(
   }
   // Each primitive retains this operation's authority, including after a non-cancellable await.
   function guarded<T extends object>(target: T): T {
-    return new Proxy(target, {
+    const proxy = new Proxy(target, {
       get(object, property) {
         assertLive()
         const value: unknown = ownerAttemptCallback(attempt, () => Reflect.get(object, property))
@@ -237,6 +237,10 @@ export function sourceCryptoScope(
           : value
       },
     })
+    // Internal retained handles rebind primitives under their next owned operation.
+    suites.set(proxy, target)
+    providers.set(proxy, target)
+    return proxy
   }
   function protect(handle: GroupHandle): GroupHandle {
     assertLive()

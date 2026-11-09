@@ -11,6 +11,7 @@ import {
   encodeClientState,
   type GroupHandle,
   type GroupOptions,
+  type KeyPackageBundle,
   keyPackageRef,
   processWelcome,
   restoreGroup,
@@ -145,12 +146,30 @@ export async function createRegistryWelcomeHistory(params: {
   options: GroupOptions
   kind: PackageUse['kind']
 }) {
-  const { base, bundle, invite } = await createRegistryWelcomeSetup({
+  const {
+    base,
+    bundle: reusableBundle,
+    invite,
+  } = await createRegistryWelcomeSetup({
     ...params,
     permission: 'admin',
   })
   const retained: Array<{ handle: GroupHandle; join(): Promise<GroupHandle> }> = []
+  const bundles: Array<KeyPackageBundle> = []
   async function at(epoch: number) {
+    const bundle =
+      params.kind === 'ordinary'
+        ? await createKeyPackageBundle({ identity: params.identity, ...params.options })
+        : reusableBundle
+    bundles.push(bundle)
+    const packageUse: PackageUse = {
+      sourceID: params.kind === 'ordinary' ? 'registry-welcome' : 'registry-welcome-last-resort',
+      ref: await keyPackageRef({
+        keyPackage: bundle.publicPackage,
+        cryptoProvider: params.options.cryptoProvider,
+      }),
+      kind: params.kind,
+    }
     let source = base
     while (Number(source.epoch) < epoch) source = (await commitKeyRotation(source)).newGroup
     const added = await commitInvite({ group: source, keyPackage: bundle.publicPackage, invite })
@@ -167,32 +186,34 @@ export async function createRegistryWelcomeHistory(params: {
     }
     const handle = await join()
     retained.push({ handle, join })
-    return handle
+    return { handle, packageUse }
   }
   const unusedOlder = await at(0)
   const exact = await at(1)
   const alternate = await at(1)
-  const state = decodeClientState(encodeClientState(exact.state))
+  const state = decodeClientState(encodeClientState(exact.handle.state))
   if (state === undefined) throw new Error('Invalid retained Welcome')
   const restored = await (params.mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
     state,
-    credential: exact.credential,
-    ledgerEntries: exact.ledgerTokens,
+    credential: exact.handle.credential,
+    ledgerEntries: exact.handle.ledgerTokens,
     options: params.options,
   })
   const newer = await at(2)
   return {
-    bundle,
+    bundles,
     history: {
-      exact,
-      alternate,
+      exact: exact.handle,
+      alternate: alternate.handle,
       restored,
-      newer,
-      unusedOlder,
-      packageUse: {
-        sourceID: params.kind === 'ordinary' ? 'registry-welcome' : 'registry-welcome-last-resort',
-        ref: await keyPackageRef({ keyPackage: bundle.publicPackage }),
-        kind: params.kind,
+      newer: newer.handle,
+      unusedOlder: unusedOlder.handle,
+      packageUses: {
+        exact: exact.packageUse,
+        alternate: alternate.packageUse,
+        restored: exact.packageUse,
+        newer: newer.packageUse,
+        unusedOlder: unusedOlder.packageUse,
       },
     },
     retained,

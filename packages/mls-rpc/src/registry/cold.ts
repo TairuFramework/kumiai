@@ -22,6 +22,7 @@ import type {
   GroupStateRecord,
 } from '../persistence-types.js'
 import { readRetainedTrust } from './safety.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
 import type { GroupRuntimeSnapshot, ReadableGroupState } from './types.js'
 import { type RecoveryEnvironment, validateRegistryHandle } from './validation.js'
 
@@ -36,7 +37,7 @@ export type ValidatedGroupState = {
 export type ColdEnvironment = {
   ownerDID: string
   recovery: RecoveryEnvironment
-  restore(record: ReadableGroupState): Promise<GroupHandle>
+  restore(record: ReadableGroupState, scope?: SourceCryptoScope): Promise<GroupHandle>
   withPrivateRestore?(
     record: ReadableGroupState,
     restore: () => Promise<GroupHandle>,

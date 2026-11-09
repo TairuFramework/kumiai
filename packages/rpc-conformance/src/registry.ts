@@ -402,10 +402,10 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         for (const call of [
           () => owner.start(),
           () => owner.access(groupID),
-          () =>
+          async () =>
             owner.seed(candidate, {
               replace: true,
-              packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
+              packageUse: await fixture.packageUse(),
             }),
           () =>
             switchRecovery(fixture, owner, recovery.candidate, {
@@ -443,6 +443,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         const fixture = await create('empty')
         try {
           const handle = await fixture.makeHandle(1)
+          await fixture.device.groups.load(groupID)
           const before = await fixture.inspectRows()
           const packageUse =
             fault === 'missing'
@@ -469,7 +470,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         const genesis = await fixture.makeHandle(0)
         await expect(
           fixture.registry.seed(genesis, {
-            packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
+            packageUse: await fixture.packageUse(),
           }),
         ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'invalid-genesis' })
         expect(await fixture.registry.seed(genesis, { packageUse: null })).toEqual(key)
@@ -494,24 +495,42 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         try {
           const history = await fixture.welcomeHistory(kind)
           const owner = fixture.registry
-          await owner.seed(history.exact, { packageUse: history.packageUse })
+          const refs = ['exact', 'alternate', 'newer', 'unusedOlder'] as const
+          expect(new Set(refs.map((candidate) => history.packageUses[candidate].ref)).size).toBe(
+            kind === 'ordinary' ? 4 : 1,
+          )
+          expect(history.packageUses.restored).toEqual(history.packageUses.exact)
+          const source = fixture.packages.sources.find(
+            (source) =>
+              source.sourceID === history.packageUses.exact.sourceID && source.kind === kind,
+          )
+          if (source === undefined) throw new Error('Missing history package source')
+          await owner.seed(history.exact, { packageUse: history.packageUses.exact })
+          expect(await source.receipt(history.packageUses.exact.ref)).toEqual(
+            kind === 'ordinary' ? { groupID } : null,
+          )
           const access = await owner.access(groupID)
           for (const replace of [undefined, false])
             await expect(
-              owner.seed(history.newer, { replace, packageUse: history.packageUse }),
+              owner.seed(history.newer, { replace, packageUse: history.packageUses.newer }),
             ).rejects.toMatchObject({ reason: 'replace-required' })
+          expect(await source.receipt(history.packageUses.newer.ref)).toBeNull()
           expect((await access.read()).epoch).toBe(Number(history.exact.epoch))
           expect(
-            await owner.seed(history.newer, { replace: true, packageUse: history.packageUse }),
+            await owner.seed(history.newer, {
+              replace: true,
+              packageUse: history.packageUses.newer,
+            }),
           ).toEqual({ groupID, incarnation: 2 })
           const rows = await fixture.inspectRows()
-          expect(await owner.seed(history.unusedOlder, { packageUse: history.packageUse })).toEqual(
-            { groupID, incarnation: 2 },
-          )
+          expect(
+            await owner.seed(history.unusedOlder, { packageUse: history.packageUses.unusedOlder }),
+          ).toEqual({ groupID, incarnation: 2 })
           expect(await fixture.inspectRows()).toEqual(rows)
+          expect(await source.receipt(history.packageUses.unusedOlder.ref)).toBeNull()
           for (const candidate of [history.exact, history.restored])
             await expect(
-              owner.seed(candidate, { replace: true, packageUse: history.packageUse }),
+              owner.seed(candidate, { replace: true, packageUse: history.packageUses.exact }),
             ).rejects.toMatchObject({ reason: 'spent' })
           expect(history.restored).not.toBe(history.exact)
           expect(await fixture.authenticator(history.restored)).toEqual(
@@ -522,9 +541,9 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           })
           expect(access.runtime.snapshot()).toBeNull()
           await owner.delete({ groupID, incarnation: 2 })
-          expect(await owner.seed(history.unusedOlder, { packageUse: history.packageUse })).toEqual(
-            { groupID, incarnation: 3 },
-          )
+          expect(
+            await owner.seed(history.unusedOlder, { packageUse: history.packageUses.unusedOlder }),
+          ).toEqual({ groupID, incarnation: 3 })
           expect(
             (await fixture.device.groups.loadTrust(groupID))?.spentEpochAuthenticators,
           ).toHaveLength(3)
@@ -540,7 +559,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       try {
         const history = await fixture.welcomeHistory('ordinary')
         const owner = fixture.registry
-        await owner.seed(history.exact, { packageUse: history.packageUse })
+        await owner.seed(history.exact, { packageUse: history.packageUses.exact })
         const access = await owner.access(groupID)
         const entered = signal()
         const remove = access.onRetire(async () => {
@@ -550,7 +569,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
           throw new Error('Host refused retirement')
         })
         const attempt = caught(
-          owner.seed(history.newer, { replace: true, packageUse: history.packageUse }),
+          owner.seed(history.newer, { replace: true, packageUse: history.packageUses.newer }),
         )
         await entered.promise
         await expect(owner.delete(key)).rejects.toMatchObject({ name: 'RegistryRetiringError' })
@@ -613,10 +632,10 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         const candidate = await fixture.makeHandle(3)
         for (const call of [
           () => owner.access(groupID),
-          () =>
+          async () =>
             owner.seed(candidate, {
               replace: true,
-              packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
+              packageUse: await fixture.packageUse(),
             }),
           () =>
             switchRecovery(fixture, owner, recovery.candidate, {
@@ -824,7 +843,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       const fixture = await create('empty')
       try {
         const history = await fixture.welcomeHistory('ordinary')
-        await fixture.registry.seed(history.exact, { packageUse: history.packageUse })
+        await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact })
         const welcome: ConformanceWelcomeObligation = {
           opID: 'owed-invite',
           welcome: new Uint8Array([7, 8, 9]),
@@ -833,7 +852,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         await fixture.installRows({ key, control: { putWelcomes: [welcome] } })
         await fixture.registry.seed(history.newer, {
           replace: true,
-          packageUse: history.packageUse,
+          packageUse: history.packageUses.newer,
         })
         const restored = fixture.restoreCount(groupID)
         const delivered: Array<ConformanceWelcomeObligation> = []
@@ -1045,7 +1064,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
           expect((await fixture.registry.access(groupID)).admission().admissible).toBe(true)
           const next = await fixture.registry.seed(await fixture.makeHandle(2), {
             replace: true,
-            packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+            packageUse: await fixture.packageUse(),
           })
           expect(next).toEqual(destination)
           expect((await fixture.registry.access(groupID)).admission().admissible).toBe(true)
@@ -1143,7 +1162,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         const history = await fixture.welcomeHistory('ordinary')
         const fault = fixture.armNextWorkFault('commit-then-reject')
         expect(
-          await fixture.registry.seed(history.exact, { packageUse: history.packageUse }),
+          await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact }),
         ).toEqual(key)
         const mutationID = await fault.mutationID
         fixture = await fixture.reopen()
@@ -1152,7 +1171,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         await expect(
           fixture.registry.seed(history.restored, {
             replace: true,
-            packageUse: history.packageUse,
+            packageUse: history.packageUses.restored,
           }),
         ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'spent' })
       } finally {
@@ -1165,7 +1184,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
       try {
         const history = await fixture.welcomeHistory('ordinary')
         const fault = fixture.armNextWorkFault('commit-then-reject')
-        await fixture.registry.seed(history.exact, { packageUse: history.packageUse })
+        await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact })
         const mutationID = await fault.mutationID
         await fixture.device.groups
           .ports(key)
@@ -1176,7 +1195,10 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         })
         expect((await fixture.registry.access(groupID)).key).toEqual(key)
         await expect(
-          fixture.registry.seed(history.exact, { replace: true, packageUse: history.packageUse }),
+          fixture.registry.seed(history.exact, {
+            replace: true,
+            packageUse: history.packageUses.exact,
+          }),
         ).rejects.toMatchObject({ reason: 'spent' })
       } finally {
         await fixture.close()
@@ -1196,7 +1218,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
           try {
             const history = await fixture.welcomeHistory(kind)
             const owner = fixture.registry
-            await owner.seed(history.exact, { packageUse: history.packageUse })
+            await owner.seed(history.exact, { packageUse: history.packageUses.exact })
             const sourceAccess = await owner.access(groupID)
             const accepted = await fixture.acceptedOrdinary(sourceAccess)
             await sourceAccess.adopt(accepted.candidate, accepted.expected, accepted.write)
@@ -1502,7 +1524,10 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             if (outcome === 'rollback') expect(trust?.spentEpochAuthenticators).toEqual(spentBefore)
             for (const candidate of [history.exact, history.restored])
               await expect(
-                fixture.registry.seed(candidate, { replace: true, packageUse: history.packageUse }),
+                fixture.registry.seed(candidate, {
+                  replace: true,
+                  packageUse: history.packageUses.exact,
+                }),
               ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'spent' })
             expect((await fixture.registry.access(groupID)).key).toEqual(
               outcome === 'commit' ? destination : key,
@@ -1569,7 +1594,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
       let fixture = await create()
       try {
         const history = await fixture.welcomeHistory('ordinary')
-        await fixture.registry.seed(history.exact, { packageUse: history.packageUse })
+        await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact })
         const entries = [1, 2, 3].map((seq) => ({
           seq,
           protocol: 'chat',
@@ -1602,7 +1627,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         })
         await fixture.registry.seed(history.newer, {
           replace: true,
-          packageUse: history.packageUse,
+          packageUse: history.packageUses.newer,
         })
         const events = await fixture.device.groups.ports(key).outbox.events()
         expect(events).toHaveLength(3)
@@ -1645,7 +1670,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
       let fixture = await create()
       try {
         const history = await fixture.welcomeHistory('ordinary')
-        await fixture.registry.seed(history.exact, { packageUse: history.packageUse })
+        await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact })
         const welcome: ConformanceWelcomeObligation = {
           opID: 'owed-welcome',
           welcome: new Uint8Array([7, 8, 9]),
@@ -1654,7 +1679,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
         await fixture.installRows({ key, control: { putWelcomes: [welcome] } })
         await fixture.registry.seed(history.newer, {
           replace: true,
-          packageUse: history.packageUse,
+          packageUse: history.packageUses.newer,
         })
         const delivered: Array<typeof welcome> = []
         fixture.armNextWorkFault('before-commit')
@@ -1741,7 +1766,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
               (action === 'seed'
                 ? owner.seed(candidate, {
                     replace: true,
-                    packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
+                    packageUse: await fixture.packageUse(),
                   })
                 : action === 'switch'
                   ? switchRecovery(fixture, owner, recovery.candidate, {
@@ -1812,7 +1837,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             action === 'seed'
               ? owner.seed(candidate, {
                   replace: true,
-                  packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
+                  packageUse: await fixture.packageUse(),
                 })
               : switchRecovery(fixture, owner, recovery.candidate, {
                   source: recovery.source,
@@ -1899,7 +1924,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
               action === 'seed'
                 ? owner.seed(candidate, {
                     replace: true,
-                    packageUse: { sourceID: 'source', ref: 'ref', kind: 'ordinary' },
+                    packageUse: await fixture.packageUse(),
                   })
                 : action === 'switch'
                   ? owner.switchIncarnation(

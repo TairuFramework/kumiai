@@ -2,11 +2,11 @@ import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
 import { describe, expect, test } from 'vitest'
 
 import {
-  bindEntryCapability,
-  coordinatorBinding,
-  type EntryCapability,
-  entryCapability,
-} from '../src/entry-capability.js'
+  bindDeviceEntryCapability,
+  type DeviceEntryCapability,
+  deviceEntryCapability,
+} from '../src/device-entry-capability.js'
+import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { GroupStateUncertainError, SeedAdmissionRefusedError } from '../src/persistence-errors.js'
 import type { GroupLifetime, MemoryTransaction, PackageUse } from '../src/persistence-types.js'
 import { seedAdmission } from '../src/registry/seed.js'
@@ -53,7 +53,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const history = await fixture.welcomeHistory('ordinary')
         const owner = registry(fixture)
-        expect(await owner.seed(history.exact, { packageUse: history.packageUse })).toEqual(key)
+        expect(await owner.seed(history.exact, { packageUse: history.packageUses.exact })).toEqual(
+          key,
+        )
         const trust = await fixture.device.groups.loadTrust(groupID)
         expect(trust?.spentEpochAuthenticators).toEqual([
           history.exact.state.keySchedule.epochAuthenticator,
@@ -140,7 +142,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const history = await fixture.welcomeHistory('last-resort')
         const owner = registry(fixture)
-        await owner.seed(history.exact, { packageUse: history.packageUse })
+        await owner.seed(history.exact, { packageUse: history.packageUses.exact })
         const state = decodeClientState(encodeClientState(history.exact.state))
         if (state === undefined) throw new Error('Invalid Welcome state')
         const restored = await restoreGroup({
@@ -152,7 +154,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(restored).not.toBe(history.exact)
         for (const candidate of [history.exact, restored]) {
           await expect(
-            owner.seed(candidate, { replace: true, packageUse: history.packageUse }),
+            owner.seed(candidate, { replace: true, packageUse: history.packageUses.exact }),
           ).rejects.toMatchObject(refused('spent'))
         }
       } finally {
@@ -163,25 +165,27 @@ for (const mode of ['real-mls', 'double'] as const) {
       const fixture = await create()
       try {
         const history = await fixture.welcomeHistory('ordinary')
-        const original = entry(fixture)
+        const original = deviceEntryCapability(fixture.device)
         const binding = coordinatorBinding(fixture.device.groups)
-        if (binding === null) throw new Error('Missing binding')
+        if (binding === null || original === null) throw new Error('Missing binding')
         let writeEntries = 0
-        const observed: EntryCapability<MemoryTransaction> = {
+        const observed: DeviceEntryCapability<MemoryTransaction> = {
           ...original,
-          run(request, prepare, work) {
-            writeEntries++
-            return original.run(request, prepare, work)
+          runCombined(request, prepare, work) {
+            return original.runCombined(request, prepare, (stores, prepared) => {
+              writeEntries++
+              return work(stores, prepared)
+            })
           },
         }
-        bindEntryCapability({
-          persistence: fixture.device.groups,
+        bindDeviceEntryCapability({
+          device: fixture.device,
           capability: observed,
           coordinatorBinding: binding,
         })
         const owner = registry(fixture)
-        await owner.seed(history.exact, { packageUse: history.packageUse })
-        await owner.seed(history.newer, { replace: true, packageUse: history.packageUse })
+        await owner.seed(history.exact, { packageUse: history.packageUses.exact })
+        await owner.seed(history.newer, { replace: true, packageUse: history.packageUses.newer })
         const activeKey = { groupID, incarnation: 2 }
         const lifetime = await fixture.device.groups.load(groupID)
         const state = await fixture.device.groups.loadState(activeKey)
@@ -192,9 +196,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         )
         expect(writeEntries).toBe(2)
         writeEntries = 0
-        expect(await owner.seed(history.unusedOlder, { packageUse: history.packageUse })).toEqual(
-          activeKey,
-        )
+        expect(
+          await owner.seed(history.unusedOlder, { packageUse: history.packageUses.unusedOlder }),
+        ).toEqual(activeKey)
         fixture.environment.options.commitPolicy = () => 'accept'
         const invalidCandidate = await fixture.makeHandle(Number(history.unusedOlder.epoch))
         await expect(owner.seed(invalidCandidate, { packageUse })).rejects.toThrow(
@@ -213,7 +217,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const history = await fixture.welcomeHistory('ordinary')
         const owner = registry(fixture)
-        await owner.seed(history.exact, { packageUse: history.packageUse })
+        await owner.seed(history.exact, { packageUse: history.packageUses.exact })
         const access = await owner.access(groupID)
         let drains = 0
         access.onRetire(async () => {
@@ -221,7 +225,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         for (const replace of [undefined, false]) {
           await expect(
-            owner.seed(history.newer, { replace, packageUse: history.packageUse }),
+            owner.seed(history.newer, { replace, packageUse: history.packageUses.newer }),
           ).rejects.toMatchObject(refused('replace-required'))
           expect(await access.read().then((snapshot) => snapshot.epoch)).toBe(
             Number(history.exact.epoch),
@@ -237,7 +241,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const history = await fixture.welcomeHistory('ordinary')
         const owner = registry(fixture)
-        await owner.seed(history.exact, { packageUse: history.packageUse })
+        await owner.seed(history.exact, { packageUse: history.packageUses.exact })
         await fixture.installRows({
           key,
           outbox: [
@@ -260,7 +264,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           hook.resolve()
           await release.promise
         })
-        const seeding = owner.seed(history.newer, { replace: true, packageUse: history.packageUse })
+        const seeding = owner.seed(history.newer, {
+          replace: true,
+          packageUse: history.packageUses.newer,
+        })
         await hook.promise
         await expect(access.read()).rejects.toMatchObject({ name: 'RegistryRetiringError' })
         release.resolve()
@@ -301,7 +308,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       try {
         const history = await fixture.welcomeHistory('ordinary')
         const owner = registry(fixture)
-        await owner.seed(history.newer, { packageUse: history.packageUse })
+        await owner.seed(history.newer, { packageUse: history.packageUses.newer })
         const access = await owner.access(groupID)
         let drains = 0
         access.onRetire(async () => {
@@ -332,7 +339,9 @@ for (const mode of ['real-mls', 'double'] as const) {
             })
           },
         )
-        expect(await owner.seed(history.unusedOlder, { packageUse: history.packageUse })).toEqual({
+        expect(
+          await owner.seed(history.unusedOlder, { packageUse: history.packageUses.unusedOlder }),
+        ).toEqual({
           groupID,
           incarnation: 2,
         })
@@ -359,49 +368,55 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('admission rechecked inside work on metadata-only drift with unchanged lifetime CAS', async () => {
       const fixture = await create('seeded')
       try {
+        const packageUse = await fixture.packageUse()
         const before = await fixture.device.groups.load(groupID)
         const stateRows = (await fixture.inspectRows()).state
         const trust = await fixture.device.groups.loadTrust(groupID)
         let stateSaves = 0
         let trustSaves = 0
-        const original = entry(fixture)
+        const original = deviceEntryCapability(fixture.device)
         const binding = coordinatorBinding(fixture.device.groups)
-        if (binding === null) throw new Error('Missing binding')
-        const observed: EntryCapability<MemoryTransaction> = {
+        if (binding === null || original === null) throw new Error('Missing binding')
+        const observed: DeviceEntryCapability<MemoryTransaction> = {
           ...original,
-          run(request, prepare, work) {
-            return original.run(request, prepare, (stores, prepared) =>
-              work(
+          runCombined(request, prepare, work) {
+            return original.runCombined(request, prepare, (stores, prepared) => {
+              const group = stores.group
+              if (group === null) throw new Error('Missing Combined group')
+              return work(
                 {
                   ...stores,
-                  trust: {
-                    ...stores.trust,
-                    save(value) {
-                      trustSaves++
-                      return stores.trust.save(value)
-                    },
-                  },
-                  incarnation(incarnation) {
-                    const rows = stores.incarnation(incarnation)
-                    return {
-                      ...rows,
-                      state: {
-                        ...rows.state,
-                        save(record, expected) {
-                          stateSaves++
-                          return rows.state.save(record, expected)
-                        },
+                  group: {
+                    ...group,
+                    trust: {
+                      ...group.trust,
+                      save(value) {
+                        trustSaves++
+                        return group.trust.save(value)
                       },
-                    }
+                    },
+                    incarnation(incarnation) {
+                      const rows = group.incarnation(incarnation)
+                      return {
+                        ...rows,
+                        state: {
+                          ...rows.state,
+                          save(record, expected) {
+                            stateSaves++
+                            return rows.state.save(record, expected)
+                          },
+                        },
+                      }
+                    },
                   },
                 },
                 prepared,
-              ),
-            )
+              )
+            })
           },
         }
-        bindEntryCapability({
-          persistence: fixture.device.groups,
+        bindDeviceEntryCapability({
+          device: fixture.device,
           capability: observed,
           coordinatorBinding: binding,
         })
@@ -426,6 +441,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('readmission accepts completion and cursor writes from its retirement drain', async () => {
       const fixture = await create('seeded')
       try {
+        const packageUse = await fixture.packageUse()
         const owner = registry(fixture)
         const access = await owner.access(groupID)
         const before = await fixture.device.groups.load(groupID)
@@ -457,6 +473,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('post-drain admission Read refuses on drift while group B proceeds', async () => {
       const fixture = await create('seeded')
       try {
+        const packageUse = await fixture.packageUse()
         const owner = registry(fixture)
         const access = await owner.access(groupID)
         access.onRetire(async () => {
@@ -485,13 +502,13 @@ for (const mode of ['real-mls', 'double'] as const) {
         try {
           const history = await fixture.welcomeHistory('ordinary')
           const owner = registry(fixture)
-          await owner.seed(history.exact, { packageUse: history.packageUse })
+          await owner.seed(history.exact, { packageUse: history.packageUses.exact })
           const source = await owner.access(groupID)
           const before = await fixture.inspectRows()
           const fault = fixture.armNextWorkFault('pending')
           let returned = false
           const seeding = owner
-            .seed(history.newer, { replace: true, packageUse: history.packageUse })
+            .seed(history.newer, { replace: true, packageUse: history.packageUses.newer })
             .then((value) => {
               returned = true
               return value
@@ -536,7 +553,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const fault = fixture.armNextWorkFault('pending')
         let returned = false
         const seeding = owner
-          .seed(history.exact, { packageUse: history.packageUse })
+          .seed(history.exact, { packageUse: history.packageUses.exact })
           .then((value) => {
             returned = true
             return value
@@ -567,7 +584,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         )
         expect((await owner.access(groupID)).key).toEqual(current.key)
         await expect(
-          owner.seed(history.exact, { packageUse: history.packageUse }),
+          owner.seed(history.exact, { packageUse: history.packageUses.exact }),
         ).rejects.toMatchObject(refused('spent'))
       } finally {
         await fixture.close()

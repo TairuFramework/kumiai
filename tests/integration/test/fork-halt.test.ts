@@ -194,10 +194,11 @@ test('ack retains immutable evidence and event identity after reopen', async () 
   ).rejects.toBeInstanceOf(ControlSafetyImmutableError)
   expect(await f.safety().events(f.key)).toEqual([])
   const fresh = await f.registry.makeHandle(f.member.access.epoch() + 1)
+  const packageUse = await f.registry.packageUse()
   await expect(
     f.registry.registry.seed(fresh, {
       replace: true,
-      packageUse: await f.registry.packageUse(),
+      packageUse,
     }),
   ).rejects.toMatchObject({ reason: 'fork-halted' })
   expect((await f.member.control.load()).forkHalt).toEqual(event.halt)

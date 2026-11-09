@@ -6,11 +6,24 @@ import type {
   GroupTransaction,
 } from './persistence-types.js'
 
-export type DeviceEntryReads = { device(): Promise<DeviceRecord>; group: EntryReads }
+export type DeviceEntryReads = {
+  device(): Promise<DeviceRecord>
+  group: EntryReads
+  ordinary(
+    sourceID: string,
+  ): Pick<ReturnType<DeviceStores<GroupTransaction>['ordinary']>, 'list' | 'receipt'>
+  lastResort(
+    sourceID: string,
+  ): Pick<ReturnType<DeviceStores<GroupTransaction>['lastResort']>, 'list' | 'receipt'>
+}
 export type PreparedDevice<TPrepared> = Prepared<TPrepared> & { expectedDeviceRevision: number }
 export type DeviceEntryCapability<TTx extends GroupTransaction> = {
   assertRoot(): void
   read<TValue>(work: (stores: DeviceStores<TTx>) => Promise<TValue>): Promise<TValue>
+  readCombined<TValue>(
+    groupID: string,
+    work: (reads: DeviceEntryReads) => Promise<TValue>,
+  ): Promise<TValue>
   runCombined<TPrepared, TResult>(
     request: { groupID: string; mutationID: string; signal?: AbortSignal },
     prepare: (

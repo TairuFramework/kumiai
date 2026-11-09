@@ -9,6 +9,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
 import { createGroupCrypto, sealEntries } from '../src/crypto.js'
+import { bindDeviceEntryCapability, deviceEntryCapability } from '../src/device-entry-capability.js'
 import {
   bindEntryCapability,
   coordinatorBinding,
@@ -49,6 +50,23 @@ function intercept(fixture: RegistryFixture, fn: (reads: EntryReads) => EntryRea
       read: (id, read) => capability.read(id, (reads) => read(fn(reads))),
       run: (request, prepare, work) =>
         capability.run(request, (reads, closing) => prepare(fn(reads), closing), work),
+    },
+  })
+  const device = deviceEntryCapability(fixture.device)
+  if (device === null) throw new Error('Missing device capability')
+  bindDeviceEntryCapability({
+    device: fixture.device,
+    coordinatorBinding: binding,
+    capability: {
+      ...device,
+      readCombined: (id, read) =>
+        device.readCombined(id, (reads) => read({ ...reads, group: fn(reads.group) })),
+      runCombined: (request, prepare, work) =>
+        device.runCombined(
+          request,
+          (reads, closing) => prepare({ ...reads, group: fn(reads.group) }, closing),
+          work,
+        ),
     },
   })
 }
@@ -426,7 +444,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             await expect(
               owner.seed(await fixture.makeHandle(2), {
                 replace: true,
-                packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+                packageUse: await fixture.packageUse(),
               }),
             ).rejects.toMatchObject({ reason: 'fork-halted' })
           } else {
@@ -482,7 +500,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await expect(
             owner.seed(fresh, {
               replace: true,
-              packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+              packageUse: await fixture.packageUse(),
             }),
           ).rejects.toMatchObject(
             damage === 'empty-spent'
@@ -552,7 +570,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             recovery === null
               ? owner.seed(fresh, {
                   replace: true,
-                  packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+                  packageUse: await fixture.packageUse(),
                 })
               : switchRecovery(owner, fresh, {
                   source: recovery.source,
@@ -1151,7 +1169,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         try {
           const owner = fixture.registry
           const history = await fixture.welcomeHistory('last-resort')
-          await owner.seed(history.exact, { packageUse: history.packageUse })
+          await owner.seed(history.exact, { packageUse: history.packageUses.exact })
           const trust = await fixture.device.groups.loadTrust(groupID)
           if (trust === null) throw new Error('Missing trust')
           await fixture.installRows({
@@ -1168,10 +1186,13 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (source === 'tombstone') await owner.delete(key)
           const before = await fixture.inspectRows()
           await expect(
-            owner.seed(history.alternate, { replace: true, packageUse: history.packageUse }),
+            owner.seed(history.alternate, {
+              replace: true,
+              packageUse: history.packageUses.alternate,
+            }),
           ).rejects.toMatchObject({ reason: 'spent' })
           await expect(
-            owner.seed(history.newer, { replace: true, packageUse: history.packageUse }),
+            owner.seed(history.newer, { replace: true, packageUse: history.packageUses.newer }),
           ).rejects.toMatchObject({ reason: 'fork-halted' })
           expect(await fixture.inspectRows()).toEqual(before)
         } finally {
@@ -1192,7 +1213,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           await expect(
             owner.seed(fresh, {
               replace: true,
-              packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+              packageUse: await fixture.packageUse(),
             }),
           ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'unavailable' })
           expect(await fixture.inspectRows()).toEqual(before)
@@ -1214,7 +1235,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect(
             await owner.seed(fresh, {
               replace: true,
-              packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+              packageUse: await fixture.packageUse(),
             }),
           ).toEqual({ groupID, incarnation: 2 })
           expect((await owner.access(groupID)).admission().admissible).toBe(true)
@@ -1233,7 +1254,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await expect(
           fixture.registry.seed(fresh, {
             replace: true,
-            packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+            packageUse: await fixture.packageUse(),
           }),
         ).rejects.toMatchObject({ reason: 'fork-halted' })
         expect((await fixture.device.groups.load(groupID))?.activeIncarnation).toBe(1)

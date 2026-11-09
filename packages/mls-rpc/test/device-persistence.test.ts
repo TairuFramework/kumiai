@@ -11,7 +11,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { entryCapability } from '../src/entry-capability.js'
 import { memoryGroupOwnerQueues } from '../src/memory-group-persistence.js'
 import { createOwnerQueues, type OwnerQueues } from '../src/owner-queue.js'
-import { physicalRecordKey, sealRecord } from '../src/persistence-codec.js'
+import { openRecord, physicalRecordKey, sealRecord } from '../src/persistence-codec.js'
 import type {
   DevicePersistence,
   DeviceStores,
@@ -115,12 +115,12 @@ test('device groups reuse the ownership queue already bound to the database', as
   expect(await groups.load(groupID)).toBeNull()
 })
 
-function packageKey(ownerDID: string, ref: string, source = sourceID): string {
+function packageKey(ownerDID: string, ref: string): string {
   return physicalRecordKey({
     groupID: ownerDID,
     incarnation: null,
     namespace: 'device-package',
-    recordID: JSON.stringify([source, ref]),
+    recordID: JSON.stringify(['ordinary', ref]),
   })
 }
 
@@ -923,24 +923,46 @@ for (const mode of ['real-mls', 'double'] as const) {
       },
     )
 
-    test('binds ciphertext to its source owner and record address and returns detached values', async () => {
+    test('binds canonical ciphertext to its owner and ref and returns detached values', async () => {
       const { db, device, packageStores, ownerDID, ordinary } = await setup()
       const otherSource = createMemoryPackageStores({ device, sourceID: 'source-2' })
       await packageStores.ordinary.put({ ownerDID, record: ordinary })
-      await otherSource.ordinary.put({
+      await otherSource.ordinary.put({ ownerDID, record: ordinary })
+      await otherSource.ordinary.put({ ownerDID, record: ordinary })
+      expect(db.snapshot()['device-package']?.size).toBe(1)
+      const canonical = db.snapshot()['device-package']?.get(packageKey(ownerDID, ordinary.ref))
+      if (!(canonical instanceof Uint8Array)) throw new Error('Missing canonical package')
+      expect(
+        await openRecord(
+          atRest,
+          {
+            groupID: ownerDID,
+            incarnation: null,
+            namespace: 'device-package',
+            recordID: JSON.stringify(['ordinary', ordinary.ref]),
+          },
+          canonical,
+        ),
+      ).toEqual({
+        providerID,
         ownerDID,
-        record: {
-          ...ordinary,
-          privatePackage: 'second-private-package',
-        },
+        value: { ref: ordinary.ref, sourceIDs: ['source-1', 'source-2'], record: ordinary },
       })
+      await expect(
+        otherSource.ordinary.put({
+          ownerDID,
+          record: { ...ordinary, privatePackage: 'conflicting-private-package' },
+        }),
+      ).rejects.toThrow('Conflicting ordinary package material')
+      const second = { ...ordinary, ref: 'second-ref', privatePackage: 'second-private-package' }
+      await otherSource.ordinary.put({ ownerDID, record: second })
       const [listed] = await packageStores.ordinary.list(ownerDID)
       if (listed === undefined) throw new Error('Missing package')
       listed.privatePackage = 'mutated'
       expect(await packageStores.ordinary.list(ownerDID)).toEqual([ordinary])
       const corrupted = db.snapshot()
       const firstKey = packageKey(ownerDID, ordinary.ref)
-      const secondKey = packageKey(ownerDID, ordinary.ref, 'source-2')
+      const secondKey = packageKey(ownerDID, second.ref)
       corrupted['device-package']?.set(firstKey, corrupted['device-package']?.get(secondKey))
       const reopened = createMemoryDevicePersistence({
         db: createMemoryTransaction({ rows: corrupted }),
@@ -1059,14 +1081,14 @@ for (const mode of ['real-mls', 'double'] as const) {
         groupID: foreignOwner,
         incarnation: null,
         namespace: 'device-package',
-        recordID: JSON.stringify([sourceID, ordinary.ref]),
+        recordID: JSON.stringify(['ordinary', ordinary.ref]),
       }
       rows['device-package']?.set(
         physicalRecordKey(address),
         await sealRecord(atRest, address, {
           providerID,
           ownerDID: foreignOwner,
-          value: { sourceID, ref: ordinary.ref, record: null },
+          value: { sourceIDs: [sourceID], ref: ordinary.ref, record: null },
         }),
       )
       const reopened = createMemoryDevicePersistence({

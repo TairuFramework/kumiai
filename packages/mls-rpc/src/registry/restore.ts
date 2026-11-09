@@ -2,12 +2,15 @@ import { decodeClientState, restoreGroup, restrictCommitAuthoring } from '@kumia
 
 import { decodeAutoRotationCandidate } from '../auto-rotation.js'
 import { GroupUnavailableError } from '../persistence-errors.js'
+import type { SourceCryptoScope } from './source-crypto-commands.js'
+import { scopedRecoveryEnvironment } from './source-recovery-commands.js'
 import type { ReadableGroupState } from './types.js'
 import type { RecoveryEnvironment } from './validation.js'
 
 export async function restoreRegistryState(
   record: ReadableGroupState,
   environment: RecoveryEnvironment,
+  scope?: SourceCryptoScope,
 ) {
   const state = decodeClientState(record.state)
   if (state === undefined) throw new GroupUnavailableError({ reason: 'invalid' })
@@ -16,7 +19,10 @@ export async function restoreRegistryState(
       state,
       credential: record.credential,
       ledgerEntries: record.ledger,
-      options: environment.options,
+      options:
+        scope === undefined
+          ? environment.options
+          : scopedRecoveryEnvironment(environment, scope).options,
     }),
   )
 }

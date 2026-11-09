@@ -364,7 +364,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
           kind === 'key'
             ? fixture.registry.seed(next, {
                 replace: true,
-                packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+                packageUse: await fixture.packageUse(),
               })
             : accepted === null
               ? Promise.reject(new Error('Missing prepared candidate'))
@@ -496,7 +496,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       const fresh = await fixture.makeHandle(2, key.groupID)
       const next = await fixture.registry.seed(fresh, {
         replace: true,
-        packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+        packageUse: await fixture.packageUse(),
       })
       const access = await fixture.registry.access(key.groupID)
       const snapshot = access.runtime.snapshot()
@@ -640,7 +640,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
         await expect(
           fixture.registry.seed(fresh, {
             replace: true,
-            packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+            packageUse: await fixture.packageUse(),
           }),
         ).rejects.toMatchObject(
           damage === 'empty-spent'
@@ -668,7 +668,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
         expect(
           await fixture.registry.seed(fresh, {
             replace: true,
-            packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+            packageUse: await fixture.packageUse(),
           }),
         ).toEqual({ ...key, incarnation: key.incarnation + 1 })
         expect((await fixture.registry.access(key.groupID)).admission().admissible).toBe(true)
@@ -690,7 +690,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
         await expect(
           cold.registry.seed(fresh, {
             replace: true,
-            packageUse: { sourceID: 'source', ref: 'fresh', kind: 'ordinary' },
+            packageUse: await cold.packageUse(),
           }),
         ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'fork-halted' })
         expect(await cold.inspectRows()).toEqual(before)
@@ -741,7 +741,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       },
     )
 
-    const freshUse = (ref: string) => ({ sourceID: 'source', ref, kind: 'ordinary' as const })
+    const freshUse = (_ref: string) => fixture.packageUse()
     async function admitSuccessor(groupID = 'admitted-successor') {
       return await fixture.registry.seed(await fixture.makeHandle(0, groupID), {
         packageUse: null,
@@ -849,7 +849,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       ] as const)
         for (const replace of [undefined, true])
           await expect(
-            fixture.registry.seed(handle, { replace, packageUse: freshUse(ref) }),
+            fixture.registry.seed(handle, { replace, packageUse: await freshUse(ref) }),
           ).rejects.toMatchObject({
             name: 'SeedAdmissionRefusedError',
             reason: 'successor-tombstone',
@@ -863,7 +863,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
         await expect(
           cold.registry.seed(await cold.makeHandle(2, key.groupID), {
             replace: true,
-            packageUse: freshUse('restarted'),
+            packageUse: await freshUse('restarted'),
           }),
         ).rejects.toMatchObject({
           name: 'SeedAdmissionRefusedError',
@@ -884,7 +884,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       expect(await fixture.inspectRows()).toEqual(untouched)
       await fixture.safety().recover(key, { mode: 'successor', successor })
       await expect(
-        fixture.registry.seed(fresh, { replace: true, packageUse: freshUse('fresh') }),
+        fixture.registry.seed(fresh, { replace: true, packageUse: await freshUse('fresh') }),
       ).rejects.toMatchObject({ reason: 'successor-tombstone' })
       const successorBefore = await successorRows(successor)
       await fixture.safety().clearTombstone(key.groupID)
@@ -893,7 +893,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       expect(await fixture.inspectRows()).toEqual(cleared)
       const next = await fixture.registry.seed(fresh, {
         replace: true,
-        packageUse: freshUse('fresh'),
+        packageUse: await freshUse('fresh'),
       })
       expect(next).toEqual({ ...key, incarnation: key.incarnation + 1 })
       expect((await fixture.registry.access(key.groupID)).admission().admissible).toBe(true)
@@ -901,7 +901,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       await fixture.registry.delete(next)
       const rows = await fixture.inspectRows()
       await expect(
-        fixture.registry.seed(fresh, { replace: true, packageUse: freshUse('replay') }),
+        fixture.registry.seed(fresh, { replace: true, packageUse: await freshUse('replay') }),
       ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'spent' })
       expect(await fixture.inspectRows()).toEqual(rows)
     })
@@ -918,7 +918,7 @@ export function runGroupSafetyContract<THandle extends ConformanceRegistryHandle
       await expect(
         fixture.registry.seed(await fixture.makeHandle(2, key.groupID), {
           replace: true,
-          packageUse: freshUse('halted'),
+          packageUse: await freshUse('halted'),
         }),
       ).rejects.toMatchObject({ name: 'SeedAdmissionRefusedError', reason: 'fork-halted' })
       expect(await fixture.inspectRows()).toEqual(rows)

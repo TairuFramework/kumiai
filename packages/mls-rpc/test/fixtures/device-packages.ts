@@ -6,6 +6,7 @@ import {
   decodePrivateKeyPackage,
   encodeKeyPackage,
   encodePrivateKeyPackage,
+  type GroupOptions,
   type KeyPackageBundle,
   keyPackageRef,
 } from '@kumiai/mls'
@@ -65,15 +66,17 @@ export async function provisionDevicePackage(params: {
   sourceID: string
   kind: PackageUse['kind']
   bundle?: KeyPackageBundle
+  options?: GroupOptions
 }): Promise<PackageUse> {
   const { device, identity, sourceID, kind } = params
   const bundle =
     params.bundle ??
     (await (kind === 'ordinary' ? createKeyPackageBundle : createLastResortKeyPackageBundle)({
       identity,
+      ...params.options,
     }))
   const record = {
-    ref: await keyPackageRef({ keyPackage: bundle.publicPackage }),
+    ref: await keyPackageRef({ keyPackage: bundle.publicPackage, ...params.options }),
     keyPackage: encodeKeyPackage(bundle.publicPackage),
     privatePackage: encodePrivateKeyPackage(bundle.privatePackage),
     notAfter: Number(bundle.publicPackage.leafNode.lifetime.notAfter),

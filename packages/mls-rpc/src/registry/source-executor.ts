@@ -54,6 +54,7 @@ import type {
   SourceBinding,
   SourceExecutor,
   SourceExecutorControl,
+  WelcomeCommands,
 } from './source-executor-types.js'
 import {
   copyRecoveryInput,
@@ -67,6 +68,32 @@ import {
   runRecoveryEntry,
 } from './source-recovery-commands.js'
 import type { RecoveryEnvironment } from './validation.js'
+
+type WelcomeInstall = WelcomeCommands['welcome.install']
+const welcomeInstallers = new WeakMap<
+  SourceExecutor,
+  (input: WelcomeInstall['input']) => Promise<WelcomeInstall['output']>
+>()
+const destinationCommands = new WeakMap<
+  SourceExecutor,
+  (request: { command: 'welcome.install'; input: WelcomeInstall['input'] }) => Promise<GroupKey>
+>()
+export function registerWelcomeInstall(
+  executor: SourceExecutor,
+  install: (input: WelcomeInstall['input']) => Promise<GroupKey>,
+): void {
+  if (welcomeInstallers.has(executor))
+    throw new GroupStateConflictError('Welcome installer already registered')
+  welcomeInstallers.set(executor, install)
+}
+export function executeWelcomeInstall(
+  executor: SourceExecutor,
+  request: { command: 'welcome.install'; input: WelcomeInstall['input'] },
+): Promise<GroupKey> {
+  const execute = destinationCommands.get(executor)
+  if (execute === undefined) throw new GroupStateConflictError('Missing destination executor')
+  return execute(request)
+}
 
 type SourceCell = {
   generation: number
@@ -577,6 +604,25 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       }
     },
   }
+  destinationCommands.set(executor, async (request) => {
+    assertRoot()
+    if (request.command !== 'welcome.install')
+      throw new GroupStateConflictError('Unregistered destination command')
+    const input = {
+      candidate: request.input.candidate,
+      replace: request.input.replace,
+      packageUse:
+        request.input.packageUse === null ? null : copyStoredValue(request.input.packageUse),
+    }
+    await lifecycle.beforeUse()
+    lifecycle.assertCurrent()
+    const install = welcomeInstallers.get(executor)
+    if (install === undefined) throw new GroupStateConflictError('Missing Welcome installer')
+    // Disposal drains issued installation. Its public result grants no source authority.
+    const key = await install(input)
+    if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
+    return key
+  })
   wireIssuers.set(executor, (requested) => {
     assertBinding(requested, true)
     const binding = Object.freeze({

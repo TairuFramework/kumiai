@@ -21,13 +21,20 @@ import {
   forkEventID,
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
 
 import { judgeWelcomeAdmission } from '../../../packages/mls-hub/src/admission.js'
 import { openWelcome } from '../../../packages/mls-hub/src/join.js'
 import { createLastResortProvisioner } from '../../../packages/mls-hub/src/provisioner.js'
 import { createMemoryLastResortStore } from '../../../packages/mls-hub/src/store.js'
 import { createTestHub } from '../../../packages/mls-hub/test/fixtures/hub.js'
+import { createMemoryPackageStores } from '../../../packages/mls-rpc/src/memory-package-stores.js'
+import {
+  createDevicePackages,
+  provisionDevicePackage,
+} from '../../../packages/mls-rpc/test/fixtures/device-packages.js'
+import { applyManagedCommit } from '../../../packages/mls-rpc/test/fixtures/managed-commit.js'
+import { createRegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { createMemoryHostDatabase } from './host-db.js'
 
 test.each([false, true])('last-resort readmission, fork halt: %s', async (halted) => {
@@ -84,6 +91,27 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
     if (!('joined' in opened)) throw new Error('Expected initial join')
     expect(opened.packageUse).toEqual({ sourceID: 'fallback', ref, kind: 'last-resort' })
     const held = opened.joined.group
+    const device = await createRegistryFixture({
+      mode: 'real-mls',
+      setup: 'empty',
+      groupID: held.groupID,
+      identity: hub.identity,
+      options: { resolveLedgerEntries },
+    })
+    onTestFinished(() => device.close())
+    await provisionDevicePackage({
+      device: device.device,
+      options: device.environment.options,
+      identity: hub.identity,
+      sourceID: 'fallback',
+      kind: 'last-resort',
+      bundle,
+    })
+    Object.assign(
+      device.packages,
+      createDevicePackages(device.device, [{ sourceID: 'fallback', kind: 'last-resort' }]),
+    )
+    const installedKey = await device.registry.seed(held, { packageUse: opened.packageUse })
     const spentEpochAuthenticators = [held.state.keySchedule.epochAuthenticator.slice()]
     const oldBranchMember = randomIdentity()
     const oldBundle = await createKeyPackageBundle({ identity: oldBranchMember })
@@ -106,6 +134,11 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
     })
     group = oldCommit.newGroup
     await held.processMessage({ message: oldCommit.commitMessage })
+    await applyManagedCommit(
+      device,
+      await device.registry.access(held.groupID),
+      oldCommit.commitMessage,
+    )
     spentEpochAuthenticators.push(held.state.keySchedule.epochAuthenticator.slice())
     const epoch = Number(held.epoch)
     const db = createMemoryHostDatabase()
@@ -131,7 +164,6 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
     expect(
       (await db.control(held.groupID, { groupID: held.groupID, incarnation: 1 }).load()).applied,
     ).toEqual([oldApplied])
-    await source.consume(ref, held.groupID)
     const repeated = await openWelcome([source], firstWelcome)
     if (!('joined' in repeated)) throw new Error('Last-resort repeat must reach epoch admission')
     expect(repeated.packageUse).toEqual({ sourceID: 'fallback', ref, kind: 'last-resort' })
@@ -178,6 +210,7 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
       invite: laterInvite,
       welcome: later.welcomeMessage,
       ratchetTree: group.state.ratchetTree,
+      options: device.environment.options,
     }
     const readmitted = await openWelcome([source], laterWelcome)
     if (!('joined' in readmitted)) throw new Error('Last-resort Welcome must reach re-admission')
@@ -218,6 +251,15 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
       }),
     ).toBe(halted ? 'refused' : 'replace')
     if (halted) {
+      const halt = (await heldControl.load()).forkHalt
+      if (halt === null) throw new Error('Missing fork halt')
+      await device.device.groups
+        .ports(installedKey)
+        .control.apply({ forkHalt: halt }, crypto.randomUUID())
+      await expect(
+        device.registry.seed(joined, { replace: true, packageUse: readmitted.packageUse }),
+      ).rejects.toMatchObject({ reason: 'fork-halted' })
+      expect((await device.device.groups.load(held.groupID))?.activeIncarnation).toBe(1)
       expect(await db.loadState(held.groupID)).toEqual(encodeClientState(held.state))
       return
     }
@@ -244,13 +286,46 @@ test.each([false, true])('last-resort readmission, fork halt: %s', async (halted
     await db
       .anchorStore(held.groupID)
       .save({ anchor: { epoch, secret: new Uint8Array(32).fill(1) } })
+    const owed = await heldControl.load()
+    await device.installRows({
+      key: installedKey,
+      control: { putOperations: owed.operations, putWelcomes: owed.welcomes },
+      anchor: { anchor: { epoch, secret: new Uint8Array(32).fill(1) } },
+    })
+    const destination = await device.registry.seed(joined, {
+      replace: true,
+      packageUse: readmitted.packageUse,
+    })
+    expect(destination).toEqual({ groupID: joined.groupID, incarnation: 2 })
+    const retired = await device.device.groups.ports(installedKey).control.load()
+    expect(retired.operations).toEqual([])
+    expect(retired.outcomes).toContainEqual({
+      id: 'open-remove',
+      opID: 'open-remove',
+      at: expect.any(Number),
+      kind: 'unknown',
+    })
+    expect(retired.welcomes).toEqual(owed.welcomes)
+    const fresh = device.device.groups.ports(destination)
+    expect(await fresh.anchor.load()).toBeNull()
+    expect(await fresh.control.load()).toMatchObject({
+      operations: [],
+      applied: [],
+      responses: [],
+      cursor: null,
+    })
+    const retained = createMemoryPackageStores({
+      device: device.device,
+      sourceID: 'fallback',
+    }).lastResort
+    expect(await retained.list(hub.identity.id)).toHaveLength(1)
+    expect(await retained.receipt(ref)).toBeNull()
     const heldVersion = await db.loadVersion(joined.groupID)
     await db.seed(joined.groupID, encodeClientState(joined.state), {
       replace: true,
       expectedVersion: heldVersion,
     })
     spentEpochAuthenticators.push(joined.state.keySchedule.epochAuthenticator.slice())
-    await source.consume(ref, joined.groupID)
     const stateBytes = await db.loadState(joined.groupID)
     const state = stateBytes == null ? undefined : decodeClientState(stateBytes)
     if (state == null) throw new Error('Missing replacement state')
@@ -360,6 +435,37 @@ test('an unused older Welcome is alreadyJoined after removal and readmission', a
     const installed = await openWelcome([source], w5)
     if (!('joined' in installed)) throw new Error('Expected readmission Welcome to open')
     expect(Number(installed.joined.group.epoch)).toBe(5)
+    const device = await createRegistryFixture({
+      mode: 'real-mls',
+      setup: 'empty',
+      groupID: installed.joined.group.groupID,
+      identity: hub.identity,
+      options: { resolveLedgerEntries },
+    })
+    onTestFinished(() => device.close())
+    await provisionDevicePackage({
+      device: device.device,
+      options: device.environment.options,
+      identity: hub.identity,
+      sourceID: 'fallback',
+      kind: 'last-resort',
+      bundle,
+    })
+    Object.assign(
+      device.packages,
+      createDevicePackages(device.device, [{ sourceID: 'fallback', kind: 'last-resort' }]),
+    )
+    const key = await device.registry.seed(installed.joined.group, {
+      packageUse: installed.packageUse,
+    })
+    const before = await device.inspectRows()
+    expect(
+      await device.registry.seed(unused.joined.group, { packageUse: unused.packageUse }),
+    ).toEqual(key)
+    expect(await device.inspectRows()).toEqual(before)
+    await expect(
+      device.registry.seed(installed.joined.group, { packageUse: installed.packageUse }),
+    ).rejects.toMatchObject({ reason: 'spent' })
     const db = createMemoryHostDatabase()
     await db.seed(installed.joined.group.groupID, encodeClientState(installed.joined.group.state))
     const spentEpochAuthenticators = [

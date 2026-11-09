@@ -597,7 +597,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           )
           expect(history.newer.epoch).toBeGreaterThan(history.exact.epoch)
           expect(history.unusedOlder.epoch).toBeLessThan(history.exact.epoch)
-          expect(history.packageUse.kind).toBe(kind)
+          expect(history.packageUses.exact.kind).toBe(kind)
           const publicHistory = await fixture.welcomeHistory(kind)
           for (const handle of [
             publicHistory.exact,

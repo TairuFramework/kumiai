@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import { absenceFreshness } from '../src/safety-conditions.js'
+import { provisionDevicePackage } from './fixtures/device-packages.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 
 const absence: AuthenticatedRosterAbsence = {
@@ -409,9 +410,17 @@ test('stale responder below requester join epoch cannot prove absence with a val
       })
     ).group
     expect(Number(own.epoch)).toBe(8)
+    const packageUse = await provisionDevicePackage({
+      device: local.device,
+      options: local.environment.options,
+      identity: local.identity,
+      sourceID: 'source',
+      kind: 'ordinary',
+      bundle,
+    })
     const key = await local.registry.seed(own, {
       replace: true,
-      packageUse: await local.packageUse(),
+      packageUse,
     })
     while (Number(own.epoch) < 12) {
       own = (await commitKeyRotation(own)).newGroup
@@ -693,7 +702,13 @@ test.each(['seed', 'own-commit', 'confirmed-recovery'] as const)(
           const next = await f.local().advance(await f.local().restoreHostSender(f.key.groupID))
           destination = await f.local().registry.seed(next, {
             replace: true,
-            packageUse: await f.local().packageUse(),
+            packageUse: await provisionDevicePackage({
+              device: f.local().device,
+              options: f.local().environment.options,
+              identity: f.local().identity,
+              sourceID: 'source',
+              kind: 'ordinary',
+            }),
           })
         }
       }

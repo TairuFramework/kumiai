@@ -86,12 +86,14 @@ for (const mode of ['real-mls', 'double'] as const) {
       const fixture = await createRegistryFixture({ mode, setup: 'empty', groupID: 'denial' })
       try {
         const history = await fixture.welcomeHistory('ordinary')
-        await fixture.registry.seed(history.exact, { packageUse: history.packageUse })
+        await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact })
         await fixture.registry.seed(history.newer, {
           replace: true,
-          packageUse: history.packageUse,
+          packageUse: history.packageUses.newer,
         })
-        await fixture.registry.seed(history.unusedOlder, { packageUse: history.packageUse })
+        await fixture.registry.seed(history.unusedOlder, {
+          packageUse: history.packageUses.unusedOlder,
+        })
         await expect(
           history.unusedOlder.encrypt({ plaintext: new Uint8Array([1]) }),
         ).rejects.toBeInstanceOf(ApplicationSendRefusedError)

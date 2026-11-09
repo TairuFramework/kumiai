@@ -86,6 +86,8 @@ import { serveRetiredObligations } from '../../src/registry/retired.js'
 import { registryRetirement } from '../../src/registry/retirement.js'
 import { readRecoverySource } from '../../src/registry/source.js'
 import { controlCommands } from '../../src/registry/source-control-commands.js'
+import type { SourceCryptoScope } from '../../src/registry/source-crypto-commands.js'
+import { scopedRecoveryEnvironment } from '../../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../../src/registry/trust.js'
 import type {
   GroupHandleRegistry,
@@ -132,6 +134,10 @@ export type RegistryFixture = Omit<RegistryFixtureBase, 'reopen'> & {
   safety(): GroupSafety
   reopen(): Promise<RegistryFixture>
 }
+type WelcomeCandidate = 'exact' | 'alternate' | 'restored' | 'newer' | 'unusedOlder'
+type RegistryWelcomeHistory = Record<WelcomeCandidate, GroupHandle> & {
+  packageUses: Record<WelcomeCandidate, PackageUse>
+}
 export type RegistryFixtureBase = {
   device: DevicePersistence<MemoryTransaction>
   packages: DevicePackageAdapters
@@ -151,14 +157,7 @@ export type RegistryFixtureBase = {
     deliver: (welcome: WelcomeObligation) => Promise<void>,
   ): Promise<{ remaining: Array<string>; failures: Array<unknown> }>
   advance(handle: GroupHandle): Promise<GroupHandle>
-  welcomeHistory(kind: PackageUse['kind']): Promise<{
-    exact: GroupHandle
-    alternate: GroupHandle
-    restored: GroupHandle
-    newer: GroupHandle
-    unusedOlder: GroupHandle
-    packageUse: PackageUse
-  }>
+  welcomeHistory(kind: PackageUse['kind']): Promise<RegistryWelcomeHistory>
   confirmedRecovery(
     sourceKey: GroupKey,
     options?: {
@@ -543,14 +542,17 @@ async function assemble(
   })
   const packageStore = storage.ports.packageStores('source').ordinary
   const retainedPackage = (await packageStore.list(identity.id))[0]
-  const packageUse: PackageUse =
+  let packageUse: PackageUse | null =
     retainedPackage === undefined
-      ? await provisionDevicePackage({
-          device: storage.ports.device,
-          identity,
-          sourceID: 'source',
-          kind: 'ordinary',
-        })
+      ? rows !== undefined
+        ? null
+        : await provisionDevicePackage({
+            device: storage.ports.device,
+            options: environment.options,
+            identity,
+            sourceID: 'source',
+            kind: 'ordinary',
+          })
       : { sourceID: 'source', ref: retainedPackage.ref, kind: 'ordinary' }
   let beforeWork: (() => void | Promise<void>) | undefined
   const key = { groupID: params.groupID, incarnation: 1 }
@@ -568,6 +570,7 @@ async function assemble(
   let trustReads = 0
   async function restore(
     record: GroupStateRecord & { deleted: false; state: Uint8Array },
+    scope?: SourceCryptoScope,
   ): Promise<GroupHandle> {
     if (closed) throw new Error('Closed registry fixture')
     counts.set(record.groupID, (counts.get(record.groupID) ?? 0) + 1)
@@ -587,7 +590,10 @@ async function assemble(
       state,
       credential: record.credential,
       ledgerEntries: record.ledger,
-      options: environment.options,
+      options:
+        scope === undefined
+          ? environment.options
+          : scopedRecoveryEnvironment(environment, scope).options,
     })
     if (real) captured.handles.add(handle)
     const observe = decryptObservers.get(fixture)
@@ -648,7 +654,16 @@ async function assemble(
       { sourceID: 'registry-welcome', kind: 'ordinary' },
       { sourceID: 'registry-welcome-last-resort', kind: 'last-resort' },
     ]),
-    packageUse: async () => ({ ...packageUse }),
+    packageUse: async () => {
+      packageUse ??= await provisionDevicePackage({
+        device: fixture.device,
+        options: environment.options,
+        identity,
+        sourceID: 'source',
+        kind: 'ordinary',
+      })
+      return { ...packageUse }
+    },
     manualRecovery: () =>
       createManualRecoveryStore({
         registry: fixture.registry,
@@ -707,19 +722,21 @@ async function assemble(
       return candidate
     },
     async welcomeHistory(kind) {
-      const { history, bundle } = await createRegistryWelcomeHistory({
+      const { history, bundles } = await createRegistryWelcomeHistory({
         ...params,
         identity,
         options: environment.options,
         kind,
       })
-      await provisionDevicePackage({
-        device: fixture.device,
-        identity,
-        sourceID: history.packageUse.sourceID,
-        kind,
-        bundle,
-      })
+      for (const bundle of bundles)
+        await provisionDevicePackage({
+          device: fixture.device,
+          options: environment.options,
+          identity,
+          sourceID: history.packageUses.exact.sourceID,
+          kind,
+          bundle,
+        })
       return history
     },
     manageRecoveryCandidate,

@@ -534,7 +534,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
                 if (welcome === null) throw new Error('Missing Welcome')
                 return s.f.registry.seed(welcome.newer, {
                   replace: true,
-                  packageUse: welcome.packageUse,
+                  packageUse: welcome.packageUses.newer,
                 })
               })()
         await expect(access.read()).rejects.toMatchObject({

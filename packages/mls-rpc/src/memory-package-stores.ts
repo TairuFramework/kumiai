@@ -13,7 +13,7 @@ import {
   memoryRequired,
   memorySeal,
 } from './memory-group-state.js'
-import { copyStoredValue } from './memory-incarnation-stores.js'
+import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import { physicalRecordKey } from './persistence-codec.js'
 import { GroupStateConflictError } from './persistence-errors.js'
 import type {
@@ -117,7 +117,7 @@ export function memoryDeviceTable<TValue>(params: DeviceTableParams) {
   }
 }
 
-type PackageRow<TRecord> = { sourceID: string; ref: string; record: TRecord | null }
+type PackageRow<TRecord> = { sourceIDs: Array<string>; ref: string; record: TRecord | null }
 type ReceiptRow = { sourceID: string; ref: string; groupID: string }
 
 export function createTransactionPackageStores(params: {
@@ -131,24 +131,26 @@ export function createTransactionPackageStores(params: {
   if (typeof sourceID !== 'string' || sourceID.length === 0)
     throw new TypeError('Expected package source ID')
   const receipts = memoryDeviceTable<ReceiptRow>({ ...params, namespace: 'device-receipt' })
-  const id = (ref: string) => JSON.stringify([sourceID, ref])
+  const id = (ref: string, kind: string) =>
+    JSON.stringify([kind === 'ordinary' ? 'ordinary' : sourceID, ref])
   function store<TRecord extends KeyPackageRecord | LastResortRecord>(
     kind: TRecord['kind'],
     namespace: string,
   ) {
     const table = memoryDeviceTable<PackageRow<TRecord>>({ ...params, namespace })
+    const rowID = (ref: string) => id(ref, kind)
     function assertRefOwner(ref: string): void {
       for (const namespace of ['device-package', 'device-receipt']) {
         for (const key of tx.rows[namespace]?.keys() ?? []) {
           const locator = JSON.parse(key) as [string, null, string]
-          if (locator[2] === id(ref) && locator[0] !== ownerDID)
+          if (locator[2] === rowID(ref) && locator[0] !== ownerDID)
             throw new GroupStateConflictError('Source ref requires exactly one owner')
         }
       }
     }
     async function load(ref: string) {
-      const row = await table.load(id(ref))
-      if (row !== null && (row.sourceID !== sourceID || row.ref !== ref))
+      const row = await table.load(rowID(ref))
+      if (row !== null && (!Array.isArray(row.sourceIDs) || row.ref !== ref))
         throw new GroupStateConflictError('Stored package source or ref mismatch')
       if (row?.record !== null && row?.record !== undefined) {
         if (row.record.kind !== kind || row.record.ref !== ref)
@@ -160,9 +162,9 @@ export function createTransactionPackageStores(params: {
       // Even reusable no-op methods must expire with their transaction.
       table.ids()
       if (kind === 'last-resort') return null
-      const row = await receipts.load(id(ref))
+      const row = await receipts.load(rowID(ref))
       if (row === null) return null
-      if (row.sourceID !== sourceID || row.ref !== ref || typeof row.groupID !== 'string')
+      if (typeof row.sourceID !== 'string' || row.ref !== ref || typeof row.groupID !== 'string')
         throw new GroupStateConflictError('Stored receipt source or ref mismatch')
       return { groupID: row.groupID }
     }
@@ -173,9 +175,14 @@ export function createTransactionPackageStores(params: {
         const records: Array<TRecord> = []
         for (const recordID of ids) {
           const locator: unknown = JSON.parse(recordID)
-          if (!Array.isArray(locator) || locator[0] !== sourceID) continue
+          if (
+            !Array.isArray(locator) ||
+            locator[0] !== (kind === 'ordinary' ? 'ordinary' : sourceID)
+          )
+            continue
           const row = await load(locator[1])
-          if (row?.record !== null && row?.record !== undefined) records.push(row.record)
+          if (row?.record !== null && row?.record !== undefined && row.sourceIDs.includes(sourceID))
+            records.push(row.record)
         }
         return records
       },
@@ -193,15 +200,22 @@ export function createTransactionPackageStores(params: {
         if (kind === 'ordinary' && (await receipt(owned.ref)) !== null)
           throw new GroupStateConflictError('Key package already consumed')
         if (kind === 'ordinary') assertRefOwner(owned.ref)
-        await table.save(id(owned.ref), { sourceID, ref: owned.ref, record: owned })
+        const previous = await load(owned.ref)
+        if (kind === 'ordinary' && previous !== null && !sameStoredValue(previous.record, owned))
+          throw new GroupStateConflictError('Conflicting ordinary package material')
+        await table.save(rowID(owned.ref), {
+          sourceIDs: [...new Set([...(previous?.sourceIDs ?? []), sourceID])].sort(),
+          ref: owned.ref,
+          record: owned,
+        })
       },
       async delete({ ownerDID: owner, ref }: { ownerDID: string; ref: string }): Promise<void> {
         table.ids()
         if (owner !== ownerDID) return
         const row = await load(ref)
-        if (row?.record === null || row === null) return
-        if (kind === 'last-resort') table.remove(id(ref))
-        else await table.save(id(ref), { sourceID, ref, record: null })
+        if (row?.record === null || row === null || !row.sourceIDs.includes(sourceID)) return
+        if (kind === 'last-resort') table.remove(rowID(ref))
+        else await table.save(rowID(ref), { sourceIDs: row.sourceIDs, ref, record: null })
       },
       async consume(ref: string, groupID: string): Promise<void> {
         table.ids()
@@ -216,12 +230,13 @@ export function createTransactionPackageStores(params: {
           return
         }
         const row = await load(ref)
-        if (row === null) throw new GroupStateConflictError('Source does not hold this ref')
+        if (row === null || !row.sourceIDs.includes(sourceID))
+          throw new GroupStateConflictError('Source does not hold this ref')
         if (tx.groupID !== null && (row.record === null || !row.record.privatePackage))
           throw new GroupStateConflictError('Installation requires retained private package')
         // A receipt permanently excludes every future private record at this address.
-        table.remove(id(ref))
-        await receipts.save(id(ref), { sourceID, ref, groupID })
+        table.remove(rowID(ref))
+        await receipts.save(rowID(ref), { sourceID, ref, groupID })
       },
       receipt,
     }

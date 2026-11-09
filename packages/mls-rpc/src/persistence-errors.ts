@@ -109,6 +109,7 @@ export class RegistryResyncRefusedError extends Error {
 }
 
 export type SeedAdmissionRefusalReason =
+  | 'package-consumed'
   | 'spent'
   | 'fork-halted'
   | 'replace-required'

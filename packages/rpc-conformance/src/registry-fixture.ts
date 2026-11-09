@@ -202,6 +202,26 @@ type RegistryFixturePendingFault = {
   rejected: Promise<void>
   finish(outcome: 'commit' | 'rollback'): Promise<void>
 }
+export type ConformanceSeedAdmissionRefusalReason =
+  | 'package-consumed'
+  | 'spent'
+  | 'fork-halted'
+  | 'replace-required'
+  | 'invalid-active-metadata'
+  | 'unavailable'
+  | 'invalid-genesis'
+  | 'invalid-package-use'
+  | 'successor-tombstone'
+
+export type ConformanceWelcomeCandidate =
+  | 'exact'
+  | 'alternate'
+  | 'restored'
+  | 'newer'
+  | 'unusedOlder'
+export type ConformanceWelcomeHistory<THandle> = Record<ConformanceWelcomeCandidate, THandle> & {
+  packageUses: Record<ConformanceWelcomeCandidate, ConformancePackageUse>
+}
 export type ConformanceRegistryFixtureBase<
   THandle,
   TTx extends ConformanceGroupTransaction = ConformanceGroupTransaction,
@@ -219,14 +239,7 @@ export type ConformanceRegistryFixtureBase<
   stateBytes(handle: THandle): Uint8Array
   advanceSender(handle: THandle): Promise<void>
   advance(handle: THandle): Promise<THandle>
-  welcomeHistory(kind: ConformancePackageUse['kind']): Promise<{
-    exact: THandle
-    alternate: THandle
-    restored: THandle
-    newer: THandle
-    unusedOlder: THandle
-    packageUse: ConformancePackageUse
-  }>
+  welcomeHistory(kind: ConformancePackageUse['kind']): Promise<ConformanceWelcomeHistory<THandle>>
   confirmedRecovery(
     sourceKey: ConformanceGroupKey,
     options?: { confirm?: boolean; missingLedger?: boolean; format?: 'legacy' | 'captured' },
