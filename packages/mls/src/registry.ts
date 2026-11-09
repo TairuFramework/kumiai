@@ -730,7 +730,8 @@ export async function foldControl({
           anchor.controller,
           options,
         )
-      } catch {
+      } catch (error) {
+        if (!(error instanceof RevokeProofError)) throw error
         onDrop?.({ entryID, type: entry.type, reason: 'invalid lifecycle proof' })
       }
       continue

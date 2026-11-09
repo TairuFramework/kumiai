@@ -169,7 +169,7 @@ async function publicLeafLapsed(params: PublicMembershipInputs, leaf: LeafNode):
   const expiry =
     binding == null
       ? undefined
-      : await leafExpiry({ binding, registry: params.registry, controller })
+      : await leafExpiry({ binding, registry: params.registry, controller, crypto: params.crypto })
   return expiry != null && expiry < (await publicTreeTime(params, controller))
 }
 

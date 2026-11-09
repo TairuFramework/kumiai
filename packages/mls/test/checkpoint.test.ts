@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { nobleCrypto } from '@kokuin/crypto'
 import { randomIdentity } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { canonicalStringify, toB64U } from '@sozai/codec'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import {
   checkpointAuthHash,
@@ -624,4 +625,13 @@ describe('canonical checkpoints', () => {
       await verifyCheckpointPair(pair({ second: encodeEpochCheckpoint(altered, frame.signature) })),
     ).toEqual({ kind: 'invalid' })
   })
+})
+
+test('checkpoint comparison uses the configured verifier', async () => {
+  const verify = vi.fn(nobleCrypto.verify.bind(nobleCrypto))
+  const crypto = { ...nobleCrypto, verify }
+  expect(await verifyCheckpointPair({ ...pair(), crypto })).toMatchObject({ kind: 'conflict' })
+  expect(verify).toHaveBeenCalledTimes(2)
+  verify.mockResolvedValue(false)
+  expect(await verifyCheckpointPair({ ...pair(), crypto })).toEqual({ kind: 'invalid' })
 })

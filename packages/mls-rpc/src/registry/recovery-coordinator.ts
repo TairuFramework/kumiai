@@ -1,9 +1,9 @@
 import {
   checkpointAuthHash,
+  createNobleCryptoProvider,
   decodeEpochCheckpoint,
   decodeEpochRosterFact,
   encodeEpochRosterFact,
-  nobleCryptoProvider,
   verifyCheckpointPair,
   verifyRecoveryLineage,
   verifyRecoveryPublicGroupInfo,
@@ -796,7 +796,8 @@ export async function checkForkRecoveryCaptureInReads(
   if (info?.wireformat !== wireformats.mls_group_info) return false
   const suite = await getCiphersuiteImpl(
     source.trust.ciphersuiteName as CiphersuiteName,
-    environment.options.cryptoProvider ?? nobleCryptoProvider,
+    environment.options.cryptoProvider ??
+      createNobleCryptoProvider({ crypto: environment.options.crypto }),
   )
   if (!(await verifyRecoveryPublicGroupInfo(info, suite))) return false
   const epoch = Number(info.groupInfo.groupContext.epoch)
@@ -855,6 +856,7 @@ export async function checkForkRecoveryCaptureInReads(
       )
         continue
       const checked = await verifyCheckpointPair({
+        crypto: environment.options.crypto,
         first: frame,
         second: frame,
         localRosterFact: encodeEpochRosterFact({ ...local.fact, authHash: body.authHash }),
@@ -877,6 +879,7 @@ export async function checkForkRecoveryCaptureInReads(
         )
           continue
         const result = await verifyCheckpointPair({
+          crypto: environment.options.crypto,
           first: frame,
           second: frame,
           localRosterFact: encodeEpochRosterFact({
@@ -892,6 +895,7 @@ export async function checkForkRecoveryCaptureInReads(
   if (!witnessed) return false
   const lineage = await verifyRecoveryLineage({
     trust: recoveryTrustInputs(source.trust),
+    options: environment.options,
     frames: captured.lineage,
     signerKeyHash: authority.responderKeyHash,
     epoch,

@@ -1,11 +1,12 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import {
+  type CryptoOptions,
   encodeMultibase,
   isVerifiedToken,
   normalizeDID,
   type SigningIdentity,
   stringifyToken,
 } from '@kokuin/token'
-import { ed25519 } from '@noble/curves/ed25519.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { fromB64U, toB64U } from '@sozai/codec'
 import {
@@ -488,15 +489,17 @@ function decodeCheckpoints(bytes: Uint8Array): Array<Uint8Array> {
   return frames
 }
 
-function lineageForKey(params: {
-  frames: Array<Uint8Array>
-  publicKey: Uint8Array
-  groupID: string
-  genesisHash: string
-  ciphersuite: number
-  epoch: number
-  authHash: string
-}): Array<{ epoch: number; authHash: string }> | null {
+async function lineageForKey(
+  params: {
+    frames: Array<Uint8Array>
+    publicKey: Uint8Array
+    groupID: string
+    genesisHash: string
+    ciphersuite: number
+    epoch: number
+    authHash: string
+  } & CryptoOptions,
+): Promise<Array<{ epoch: number; authHash: string }> | null> {
   if (params.frames.length === 0 || params.frames.length > 256) return null
   let frames: Array<ReturnType<typeof decodeEpochCheckpoint>>
   try {
@@ -515,9 +518,12 @@ function lineageForKey(params: {
       (previous !== undefined &&
         (body.epoch !== previous.body.epoch + 1 ||
           body.parentAuthHash !== previous.body.authHash)) ||
-      !ed25519.verify(frame.signature, checkpointSignatureInput(body), params.publicKey, {
-        zip215: false,
-      })
+      !(await (params.crypto ?? nobleCrypto).verify({
+        alg: 'EdDSA',
+        signature: frame.signature,
+        message: checkpointSignatureInput(body),
+        publicKey: params.publicKey,
+      }))
     )
       return null
     previous = frame
@@ -533,6 +539,7 @@ export async function verifyRecoveryLineage(params: {
   signerKeyHash: string
   epoch: number
   authHash: string
+  options?: GroupOptions
 }): Promise<Array<{ epoch: number; authHash: string }> | null> {
   const { trust } = params
   const leaves = trust.signerTree.filter(
@@ -545,10 +552,11 @@ export async function verifyRecoveryLineage(params: {
   const did = didFromCredential(signer.leaf.credential)
   if (did === null) return null
   try {
-    const group = await publicRecoveryGroup(trust, {})
+    const group = await publicRecoveryGroup(trust, params.options ?? {})
     await assertTrustedRecoverySigner(group, trust, did, signer.leaf.signaturePublicKey)
-    return lineageForKey({
+    return await lineageForKey({
       ...params,
+      crypto: group.crypto,
       groupID: trust.groupID,
       genesisHash: checkpointGenesisHash(trust.genesisAnchor),
       ciphersuite: group.context.cipherSuite.id,
@@ -580,7 +588,7 @@ export async function sealRosterAbsenceReply(params: {
     throw new TypeError('Invalid capture head')
   let verified: Awaited<ReturnType<typeof verifyRecoveryRequest>>
   try {
-    verified = await verifyRecoveryRequest({ token: request })
+    verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
   } catch (error) {
     if (error instanceof RecoveryRequestError) return null
     throw error
@@ -628,7 +636,8 @@ export async function sealRosterAbsenceReply(params: {
     epochAuthenticator: authenticator,
   })
   if (
-    lineageForKey({
+    (await lineageForKey({
+      crypto: group.crypto,
       frames,
       publicKey: identity.publicKey,
       groupID: group.groupID,
@@ -636,7 +645,7 @@ export async function sealRosterAbsenceReply(params: {
       ciphersuite: group.context.cipherSuite.id,
       epoch,
       authHash,
-    }) === null
+    })) === null
   )
     return null
   // The caller holds one owner gate across head, public state, ledger and retained facts/frames.
@@ -751,7 +760,11 @@ export async function verifyRosterAbsence(params: {
       payload.lineageDigest !== digest(lineageBytes)
     )
       return null
-    const request = await verifyRecoveryRequest({ token: payload.request, requestKey })
+    const request = await verifyRecoveryRequest({
+      token: payload.request,
+      requestKey,
+      crypto: group.crypto,
+    })
     if (
       request.groupID !== trust.groupID ||
       request.requestID !== requestID ||
@@ -846,7 +859,12 @@ export async function verifyRosterAbsence(params: {
         verified: { issuer: normalizeDID(iss), entry },
       })
     }
-    const folded = await foldControl({ entries, anchor: group.anchor, groupID: trust.groupID })
+    const folded = await foldControl({
+      entries,
+      anchor: group.anchor,
+      groupID: trust.groupID,
+      crypto: group.crypto,
+    })
     await assertTrustedRecoverySigner(
       { ...group, signerTree: tree.tree },
       { ...trust, signerTree: tree.tree, registry: folded.registry },
@@ -856,7 +874,8 @@ export async function verifyRosterAbsence(params: {
     const epoch = Number(info.groupInfo.groupContext.epoch)
     if (!Number.isSafeInteger(epoch) || epoch < request.comparisonEpoch) return null
     const frames = decodeCheckpoints(lineageBytes)
-    const lineage = lineageForKey({
+    const lineage = await lineageForKey({
+      crypto: group.crypto,
       frames,
       publicKey: signed.verifiedPublicKey,
       groupID: trust.groupID,

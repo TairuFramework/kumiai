@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import {
   createIdentity,
   encodeMultibase,
@@ -1356,4 +1357,46 @@ test.each([
       options: {},
     }),
   ).not.toBeNull()
+})
+
+test('recovery lineage uses the configured checkpoint verifier', async () => {
+  const s = await fixture()
+  const current = s.history.at(-1)
+  if (current === undefined) throw new Error('Missing installed checkpoint')
+  const verify = vi.fn(nobleCrypto.verify.bind(nobleCrypto))
+  const params = {
+    trust: s.trust,
+    frames: s.history.map(({ frame }) => frame),
+    signerKeyHash: current.body.keyHash,
+    epoch: current.body.epoch,
+    authHash: current.body.authHash,
+    options: { crypto: { ...nobleCrypto, verify } },
+  }
+  expect(await mls.verifyRecoveryLineage(params)).toHaveLength(s.history.length)
+  expect(verify).toHaveBeenCalled()
+  verify.mockResolvedValue(false)
+  expect(await mls.verifyRecoveryLineage(params)).toBeNull()
+})
+
+test('roster absence authenticates requests with the configured verifier', async () => {
+  const s = await fixture()
+  const evidence = await s.seal()
+  if (evidence === null) throw new Error('Missing absence evidence')
+  const requestInput = utf8.encode(s.held.request.split('.').slice(0, 2).join('.'))
+  const verify = vi.fn(async (item: Parameters<typeof nobleCrypto.verify>[0]) => {
+    return Buffer.from(item.message).equals(requestInput) ? false : nobleCrypto.verify(item)
+  })
+  const crypto = { ...nobleCrypto, verify }
+  const group = await mls.restoreGroup({
+    state: structuredClone(s.group.state),
+    credential: s.group.credential,
+    ledgerEntries: s.group.ledgerTokens,
+    options: { crypto },
+  })
+  verify.mockClear()
+  expect(await s.seal({ group })).toBeNull()
+  expect(verify).toHaveBeenCalledWith(expect.objectContaining({ message: requestInput }))
+  verify.mockClear()
+  expect(await s.verify(evidence, { options: { crypto } })).toBeNull()
+  expect(verify).toHaveBeenCalledWith(expect.objectContaining({ message: requestInput }))
 })

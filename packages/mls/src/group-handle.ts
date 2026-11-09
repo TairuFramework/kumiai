@@ -2490,36 +2490,30 @@ export class GroupHandle {
         zeroAll(result.consumed)
         return result.message
       }
-      if (opts?.persist != null) {
-        const previousLedger = this.#ledger
-        const previousEntryBodies = this.#entryBodies
-        const previousRoster = this.#roster
-        const previousRegistry = this.#registry
-        // The accept callback appends to these collections. Give the tentative
-        // state its own copies so rollback restores the exact old objects.
-        this.#ledger = [...previousLedger]
-        this.#entryBodies = new Map(previousEntryBodies)
-        const notify = await applyOnAccept(false)
-        try {
+      const previousLedger = this.#ledger
+      const previousEntryBodies = this.#entryBodies
+      const previousRoster = this.#roster
+      const previousRegistry = this.#registry
+      // Projection and persistence share one rollback boundary, including memory-only receives.
+      this.#ledger = [...previousLedger]
+      this.#entryBodies = new Map(previousEntryBodies)
+      let notify: () => void
+      try {
+        notify = await applyOnAccept(false)
+        if (opts?.persist != null)
           await withHoldingToken(this, async (holding) => opts.persist?.(this, { holding }))
-        } catch (error) {
-          this.#state = previousState
-          this.#ledger = previousLedger
-          this.#entryBodies = previousEntryBodies
-          this.#roster = previousRoster
-          this.#registry = previousRegistry
-          this.#admission = previousAdmission
-          throw error
-        }
-        zeroAll(result.consumed)
-        if (opts.deferNotifications !== undefined) opts.deferNotifications(notify)
-        else notify()
-      } else {
-        zeroAll(result.consumed)
-        const notify = await applyOnAccept(false)
-        if (opts?.deferNotifications !== undefined) opts.deferNotifications(notify)
-        else notify()
+      } catch (error) {
+        this.#state = previousState
+        this.#ledger = previousLedger
+        this.#entryBodies = previousEntryBodies
+        this.#roster = previousRoster
+        this.#registry = previousRegistry
+        this.#admission = previousAdmission
+        throw error
       }
+      zeroAll(result.consumed)
+      if (opts?.deferNotifications !== undefined) opts.deferNotifications(notify)
+      else notify()
       return null
     })
   }

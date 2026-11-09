@@ -8,6 +8,7 @@ import {
   type ControllerBinding,
   confirmationKey,
   confirmationTag,
+  createNobleCryptoProvider,
   createRecoveryRequestFromTrust as createTrustedRequest,
   type DeviceRegistry,
   decodeGroupAnchor,
@@ -20,7 +21,6 @@ import {
   LeafBindingError,
   LeafLapsedError,
   LedgerIncompleteError,
-  nobleCryptoProvider,
   openRecoveryVerdictFromTrust as openTrustedVerdict,
   parseMLSCredentialIdentity,
   RevokeProofError,
@@ -86,7 +86,7 @@ export async function deriveRecoverySecretFromTrust(
 ): Promise<Uint8Array> {
   const suite = await getCiphersuiteImpl(
     trust.ciphersuiteName as CiphersuiteName,
-    options.cryptoProvider ?? nobleCryptoProvider,
+    options.cryptoProvider ?? createNobleCryptoProvider({ crypto: options.crypto }),
   )
   const utf8 = new TextEncoder()
   return await suite.kdf.expand(
@@ -942,7 +942,8 @@ export async function reconcileRecoveryCaptureInScope(
   if (info?.wireformat !== wireformats.mls_group_info) return { kind: 'retry' }
   const suite = await getCiphersuiteImpl(
     source.trust.ciphersuiteName as CiphersuiteName,
-    environment.options.cryptoProvider ?? nobleCryptoProvider,
+    environment.options.cryptoProvider ??
+      createNobleCryptoProvider({ crypto: environment.options.crypto }),
   )
   environment.assertNotTerminal?.()
   if (!(await verifyOfferedGroupInfo(snapshot.state, info, suite))) return { kind: 'retry' }

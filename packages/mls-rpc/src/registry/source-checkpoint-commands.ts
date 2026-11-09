@@ -3,10 +3,11 @@ import { normalizeDID } from '@kokuin/token'
 import {
   checkpointKeyHash,
   checkpointSignatureInput,
+  createNobleCryptoProvider,
   decodeEpochCheckpoint,
   decodeEpochRosterFact,
   encodeEpochCheckpoint,
-  nobleCryptoProvider,
+  type GroupOptions,
   verifyCheckpointPair,
 } from '@kumiai/mls'
 import type { CheckpointPort } from '@kumiai/rpc'
@@ -30,6 +31,7 @@ export async function signInstalledCheckpoint(params: {
   entry: EntryCapability<GroupTransaction>
   key: GroupKey
   identity: OwnIdentity
+  options: GroupOptions
   input: Parameters<CheckpointPort['signInstalled']>
   assertCurrent(): void
   admit(reads: EntryReads): Promise<void>
@@ -81,6 +83,7 @@ export async function signInstalledCheckpoint(params: {
         const saved = decodeEpochCheckpoint(savedFrame).body
         const verified = await scope.call(() =>
           verifyCheckpointPair({
+            crypto: params.options.crypto,
             first: savedFrame,
             second: savedFrame,
             localRosterFact: record.canonical,
@@ -95,7 +98,10 @@ export async function signInstalledCheckpoint(params: {
           throw new GroupStateConflictError('Saved checkpoint does not match installation')
         return { expected: lifetime, value: { debt, frame: savedFrame } }
       }
-      const suite = await scope.call(() => nobleCryptoProvider.getCiphersuiteImpl(fact.ciphersuite))
+      const provider =
+        params.options.cryptoProvider ??
+        createNobleCryptoProvider({ crypto: params.options.crypto })
+      const suite = await scope.call(() => provider.getCiphersuiteImpl(fact.ciphersuite))
       scope.assertLive()
       const frame = encodeEpochCheckpoint(
         body,

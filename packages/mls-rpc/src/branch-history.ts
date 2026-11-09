@@ -373,6 +373,7 @@ export function branchAbandonmentPreparer(
         ) {
           const lineage = await verifyRecoveryLineage({
             trust: recoveryTrustInputs(trust),
+            options: owned?.environment.options,
             frames: reply.lineage,
             signerKeyHash: reply.responderKeyHash,
             epoch,

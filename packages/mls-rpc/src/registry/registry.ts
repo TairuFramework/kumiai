@@ -1350,6 +1350,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     registry,
     entry: capability,
     identity: params.recovery.identity,
+    crypto: publicCrypto,
     assertOpen,
     track,
   })

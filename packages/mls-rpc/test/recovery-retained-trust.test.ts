@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import { encodeMultibase, normalizeDID, type OwnIdentity, stringifyToken } from '@kokuin/token'
 import * as Mls from '@kumiai/mls'
 import {
@@ -1710,3 +1711,53 @@ test.each([
     ).toBe(allowed)
   },
 )
+
+test('recapture GroupInfo verification uses the configured signature provider', async () => {
+  const s = await capturedFixture()
+  const pending = await recovery.buildRecoveryCandidate(s)
+  if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+  const { capturedRecord } = await import('./fixtures/captured-recovery.js')
+  const record = capturedRecord(pending, s.request, s.requestKey, s.requestID)
+  let checkingGroupInfo = false
+  const verify = vi.fn(async (item: Parameters<typeof nobleCrypto.verify>[0]) => {
+    return checkingGroupInfo ? false : nobleCrypto.verify(item)
+  })
+  const original = recoveryPublicState.verifyOfferedGroupInfo
+  const offered = vi
+    .spyOn(recoveryPublicState, 'verifyOfferedGroupInfo')
+    .mockImplementation(async (...args) => {
+      checkingGroupInfo = true
+      try {
+        return await original(...args)
+      } finally {
+        checkingGroupInfo = false
+      }
+    })
+  try {
+    expect(
+      await recovery.reconcileRecoveryCapture({
+        ...s,
+        record,
+        reply: {
+          sealed: s.sealed,
+          requestID: s.requestID,
+          requestKey: s.requestKey,
+          epochFloor: null,
+        },
+        environment: {
+          ...s.environment,
+          options: { crypto: { ...nobleCrypto, verify } },
+        },
+      }),
+    ).toEqual({ kind: 'retry' })
+    expect(offered).toHaveBeenCalled()
+    expect(verify.mock.results.some((result) => result.type === 'return')).toBe(true)
+    expect(
+      await Promise.all(
+        verify.mock.results.flatMap((result) => (result.type === 'return' ? [result.value] : [])),
+      ),
+    ).toContain(false)
+  } finally {
+    offered.mockRestore()
+  }
+})

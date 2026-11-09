@@ -427,7 +427,7 @@ export function createControlValidationPort(params: {
                 if (
                   missing.includes(id) &&
                   !resolved.has(id) &&
-                  (await verifyLedgerEntry({ token })) !== null
+                  (await verifyLedgerEntry({ token, crypto: working.crypto })) !== null
                 )
                   resolved.add(id)
               }

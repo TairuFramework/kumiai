@@ -1,4 +1,5 @@
 import {
+  type CryptoOptions,
   isVerifiedToken,
   normalizeDID,
   type OwnIdentity,
@@ -363,29 +364,30 @@ export type GroupMLSDependencies = {
   recoverySecretFromTrust?: (trust: GroupRecoveryTrust) => Promise<Uint8Array>
 }
 
-export type GroupMLSParams = GroupMLSDependencies & {
-  access: UnmanagedControlHandleAccess
-  denySend?: boolean
-  /** This member's signing identity: recovery requests and attestations are signed with it. */
-  identity: OwnIdentity
-  /** The slot the handle was built with. See {@link LedgerEntrySlot}. */
-  entrySlot: LedgerEntrySlot
-  /** Must match the paired GroupCrypto entry label. */
-  entryLabel?: string
-  /**
-   * The group's recovery secret, read under `access.read`. Defaults to
-   * {@link deriveRecoverySecret}. A host whose groups already use another derivation passes it
-   * here for every restore of that group: the commit and rendezvous topics follow the choice.
-   */
-  recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>
-  /**
-   * Fresh own-leaf binding, at most once per `prepareRecovery()` round and its following reply
-   * validation combined. Expiry then a floor refusal can cause two calls in the same attempt;
-   * each binding/lapse/floor refusal starts another round under the original deadline.
-   * No fixed call bound per attempt. Return null without waiting on the user.
-   */
-  recoveryBinding?: RecoveryBinding
-}
+export type GroupMLSParams = GroupMLSDependencies &
+  CryptoOptions & {
+    access: UnmanagedControlHandleAccess
+    denySend?: boolean
+    /** This member's signing identity: recovery requests and attestations are signed with it. */
+    identity: OwnIdentity
+    /** The slot the handle was built with. See {@link LedgerEntrySlot}. */
+    entrySlot: LedgerEntrySlot
+    /** Must match the paired GroupCrypto entry label. */
+    entryLabel?: string
+    /**
+     * The group's recovery secret, read under `access.read`. Defaults to
+     * {@link deriveRecoverySecret}. A host whose groups already use another derivation passes it
+     * here for every restore of that group: the commit and rendezvous topics follow the choice.
+     */
+    recoverySecret?: (handle: GroupHandle) => Promise<Uint8Array>
+    /**
+     * Fresh own-leaf binding, at most once per `prepareRecovery()` round and its following reply
+     * validation combined. Expiry then a floor refusal can cause two calls in the same attempt;
+     * each binding/lapse/floor refusal starts another round under the original deadline.
+     * No fixed call bound per attempt. Return null without waiting on the user.
+     */
+    recoveryBinding?: RecoveryBinding
+  }
 
 /** Below this a topic secret is guessable; the default derives 32 bytes. */
 const MIN_RECOVERY_SECRET_BYTES = 16
@@ -440,6 +442,7 @@ function createGroupMLSBase(
 ): GroupMLS {
   const { access, identity, entrySlot } = params
   const publicGroupID = params.control.key.groupID
+  const publicCrypto = params.crypto ?? params.recoveryAdoption?.environment.options.crypto
   const recoveryHandle = (handle: GroupHandle) =>
     params.denySend ? denyApplicationSend(handle) : handle
   const recovery = createRecoveryBindingState(
@@ -761,12 +764,10 @@ function createGroupMLSBase(
     },
     async verifyRecoveryConfirmation(binding, signature, requesterDID) {
       try {
-        const token = await access.read((group) =>
-          verifyToken<RecoveryConfirmationBinding & { type: string }>({
-            token: new TextDecoder().decode(signature),
-            crypto: group.crypto,
-          }),
-        )
+        const token = await verifyToken<RecoveryConfirmationBinding & { type: string }>({
+          token: new TextDecoder().decode(signature),
+          crypto: publicCrypto,
+        })
         if (!isVerifiedToken(token)) return false
         const value = token.payload
         return (
@@ -784,9 +785,10 @@ function createGroupMLSBase(
     },
     async verifyRecoveryRequest(request: Uint8Array) {
       try {
-        const verified = await access.read((group) =>
-          verifyRecoveryRequest({ token: new TextDecoder().decode(request), crypto: group.crypto }),
-        )
+        const verified = await verifyRecoveryRequest({
+          token: new TextDecoder().decode(request),
+          crypto: publicCrypto,
+        })
         const groupID = publicGroupID
         return verified.groupID === groupID
           ? {

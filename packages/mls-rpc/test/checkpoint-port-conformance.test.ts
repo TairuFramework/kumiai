@@ -1,3 +1,4 @@
+import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
   checkpointKeyHash,
@@ -37,23 +38,19 @@ import { independentCheckpointFrame } from './fixtures/sealed-memory-mls.js'
 import { createStorageFixture } from './fixtures/storage-persistence.js'
 import { installSeed, makeStorageSeed, nextChange } from './fixtures/storage-seed.js'
 
-vi.mock('@noble/curves/ed25519.js', async (importOriginal) => {
-  const actual = await importOriginal<{ ed25519: typeof ed25519 }>()
-  return { ...actual, ed25519: { ...actual.ed25519, verify: vi.fn(actual.ed25519.verify) } }
-})
-
 const _checkpointIsAPort = (port: CheckpointPort): ConformanceCheckpointPort => port
 const _checkpointCoversPort = (port: ConformanceCheckpointPort): CheckpointPort => port
 
 for (const mode of ['real-mls', 'double'] as const) {
   for (const ownership of ['supplied', 'absent'] as const) {
     const groupID = `checkpoint-port-${mode}-${ownership}`
-    async function setup(identity?: OwnIdentity) {
+    async function setup(identity?: OwnIdentity, crypto?: CryptoProvider) {
       const fixture = await createRegistryFixture({
         groupID,
         mode,
         setup: 'empty',
         identity,
+        options: { crypto },
         ownershipContext: ownership === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
       })
       const key = await fixture.registry.seed(await fixture.makeHandle(0), { packageUse: null })
@@ -124,7 +121,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
     test(`receive turn bounds real signature checks -- ${mode}, ${ownership}`, async () => {
-      const { fixture, key, installed } = await setup()
+      const verify = vi.fn(nobleCrypto.verify.bind(nobleCrypto))
+      const { fixture, key, installed } = await setup(undefined, { ...nobleCrypto, verify })
       const service = createCheckpointService({
         registry: fixture.registry,
         key,
@@ -148,7 +146,6 @@ for (const mode of ['real-mls', 'double'] as const) {
             ),
           }
         })
-        const verify = vi.mocked(ed25519.verify)
         verify.mockClear()
         let receiveVerifications = 0
         const updateRecords = service.updateRecords.bind(service)
@@ -703,3 +700,36 @@ for (const mode of ['real-mls', 'double'] as const) {
     })
   }
 }
+
+test('signInstalled uses the configured signer inside the source command', async () => {
+  const failure = new Error('Configured checkpoint signer refused')
+  const sign = vi.fn(nobleCrypto.sign.bind(nobleCrypto))
+  const f = await createRegistryFixture({
+    groupID: 'checkpoint-configured-signer',
+    mode: 'real-mls',
+    setup: 'empty',
+    options: { crypto: { ...nobleCrypto, sign } },
+    backgroundMaintenance: 'gated',
+  })
+  try {
+    const key = await f.registry.seed(await f.makeHandle(0), { packageUse: null })
+    const entry = entryCapability(f.device.groups)
+    if (entry === null) throw new Error('Missing coordinator')
+    const records = () => entry.read(key.groupID, (reads) => reads.checkpoints())
+    const fact = (await records()).find((row) => row.kind === 'fact')
+    if (fact === undefined) throw new Error('Missing checkpoint fact')
+    const port = createCheckpointPort({ registry: f.registry, key, identity: f.identity })
+    sign.mockClear()
+    sign.mockRejectedValue(failure)
+    await expect(port.signInstalled(fact.id)).rejects.toBe(failure)
+    expect(sign).toHaveBeenCalled()
+    expect((await records()).find((row) => row.kind === 'publication')).toMatchObject({
+      frame: null,
+    })
+    sign.mockImplementation(nobleCrypto.sign.bind(nobleCrypto))
+    expect(await port.signInstalled(fact.id)).toBeInstanceOf(Uint8Array)
+    expect(sign.mock.calls.length).toBeGreaterThan(1)
+  } finally {
+    await f.close()
+  }
+})

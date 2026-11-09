@@ -1,3 +1,4 @@
+import { nobleCrypto } from '@kokuin/crypto'
 import * as Mls from '@kumiai/mls'
 import { forkEventID, PeerRemovedError } from '@kumiai/rpc'
 import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
@@ -592,46 +593,71 @@ test('live recovery crypto validates source state against retained metadata', as
   }
 })
 
-test('standalone public verification uses immutable public group identity', async () => {
-  const s = await fixture()
-  const { createGroupMLS } = await import('../src/mls.js')
-  const { testHandleAccess, testGroupMLSDependencies } = await import('./fixtures/real-group.js')
-  const access = testHandleAccess({ handle: () => s.group, adopt: () => {} })
-  const dependencies = testGroupMLSDependencies(access)
-  const readSource = vi.fn(dependencies.readRecoverySource)
-  const port = createGroupMLS({
-    ...dependencies,
-    readRecoverySource: readSource,
-    identity: s.f.identity,
-    entrySlot: createLedgerEntrySlot(),
-  })
-  try {
-    const held = await port.createRecoveryRequest({ requestID: 'public-standalone' })
-    const binding = {
-      groupID: s.key.groupID,
-      requestID: 'public-standalone',
-      position: 'p',
-      commitDigest: 'd',
-    }
-    const signature = await port.signRecoveryConfirmation(binding)
-    expect(readSource, 'calibrate the ordinary source reader').toHaveBeenCalled()
-    readSource.mockClear()
-    readSource.mockRejectedValue(new PeerRemovedError())
-    vi.spyOn(access, 'admission').mockReturnValue({
-      epoch: Number(s.group.epoch),
-      admissible: false,
-      reason: 'terminal',
+test.each(['request', 'confirmation'] as const)(
+  'standalone public verification uses immutable public group identity (%s)',
+  async (kind) => {
+    const s = await fixture()
+    const { createGroupMLS } = await import('../src/mls.js')
+    const { testHandleAccess, testGroupMLSDependencies } = await import('./fixtures/real-group.js')
+    const access = testHandleAccess({ handle: () => s.group, adopt: () => {} })
+    const dependencies = testGroupMLSDependencies(access)
+    const readSource = vi.fn(dependencies.readRecoverySource)
+    const verify = vi.fn(nobleCrypto.verify.bind(nobleCrypto))
+    const port = createGroupMLS({
+      ...dependencies,
+      readRecoverySource: readSource,
+      crypto: { ...nobleCrypto, verify },
+      identity: s.f.identity,
+      entrySlot: createLedgerEntrySlot(),
     })
-    expect(
-      await port.verifyRecoveryRequest(held.request),
-      'public request verification needs no source read',
-    ).toMatchObject({ groupID: s.key.groupID })
-    expect(await port.verifyRecoveryConfirmation(binding, signature, s.f.identity.id)).toBe(true)
-    expect(readSource).not.toHaveBeenCalled()
-  } finally {
-    await s.f.close()
-  }
-})
+    try {
+      const held = await port.createRecoveryRequest({ requestID: 'public-standalone' })
+      const binding = {
+        groupID: s.key.groupID,
+        requestID: 'public-standalone',
+        position: 'p',
+        commitDigest: 'd',
+      }
+      const signature = await port.signRecoveryConfirmation(binding)
+      expect(readSource, 'calibrate the ordinary source reader').toHaveBeenCalled()
+      readSource.mockClear()
+      readSource.mockRejectedValue(new PeerRemovedError())
+      const privateRead = vi.spyOn(access, 'read').mockRejectedValue(new PeerRemovedError())
+      vi.spyOn(access, 'admission').mockReturnValue({
+        epoch: Number(s.group.epoch),
+        admissible: false,
+        reason: 'terminal',
+      })
+      verify.mockClear()
+      if (kind === 'request') {
+        expect(await port.verifyRecoveryRequest(held.request)).toMatchObject({
+          groupID: s.key.groupID,
+        })
+      } else {
+        expect(await port.verifyRecoveryConfirmation(binding, signature, s.f.identity.id)).toBe(
+          true,
+        )
+      }
+      expect(verify).toHaveBeenCalled()
+      const refusing = createGroupMLS({
+        ...dependencies,
+        readRecoverySource: readSource,
+        identity: s.f.identity,
+        entrySlot: createLedgerEntrySlot(),
+        crypto: { ...nobleCrypto, verify: async () => false },
+      })
+      if (kind === 'request') expect(await refusing.verifyRecoveryRequest(held.request)).toBeNull()
+      else
+        expect(await refusing.verifyRecoveryConfirmation(binding, signature, s.f.identity.id)).toBe(
+          false,
+        )
+      expect(readSource).not.toHaveBeenCalled()
+      expect(privateRead).not.toHaveBeenCalled()
+    } finally {
+      await s.f.close()
+    }
+  },
+)
 
 test.each(['queued', 'private-await'] as const)(
   'recovery coordinator commands revoke %s cancellation before crypto',

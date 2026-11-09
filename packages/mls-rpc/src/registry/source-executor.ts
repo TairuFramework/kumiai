@@ -345,6 +345,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                   entry,
                   key: binding.key,
                   identity: params.environment.identity,
+                  options: params.environment.options,
                   input: input as [string],
                   assertCurrent() {
                     lifecycle.assertCurrent()

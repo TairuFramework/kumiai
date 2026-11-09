@@ -1,4 +1,5 @@
-import { ed25519 } from '@noble/curves/ed25519.js'
+import { nobleCrypto } from '@kokuin/crypto'
+import type { CryptoOptions } from '@kokuin/token'
 import { fromB64U } from '@sozai/codec'
 
 import {
@@ -22,12 +23,14 @@ function sameBinding(body: EpochCheckpointBodyV1, fact: EpochRosterFactV1): bool
 }
 
 /** Results rely on the caller independently authenticating its retained local facts. */
-export async function verifyCheckpointPair(params: {
-  first: Uint8Array
-  second: Uint8Array
-  localRosterFact: Uint8Array
-  eligibilityRosterFact?: Uint8Array
-}): Promise<CheckpointComparison> {
+export async function verifyCheckpointPair(
+  params: {
+    first: Uint8Array
+    second: Uint8Array
+    localRosterFact: Uint8Array
+    eligibilityRosterFact?: Uint8Array
+  } & CryptoOptions,
+): Promise<CheckpointComparison> {
   try {
     const first = decodeEpochCheckpoint(params.first)
     const second = decodeEpochCheckpoint(params.second)
@@ -57,12 +60,12 @@ export async function verifyCheckpointPair(params: {
       const member = signers[index]?.[0]
       if (
         member == null ||
-        !ed25519.verify(
-          frame.signature,
-          checkpointSignatureInput(frame.body),
-          fromB64U(member.signaturePublicKey),
-          { zip215: false },
-        )
+        !(await (params.crypto ?? nobleCrypto).verify({
+          alg: 'EdDSA',
+          signature: frame.signature,
+          message: checkpointSignatureInput(frame.body),
+          publicKey: fromB64U(member.signaturePublicKey),
+        }))
       )
         return { kind: 'invalid' }
     }

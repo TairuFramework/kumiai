@@ -1,3 +1,4 @@
+import type { CryptoProvider } from '@kokuin/crypto'
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import {
   checkpointKeyHash,
@@ -29,6 +30,7 @@ import { captureSourceBinding, registrySourceExecutor } from './registry/source-
 import type { GroupHandleRegistry } from './registry/types.js'
 
 type Binding = {
+  crypto?: CryptoProvider
   identity: OwnIdentity
   entry: EntryCapability<GroupTransaction>
   assertOpen(): void
@@ -39,6 +41,7 @@ const bindings = new WeakMap<GroupHandleRegistry, Binding>()
 export function bindRegistryCheckpoint<TTx extends GroupTransaction>(params: {
   registry: GroupHandleRegistry
   identity: OwnIdentity
+  crypto?: CryptoProvider
   entry: EntryCapability<TTx>
   assertOpen(): void
   track<T>(pending: Promise<T>): Promise<T>
@@ -56,6 +59,7 @@ async function compareRecords(
   records: Array<CheckpointRecord>,
   requestedKey: GroupKey,
   frame: Uint8Array,
+  crypto?: CryptoProvider,
 ): Promise<CheckpointComparison> {
   try {
     const { body } = decodeEpochCheckpoint(frame)
@@ -71,6 +75,7 @@ async function compareRecords(
       return { kind: 'invalid' }
     // Validate testimony without signing. The installed hash below supplies the comparison.
     const verified = await verifyCheckpointPair({
+      crypto,
       first: frame,
       second: frame,
       localRosterFact: encodeEpochRosterFact({ ...fact, authHash: body.authHash }),
@@ -144,7 +149,7 @@ export function createCheckpointPort(params: {
     compare(requestedKey, input) {
       const frame = copyBytes(input)
       return read(async (records) => {
-        return compareRecords(records, requestedKey, frame)
+        return compareRecords(records, requestedKey, frame, binding.crypto)
       })
     },
     exportCheckpoints(requestedKey, epochs) {
@@ -296,7 +301,7 @@ export function createCheckpointService(params: CheckpointServiceParams): Checkp
             )
             const comparison = tombstoned
               ? { kind: 'invalid' as const }
-              : await compareRecords(records, intake.key, intake.frame)
+              : await compareRecords(records, intake.key, intake.frame, binding.crypto)
             if (comparison.kind === 'agreement' || comparison.kind === 'conflict') {
               const { body } = decodeEpochCheckpoint(intake.frame)
               const fact = retainedFactAt(records, intake.key, body.epoch)
