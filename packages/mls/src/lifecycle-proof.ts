@@ -1,5 +1,11 @@
 import { assertCapabilityToken, checkCapability } from '@kokuin/capability'
-import { type ControllerLog, isControllerLog, LOG_TOO_LARGE, mergeLogs } from '@kokuin/controller'
+import {
+  type ControllerLog,
+  isControllerLog,
+  MAX_EPOCH_EVENTS,
+  MAX_LOG_EVENTS,
+  mergeLogs,
+} from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID, verifyToken } from '@kokuin/token'
 import { defaultCredentialTypes, isDefaultCredential, type LeafNode, nodeTypes } from 'ts-mls'
 
@@ -67,14 +73,11 @@ export async function mergeLifecycleProofLogs(
   second: ControllerLog,
   options?: CryptoOptions,
 ): Promise<ControllerLog> {
-  try {
-    return await mergeLogs({ ...options, did: controller, left: first, right: second })
-  } catch (cause) {
-    if (!(cause instanceof Error) || !cause.message.startsWith(LOG_TOO_LARGE)) throw cause
-    const error = new RevokeProofError('too-large')
-    error.cause = cause
-    throw error
-  }
+  // Match Kokuin's held-log limit before invoking the provider, whose failures must propagate.
+  const maxHeldEvents = MAX_EPOCH_EVENTS + 1 + MAX_LOG_EVENTS
+  if (first.events.length > maxHeldEvents || second.events.length > maxHeldEvents)
+    throw new RevokeProofError('too-large')
+  return await mergeLogs({ ...options, did: controller, left: first, right: second })
 }
 
 /** Reattach historical closures without reviving unapplied current-epoch events. */

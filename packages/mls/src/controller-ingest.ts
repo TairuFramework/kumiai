@@ -9,9 +9,11 @@ import {
   type KeyState,
   LOG_FORKED,
   LOG_NOT_AUTHORITATIVE,
+  LOG_TOO_LARGE,
+  LOG_UNFOLDABLE,
   mergeLogs,
 } from '@kokuin/controller'
-import type { CryptoProvider } from '@kokuin/crypto'
+import { type CryptoProvider, nobleCrypto } from '@kokuin/crypto'
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 
 import { cloneData } from './clone.js'
@@ -91,26 +93,64 @@ export async function ingestControllerLog({
   if (first?.t === 'icp' && before != null && folded.head.gen <= before.head.gen)
     throw new RevokeProofError('detached')
 
+  // Kokuin reports proof refusals as plain Errors. Preserve provider provenance before classifying.
+  const provider = options.crypto ?? nobleCrypto
+  const providerFailures = new Set<unknown>()
+  const track = <Params extends Array<unknown>, Result>(
+    operation: (...params: Params) => Promise<Result>,
+  ) => {
+    return async (...params: Params): Promise<Result> => {
+      try {
+        return await operation.apply(provider, params)
+      } catch (error) {
+        providerFailures.add(error)
+        throw error
+      }
+    }
+  }
+  const proofOptions = {
+    ...options,
+    crypto: {
+      sign: track(provider.sign),
+      signBatch: track(provider.signBatch),
+      verify: track(provider.verify),
+      verifyBatch: track(provider.verifyBatch),
+      blake3: track(provider.blake3),
+      blake3Batch: track(provider.blake3Batch),
+    },
+  }
   let authoritative: AuthoritativeLog
   try {
     const loaded =
       recorded == null
         ? joined
-        : await mergeLogs({ ...options, did: did, left: recorded, right: joined })
+        : await mergeLogs({ ...proofOptions, did, left: recorded, right: joined })
     authoritative = await authoritativeLog({
-      ...options,
+      ...proofOptions,
       did,
       loaded,
       seen: recorded,
       context: 'device registry',
     })
   } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause)
-    const detached =
-      message.includes(LOG_FORKED) ||
-      message.includes(LOG_NOT_AUTHORITATIVE) ||
-      isDetachedFoldReason(message)
-    const error = new RevokeProofError(detached ? 'detached' : 'not-authority-signed')
+    if (providerFailures.has(cause) || !(cause instanceof Error)) throw cause
+    const { message } = cause
+    const forked = [LOG_FORKED, LOG_NOT_AUTHORITATIVE].some(
+      (reason) => message === `${reason}: ${did}`,
+    )
+    const invalid =
+      message.startsWith(`device registry: invalid log for ${did}: `) &&
+      / at event -?\d+$/.test(message)
+    if (
+      !forked &&
+      !invalid &&
+      message !== `${LOG_TOO_LARGE}: ${did}` &&
+      message !== `${LOG_UNFOLDABLE}: ${did}`
+    )
+      throw cause
+    const error = new RevokeProofError(
+      forked || (invalid && isDetachedFoldReason(message)) ? 'detached' : 'not-authority-signed',
+    )
     error.cause = cause
     throw error
   }
