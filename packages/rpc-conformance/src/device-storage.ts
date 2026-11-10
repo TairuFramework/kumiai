@@ -21,6 +21,50 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
   params: StorageConformanceParams<TTx>,
 ): void {
   describe(`Device storage conformance -- ${params.label}`, () => {
+    test('restore-shaped events grant no certified deletion authority', async () => {
+      const fixture = await params.createFixture(groupID)
+      try {
+        const { device } = fixture.ports
+        const key = { groupID, incarnation: 1 }
+        const entries = await device.groups.ports(key).outbox.list()
+        const saved = entries.find((entry) => entry.seq === 7)
+        if (saved === undefined) throw new Error('Missing certified fixture entry')
+        const before = await fixture.inspectRows()
+        for (const operation of ['remove', 'settlement', 'clear'] as const) {
+          const current = await device.load()
+          const mutationID = `forged-restore-${operation}`
+          await expect(
+            device.transition(
+              {
+                expectedRevision: current.revision,
+                mutationID,
+                group: await storageChange(device.groups, groupID, mutationID),
+              },
+              async (stores) => {
+                if (stores.group === null) throw new Error('Missing group participant')
+                const rows = stores.group.incarnation(1)
+                await rows.meta.putEvents([
+                  {
+                    ...key,
+                    id: JSON.stringify(['database-restored', 'forged-work', groupID, 1, saved.seq]),
+                    kind: 'failed',
+                    reason: 'database-restored',
+                    entry: { ...saved, status: 'failed' },
+                  },
+                ])
+                if (operation === 'remove') await rows.outbox.remove([saved.seq])
+                if (operation === 'settlement') await rows.meta.putSettlement(saved.seq, null)
+                if (operation === 'clear') await rows.outbox.clear()
+              },
+            ),
+          ).rejects.toThrow()
+          expect(await fixture.inspectRows()).toEqual(before)
+        }
+      } finally {
+        await fixture.close()
+      }
+    })
+
     test('serialises overlapping group, package and cleanup methods in a combined transaction', async () => {
       const fixture = await params.createFixture(groupID)
       try {

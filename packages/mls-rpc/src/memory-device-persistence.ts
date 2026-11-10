@@ -134,7 +134,7 @@ export function createMemoryDevicePersistence(params: {
       onRollback: (hook) => entry.onRollback(hook),
     }
   }
-  async function prepareBarrier(entry: OwnerEntry): Promise<void> {
+  async function prepareOwnerBarrier(entry: OwnerEntry): Promise<void> {
     await entry.enter('prepare')
     const keys = [JSON.stringify(['device', ownerDID])]
     if (entry.scopes.groupID !== null) keys.push(JSON.stringify(['group', entry.scopes.groupID]))
@@ -153,6 +153,9 @@ export function createMemoryDevicePersistence(params: {
       }
       for (const key of keys) owners.markStarted(key)
     }
+  }
+  async function prepareBarrier(entry: OwnerEntry): Promise<void> {
+    await prepareOwnerBarrier(entry)
     if (entry.scopes.groupID !== null) await coordinator.activate(entry.scopes.groupID)
   }
   async function prepare(entry: OwnerEntry): Promise<void> {
@@ -347,6 +350,7 @@ export function createMemoryDevicePersistence(params: {
     owned: Parameters<DevicePersistence<MemoryTransaction>['transition']>[0],
     work: (stores: DeviceStores<MemoryTransaction>) => Promise<TValue>,
     entry: OwnerEntry,
+    quarantine?: { workID: string; write(tx: MemoryTransaction): Promise<void> },
   ): Promise<TValue> {
     if (owned.group !== null && owned.group.mutationID !== owned.mutationID)
       throw new GroupStateConflictError('Participant mutation ID mismatch')
@@ -361,6 +365,13 @@ export function createMemoryDevicePersistence(params: {
             const before = await memoryOperation(tx, () => load(tx))()
             if (before.revision !== owned.expectedRevision)
               throw new GroupStateConflictError('Device revision conflict')
+            if (
+              quarantine !== undefined &&
+              (before.restoreWork?.id !== quarantine.workID ||
+                owned.group === null ||
+                !before.restoreWork.remainingGroups.includes(owned.group.groupID))
+            )
+              throw new GroupStateConflictError('Undeclared restore quarantine')
             const prior = proofs.get(owned.mutationID)
             if (prior !== undefined && prior.outcome !== 'rolled-back')
               throw new GroupStateConflictError('Mutation ID already used; resolve its proof')
@@ -381,6 +392,8 @@ export function createMemoryDevicePersistence(params: {
               await entry.enter('finalise')
               await entry.enter('effects')
               await entry.enter('account')
+            } else if (quarantine !== undefined) {
+              await quarantine.write(tx)
             } else {
               result = await coordinator.transitionInTransaction(
                 tx,
@@ -461,6 +474,67 @@ export function createMemoryDevicePersistence(params: {
     throw new GroupStateConflictError('Missing group coordinator binding')
   const capability: DeviceEntryCapability<MemoryTransaction> = {
     assertRoot: () => groupCapability.assertRoot(),
+    quarantineRestoredGroup(request) {
+      groupCapability.assertRoot()
+      const { workID, groupID } = copyStoredValue(request)
+      const mutationID = crypto.randomUUID()
+      return owners.run(
+        'combined',
+        { ownerDID, groupID },
+        async (entry) => {
+          try {
+            await prepareOwnerBarrier(entry)
+            const tx = createMemoryPrepareTransaction({
+              rows: db.snapshot(),
+              entry,
+              owners,
+              groupID,
+              devicePackages: true,
+              providerID,
+            })
+            const device = await memoryOperation(tx, () => load(tx))()
+            if (
+              device.restoreWork?.id !== workID ||
+              !device.restoreWork.remainingGroups.includes(groupID)
+            )
+              throw new GroupStateConflictError('Undeclared restore quarantine')
+            const reads = coordinator.prepareReads(entry, groupID)
+            const life = await reads.lifetime()
+            if (life === null) throw new GroupStateConflictError('Missing restored group')
+            let empty = true
+            for (let incarnation = 1; incarnation <= life.latestIncarnation; incarnation++)
+              if ((await reads.outbox(incarnation)).length > 0) empty = false
+            if (life.restorePending && empty) {
+              await entry.enter('outcome')
+              entry.settle('committed')
+              return
+            }
+            const group = {
+              groupID,
+              mutationID,
+              expected: { revision: life.revision, activeIncarnation: life.activeIncarnation },
+            }
+            const write = coordinator.prepareRestoreQuarantine(entry, { workID, change: group })
+            await entry.enter('work')
+            await transitionOwned(
+              { mutationID, expectedRevision: device.revision, group },
+              async () => {},
+              entry,
+              { workID, write },
+            )
+          } catch (error) {
+            entry
+              .attempt()
+              .revoke(
+                owners.failure ??
+                  new PersistencePhaseError('Restore quarantine rejected', { cause: error }),
+              )
+            throw error
+          }
+        },
+        { mutationID },
+      )
+    },
     read(work) {
       return owners.run('read', { ownerDID, groupID: null }, async (entry) => {
         try {

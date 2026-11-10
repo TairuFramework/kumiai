@@ -60,6 +60,7 @@ import {
   type ControlRecord,
   copyStoredValue,
   createIncarnationStores,
+  createRestoreQuarantineWriter,
   createUnlockedIncarnationStores,
   type GroupOwnerMarker,
   groupOwnerKey,
@@ -1844,6 +1845,85 @@ export function createMemoryGroupCoordinator(params: {
     groups,
     activate,
     prepareReads,
+    prepareRestoreQuarantine(
+      entry: OwnerEntry,
+      request: { workID: string; change: GroupTransition },
+    ): (tx: MemoryTransaction) => Promise<void> {
+      const { workID, change } = copyStoredValue(request)
+      const attempt = entry.attempt()
+      let consumed = false
+      return async (tx) => {
+        attempt.assertLive()
+        if (
+          consumed ||
+          entry.attempt() !== attempt ||
+          memoryTransactionEntry(tx.rows) !== entry ||
+          entry.scopes.ownerDID === null ||
+          entry.scopes.groupID !== change.groupID
+        )
+          throw new GroupStateConflictError('Expired restore preparation')
+        consumed = true
+        const before = snapshot(tx)
+        const raw = createUnlockedGroupStateStores({ tx, groupID: change.groupID, atRest })
+        const life = await memoryOperation(tx, raw.lifetime.load)()
+        const marker = owner(tx, change.groupID)
+        if (
+          life === null ||
+          change.expected === null ||
+          life.revision !== change.expected.revision ||
+          life.activeIncarnation !== change.expected.activeIncarnation ||
+          marker?.revision !== life.revision ||
+          marker.mutationID !== life.mutationID
+        )
+          throw new GroupStateConflictError('Restore lifetime conflict')
+        const events: Array<AppStatusEvent> = []
+        await entry.enter('finalise')
+        const beforeEffects = await coordinateMemoryTransaction(tx, async (tx) => {
+          const raw = createUnlockedGroupStateStores({ tx, groupID: change.groupID, atRest })
+          const revision = life.revision + 1
+          tx.rows['group-owner']?.set(groupOwnerKey(change.groupID), {
+            revision,
+            mutationID: change.mutationID,
+          })
+          for (let incarnation = 1; incarnation <= life.latestIncarnation; incarnation++) {
+            const key = { groupID: change.groupID, incarnation }
+            const failed = await createRestoreQuarantineWriter({ tx, key, atRest, workID, entry })()
+            events.push(...failed)
+            if (
+              failed.length > 0 ||
+              (!life.restorePending && incarnation === life.activeIncarnation)
+            ) {
+              const metadata = await raw.stateMetadata(incarnation).load()
+              if (metadata === null)
+                throw new GroupStateConflictError('Missing restore state metadata')
+              await raw
+                .stateMetadata(incarnation)
+                .save({ ...metadata, version: metadata.version + 1 })
+            }
+          }
+          await raw.lifetime.save({
+            ...life,
+            revision,
+            mutationID: change.mutationID,
+            restorePending: true,
+          })
+          return snapshot(tx)
+        })
+        await entry.enter('effects')
+        for (const event of events)
+          await entry.callback(() => effects?.outbox?.(tx, copyStoredValue(event)))
+        await entry.enter('account')
+        await coordinateMemoryTransaction(tx, async (tx) => {
+          for (const namespace of new Set([...groupNamespaces, ...deviceNamespaces])) {
+            if (!sameStoredValue(beforeEffects[namespace], tx.rows[namespace]))
+              throw new GroupStateConflictError('Restore effect changed a reserved namespace')
+          }
+        })
+        if (entry.rollbackOnly)
+          throw new GroupStateConflictError('Restore transaction is rollback-only')
+        await captureObservation(tx, before, change.groupID, change.mutationID, entry, true)
+      }
+    },
     closingPreparation: (entry: OwnerEntry, request: { groupID: string; mutationID: string }) =>
       createClosingPreparation({
         entry,

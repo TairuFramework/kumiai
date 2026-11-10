@@ -26,7 +26,9 @@ import {
   memoryRequired,
   memorySeal,
   memoryStateWriter,
+  memoryTransactionEntry,
 } from './memory-group-state.js'
+import type { OwnerEntry } from './owner-queue.js'
 import {
   decodeStoredValue,
   encodeStoredValue,
@@ -730,5 +732,66 @@ export function createIncarnationStores(
       ackEvent: memoryOperation(tx, stores.meta.ackEvent, 'side'),
     },
     clearTransport: memoryOperation(tx, stores.clearTransport, 'side'),
+  }
+}
+
+/** Separate restore writer; public failure events never authorise certified deletion. */
+export function createRestoreQuarantineWriter(params: {
+  tx: MemoryTransaction
+  key: GroupKey
+  atRest: AtRestCodec
+  workID: string
+  entry: OwnerEntry
+}): () => Promise<Array<AppStatusEvent>> {
+  const { tx, atRest, entry, workID } = params
+  const key = { ...params.key }
+  const attempt = entry.attempt()
+  let consumed = false
+  return async () => {
+    attempt.assertLive()
+    if (
+      consumed ||
+      entry.kind !== 'combined' ||
+      entry.phase !== 'finalise' ||
+      entry.scopes.ownerDID === null ||
+      entry.scopes.groupID !== key.groupID ||
+      entry.attempt() !== attempt ||
+      memoryTransactionEntry(tx.rows) !== entry
+    )
+      throw new GroupStateConflictError('Expired restore writer')
+    assertMemoryWrite(tx, 'domain')
+    consumed = true
+    const outbox = memoryRecordTable<AppOutboxEntry>({ tx, key, namespace: 'outbox', atRest })
+    const meta = memoryRecordTable<PersistenceEvent>({ tx, key, namespace: 'meta', atRest })
+    const events: Array<AppStatusEvent> = []
+    for (const id of outbox.ids()) {
+      const saved = await outbox.load(id)
+      if (
+        saved === null ||
+        !Number.isSafeInteger(saved.seq) ||
+        saved.seq < 0 ||
+        String(saved.seq) !== id ||
+        typeof saved.protocol !== 'string' ||
+        typeof saved.prc !== 'string' ||
+        !(saved.data instanceof Uint8Array) ||
+        !['accepted', 'failed'].includes(saved.status)
+      )
+        throw new GroupStateConflictError('Invalid restored outbox entry')
+      const event: AppStatusEvent = {
+        ...key,
+        id: JSON.stringify(['database-restored', workID, key.groupID, key.incarnation, saved.seq]),
+        kind: 'failed',
+        reason: 'database-restored',
+        entry: { ...saved, status: 'failed' },
+      }
+      const previous = await meta.load(eventID(event.id))
+      if (previous !== null && !sameStoredValue(previous, event))
+        throw new GroupStateConflictError('Conflicting restore failure event')
+      if (previous === null) await meta.save(eventID(event.id), event)
+      outbox.remove(id)
+      meta.remove(settlementID(saved.seq))
+      events.push(event)
+    }
+    return events
   }
 }

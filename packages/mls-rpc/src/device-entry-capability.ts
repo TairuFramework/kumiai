@@ -19,6 +19,7 @@ export type DeviceEntryReads = {
 export type PreparedDevice<TPrepared> = Prepared<TPrepared> & { expectedDeviceRevision: number }
 export type DeviceEntryCapability<TTx extends GroupTransaction> = {
   assertRoot(): void
+  quarantineRestoredGroup(request: { workID: string; groupID: string }): Promise<void>
   read<TValue>(work: (stores: DeviceStores<TTx>) => Promise<TValue>): Promise<TValue>
   readCombined<TValue>(
     groupID: string,
