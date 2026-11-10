@@ -366,6 +366,9 @@ export type ConformanceSourceAuthorityFixture<THandle> = Omit<
 > & {
   witness: ConformanceSourceWitness
   authority: {
+    prepareAlias(alias: string): Promise<void>
+    aliasResult(): unknown
+    deviceRead(): Promise<unknown>
     failNext(boundary: ConformanceSourceBoundary, error: Error): void
     restartStartup(): Promise<ConformanceBoundaryPause>
     prepareWelcome(): Promise<void>

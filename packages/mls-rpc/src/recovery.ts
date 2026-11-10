@@ -147,7 +147,9 @@ export async function inspectRecoveryCapture(params: {
         identity: environment.identity,
         credential: source.trust.credential,
         controller,
-        ledgerEntries: verified.ledger,
+        ...(decodeGroupAnchor(source.trust.genesisAnchor)?.controller == null
+          ? {}
+          : { ledgerEntries: verified.ledger }),
         options: { ...environment.options, ciphersuiteName: source.trust.ciphersuiteName },
       })
       if (

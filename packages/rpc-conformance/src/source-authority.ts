@@ -45,6 +45,156 @@ export function testSourceAuthorityConformance<THandle>(params: {
           params.createFixture({ groupID: crypto.randomUUID(), ownershipContext })
 
         test.each([
+          'manualRunner',
+          'manualTarget',
+          'peerStart',
+          'peerReplay',
+          'confirmedCallback',
+          'switchReplay',
+          'resolveSwitch',
+          'reconcile',
+          'seedAbsent',
+          'accounting',
+          'seed',
+          'switch',
+          'access',
+          'adopt',
+          'streamingOpen',
+          'publication',
+          'publicationSnapshot',
+          'maintenance',
+          'handoff',
+          'prepareRecovery',
+          'recoveryConstruction',
+          'recoverySign',
+          'recoveryExport',
+          'inspectCapture',
+          'rosterAbsence',
+          'openVerdict',
+          'bindingRenewal',
+          'buildCandidate',
+          'restoreCandidate',
+          'candidateMark',
+          'candidateJudge',
+          'candidateKey',
+          'candidateSerialize',
+          'candidateAccept',
+        ])(
+          '%s ordinary adapter calibrates primitive initiation and closure refusal',
+          async (alias) => {
+            const f = await fixture()
+            try {
+              await f.authority.prepareAlias(alias)
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              if (alias === 'maintenance')
+                expect(
+                  (f.authority.aliasResult() as { workerPrimitives: number }).workerPrimitives,
+                  'released ordinary maintenance worker initiates an actual primitive',
+                ).toBeGreaterThan(0)
+              if (alias === 'bindingRenewal')
+                expect(
+                  f.authority.aliasResult(),
+                  'marked genuine controller binding reaches the released renewal callback',
+                ).toEqual({ renewalRequired: true })
+              if (alias === 'inspectCapture')
+                expect(
+                  f.authority.aliasResult(),
+                  'valid standard-group capture must authenticate',
+                ).not.toBeNull()
+              if (
+                [
+                  'publicationSnapshot',
+                  'recoveryConstruction',
+                  'candidateSerialize',
+                  'candidateMark',
+                  'resolveSwitch',
+                  'switchReplay',
+                ].includes(alias)
+              ) {
+                expect(f.authority.aliasResult(), `${alias} returns live bound data`).not.toBeNull()
+                zero(f.witness.counts())
+              } else
+                expect(
+                  Object.values(f.witness.counts()).reduce((sum, value) => sum + value, 0),
+                  `${alias} live ordinary adapter initiates an actual primitive`,
+                ).toBeGreaterThan(0)
+              await f.authority.cancel()
+              f.witness.resetCounts()
+              const result = await f.witness.invoke(alias).catch((error: unknown) => error)
+              zero(f.witness.counts())
+              if (alias === 'publicationSnapshot')
+                expect(
+                  f.authority.aliasResult(),
+                  'closed publication snapshot refuses with null',
+                ).toBeNull()
+              else if (alias === 'manualTarget')
+                expect(
+                  f.authority.aliasResult(),
+                  'target resolution retains data-only access without source initiation',
+                ).toHaveProperty('id')
+              else if (alias === 'manualRunner')
+                expect(
+                  f.authority.aliasResult(),
+                  'completed manual replay returns the installed key without source work',
+                ).toHaveProperty('incarnation')
+              else if (alias === 'confirmedCallback')
+                expect(
+                  f.authority.aliasResult(),
+                  'old confirmed callback cannot restart the adopted peer',
+                ).toMatchObject({ kind: expect.stringMatching(/^(running|source-revoked)$/) })
+              else
+                expect(result, `${alias} refuses closed registry authority`).toBeInstanceOf(Error)
+            } finally {
+              await f.close()
+            }
+          },
+        )
+
+        test.each([
+          'checkpointFact',
+          'checkpointCoverage',
+          'checkpointExport',
+          'checkpointEvents',
+          'checkpointRefresh',
+        ])('%s has public/storage controls after terminal', async (alias) => {
+          const f = await fixture()
+          try {
+            await f.authority.prepareAlias(alias)
+            await f.witness.invoke(alias)
+            await f.witness.remove()
+            f.witness.resetCounts()
+            await f.witness.invoke(alias)
+            zero(f.witness.counts())
+          } finally {
+            await f.close()
+          }
+        })
+
+        test('checkpointRetry drives the actual fork-event timer without source work', async () => {
+          const f = await fixture()
+          try {
+            await f.authority.prepareAlias('checkpointRetry')
+            f.witness.resetCounts()
+            await f.witness.invoke('checkpointRetry')
+            expect(
+              f.authority.aliasResult(),
+              'ordinary fork refresh schedules and emits through its real timer',
+            ).toMatchObject({ scheduled: expect.any(Number), emitted: expect.any(Number) })
+            const result = f.authority.aliasResult() as { scheduled: number; emitted: number }
+            expect(result.scheduled, 'actual timer scheduled').toBeGreaterThan(0)
+            expect(result.emitted, 'actual fork callback emitted').toBeGreaterThan(0)
+            zero(f.witness.counts())
+            await f.authority.cancel()
+            f.witness.resetCounts()
+            await expect(f.witness.invoke('checkpointRetry')).rejects.toThrow()
+            zero(f.witness.counts())
+          } finally {
+            await f.close()
+          }
+        })
+
+        test.each([
           ['cachedRead', 'private-restore'],
           ['cachedControl', 'private-restore'],
           ['seal', 'seal'],
@@ -131,47 +281,53 @@ export function testSourceAuthorityConformance<THandle>(params: {
           }
         })
 
-        test('fail-stop revokes suspended memory-command authority', async () => {
-          const f = await fixture()
-          const w = f.witness
-          let pause: ReturnType<typeof w.pauseNext> | undefined
-          try {
-            await w.invoke('seal')
-            expect(w.counts().seal, 'same-adapter live seal control').toBeGreaterThan(0)
-            const transactions = f.authority.transactions()
-            pause = w.pauseNext('derive')
-            const active = w.invoke('seal').catch((error: unknown) => error)
-            await pause.entered
-            const progress = f.authority.progress()
-            const atPause = w.counts()
-            expect(
-              f.authority.transactions() - transactions,
-              'warm commands open no transaction',
-            ).toBe(0)
-            const queued = w.invoke('seal').catch((error: unknown) => error)
-            await w.failStop()
-            const afterConflict = f.authority.transactions()
-            await w.flushReady()
-            const failure = await active
-            expect(failure).toMatchObject({ name: 'GroupStateConflictError' })
-            expect(await queued).toBe(failure)
-            expect(w.counts()).toEqual(atPause)
-            pause.release()
-            await w.flushReady()
-            expect(w.counts(), 'resumed work initiates no later primitive').toEqual(atPause)
-            expect(f.authority.progress(), 'resumed work installs no ratchet progress').toEqual(
-              progress,
-            )
-            expect(f.authority.lease(), 'resumed work retains no revoked sender lease').toBeNull()
-            expect(
-              f.authority.transactions() - afterConflict,
-              'resumed warm commands open no transaction',
-            ).toBe(0)
-          } finally {
-            pause?.release()
-            await f.close()
-          }
-        })
+        test.each(['seal', 'receive'])(
+          'fail-stop revokes suspended memory-command authority (%s)',
+          async (operation) => {
+            const f = await fixture()
+            const w = f.witness
+            let pause: ReturnType<typeof w.pauseNext> | undefined
+            try {
+              await w.invoke(operation)
+              expect(
+                w.counts()[operation === 'seal' ? 'seal' : 'open'],
+                'same-adapter live crypto control',
+              ).toBeGreaterThan(0)
+              const transactions = f.authority.transactions()
+              pause = w.pauseNext('derive')
+              const active = w.invoke(operation).catch((error: unknown) => error)
+              await pause.entered
+              const progress = f.authority.progress()
+              const atPause = w.counts()
+              expect(
+                f.authority.transactions() - transactions,
+                'warm commands open no transaction',
+              ).toBe(0)
+              const queued = w.invoke(operation).catch((error: unknown) => error)
+              await w.failStop()
+              const afterConflict = f.authority.transactions()
+              await w.flushReady()
+              const failure = await active
+              expect(failure).toMatchObject({ name: 'GroupStateConflictError' })
+              expect(await queued).toBe(failure)
+              expect(w.counts()).toEqual(atPause)
+              pause.release()
+              await w.flushReady()
+              expect(w.counts(), 'resumed work initiates no later primitive').toEqual(atPause)
+              expect(f.authority.progress(), 'resumed work installs no ratchet progress').toEqual(
+                progress,
+              )
+              expect(f.authority.lease(), 'resumed work retains no revoked sender lease').toBeNull()
+              expect(
+                f.authority.transactions() - afterConflict,
+                'resumed warm commands open no transaction',
+              ).toBe(0)
+            } finally {
+              pause?.release()
+              await f.close()
+            }
+          },
+        )
 
         test('terminal commit with delayed proof blocks deferred invocation', async () => {
           const f = await fixture()
@@ -286,8 +442,14 @@ export function testSourceAuthorityConformance<THandle>(params: {
             expect(f.witness.counts().open, 'live durable open control').toBeGreaterThan(0)
             await f.witness.remove()
             f.witness.resetCounts()
-            await f.witness.completeSavedPlaintext()
-            expect(await f.authority.pending()).toBe(0)
+            const completed = await f.witness
+              .completeSavedPlaintext()
+              .catch((error: unknown) => error)
+            expect(
+              await f.authority.pending(),
+              'saved completion drains without source admission',
+            ).toBe(0)
+            expect(completed).not.toBeInstanceOf(Error)
             expect(await f.authority.completionEffect()).toBe(true)
             await f.witness.invoke('status')
             await f.witness.invoke('ack')
@@ -389,21 +551,28 @@ export function testSourceAuthorityConformance<THandle>(params: {
 
         test('preclosure effects may settle but cannot initiate follow-up', async () => {
           const f = await fixture()
-          const pause = f.authority.holdTransportSettlement()
+          let pause: ReturnType<typeof f.authority.holdTransportSettlement> | undefined
           try {
             const callback = await f.witness.retain('callback')
+            const wire = await f.witness.retain('wire')
+            await wire.invoke()
+            pause = f.authority.holdTransportSettlement()
             await callback.invoke()
             const pending = f.witness.invoke('publish')
             await pause.entered
-            expect(f.witness.counts().publish, 'actual transport began before closure').toBe(1)
+            expect(f.witness.counts().publish, 'actual transport began before closure').toBe(2)
             await f.witness.remove()
             f.witness.resetCounts()
             pause.release()
             await pending
+            await expect(
+              wire.invoke(),
+              'settled transport cannot initiate a follow-up',
+            ).rejects.toThrow()
             await expect(callback.invoke()).rejects.toThrow()
             zero(f.witness.counts())
           } finally {
-            pause.release()
+            pause?.release()
             await f.close()
           }
         })
@@ -625,10 +794,10 @@ export function testSourceAuthorityConformance<THandle>(params: {
             expect(installed, 'Combined Welcome waits for the warmed command to release G').toBe(
               false,
             )
+            pause.release()
             expect(await root, 'G holder refuses device-root dependency').toMatchObject({
               name: 'ReentrantOwnershipError',
             })
-            pause.release()
             await active
             await welcome
             await f.authority.fresh()
@@ -637,6 +806,39 @@ export function testSourceAuthorityConformance<THandle>(params: {
           } finally {
             pause?.release()
             await welcome
+            await f.close()
+          }
+        })
+
+        test('issued Combined Welcome drains during registry disposal', async () => {
+          const f = await fixture()
+          await f.authority.prepareWelcome()
+          const pause = f.witness.pauseNext('derive')
+          try {
+            const active = f.witness.invoke('seal').catch((error: unknown) => error)
+            await pause.entered
+            const welcome = f.witness.readmitWelcome().catch((error: unknown) => error)
+            await f.witness.flushReady()
+            const disposal = f.authority.cancel()
+            await f.witness.flushReady()
+            expect(
+              await welcome,
+              'issued destination installation drains after source cancellation',
+            ).toMatchObject({ incarnation: 2 })
+            expect(
+              await f.authority.deviceRead(),
+              'device owner is released after Combined cancellation',
+            ).toHaveProperty('revision')
+            expect(await active).toBeInstanceOf(Error)
+            const counts = f.witness.counts()
+            pause.release()
+            await disposal
+            await f.witness.flushReady()
+            expect(f.witness.counts(), 'cancelled continuation starts no new primitives').toEqual(
+              counts,
+            )
+          } finally {
+            pause.release()
             await f.close()
           }
         })
@@ -673,10 +875,16 @@ export function testSourceAuthorityConformance<THandle>(params: {
         test('public verification remains legal after terminal', async () => {
           const f = await fixture()
           try {
-            expect(await f.authority.verifyPublic()).toEqual({ checkpoint: true })
+            expect(
+              await f.authority.verifyPublic().catch((error: unknown) => error),
+              'public verification stays source-free',
+            ).toEqual({ checkpoint: true })
             await f.witness.remove()
             f.witness.resetCounts()
-            expect(await f.authority.verifyPublic()).toEqual({ checkpoint: true })
+            expect(
+              await f.authority.verifyPublic().catch((error: unknown) => error),
+              'public verification stays source-free',
+            ).toEqual({ checkpoint: true })
             zero(f.witness.counts())
             await expect(f.witness.invoke('checkpointSign')).rejects.toThrow()
             zero(f.witness.counts())

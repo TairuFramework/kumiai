@@ -17,8 +17,12 @@ import {
 } from '@kumiai/mls'
 import type { LogHub } from '@kumiai/rpc'
 import {
+  APP_TOPIC_LABEL,
+  appBatch,
   asLogPosition,
   bindAppCompletionCoverage,
+  type CapturedPendingRecovery,
+  createGroupPeer,
   createOpenedAppHandler,
   digestAppliedCommit,
   encodeAppAAD,
@@ -31,27 +35,46 @@ import type {
 } from '@kumiai/rpc-conformance'
 import { vi } from 'vitest'
 
+import { createRegistryAppPublication } from '../../src/app-publication.js'
 import { createCheckpointService } from '../../src/checkpoint.js'
+import { createControlAdoptionPort } from '../../src/control-adoption.js'
+import { createControlBuildPort } from '../../src/control-build.js'
+import { createControlValidationPort } from '../../src/control-validation.js'
 import { createGroupCrypto } from '../../src/crypto.js'
 import { createHandlerCompletion } from '../../src/handler-completion.js'
+import { createManualRecoveryStore, type ManualRecoveryStore } from '../../src/manual-recovery.js'
 import { createLedgerEntrySlot } from '../../src/mls.js'
 import { decodeStoredValue, physicalRecordKey, recordAAD } from '../../src/persistence-codec.js'
-import type { GroupStateRecord, PendingAppFrame } from '../../src/persistence-types.js'
+import type {
+  GroupStateRecord,
+  ManualRecoveryRecord,
+  PendingAppFrame,
+} from '../../src/persistence-types.js'
+import { createRecoveryContinuationPort } from '../../src/registry/continuation.js'
 import { registryReceiveSlots } from '../../src/registry/live-receive.js'
+import { registryRecoveryCoordinator } from '../../src/registry/recovery-coordinator.js'
 import { createRecoverySwitchFactory } from '../../src/registry/switch-write.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
+import {
+  createRegistryPeer,
+  type RegistryPeer,
+  type RegistryPeerOptions,
+} from '../../src/registry-peer.js'
 import { deferred } from '../../src/runtime.js'
 import {
   drainRegistryMaintenance,
+  dropRegistryOwner,
   gateRegistryMaintenance,
   registryLeaseSnapshot,
 } from '../../src/testing.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
+import { createCapturedFormerMember, createForkRecoveryRealFixture } from './captured-recovery.js'
 import { provisionDevicePackage } from './device-packages.js'
 import { orderedCoverage } from './handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './ownership-context.js'
 import { buildRealRotation } from './real-group.js'
 import {
+  createRegistryFixture,
   type RegistryFixture,
   registryFixtureCapturedRecovery,
   registryFixtureForceOwnerMarker,
@@ -167,6 +190,18 @@ export async function createSourceAuthorityFixture(
         },
         hpke: {
           ...suite.hpke,
+          async open(...input: Parameters<typeof suite.hpke.open>) {
+            await enter('open')
+            return suite.hpke.open(...input)
+          },
+          async seal(...input: Parameters<typeof suite.hpke.seal>) {
+            await enter('seal')
+            return suite.hpke.seal(...input)
+          },
+          async deriveKeyPair(...input: Parameters<typeof suite.hpke.deriveKeyPair>) {
+            await enter('derive')
+            return suite.hpke.deriveKeyPair(...input)
+          },
           async encryptAead(...input: Parameters<typeof suite.hpke.encryptAead>) {
             await enter('seal')
             return suite.hpke.encryptAead(...input)
@@ -196,7 +231,7 @@ export async function createSourceAuthorityFixture(
   const sourceGroupID = key.groupID
   const instrument = (
     base: typeof MemoryControlHandle.prototype,
-    method: 'encryptApplication' | 'decrypt' | 'decryptStaged' | 'exportSecret',
+    method: 'encryptApplication' | 'decrypt' | 'decryptStaged' | 'readSenderData' | 'exportSecret',
     boundary: ConformanceSourceBoundary,
   ) => {
     const original = base[method]
@@ -223,6 +258,7 @@ export async function createSourceAuthorityFixture(
   if (options.mode === 'double') {
     instrument(MemoryControlHandle.prototype, 'encryptApplication', 'seal')
     instrument(MemoryControlHandle.prototype, 'decrypt', 'open')
+    instrument(MemoryControlHandle.prototype, 'readSenderData', 'open')
     instrument(MemoryControlHandle.prototype, 'decryptStaged', 'open')
     instrument(MemoryControlHandle.prototype, 'exportSecret', 'export')
   }
@@ -274,7 +310,8 @@ export async function createSourceAuthorityFixture(
   const checkpoint = createCheckpointService({ registry: f.registry, key, identity: f.identity })
   const fact = (await checkpoint.readRecords()).find((row) => row.kind === 'fact')
   if (fact === undefined) throw new Error('Missing installed checkpoint fact')
-  const rosterFact = decodeEpochRosterFact(fact.canonical)
+  const installedFact = fact
+  const rosterFact = decodeEpochRosterFact(installedFact.canonical)
   const signer = rosterFact.members.find(
     (member) => member.keyHash === checkpointKeyHash(f.identity.publicKey),
   )
@@ -510,6 +547,366 @@ export async function createSourceAuthorityFixture(
     key = { groupID: sourceGroupID, incarnation: key.incarnation + 1 }
     return key
   }
+  const peerOwners: Array<RegistryPeer> = []
+  let peerOptions: RegistryPeerOptions | undefined
+  let confirmedCallback: RegistryPeerOptions['onConfirmedRecovery'] | undefined
+  async function startPeer() {
+    const target = preparedRecovery?.record.target ?? {
+      targetID: 'registry-recovery-hub',
+      topicID: `commits/${key.groupID}`,
+    }
+    const owner = await createRegistryPeer({
+      registry: f.registry,
+      key: group.key,
+      recovery: f.environment,
+      target,
+      resolveTarget: async (id) => ({ id, commitTopicID: 'authority-manual-control', hub }),
+      continuation: createRecoveryContinuationPort({
+        registry: f.registry,
+        persistence: f.device.groups,
+      }),
+      createMLS: (current, _confirmed, options) =>
+        createRegistryGroupMLS({
+          registry: f.registry,
+          key: current,
+          recovery: f.environment,
+          identity: f.identity,
+          entrySlot: createLedgerEntrySlot(),
+          target: options.target,
+          manualRecovery: options.manualRecovery,
+        }),
+      createPeer: async (current, options) => {
+        peerOptions = options
+        const currentAccess = await f.registry.access(current.groupID)
+        const ports = f.device.groups.ports(current)
+        const build = createControlBuildPort({
+          access: currentAccess,
+          control: ports.control,
+          resolveBuild: async () => ({ kind: 'rotation' }),
+          now: Date.now,
+          newID: () => crypto.randomUUID(),
+        })
+        return createGroupPeer({
+          ...options,
+          hub,
+          crypto: createGroupCrypto({ access: currentAccess }),
+          control: ports.control,
+          anchorStore: ports.anchor,
+          appCursorStore: ports.cursor,
+          appOutbox: ports.outbox,
+          appPublication: createRegistryAppPublication(currentAccess),
+          appOutboxLimit: 16,
+          localDID: f.identity.id,
+          protocols: {},
+          handlers: {},
+          prepareBuild: build.prepareBuild,
+          validation: createControlValidationPort({
+            access: currentAccess,
+            identity: f.identity,
+            options: f.environment.options,
+          }),
+          adopt: createControlAdoptionPort({ access: currentAccess, control: ports.control }).adopt,
+          readEvidence: () => f.device.groups.readEvidence(current),
+          deliverWelcome: async () => {
+            throw new Error('Unexpected Welcome delivery in source witness')
+          },
+        })
+      },
+    })
+    peerOwners.push(owner)
+    await owner.ready
+    return owner
+  }
+  let switchArgs: Parameters<RegistryFixture['registry']['switchIncarnation']> | undefined
+  const ordinarySwitch = f.registry.switchIncarnation.bind(f.registry)
+  const switchObserver = vi.spyOn(f.registry, 'switchIncarnation').mockImplementation((...args) => {
+    switchArgs = args
+    return ordinarySwitch(...args)
+  })
+  restorations.push(() => switchObserver.mockRestore())
+  let manualStore: ManualRecoveryStore | undefined
+  let manualRecord: ManualRecoveryRecord | undefined
+  let lastResult: unknown
+  let maintenanceGate: ReturnType<typeof gateRegistryMaintenance> | undefined
+  let adoption: Awaited<ReturnType<RegistryFixture['acceptedOrdinary']>> | undefined
+  let timerFixture: Awaited<ReturnType<typeof createForkRecoveryRealFixture>> | undefined
+  let timerService: ReturnType<typeof createCheckpointService> | undefined
+  let emittedNotices = 0
+  let timerFrame: Uint8Array | undefined
+  let renewalFixture: RegistryFixture | undefined
+  let renewalInvoke: (() => Promise<unknown>) | undefined
+  let absentHandle: Parameters<RegistryFixture['registry']['seed']>[0] | undefined
+  let openedCandidateVerdict: Awaited<ReturnType<typeof mls.openRecoveryVerdict>> | undefined
+  let candidate: CapturedPendingRecovery | undefined
+  let heldRequest:
+    | { requestID: string; request: Uint8Array; requestKey: Uint8Array; sealed: Uint8Array }
+    | undefined
+  let absence: Uint8Array | undefined
+  const publication = {
+    seq: 5151,
+    protocol: 'chat',
+    prc: 'posted',
+    data: encodeEventFrame({ prc: 'posted', data: { saved: true } }),
+    status: 'accepted' as const,
+    lastAttempt: null,
+  }
+  async function prepareHeldRequest() {
+    if (heldRequest !== undefined) return
+    const requestID = crypto.randomUUID()
+    const held = await mls.createRecoveryRequest({ requestID, comparisonEpoch: access.epoch() })
+    const sealed = await Mls.sealCapturedGroupInfo({
+      group: recoveryResponder.group,
+      identity: recoveryResponder.identity,
+      request: new TextDecoder().decode(held.request),
+      captureHead: null,
+    })
+    heldRequest = { ...held, requestID, sealed }
+  }
+  async function prepareAlias(alias: string) {
+    if (alias === 'checkpointRetry') {
+      timerFixture = await createForkRecoveryRealFixture(false, {
+        mode: options.mode,
+        ownership: options.ownershipContext ? 'supplied' : 'absent',
+        backgroundMaintenance: 'gated',
+      })
+      const local = timerFixture.local()
+      const remote = timerFixture.remote()
+      const remoteService = createCheckpointService({
+        registry: remote.registry,
+        key: timerFixture.key,
+        identity: remote.identity,
+      })
+      const frame = (await remoteService.exportCheckpoints(timerFixture.key, [10]))[0]
+      const canonical = await timerFixture.service().checkpointFact(timerFixture.key, 10)
+      if (frame === undefined || canonical === null)
+        throw new Error('Missing genuine fork checkpoint')
+      const roster = decodeEpochRosterFact(canonical)
+      const member = roster.members.find(
+        (member) => member.keyHash === checkpointKeyHash(local.identity.publicKey),
+      )
+      if (member === undefined) throw new Error('Missing authentic fork signer')
+      const body = {
+        ...Mls.decodeEpochCheckpoint(frame).body,
+        keyHash: member.keyHash,
+        leafIndex: member.leafIndex,
+      }
+      const suite = await provider.getCiphersuiteImpl(roster.ciphersuite)
+      timerFrame = encodeEpochCheckpoint(
+        body,
+        await suite.signature.sign(local.identity.privateKey, checkpointSignatureInput(body)),
+      )
+      timerService = createCheckpointService({
+        registry: local.registry,
+        key: timerFixture.key,
+        identity: local.identity,
+        onForkNotice: () => {
+          emittedNotices++
+        },
+      })
+    }
+    if (alias === 'bindingRenewal') {
+      const former = await createCapturedFormerMember(true)
+      const source = former.requester.handle
+      const renewed = await createRegistryFixture({
+        mode: options.mode,
+        setup: 'empty',
+        groupID: source.groupID,
+        identity: former.requester.identity,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
+      })
+      renewalFixture = renewed
+      const installed = await renewed.registry.seed(
+        await registryHandle({
+          mode: options.mode,
+          handle: source,
+          options: renewed.environment.options,
+        }),
+        { packageUse: await renewed.packageUse() },
+      )
+      const port = await createRegistryGroupMLS({
+        registry: renewed.registry,
+        key: installed,
+        recovery: {
+          ...renewed.environment,
+          recoveryBinding: async () => {
+            await renewed.device.load()
+            return null
+          },
+        },
+        identity: renewed.identity,
+        entrySlot: createLedgerEntrySlot(),
+        target: { targetID: 'renewal-hub', topicID: 'renewal-control' },
+      })
+      const requestID = crypto.randomUUID()
+      const held = await port.createRecoveryRequest({ requestID })
+      const sealed = await Mls.sealCapturedGroupInfo({
+        group: former.responder.handle,
+        identity: former.responder.identity,
+        request: new TextDecoder().decode(held.request),
+        captureHead: null,
+      })
+      const pending = await port.capturedRecovery?.applyRecovery(sealed, requestID, held.requestKey)
+      if (pending == null || 'renewalRequired' in pending)
+        throw new Error('Genuine controller candidate refused')
+      pending.markBindingUnusable()
+      renewalInvoke = async () =>
+        port.capturedRecovery?.applyRecovery(sealed, requestID, held.requestKey)
+    }
+    if (['manualRunner', 'manualTarget'].includes(alias)) {
+      await startPeer()
+      manualStore = createManualRecoveryStore({
+        registry: f.registry,
+        persistence: f.device.groups,
+        key,
+        resolveTarget: async (id) => ({ id, commitTopicID: 'authority-manual-control', hub }),
+      })
+      manualRecord = await manualStore.authoriseManualRecovery(key, {
+        mode: 'resync',
+        targetID: 'authority-manual',
+        commitTopicID: 'authority-manual-control',
+        allowOpenFork: false,
+      })
+    }
+    if (alias === 'seed') await prepareWelcome()
+    if (alias === 'seedAbsent') absentHandle = await f.makeHandle(0, `${sourceGroupID}-absent`)
+    if (alias === 'switchReplay') await switchWith('valid')
+    if (['peerReplay', 'resolveSwitch', 'reconcile'].includes(alias)) await prepareSwitch()
+    if (alias === 'reconcile') {
+      await prepareHeldRequest()
+      if (preparedRecovery === undefined) throw new Error('Missing reconciliation record')
+      mls = await createRegistryGroupMLS({
+        registry: f.registry,
+        key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: createLedgerEntrySlot(),
+        target: preparedRecovery.record.target,
+      })
+    }
+    if (alias === 'confirmedCallback') {
+      await startPeer()
+      confirmedCallback = peerOptions?.onConfirmedRecovery
+      await prepareSwitch()
+    }
+    if (alias === 'access') {
+      enabled = false
+      f = await f.reopen()
+      enabled = true
+    }
+    if (alias === 'adopt') adoption = await f.acceptedOrdinary(access)
+    if (['publication', 'publicationSnapshot'].includes(alias)) {
+      await f.device.groups.ports(key).anchor.save({
+        anchor: {
+          epoch: access.epoch(),
+          secret: (await cryptoPort.exportSecret({ label: APP_TOPIC_LABEL })).secret,
+        },
+      })
+      await f.device.groups.ports(key).outbox.put(publication)
+    }
+    if (alias === 'maintenance') {
+      maintenanceGate = gateRegistryMaintenance(f.registry)
+      releases.add(maintenanceGate.release)
+    }
+    if (['maintenance', 'handoff'].includes(alias)) {
+      dropRegistryOwner(access)
+      access = await f.registry.access(key.groupID)
+    }
+    if (
+      [
+        'switch',
+        'candidateAccept',
+        'candidateSerialize',
+        'candidateMark',
+        'candidateJudge',
+        'candidateKey',
+        'restoreCandidate',
+        'openVerdict',
+      ].includes(alias)
+    )
+      await prepareSwitch()
+    if (
+      [
+        'candidateAccept',
+        'candidateSerialize',
+        'candidateKey',
+        'candidateMark',
+        'candidateJudge',
+      ].includes(alias)
+    ) {
+      if (preparedRecovery === undefined) throw new Error('Missing prepared candidate')
+      candidate = await mls.capturedRecovery?.restoreRecovery(
+        preparedRecovery.record.candidate,
+        preparedRecovery.record.requestKey,
+      )
+      if (candidate === undefined) throw new Error('Missing captured candidate')
+    }
+    if (alias === 'candidateJudge') {
+      if (preparedRecovery === undefined || candidate === undefined)
+        throw new Error('Missing candidate verdict')
+      const record = preparedRecovery.record
+      if (record.verdict == null) throw new Error('Missing genuine verdict')
+      await candidate.confirmationKey({
+        position: record.position as string,
+        commitDigest: digestAppliedCommit(candidate.commit),
+      })
+      openedCandidateVerdict = await mls.openRecoveryVerdict({
+        requestKey: record.requestKey,
+        requestID: record.requestID,
+        sealed: record.verdict,
+      })
+      if (openedCandidateVerdict === null) throw new Error('Genuine verdict refused')
+    }
+    if (['buildCandidate', 'inspectCapture', 'rosterAbsence'].includes(alias))
+      await prepareHeldRequest()
+    if (alias === 'rosterAbsence') {
+      if (realResponder === undefined || heldRequest === undefined)
+        throw new Error('Missing absence request')
+      const responder = realResponder
+      const leafIndex = responder.group.findMemberLeafIndex(f.identity.id)
+      if (leafIndex === undefined) throw new Error('Missing removal target')
+      const removed = await removeMember({ group: responder.group, leafIndex })
+      const sourceBody = {
+        ...checkpointBody,
+        keyHash: checkpointKeyHash(responder.identity.publicKey),
+        leafIndex: responder.group.state.privatePath.leafIndex,
+      }
+      const nextBody = {
+        ...sourceBody,
+        epoch: Number(removed.newGroup.epoch),
+        authHash: Mls.checkpointAuthHash({
+          groupID: sourceGroupID,
+          genesisHash: rosterFact.genesisHash,
+          epoch: Number(removed.newGroup.epoch),
+          epochAuthenticator: removed.newGroup.state.keySchedule.epochAuthenticator,
+        }),
+        parentAuthHash: sourceBody.authHash,
+      }
+      const lineage = await Promise.all(
+        [sourceBody, nextBody].map(async (body) =>
+          encodeEpochCheckpoint(
+            body,
+            await checkpointSuite.signature.sign(
+              responder.identity.privateKey,
+              checkpointSignatureInput(body),
+            ),
+          ),
+        ),
+      )
+      const sealed = await Mls.sealRosterAbsenceReply({
+        group: removed.newGroup,
+        identity: responder.identity,
+        request: new TextDecoder().decode(heldRequest.request),
+        captureHead: null,
+        retainedRosterFacts: [installedFact.canonical],
+        lineage,
+      })
+      if (sealed === null) throw new Error('Roster fixture could not seal genuine absence')
+      absence = sealed
+    }
+    if (alias === 'checkpointExport') await checkpoint.signInstalled(installedFact.id)
+  }
   let pendingFault: ReturnType<RegistryFixture['armNextWorkFault']> | undefined
   const witness: ConformanceSourceAuthorityFixture<GroupHandle>['witness'] = {
     pauseNext(boundary) {
@@ -526,6 +923,252 @@ export async function createSourceAuthorityFixture(
     flushReady,
     async invoke(alias) {
       switch (alias) {
+        case 'peerStart':
+        case 'peerReplay': {
+          const owner = await startPeer()
+          lastResult = owner.status()
+          await flushReady()
+          break
+        }
+        case 'manualRunner': {
+          if (manualRecord === undefined) throw new Error('Missing real manual authorisation')
+          lastResult = await peerOwners[0]?.runManualRecovery(manualRecord)
+          break
+        }
+        case 'manualTarget': {
+          if (manualRecord === undefined || manualStore === undefined)
+            throw new Error('Missing real manual authorisation')
+          lastResult = await manualStore.resolveManualRecoveryTarget(manualRecord.id)
+          break
+        }
+        case 'confirmedCallback': {
+          if (confirmedCallback === undefined || preparedRecovery === undefined)
+            throw new Error('Missing real peer callback')
+          const record = preparedRecovery.record
+          const completion = f.device.groups
+            .ports(group.key)
+            .control.load()
+            .then((control) => {
+              if (control.rejoin?.id !== record.id)
+                throw new Error('Confirmed publication record moved')
+            })
+          confirmedCallback({ record, completion })
+          for (
+            let turn = 0;
+            turn < 1000 && peerOwners.at(-1)?.status().kind === 'switching';
+            turn++
+          ) {
+            await flushReady()
+            await new Promise((resolve) => setTimeout(resolve, 1))
+          }
+          lastResult = peerOwners.at(-1)?.status()
+          break
+        }
+        case 'switchReplay': {
+          if (switchArgs === undefined) throw new Error('Missing genuinely committed switch')
+          lastResult = await f.registry.switchIncarnation(...switchArgs)
+          break
+        }
+        case 'resolveSwitch': {
+          if (preparedRecovery === undefined) throw new Error('Missing confirmed switch')
+          lastResult = await registryRecoveryCoordinator(f.registry).resolveRecoverySwitch(
+            preparedRecovery.record,
+          )
+          break
+        }
+        case 'reconcile': {
+          if (preparedRecovery === undefined || heldRequest === undefined)
+            throw new Error('Missing recapture')
+          lastResult = await mls.capturedRecovery?.reconcileCapture(preparedRecovery.record, {
+            ...heldRequest,
+            epochFloor: null,
+          })
+          break
+        }
+        case 'checkpointRetry': {
+          if (timerService === undefined || timerFrame === undefined || timerFixture === undefined)
+            throw new Error('Missing genuine fork timer')
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+          try {
+            await timerService.importCheckpoint(timerFixture.key, timerFrame)
+            await timerService.readRecords()
+            const scheduled = vi.getTimerCount()
+            await vi.runOnlyPendingTimersAsync()
+            lastResult = { scheduled, emitted: emittedNotices }
+          } finally {
+            vi.useRealTimers()
+          }
+          break
+        }
+        case 'bindingRenewal':
+          if (renewalInvoke === undefined) throw new Error('Missing controller renewal')
+          lastResult = await renewalInvoke()
+          break
+        case 'seedAbsent': {
+          if (absentHandle === undefined) throw new Error('Missing absent group handle')
+          lastResult = await f.registry.seed(absentHandle, { packageUse: null })
+          break
+        }
+        case 'accounting': {
+          await f.device.groups
+            .ports(key)
+            .cursor.save({ topicID: 'authority-accounting', position: '01' })
+          await flushReady()
+          lastResult = await access.seal(body, { aad: new Uint8Array(), intent: 'ephemeral' })
+          break
+        }
+        case 'seed':
+          lastResult = await witness.readmitWelcome()
+          break
+        case 'switch':
+          lastResult =
+            switchArgs === undefined
+              ? await switchWith('valid')
+              : await f.registry.switchIncarnation(...switchArgs)
+          break
+        case 'adopt': {
+          if (adoption === undefined) throw new Error('Missing prepared adoption')
+          lastResult = await access.adopt(adoption.candidate, adoption.expected, adoption.write)
+          break
+        }
+        case 'publication':
+          lastResult = await createRegistryAppPublication(access).prepare(publication, null)
+          break
+        case 'publicationSnapshot':
+          lastResult = await createRegistryAppPublication(access).snapshot('chat')
+          break
+        case 'maintenance':
+          maintenanceGate?.release()
+          await drainRegistryMaintenance(access)
+          lastResult = {
+            workerPrimitives: Object.values(counts).reduce((sum, count) => sum + count, 0),
+          }
+          await access.seal(body, {
+            aad: encodeAppAAD({ topicID: 'authority-maintenance', intent: 'log' }),
+            intent: 'log',
+          })
+          break
+        case 'handoff':
+          lastResult = await access.seal(body, {
+            aad: encodeAppAAD({ topicID: 'authority-maintenance', intent: 'log' }),
+            intent: 'log',
+          })
+          break
+        case 'streamingOpen': {
+          const input = durable.shift()
+          const binding = appBatch(cryptoPort)
+          if (input === undefined || binding === undefined)
+            throw new Error('Missing streaming input')
+          lastResult = await binding.scheduler.schedule({
+            source: 'authority-streaming',
+            kind: 'open',
+            run: (budget) => binding.openReady([input], budget),
+          })
+          break
+        }
+        case 'recoverySign':
+          lastResult = await mls.signRecoveryConfirmation({
+            groupID: sourceGroupID,
+            requestID: 'source-authority-confirmation',
+            position: '0001',
+            commitDigest: digestAppliedCommit(controlCommit),
+          })
+          break
+        case 'recoveryExport':
+          lastResult = await mls.exportRecoverySecret()
+          break
+        case 'inspectCapture': {
+          if (heldRequest === undefined) throw new Error('Missing signed capture')
+          lastResult = await mls.capturedRecovery?.inspectCapture({
+            ...heldRequest,
+            epochFloor: null,
+          })
+          break
+        }
+        case 'rosterAbsence': {
+          if (heldRequest === undefined || absence === undefined)
+            throw new Error('Missing roster absence')
+          lastResult = await mls.capturedRecovery?.checkRosterAbsence?.(
+            absence,
+            heldRequest.requestID,
+            heldRequest.requestKey,
+          )
+          if (lastResult == null) throw new Error('Valid roster absence refused')
+          break
+        }
+        case 'openVerdict': {
+          if (preparedRecovery === undefined) throw new Error('Missing confirmed verdict')
+          const record = preparedRecovery.record
+          if (record.verdict == null) throw new Error('Missing confirmed verdict bytes')
+          lastResult = await mls.openRecoveryVerdict({
+            requestKey: record.requestKey,
+            requestID: record.requestID,
+            sealed: record.verdict,
+          })
+          if (lastResult === null) throw new Error('Valid verdict refused')
+          break
+        }
+        case 'buildCandidate': {
+          if (heldRequest === undefined) throw new Error('Missing recovery reply')
+          lastResult = await mls.capturedRecovery?.applyRecovery(
+            heldRequest.sealed,
+            heldRequest.requestID,
+            heldRequest.requestKey,
+          )
+          if (lastResult == null || 'renewalRequired' in (lastResult as object))
+            throw new Error('Valid candidate refused')
+          break
+        }
+        case 'candidateMark':
+          if (candidate === undefined) throw new Error('Missing candidate')
+          candidate.markBindingUnusable()
+          lastResult = candidate.epoch
+          break
+        case 'candidateJudge': {
+          if (candidate === undefined || openedCandidateVerdict == null)
+            throw new Error('Missing prepared candidate verdict')
+          lastResult = await candidate.judgeVerdict(openedCandidateVerdict)
+          break
+        }
+        case 'candidateKey': {
+          if (candidate === undefined || preparedRecovery === undefined)
+            throw new Error('Missing retained candidate')
+          lastResult = await candidate.confirmationKey({
+            position: preparedRecovery.record.position as string,
+            commitDigest: digestAppliedCommit(candidate.commit),
+          })
+          break
+        }
+        case 'candidateSerialize': {
+          if (candidate === undefined) throw new Error('Missing retained candidate')
+          lastResult = candidate.serialize()
+          break
+        }
+        case 'candidateAccept': {
+          if (candidate === undefined || preparedRecovery === undefined)
+            throw new Error('Missing retained candidate')
+          await candidate.onAccepted(
+            preparedRecovery.source,
+            preparedRecovery.proof,
+            createRecoverySwitchFactory(preparedRecovery.record),
+          )
+          break
+        }
+        case 'checkpointFact':
+          lastResult = await checkpoint.checkpointFact(group.key, rosterFact.epoch)
+          break
+        case 'checkpointCoverage':
+          lastResult = await checkpoint.checkpointCoverage(sourceGroupID)
+          break
+        case 'checkpointExport':
+          lastResult = await checkpoint.exportCheckpoints(group.key)
+          break
+        case 'checkpointEvents':
+          lastResult = await checkpoint.events(sourceGroupID)
+          break
+        case 'checkpointRefresh':
+          lastResult = await checkpoint.forkNotices(sourceGroupID)
+          break
         case 'accessThenSeal':
           access = await f.registry.access(key.groupID)
           await warm()
@@ -584,7 +1227,7 @@ export async function createSourceAuthorityFixture(
           break
         }
         case 'checkpointSign':
-          await checkpoint.signInstalled(fact.id)
+          await checkpoint.signInstalled(installedFact.id)
           break
         case 'checkpointCompare':
           await checkpoint.compare(key, publicCheckpoint)
@@ -623,8 +1266,18 @@ export async function createSourceAuthorityFixture(
         case 'recoveryRequest':
           await mls.createRecoveryRequest({ requestID: crypto.randomUUID() })
           break
+        case 'recoveryConstruction':
+          lastResult = await createRegistryGroupMLS({
+            registry: f.registry,
+            key,
+            recovery: f.environment,
+            identity: f.identity,
+            entrySlot: createLedgerEntrySlot(),
+            target: { targetID: 'authority-hub', topicID: 'authority-control' },
+          })
+          break
         case 'prepareRecovery':
-          await mls.prepareRecovery()
+          lastResult = await mls.prepareRecovery()
           break
         case 'recoverySource':
           await f.registry.recoverySource(key.groupID)
@@ -753,6 +1406,9 @@ export async function createSourceAuthorityFixture(
     ),
   ) as object
   const authority: ConformanceSourceAuthorityFixture<GroupHandle>['authority'] = {
+    prepareAlias,
+    aliasResult: () => lastResult,
+    deviceRead: () => f.device.load(),
     failNext(boundary, error) {
       faults.set(boundary, error)
     },
@@ -775,7 +1431,11 @@ export async function createSourceAuthorityFixture(
     },
     prepareSwitch,
     switchWith,
-    cancel: () => f.registry.dispose(),
+    cancel: async () => {
+      await timerFixture?.local().registry.dispose()
+      await renewalFixture?.registry.dispose()
+      await f.registry.dispose()
+    },
     holdTransportSettlement() {
       const pause = latch()
       transportSettlement = pause
@@ -916,6 +1576,8 @@ export async function createSourceAuthorityFixture(
       // Reconstruct the owning registry over the committed database, retaining the same probes.
       enabled = false
       for (const mux of muxes) await mux.dispose()
+      await timerFixture?.close()
+      await renewalFixture?.close()
       f = await f.reopen()
       enabled = true
       return {
@@ -934,7 +1596,13 @@ export async function createSourceAuthorityFixture(
       closed = true
       for (const release of releases) release()
       pendingFault?.disarm()
+      for (const owner of peerOwners) {
+        owner.dispose()
+        await owner.drained().catch(() => {})
+      }
       for (const mux of muxes) await mux.dispose()
+      await timerFixture?.close()
+      await renewalFixture?.close()
       try {
         await f.close()
       } catch (error) {
