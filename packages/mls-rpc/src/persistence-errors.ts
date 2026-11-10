@@ -83,6 +83,17 @@ export class GroupUnavailableError extends Error {
   }
 }
 
+export class BackupRestoreDeclarationError extends Error {
+  override name = 'BackupRestoreDeclarationError'
+
+  constructor(cause: unknown) {
+    super(
+      'Backup restore declaration was not confirmed. Retry declareRestoredFromBackup() before device use, including after reopening or restarting.',
+      { cause },
+    )
+  }
+}
+
 export type RegistryResyncRefusalReason =
   | 'fork-halted'
   | 'spent-set-corrupt'

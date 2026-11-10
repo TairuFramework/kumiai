@@ -120,6 +120,32 @@ export function memoryDeviceTable<TValue>(params: DeviceTableParams) {
 type PackageRow<TRecord> = { sourceIDs: Array<string>; ref: string; record: TRecord | null }
 type ReceiptRow = { sourceID: string; ref: string; groupID: string }
 
+export function ordinaryPackageSources(
+  params: {
+    tx: MemoryTransaction
+    atRest: AtRestCodec
+    providerID: string
+    ownerDID: string
+  },
+  ref: string,
+): Promise<Array<string>> {
+  const table = memoryDeviceTable<PackageRow<KeyPackageRecord>>({
+    ...params,
+    namespace: 'device-package',
+  })
+  return memoryOperation(params.tx, async () => {
+    const row = await table.load(JSON.stringify(['ordinary', ref]))
+    if (row === null) return []
+    if (
+      row.ref !== ref ||
+      !Array.isArray(row.sourceIDs) ||
+      row.sourceIDs.some((sourceID) => typeof sourceID !== 'string' || sourceID.length === 0)
+    )
+      throw new GroupStateConflictError('Stored package source or ref mismatch')
+    return [...new Set(row.sourceIDs)].sort()
+  })()
+}
+
 export function createTransactionPackageStores(params: {
   tx: MemoryTransaction
   atRest: AtRestCodec

@@ -693,6 +693,11 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
   observers.push(
     observeSourceClosure(coordinator, (key, reason) => control.invalidate(key, reason)),
   )
+  const onFailure = () => {
+    for (const cell of cells.values()) close(cell, entry.failureSignal?.reason)
+  }
+  entry.failureSignal?.addEventListener('abort', onFailure, { once: true })
+  observers.push(() => entry.failureSignal?.removeEventListener('abort', onFailure))
   const source = { executor, control }
   executorDisposals.set(source, () => {
     for (const unsubscribe of observers.splice(0)) unsubscribe()

@@ -32,6 +32,7 @@ import {
   storedOpenedDeliveryContext,
 } from '../opened-delivery.js'
 import {
+  BackupRestoreDeclarationError,
   DisplacedGroupHandleError,
   GroupControlUnsettledError,
   GroupStateConflictError,
@@ -287,8 +288,8 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
           // Claim use synchronously, before startup or any owner acquisition can yield.
           if (lifecycleState.phase === 'pristine') lifecycleState.phase = 'starting'
           if (lifecycleState.phase === 'declaring') {
-            if (declaration === null) throw new GroupUnavailableError({ reason: 'restore-pending' })
-            await declaration
+            if (declaration === null) await initialise()
+            else await declaration
           }
           assertOpen()
           await initialise()
@@ -317,7 +318,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       lifecycleState.restoreDeclared = true
       lifecycleState.phase = 'declaring'
       if (declaration !== null) return declaration
-      const pending = track(restore.declare())
+      const pending = track(
+        restore.declare().catch((cause: unknown) => {
+          throw new BackupRestoreDeclarationError(cause)
+        }),
+      )
       declaration = pending
       void pending.catch(() => {
         // Proof has settled. A retry needs fresh storage authority.
@@ -355,6 +360,8 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         lifecycleState.phase = 'declaring'
         declaration ??= Promise.resolve()
       }
+      if (lifecycleState.restoreDeclared && device.restoreWork === null)
+        throw new GroupUnavailableError({ reason: 'restore-pending' })
       await restore.resumeQuarantine()
       const lifetimes = await persistence.groups.list()
       assertOpen()

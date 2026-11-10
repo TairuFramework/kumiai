@@ -8,6 +8,7 @@ import type {
 
 export type DeviceEntryReads = {
   device(): Promise<DeviceRecord>
+  ordinarySources(ref: string): Promise<Array<string>>
   group: EntryReads
   ordinary(
     sourceID: string,

@@ -18,6 +18,7 @@ import {
   bindMemoryPackageReads,
   createTransactionPackageStores,
   memoryDeviceTable,
+  ordinaryPackageSources,
 } from './memory-package-stores.js'
 import { createOwnerQueues, type OwnerEntry, type OwnerQueues } from './owner-queue.js'
 import { physicalRecordKey } from './persistence-codec.js'
@@ -576,6 +577,8 @@ export function createMemoryDevicePersistence(params: {
           const result = await entry.callback(() =>
             work({
               device: memoryOperation(tx, () => load(tx)),
+              ordinarySources: (ref) =>
+                ordinaryPackageSources({ tx, atRest, providerID, ownerDID }, ref),
               group: coordinator.prepareReads(entry, groupID),
               ordinary: (sourceID) => {
                 const port = stores(tx, null).ordinary(sourceID)
@@ -634,6 +637,8 @@ export function createMemoryDevicePersistence(params: {
                   prepare(
                     {
                       device: memoryOperation(tx, () => load(tx)),
+                      ordinarySources: (ref) =>
+                        ordinaryPackageSources({ tx, atRest, providerID, ownerDID }, ref),
                       group: coordinator.prepareReads(entry, owned.groupID),
                       ordinary: (sourceID) => {
                         const port = stores(tx, null).ordinary(sourceID)

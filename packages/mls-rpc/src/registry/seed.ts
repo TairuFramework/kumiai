@@ -465,6 +465,10 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
                   expected: current.lifetime,
                   value: {
                     ordinaryRecord,
+                    ordinarySources:
+                      packageUse?.kind === 'ordinary' && packages !== undefined
+                        ? await packages.ordinarySources(packageUse.ref)
+                        : [],
                     retirement:
                       source === null
                         ? null
@@ -524,18 +528,20 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
                     throw new GroupStateConflictError('Prepared package material moved')
                   if (packageUse.kind === 'ordinary' && record !== null) {
                     await device.ordinary(packageUse.sourceID).consume(packageUse.ref, key.groupID)
-                    await device.cleanup.put({
-                      ...packageUse,
-                      id: JSON.stringify([
-                        'welcome-cleanup',
-                        params.device.ownerDID,
-                        packageUse.sourceID,
-                        packageUse.ref,
-                      ]),
-                      ownerDID: params.device.ownerDID,
-                      groupID: key.groupID,
-                      notAfter: record.notAfter,
-                    })
+                    for (const sourceID of prepared.ordinarySources)
+                      await device.cleanup.put({
+                        ...packageUse,
+                        sourceID,
+                        id: JSON.stringify([
+                          'welcome-cleanup',
+                          params.device.ownerDID,
+                          sourceID,
+                          packageUse.ref,
+                        ]),
+                        ownerDID: params.device.ownerDID,
+                        groupID: key.groupID,
+                        notAfter: record.notAfter,
+                      })
                   }
                 }
                 stores.tx.onRollback(() => settle('rolled-back'))

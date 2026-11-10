@@ -21,7 +21,9 @@ test('proven Welcome installation kicks cleanup without another startup call', a
     expect(cleanup).not.toHaveBeenCalled()
     const key = await f.registry.seed(pair.first.handle, { packageUse: pair.first.packageUse })
     await flushReady()
-    expect(cleanup, 'proven install starts the device cleanup adapter').toHaveBeenCalledTimes(1)
+    await vi.waitFor(() =>
+      expect(cleanup, 'proven install cleans both source aliases').toHaveBeenCalledTimes(2),
+    )
     expect(cleanup.mock.calls[0]).toEqual([
       expect.objectContaining({ groupID: key.groupID, ref: pair.first.packageUse.ref }),
     ])
@@ -81,7 +83,7 @@ test('cleanup adapter releases device ownership and disposal drains it outside o
     expect(
       (await f.inspectRows())['device-cleanup']?.size,
       'disposed adapter cannot remove durable debt',
-    ).toBe(1)
+    ).toBe(2)
   } finally {
     release.resolve()
     await disposing
@@ -101,7 +103,7 @@ test('normal startup resumes debt while declared restore starts no cleanup or ne
     f.packages.cleanup = normal
     await f.registry.start()
     await flushReady()
-    expect(normal, 'normal startup resumes device cleanup').toHaveBeenCalledTimes(1)
+    expect(normal, 'normal startup resumes device cleanup').toHaveBeenCalledTimes(2)
     f = await f.reopen()
     const forbidden = vi.fn(async () => 'removed' as const)
     f.packages.cleanup = forbidden
@@ -112,7 +114,7 @@ test('normal startup resumes debt while declared restore starts no cleanup or ne
     await flushReady()
     expect(kicks, 'RestoreWork starts no cleanup pass').not.toHaveBeenCalled()
     expect(forbidden, 'RestoreWork starts no device network').not.toHaveBeenCalled()
-    expect((await f.inspectRows())['device-cleanup']?.size).toBe(1)
+    expect((await f.inspectRows())['device-cleanup']?.size).toBe(2)
     f = await f.reopen()
     f.packages.cleanup = forbidden
     await expect(f.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
@@ -159,7 +161,7 @@ test('cleanup adapter invocation obeys the shared device declaration policy', as
     const pair = await f.prepareWelcomePair('ordinary')
     await f.registry.seed(pair.first.handle, { packageUse: pair.first.packageUse })
     await f.cleanupPass()
-    expect((await f.inspectRows())['device-cleanup']?.size).toBe(1)
+    expect((await f.inspectRows())['device-cleanup']?.size).toBe(2)
     f = await f.reopen()
     const cleanup = vi.fn(async () => 'removed' as const)
     f.packages.cleanup = cleanup
@@ -167,7 +169,7 @@ test('cleanup adapter invocation obeys the shared device declaration policy', as
     // Drive the production worker directly to test invocation admission independently of scheduling.
     await f.cleanupPass()
     expect(cleanup, 'shared device declaration refuses adapter network').not.toHaveBeenCalled()
-    expect((await f.inspectRows())['device-cleanup']?.size).toBe(1)
+    expect((await f.inspectRows())['device-cleanup']?.size).toBe(2)
   } finally {
     await f.close()
   }
@@ -182,7 +184,7 @@ test('unsupported cleanup keeps its residual until expiry without restoring a ke
     const pair = await f.prepareWelcomePair('ordinary')
     await f.registry.seed(pair.first.handle, { packageUse: pair.first.packageUse })
     await f.cleanupPass()
-    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(2)
     const entry = deviceEntryCapability(f.device)
     if (entry === null) throw new Error('Missing device entry')
     const rows = await entry.read((stores) => stores.cleanup.list())
@@ -190,13 +192,13 @@ test('unsupported cleanup keeps its residual until expiry without restoring a ke
     if (row === undefined) throw new Error('Missing unsupported cleanup residual')
     await vi.advanceTimersByTimeAsync(row.notAfter * 1000 - Date.now() - 1)
     expect((await entry.read((stores) => stores.cleanup.list())).map((value) => value.id)).toEqual([
-      row.id,
+      ...rows.map((value) => value.id),
     ])
-    expect(cleanup).toHaveBeenCalledTimes(1)
+    expect(cleanup).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
     await f.cleanupPass()
     expect(await entry.read((stores) => stores.cleanup.list())).toEqual([])
-    expect(cleanup, 'expiry needs no targeted-removal support').toHaveBeenCalledTimes(1)
+    expect(cleanup, 'expiry needs no targeted-removal support').toHaveBeenCalledTimes(2)
     const source = f.packages.sources.find(
       (value) => value.sourceID === pair.first.packageUse.sourceID,
     )

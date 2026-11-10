@@ -342,6 +342,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
     sourceWire.assertInvocation()
     return Reflect.apply(fetchTopic, hub, [request])
   }
+  function invokeSubscribe(
+    request: Parameters<LogHub['subscribe']>[0],
+  ): ReturnType<LogHub['subscribe']> {
+    const subscribe = hub.subscribe
+    sourceWire.assertInvocation()
+    return Reflect.apply(subscribe, hub, [request])
+  }
   const onSubscribeFailed = params.onSubscribeFailed ?? warnSubscribeFailed
   const onReceiveEnded = params.onReceiveEnded ?? warnReceiveEnded
   const retryDelaysMs = params.subscribeRetryDelaysMs ?? DEFAULT_SUBSCRIBE_RETRY_DELAYS_MS
@@ -427,7 +434,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     try {
       // Inside the try, and awaited: `subscribe` may reject OR throw synchronously (the type
       // allows `void`), and the old code's `Promise.resolve(...).catch()` caught only the first.
-      await hub.subscribe({ subscriberDID: localDID, topicID, ...options })
+      await invokeSubscribe({ subscriberDID: localDID, topicID, ...options })
       if (disposed) return
       subscriptions.set(topicID, { kind: 'held' })
       return

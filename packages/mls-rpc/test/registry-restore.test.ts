@@ -465,6 +465,67 @@ describe('registry backup restore', () => {
     }
   })
 
+  test('failed declaration keeps replacement startup closed and permits re-declaration', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const first = restoredRegistry(f).registry
+    const fault = new Error('Restore declaration storage unavailable')
+    vi.spyOn(f.device, 'transition').mockRejectedValueOnce(fault)
+    await expect(first.declareRestoredFromBackup()).rejects.toThrow()
+    expect((await f.device.load()).restoreWork).toBeNull()
+    await first.dispose()
+    const second = restoredRegistry(f).registry
+    try {
+      await expect(
+        second.start(),
+        'failed declaration never starts replacement finalisers',
+      ).rejects.toMatchObject(held)
+      await second.declareRestoredFromBackup()
+      await expect(second.start()).rejects.toMatchObject(held)
+      for (const key of keys) {
+        const view = await f.view(key)
+        expect(view.entries).toEqual([])
+        expect(view.events.filter((event) => event.kind === 'failed')).toHaveLength(2)
+        expect(view.events.filter((event) => event.kind === 'published')).toEqual([])
+      }
+      expect(f.sourceRestore).not.toHaveBeenCalled()
+    } finally {
+      await second.dispose()
+    }
+  })
+
+  test('failed declaration tells the host to re-declare after process restart', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const first = restoredRegistry(f).registry
+    const fault = new Error('Restore declaration storage unavailable')
+    vi.spyOn(f.device, 'transition').mockRejectedValueOnce(fault)
+    try {
+      await expect(first.declareRestoredFromBackup()).rejects.toMatchObject({
+        name: 'BackupRestoreDeclarationError',
+        cause: fault,
+        message: expect.stringContaining('including after reopening or restarting'),
+      })
+      expect((await f.device.load()).restoreWork).toBeNull()
+    } finally {
+      await first.dispose()
+    }
+    // A fresh coordinator has no process-local declaration policy.
+    f.reopen()
+    const second = restoredRegistry(f).registry
+    try {
+      await second.declareRestoredFromBackup()
+      await expect(second.start()).rejects.toMatchObject(held)
+      for (const key of keys) {
+        const view = await f.view(key)
+        expect(view.entries).toEqual([])
+        expect(view.events.filter((event) => event.kind === 'failed')).toHaveLength(2)
+        expect(view.events.filter((event) => event.kind === 'published')).toEqual([])
+      }
+      expect(f.sourceRestore).not.toHaveBeenCalled()
+    } finally {
+      await second.dispose()
+    }
+  })
+
   test('registry replacement cannot reopen declared finalisation policy', async () => {
     const f = await restoreFixture(false, undefined, false)
     const first = restoredRegistry(f).registry

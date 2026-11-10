@@ -446,11 +446,15 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
     for (const id of expected.ids as Array<string>)
       expect(value).toEqual(expect.arrayContaining([expect.objectContaining({ id })]))
   }),
-  ...evidenceOutcomes(['peerStart', 'peerReplay', 'confirmedCallback'], ({ value }, alias) => {
-    expect(value, `${alias} returns a successful running or completed-source status`).toMatchObject(
-      { kind: expect.stringMatching(/^(running|source-revoked)$/) },
-    )
-  }),
+  ...evidenceOutcomes(
+    ['peerStart', 'peerReplay', 'confirmedCallback'],
+    ({ value, expected }, alias) => {
+      expect(expected, `${alias} calibrates a usable peer`).toEqual({ running: true })
+      expect(value, `${alias} returns a successful running status`).toMatchObject({
+        kind: 'running',
+      })
+    },
+  ),
   ...evidenceOutcomes(['rawAccessHelpers'], ({ value, expected }) => {
     expect(value, 'unmanaged access returns the exact host-authority export').toEqual(
       expected.secret,
@@ -885,6 +889,34 @@ export function testSourceAuthorityConformance<THandle>(params: {
             await f.close()
           }
         })
+
+        test.each(['peerStart', 'peerReplay', 'confirmedCallback'])(
+          '%s positive outcome rejects source refusal when running is required',
+          async (alias) => {
+            const f = await fixture()
+            try {
+              await f.authority.prepareAlias(alias)
+              await f.witness.invoke(alias)
+              const evidence = evidenceOf(f)
+              expect(evidence, `${alias} supplies its ordinary route outcome`).toBeDefined()
+              expect(evidence?.expected, `${alias} requires a usable peer`).toEqual({
+                running: true,
+              })
+              const refused = {
+                authority: {
+                  ...f.authority,
+                  aliasResult: () => ({ ...evidence, value: { kind: 'source-revoked' } }),
+                },
+              }
+              expect(
+                () => assertPositiveOutcome(refused, alias),
+                `${alias} source refusal cannot satisfy running calibration`,
+              ).toThrow(`${alias} returns a successful running status`)
+            } finally {
+              await f.close()
+            }
+          },
+        )
 
         test.each([
           'tunnelEncrypt',

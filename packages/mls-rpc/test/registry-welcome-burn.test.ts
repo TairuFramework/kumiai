@@ -42,6 +42,7 @@ import {
   createRegistryFixture,
   type RegistryFixture,
 } from './fixtures/registry.js'
+import { fixtureDeviceCleanup } from './fixtures/registry-restoration.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { flushReady } from './fixtures/source-executor.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
@@ -173,25 +174,53 @@ for (const mode of ['real-mls', 'double'] as const) {
           expect(results.find((result) => result.status === 'rejected')).toMatchObject({
             reason: { name: 'SeedAdmissionRefusedError', reason: 'package-consumed' },
           })
-          expect(await cleanup()).toEqual([
-            {
-              ...uses[winner.value.groupID === 'welcome-A' ? 0 : 1],
+          expect(await cleanup()).toEqual(
+            uses.map((use) => ({
+              ...use,
               id: JSON.stringify([
                 'welcome-cleanup',
                 fixture.identity.id,
-                winner.value.groupID === 'welcome-A' ? 'A' : 'B',
+                use.sourceID,
                 uses[0].ref,
               ]),
               ownerDID: fixture.identity.id,
               groupID: winner.value.groupID,
               notAfter: expect.any(Number),
-            },
-          ])
+            })),
+          )
         } finally {
           await fixture.close()
         }
       },
     )
+
+    test('ordinary consumption records and removes every advertised source copy', async () => {
+      const { fixture, candidates, uses, cleanup } = await aliases(mode)
+      const advertised = new Set(['A', 'B'])
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      fixture.packages.cleanup = async (row) => {
+        entered.resolve()
+        await release.promise
+        advertised.delete(row.sourceID)
+        return 'removed'
+      }
+      try {
+        await fixture.registry.seed(candidates[0], { packageUse: uses[0] })
+        await entered.promise
+        expect(
+          (await cleanup()).map((row) => row.sourceID),
+          'consumption co-commits debt for every alias',
+        ).toEqual(['A', 'B'])
+        release.resolve()
+        await fixtureDeviceCleanup(fixture.device).runOnce()
+        expect(await cleanup()).toEqual([])
+        expect([...advertised], 'capable cleanup removes every advertised copy').toEqual([])
+      } finally {
+        release.resolve()
+        await fixture.close()
+      }
+    })
 
     test.each(['after-first-write', 'before-commit'] as const)(
       'Welcome write failure burns nothing (%s)',

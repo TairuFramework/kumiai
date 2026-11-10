@@ -428,5 +428,7 @@ export type ConformanceWelcomeRestoreFixture<THandle> = Omit<
   >
   cleanupPass(): Promise<void>
   cleanupResults(results: Array<'removed' | 'expired' | 'retry' | 'unsupported'>): void
+  networkCounts(): { publish: number; fetch: number; cleanup: number }
+  startPeer(key: ConformanceGroupKey): Promise<{ kind: string }>
   reopen(): Promise<ConformanceWelcomeRestoreFixture<THandle>>
 }

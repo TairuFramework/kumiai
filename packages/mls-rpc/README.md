@@ -1007,7 +1007,10 @@ Custom completion without ordered traversal coverage removes saved records but c
 Production AppLane supplies that ordered coverage. Source closure still permits sealed pending/cursor codecs, saved handlers and storage-only acknowledgements.
 
 After loading a backup, call `await registry.declareRestoredFromBackup()` before `start()`, access, peer construction or source work.
-Declaration is durable and idempotent across reconstruction. It cannot be added after device use begins.
+A confirmed declaration is durable and idempotent across reconstruction. It cannot be added after device use begins.
+`BackupRestoreDeclarationError` retains the storage failure as `cause` and requires retrying declaration before device use.
+A replacement registry in the same process remains closed and permits that retry.
+A failed write may leave no durable restore marker. After reopening or process restart, re-declare before any device use.
 Startup quarantines every listed group before publication or certified finalisation, failing certified and unproven restored outbox entries alike.
 `database-restored` events preserve original procedure, data and attempt metadata. Their stable IDs include work ID, group, incarnation and sequence.
 Read and acknowledge those events through the stored outbox port. Acknowledgement persists without releasing quarantine.

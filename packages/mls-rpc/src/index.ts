@@ -124,6 +124,7 @@ export type {
   WriteTarget,
 } from './owner-queue.js'
 export {
+  BackupRestoreDeclarationError,
   DisplacedGroupHandleError,
   ForkReportRefusedError,
   GroupControlUnsettledError,

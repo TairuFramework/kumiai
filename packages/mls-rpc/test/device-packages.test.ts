@@ -1,12 +1,13 @@
 import { describe, expect, test, vi } from 'vitest'
 
+import { deviceEntryCapability } from '../src/device-entry-capability.js'
 import { entryCapability } from '../src/entry-capability.js'
 import type { DevicePackageAdapters, PackageUse } from '../src/persistence-types.js'
 import type { GroupHandleRegistry } from '../src/registry/types.js'
 import { gateRegistryMaintenance } from '../src/testing.js'
 import { createDevicePackages, provisionDevicePackage } from './fixtures/device-packages.js'
 import { createRegistryFixture, registryFixtureRestore } from './fixtures/registry.js'
-import { createFixtureRegistry } from './fixtures/registry-restoration.js'
+import { createFixtureRegistry, fixtureDeviceCleanup } from './fixtures/registry-restoration.js'
 import { requireValue } from './fixtures/require-value.js'
 
 async function setup() {
@@ -239,17 +240,48 @@ describe('device package validation', () => {
       const copied = validateDevicePackages(s.fixture.device, original)
       expect(copied.sources).not.toBe(original.sources)
       expect(copied.stores).not.toBe(original.stores)
-      expect(copied.rotateAvailability).toBe(original.rotateAvailability)
-      expect(copied.cleanup).toBe(original.cleanup)
+      expect(copied.rotateAvailability).not.toBe(original.rotateAvailability)
+      expect(copied.cleanup).not.toBe(original.cleanup)
       for (const [index, source] of original.sources.entries()) {
         expect(requireValue(copied.sources[index])).not.toBe(source)
         for (const name of ['bundles', 'consume', 'receipt'] as const)
-          expect(requireValue(copied.sources[index])[name]).toBe(source[name])
+          expect(requireValue(copied.sources[index])[name]).not.toBe(source[name])
         expect(requireValue(copied.stores[index])).not.toBe(requireValue(original.stores[index]))
         expect(requireValue(copied.stores[index]).store).toBe(
           requireValue(original.stores[index]).store,
         )
       }
+    } finally {
+      await s.close()
+    }
+  })
+
+  test('receiver-dependent adapter cleanup removes durable debt', async () => {
+    const s = await setup()
+    class Adapter {
+      #calls = 0
+      providerID = s.packages.providerID
+      ownerDID = s.packages.ownerDID
+      sources = s.packages.sources
+      stores = s.packages.stores
+      rotateAvailability = s.packages.rotateAvailability
+      async cleanup() {
+        this.#calls++
+        return 'removed' as const
+      }
+      get calls() {
+        return this.#calls
+      }
+    }
+    const adapter = new Adapter()
+    try {
+      const owner = s.construct(adapter)
+      const candidate = await s.fixture.makeHandle(1)
+      await owner.seed(candidate, { packageUse: s.use })
+      await fixtureDeviceCleanup(s.fixture.device).runOnce()
+      expect(adapter.calls, 'capable cleanup keeps its original class receiver').toBe(1)
+      const entry = requireValue(deviceEntryCapability(s.fixture.device))
+      expect(await entry.read((stores) => stores.cleanup.list())).toEqual([])
     } finally {
       await s.close()
     }

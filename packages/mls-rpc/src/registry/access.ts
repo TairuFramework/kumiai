@@ -171,9 +171,9 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   }
   const environment: ColdEnvironment = {
     ...params.environment,
-    restore(record) {
+    restore(record, scope) {
       assertPrivateAdmission()
-      return params.environment.restore(record)
+      return params.environment.restore(record, scope)
     },
   }
   function assertSafety(): void {
@@ -762,9 +762,14 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   assertActive()
                   assertMutationID(proposed)
                   const captured = await relinquishSend(next, ctx)
-                  const candidate = await restoreCaptured(
-                    environment,
-                    capturedRecord(captured, value.key, value.record.version + 1),
+                  const candidate = sourceScope.protect(
+                    await sourceScope.call(() =>
+                      restoreCaptured(
+                        environment,
+                        capturedRecord(captured, value.key, value.record.version + 1),
+                        sourceScope,
+                      ),
+                    ),
                   )
                   assertActive()
                   let destination = candidate
@@ -780,7 +785,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       snapshot,
                     )
                     if (result === null) return
-                    destination = result
+                    destination = sourceScope.protect(result)
                     retainsKnownEffects(destination)(handle)
                     await handle.carryReceiveProgress(destination)
                   }

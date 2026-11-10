@@ -50,16 +50,16 @@ export function testWelcomeRestoreConformance<THandle>(params: {
       let f = await params.createFixture({ groupID: 'cleanup-retired' })
       try {
         const pair = await f.prepareWelcomePair('ordinary')
-        f.cleanupResults(['retry'])
+        f.cleanupResults(['retry', 'retry'])
         const key = await f.registry.seed(pair.first.handle, { packageUse: pair.first.packageUse })
         await f.cleanupPass()
         expect(
           (await f.inspectRows())['device-cleanup']?.size,
           'proven install retains retry debt',
-        ).toBe(1)
+        ).toBe(2)
         await f.registry.delete(key)
         f = await f.reopen()
-        f.cleanupResults(['removed'])
+        f.cleanupResults(['removed', 'removed'])
         await f.registry.start()
         await f.cleanupPass()
         expect(
@@ -78,12 +78,25 @@ export function testWelcomeRestoreConformance<THandle>(params: {
 
     test('backup quarantine precedes startup publication and preserves failure data', async () => {
       let f = await params.createFixture({ groupID: 'backup-quarantine' })
+      const peerKey = { groupID: 'backup-quarantine-A', incarnation: 2 }
+      const noNetwork = () => {
+        expect(f.networkCounts(), 'quarantine starts no hub calls or cleanup adapters').toEqual({
+          publish: 0,
+          fetch: 0,
+          cleanup: 0,
+        })
+        expect(f.restores(), 'quarantine starts no private restore').toBe(0)
+      }
       try {
         const entries = await f.seedRestoreEntries()
         expect(new Set(entries.map(({ key }) => key.groupID)).size).toBe(2)
         expect(new Set(entries.map(({ key }) => key.incarnation)).size).toBe(2)
         expect(entries.some((row) => row.certified)).toBe(true)
         expect(entries.some((row) => !row.certified)).toBe(true)
+        expect(
+          (await f.inspectRows())['device-cleanup']?.size,
+          'restored cleanup debt exists',
+        ).toBe(1)
         await f.registry.declareRestoredFromBackup()
         const work = (await f.device.load()).restoreWork
         expect(work).toEqual({
@@ -92,8 +105,18 @@ export function testWelcomeRestoreConformance<THandle>(params: {
           remainingGroups: ['backup-quarantine-A', 'backup-quarantine-B'],
         })
         await expect(f.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+        noNetwork()
+        await expect(f.startPeer(peerKey)).rejects.toMatchObject({
+          reason: 'restore-pending',
+        })
+        noNetwork()
         f = await f.reopen()
         await expect(f.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+        noNetwork()
+        await expect(f.startPeer(peerKey)).rejects.toMatchObject({
+          reason: 'restore-pending',
+        })
+        noNetwork()
         for (const { key, entry } of entries) {
           const port = f.device.groups.ports(key).outbox
           expect(await port.list()).toEqual([])
@@ -119,7 +142,26 @@ export function testWelcomeRestoreConformance<THandle>(params: {
         }
         await expect(f.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
         expect((await f.device.load()).restoreWork).toEqual(work)
-        expect(f.restores()).toBe(0)
+        noNetwork()
+      } finally {
+        await f.close()
+      }
+    })
+
+    test('ordinary startup calibrates hub and cleanup invocation counters', async () => {
+      const f = await params.createFixture({ groupID: 'startup-network' })
+      try {
+        const pair = await f.prepareWelcomePair('ordinary')
+        f.cleanupResults(['removed', 'removed'])
+        const key = await f.registry.seed(pair.first.handle, { packageUse: pair.first.packageUse })
+        expect(await f.startPeer(key), 'ordinary peer startup succeeds').toEqual({
+          kind: 'running',
+        })
+        await f.cleanupPass()
+        const counts = f.networkCounts()
+        expect(counts.fetch, 'ordinary startup calls the actual hub fetch').toBeGreaterThan(0)
+        expect(counts.publish, 'ordinary startup calls the actual hub publish').toBeGreaterThan(0)
+        expect(counts.cleanup, 'ordinary installation calls the cleanup adapter').toBeGreaterThan(0)
       } finally {
         await f.close()
       }

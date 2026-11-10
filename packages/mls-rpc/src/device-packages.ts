@@ -46,9 +46,9 @@ export function validateDevicePackages<TTx extends GroupTransaction>(
       kind: source.kind,
       providerID: source.providerID,
       ownerDID: source.ownerDID,
-      bundles: source.bundles,
-      consume: source.consume,
-      receipt: source.receipt,
+      bundles: source.bundles.bind(source),
+      consume: source.consume.bind(source),
+      receipt: source.receipt.bind(source),
     }
   })
   const storeIDs = new Set<string>()
@@ -79,7 +79,7 @@ export function validateDevicePackages<TTx extends GroupTransaction>(
     ownerDID: packages.ownerDID,
     sources,
     stores,
-    rotateAvailability: packages.rotateAvailability,
-    cleanup: packages.cleanup,
+    rotateAvailability: packages.rotateAvailability.bind(packages),
+    cleanup: packages.cleanup.bind(packages),
   }
 }
