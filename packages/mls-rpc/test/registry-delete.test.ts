@@ -328,25 +328,13 @@ for (const mode of ['real-mls', 'double'] as const) {
     }
 
     test.each(['device', 'group'] as const)(
-      'delete refuses unchanged while %s restore work is pending',
+      'delete refuses retirement while %s restore work is pending',
       async (scope) => {
         const fixture = await create()
         try {
+          const owner = registry(fixture)
           if (scope === 'device') {
-            await fixture.device.transition(
-              {
-                mutationID: 'pending-device-restore',
-                expectedRevision: (await fixture.device.load()).revision,
-                group: null,
-              },
-              async (stores) => {
-                await stores.restore.save({
-                  id: 'delete-restore',
-                  stage: 'groups',
-                  remainingGroups: [groupID],
-                })
-              },
-            )
+            await owner.declareRestoredFromBackup()
           } else {
             await fixture.device.groups.transition(
               await nextChange(fixture.device.groups, groupID, 'pending-group-restore'),
@@ -362,10 +350,20 @@ for (const mode of ['real-mls', 'double'] as const) {
               },
             )
           }
-          const owner = registry(fixture)
           const before = await fixture.inspectRows()
           await expect(owner.delete(key)).rejects.toMatchObject({ reason: 'restore-pending' })
-          expect(await fixture.inspectRows()).toEqual(before)
+          const after = await fixture.inspectRows()
+          if (scope === 'group') expect(after).toEqual(before)
+          else {
+            expect((await fixture.device.groups.load(groupID))?.restorePending).toBe(true)
+            expect((await fixture.device.load()).restoreWork).toEqual({
+              id: expect.any(String),
+              stage: 'invalidate',
+              remainingGroups: [groupID],
+            })
+            for (const namespace of ['state', 'trust', 'control'])
+              expect(after[namespace]).toEqual(before[namespace])
+          }
           expect(() => registryRetirement(owner).assertAvailable(groupID)).not.toThrow()
           expect(await fixture.device.groups.loadState(key)).toMatchObject({ deleted: false })
           await owner.dispose()

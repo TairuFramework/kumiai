@@ -268,21 +268,9 @@ for (const mode of ['real-mls', 'double'] as const) {
             registry: preparationOwner,
           })
           await preparationOwner.dispose()
+          const owner = registry(fixture)
           if (scope === 'device') {
-            await fixture.device.transition(
-              {
-                mutationID: 'pending-device-restore',
-                expectedRevision: (await fixture.device.load()).revision,
-                group: null,
-              },
-              async (stores) => {
-                await stores.restore.save({
-                  id: 'switch-restore',
-                  stage: 'invalidate',
-                  remainingGroups: [groupID],
-                })
-              },
-            )
+            await owner.declareRestoredFromBackup()
           } else {
             await fixture.device.groups.transition(
               await nextChange(fixture.device.groups, groupID, 'pending-group-restore'),
@@ -298,7 +286,6 @@ for (const mode of ['real-mls', 'double'] as const) {
               },
             )
           }
-          const owner = registry(fixture)
           const retirement = registryFixtureRetirement(owner)
           const begin = vi.spyOn(retirement, 'beginRetirement')
           const before = await fixture.inspectRows()
@@ -324,6 +311,12 @@ for (const mode of ['real-mls', 'double'] as const) {
           ).rejects.toMatchObject({ reason: 'restore-pending' })
           expect(begin).not.toHaveBeenCalled()
           expect(await fixture.inspectRows()).toEqual(before)
+          if (scope === 'device')
+            expect((await fixture.device.load()).restoreWork).toEqual({
+              id: expect.any(String),
+              stage: 'invalidate',
+              remainingGroups: [groupID],
+            })
           expect(fixture.restoreCount(groupID)).toBe(restores)
           expect(() => retirement.assertAvailable(groupID)).not.toThrow()
           await owner.dispose()

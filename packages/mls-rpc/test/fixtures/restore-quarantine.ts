@@ -62,7 +62,9 @@ export function savedEntry(incarnation: number, seq: number): AppOutboxEntry {
 export async function restoreFixture(
   supplied: boolean,
   effects?: TransactionalGroupEffects<MemoryTransaction>,
+  declared = true,
 ) {
+  const identity = randomIdentity()
   let db = createMemoryTransaction({ rows: {} })
   const atRest = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(89) })
   const options = {
@@ -71,12 +73,11 @@ export async function restoreFixture(
     },
     atRest,
     providerID: 'restore-provider',
-    ownerDID: 'did:example:restore',
+    ownerDID: identity.id,
     effects,
     ownershipContext: supplied ? createAsyncLocalOwnershipContext() : undefined,
   }
   let device = createMemoryDevicePersistence(options)
-  const identity = randomIdentity()
   for (const key of keys) {
     const seed = await makeStorageSeed({
       id: key.groupID,
@@ -202,7 +203,7 @@ export async function restoreFixture(
       (stores) => stores.restore.save(value),
     )
   }
-  await declare()
+  if (declared) await declare()
   const open = vi.spyOn(atRest, 'open')
   const sourceRestore = vi.spyOn(mls, 'restoreGroup')
   const network = vi
@@ -223,6 +224,7 @@ export async function restoreFixture(
       return db
     },
     atRest,
+    identity,
     pending,
     open,
     sourceRestore,

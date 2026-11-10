@@ -143,6 +143,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   const { registry } = params
   const sourceExecutor = registrySourceExecutor(registry)
   registerRegistryControlEntryLabel(sourceExecutor.executor, params.entryLabel)
+  await registry.start()
   await capability.settleAppPublications(key.groupID)
   const target = { ...params.target }
   function assertKey(source: { key: GroupKey }): void {

@@ -127,6 +127,7 @@ export type RegistrySwitchParams = {
   write: RegistrySwitchWrite
 }
 export type GroupHandleRegistry = {
+  declareRestoredFromBackup(): Promise<void>
   sourceWire(key: GroupKey): Promise<SourceWireGate>
   effectiveNext(key: GroupKey): number | null
   switchIncarnation(

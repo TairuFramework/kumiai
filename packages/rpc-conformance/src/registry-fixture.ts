@@ -166,6 +166,7 @@ export type ConformanceRegistrySwitchWrite = {
 }
 export type ConformanceManagedRecoveryCandidate = { id: string }
 export type ConformanceRegistry<THandle> = {
+  declareRestoredFromBackup(): Promise<void>
   sourceWire(key: ConformanceGroupKey): Promise<ConformanceSourceWireGate>
   start(): Promise<void>
   access(groupID: string): Promise<ConformanceRegistryAccess<THandle>>

@@ -376,6 +376,46 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       },
     )
 
+    test('backup declaration retains full quarantine across reconstruction', async () => {
+      let fixture = await create()
+      try {
+        const owner = fixture.registry
+        await Promise.all([owner.declareRestoredFromBackup(), owner.declareRestoredFromBackup()])
+        const work = (await fixture.device.load()).restoreWork
+        expect(work).toEqual({
+          id: expect.any(String),
+          stage: 'invalidate',
+          remainingGroups: [groupID],
+        })
+        await expect(owner.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+        expect((await fixture.device.groups.load(groupID))?.restorePending).toBe(true)
+        expect((await fixture.device.load()).restoreWork).toEqual(work)
+        const before = await fixture.inspectRows()
+        await owner.declareRestoredFromBackup()
+        await expect(owner.access(groupID)).rejects.toMatchObject({ reason: 'restore-pending' })
+        await expect(owner.sourceWire(key)).rejects.toMatchObject({ reason: 'restore-pending' })
+        expect(await fixture.inspectRows()).toEqual(before)
+        fixture = await fixture.reopen()
+        await expect(fixture.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+        expect((await fixture.device.load()).restoreWork).toEqual(work)
+        expect(fixture.restoreCount(groupID)).toBe(0)
+      } finally {
+        await fixture.close()
+      }
+    })
+
+    test('device use reserves admission before late backup declaration', async () => {
+      const fixture = await create()
+      try {
+        const started = fixture.registry.start()
+        await expect(fixture.registry.declareRestoredFromBackup()).rejects.toBeInstanceOf(TypeError)
+        await started
+        expect((await fixture.device.load()).restoreWork).toBeNull()
+      } finally {
+        await fixture.close()
+      }
+    })
+
     test('restorePending gates start, access, seed, switch and delete', async () => {
       let fixture = await create()
       try {

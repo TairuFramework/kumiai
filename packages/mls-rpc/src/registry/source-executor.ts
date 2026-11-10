@@ -665,8 +665,10 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     })
   })
   ownedAdmissions.set(executor, async (key, reads) => {
+    lifecycle.assertCurrent()
     const cell = cellFor(key.groupID)
     const projection = await readSourceAdmission(reads, key)
+    lifecycle.assertCurrent()
     if (cell.key !== null && cell.key.incarnation !== key.incarnation)
       close(cell, new DisplacedGroupHandleError('Source incarnation is displaced'))
     cell.key = copyStoredValue(key)

@@ -407,3 +407,37 @@ test('invitee restart refuses a fresh later Welcome from persisted fork halt', a
     await ctx.hub.dispose()
   }
 })
+
+test('declared backup keeps Welcome installation quarantined across restart', async () => {
+  let device = await createRegistryFixture({
+    mode: 'real-mls',
+    setup: 'seeded',
+    groupID: 'backup-welcome',
+  })
+  try {
+    const candidate = await device.makeHandle(1)
+    const packageUse = await device.packageUse()
+    const registry = device.registry
+    await registry.declareRestoredFromBackup()
+    const work = (await device.device.load()).restoreWork
+    expect(work).toEqual({
+      id: expect.any(String),
+      stage: 'invalidate',
+      remainingGroups: ['backup-welcome'],
+    })
+    const before = await device.inspectRows()
+    await expect(registry.seed(candidate, { replace: true, packageUse })).rejects.toMatchObject({
+      reason: 'restore-pending',
+    })
+    expect((await device.inspectRows())['device-package']).toEqual(before['device-package'])
+    await expect(registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+    expect((await device.device.groups.load('backup-welcome'))?.restorePending).toBe(true)
+    device = await device.reopen()
+    await expect(device.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+    expect((await device.device.load()).restoreWork).toEqual(work)
+    expect((await device.inspectRows())['device-package']).toEqual(before['device-package'])
+    expect(device.restoreCount('backup-welcome')).toBe(0)
+  } finally {
+    await device.close()
+  }
+})

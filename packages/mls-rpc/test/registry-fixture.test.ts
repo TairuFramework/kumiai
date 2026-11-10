@@ -34,6 +34,24 @@ for (const mode of ['real-mls', 'double'] as const) {
     const create = (setup: 'empty' | 'seeded' = 'empty') =>
       createRegistryFixture({ mode, setup, groupID })
 
+    test('fixture preserves declaration policy independently across reopen', async () => {
+      let fixture = await create('seeded')
+      try {
+        await fixture.registry.declareRestoredFromBackup()
+        const work = (await fixture.device.load()).restoreWork
+        await expect(fixture.registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+        fixture = await fixture.reopen()
+        await fixture.registry.declareRestoredFromBackup()
+        await expect(fixture.registry.access(groupID)).rejects.toMatchObject({
+          reason: 'restore-pending',
+        })
+        expect((await fixture.device.load()).restoreWork).toEqual(work)
+        expect(fixture.restoreCount(groupID)).toBe(0)
+      } finally {
+        await fixture.close()
+      }
+    })
+
     test('empty fixture has no lifetime', async () => {
       const fixture = await create()
       try {

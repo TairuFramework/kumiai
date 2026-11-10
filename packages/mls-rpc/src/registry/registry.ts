@@ -67,7 +67,7 @@ import {
   configureRegistryRecoveryCommands,
 } from './recovery-coordinator.js'
 import { eligibilityOf, type Reservation } from './reserve.js'
-import { restoreRegistryCandidate, restoreRegistryState } from './restore.js'
+import { createRegistryRestore, restoreRegistryCandidate, restoreRegistryState } from './restore.js'
 import { deleteIncarnations } from './retired.js'
 import {
   assertRetirementDrained,
@@ -97,6 +97,7 @@ import {
   registrySourceExecutor,
   releaseRegistrySourceExecutor,
 } from './source-executor.js'
+import type { DeviceLifecycle } from './source-executor-types.js'
 import { createRegistrySwitch } from './switch.js'
 import type {
   GroupHandleRegistry,
@@ -271,6 +272,47 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   const finaliserStop = new AbortController()
   let starting: Promise<void> | null = null
   let started = false
+  let lifecycleState: 'pristine' | 'declaring' | 'starting' | 'started' | 'disposed' = 'pristine'
+  let declaration: Promise<void> | null = null
+  const restore = createRegistryRestore({ persistence })
+  const lifecycle: DeviceLifecycle = {
+    async beforeUse() {
+      capability.assertRoot()
+      assertOpen()
+      // Claim use synchronously, before startup or any owner acquisition can yield.
+      if (lifecycleState === 'pristine') lifecycleState = 'starting'
+      if (lifecycleState === 'declaring') {
+        if (declaration === null) throw new GroupUnavailableError({ reason: 'restore-pending' })
+        await declaration
+      }
+      await initialise()
+      lifecycle.assertCurrent()
+    },
+    assertCurrent() {
+      assertOpen()
+      if (lifecycleState === 'declaring')
+        throw new GroupUnavailableError({ reason: 'restore-pending' })
+    },
+  }
+  function declareRestoredFromBackup(): Promise<void> {
+    try {
+      capability.assertRoot()
+      assertOpen()
+      if (lifecycleState !== 'pristine' && lifecycleState !== 'declaring')
+        throw new TypeError('Backup restore must be declared before device use')
+      lifecycleState = 'declaring'
+      if (declaration !== null) return declaration
+      const pending = track(restore.declare())
+      declaration = pending
+      void pending.catch(() => {
+        // Proof has settled. A retry needs fresh storage authority.
+        if (declaration === pending) declaration = null
+      })
+      return pending
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
   function assertOpen(): void {
     if (capability.failureSignal?.aborted) throw capability.failureSignal.reason
     if (closing) throw new DisplacedGroupHandleError('Registry is disposed')
@@ -284,8 +326,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     return pending
   }
   async function start(): Promise<void> {
-    assertOpen()
-    await initialise()
+    await lifecycle.beforeUse()
   }
   async function initialise(): Promise<void> {
     capability.assertRoot()
@@ -293,8 +334,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     if (starting !== null) return await starting
     starting = (async () => {
       const device = await persistence.load()
-      if (device.restoreWork !== null)
-        throw new GroupUnavailableError({ reason: 'restore-pending' })
+      if (device.restoreWork !== null) {
+        lifecycleState = 'declaring'
+        declaration ??= Promise.resolve()
+      }
+      await restore.resumeQuarantine()
       const lifetimes = await persistence.groups.list()
       if (lifetimes.some((value) => value.restorePending))
         throw new GroupUnavailableError({ reason: 'restore-pending' })
@@ -304,6 +348,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         void pending.catch(() => {})
       }
       started = true
+      lifecycleState = 'started'
     })()
     try {
       await starting
@@ -351,7 +396,14 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   }
   async function settleAppPublications(groupID: string): Promise<void> {
     capability.assertRoot()
-    await initialise()
+    // Completion must neither claim source use nor recursively start the device.
+    if (lifecycleState === 'declaring') return
+    if (!started) {
+      if ((await persistence.load()).restoreWork !== null) return
+      const lifetime = await persistence.groups.load(groupID)
+      if (lifetime === null || lifetime.restorePending) return
+      await finaliseGroup(lifetime)
+    }
     await initialFinalisers.get(groupID)
   }
   function notifyAdmission(slot: GroupSlot, key: GroupKey, next: number): void {
@@ -1057,6 +1109,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     }
     if (disposal !== null) return disposal
     closing = true
+    lifecycleState = 'disposed'
     disposeSwitches()
     finaliserStop.abort(new DisplacedGroupHandleError('Registry is disposed'))
     for (const slot of slots.values()) {
@@ -1134,11 +1187,12 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     recovery: environment.recovery,
     ownerDID: environment.ownerDID,
     // Issued switches remain tracked while disposal closes public admission.
-    start: initialise,
+    start,
     held,
     source: () => registrySourceExecutor(registry),
   })
   const registry: GroupHandleRegistry = {
+    declareRestoredFromBackup,
     async sourceWire(key) {
       assertOpen()
       const source = registrySourceExecutor(registry)
@@ -1377,7 +1431,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       persistence,
       entry: capability,
       environment: environment.recovery,
-      lifecycle: { beforeUse: start, assertCurrent: assertOpen },
+      lifecycle,
     }),
   )
   seed.configure(registrySourceExecutor(registry).executor)

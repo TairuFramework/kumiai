@@ -681,6 +681,8 @@ export function createMemoryGroupCoordinator(params: {
               atRest,
             })
             const previous = await memoryOperation(tx, raw.lifetime.load)()
+            // Held groups account storage completion through sealed metadata, never private state.
+            const metadataOnly = administrative || previous?.restorePending === true
             await memoryOperation(tx, () =>
               revalidateClosingSource(entry, {
                 lifetime: raw.lifetime.load,
@@ -1276,7 +1278,7 @@ export function createMemoryGroupCoordinator(params: {
                 for (const [incarnation, changed] of affected) {
                   const namespaces = versionedNamespaces(changed)
                   if (savedStates.has(incarnation) || namespaces.size === 0) continue
-                  if (administrative) {
+                  if (metadataOnly) {
                     const metadata = await raw.stateMetadata(incarnation).load()
                     if (metadata === null)
                       throw new GroupStateConflictError('Missing state version metadata')
@@ -1417,7 +1419,7 @@ export function createMemoryGroupCoordinator(params: {
                   .load()
                 if (metadata === null || metadata.deleted || metadata.version !== original?.version)
                   continue
-                if (administrative) {
+                if (metadataOnly) {
                   await raw
                     .stateMetadata(incarnation)
                     .save({ ...metadata, version: metadata.version + 1 })
@@ -1453,7 +1455,7 @@ export function createMemoryGroupCoordinator(params: {
               change.groupID,
               change.mutationID,
               entry,
-              administrative,
+              metadataOnly,
             )
             readyToCommit?.()
             return result

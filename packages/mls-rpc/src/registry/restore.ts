@@ -2,6 +2,8 @@ import { decodeClientState, restoreGroup, restrictCommitAuthoring } from '@kumia
 
 import { decodeAutoRotationCandidate } from '../auto-rotation.js'
 import { GroupUnavailableError } from '../persistence-errors.js'
+import type { DevicePersistence, GroupTransaction } from '../persistence-types.js'
+import { quarantineRestoredGroup } from '../restore-quarantine.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
 import { scopedRecoveryEnvironment } from './source-recovery-commands.js'
 import type { ReadableGroupState } from './types.js'
@@ -42,4 +44,36 @@ export async function restoreRegistryCandidate(
       options: environment.options,
     }),
   )
+}
+
+// Storage authority only. The registry reserves declaration before invoking this service.
+export function createRegistryRestore<TTx extends GroupTransaction>(params: {
+  persistence: DevicePersistence<TTx>
+}): { declare(): Promise<void>; resumeQuarantine(): Promise<void> } {
+  const { persistence } = params
+  return {
+    async declare() {
+      const device = await persistence.load()
+      if (device.restoreWork !== null) return
+      const remainingGroups = [
+        ...new Set((await persistence.groups.list()).map((row) => row.groupID)),
+      ].sort()
+      const id = crypto.randomUUID()
+      await persistence.transition(
+        { mutationID: id, expectedRevision: device.revision, group: null },
+        async (stores) => {
+          await stores.restore.save({ id, stage: 'invalidate', remainingGroups })
+        },
+      )
+    },
+    async resumeQuarantine() {
+      const device = await persistence.load()
+      if (device.restoreWork === null) return
+      const { id, remainingGroups } = device.restoreWork
+      // Keep the full invalidate list: package stages cannot complete in this phase.
+      for (const groupID of remainingGroups)
+        await quarantineRestoredGroup({ persistence, workID: id, groupID })
+      throw new GroupUnavailableError({ reason: 'restore-pending' })
+    },
+  }
 }

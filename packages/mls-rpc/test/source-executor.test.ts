@@ -122,6 +122,19 @@ describe('owned source commands', () => {
     },
   )
 
+  test('lifecycle startup delegates outside both owners before protected work', async () => {
+    const f = await sourceExecutorFixture({ ownershipContext: createAsyncLocalOwnershipContext() })
+    f.lifecycle.beforeUse.mockImplementation(async () => {
+      // Both roots must finish before the command may acquire G.
+      await f.persistence.load()
+      await f.persistence.groups.load(f.seed.key.groupID)
+    })
+    const value = await inspect(f)
+    expect(value.value.source.key).toEqual(f.seed.key)
+    expect(f.lifecycle.beforeUse).toHaveBeenCalledTimes(2)
+    expect(f.opens).not.toContain('state')
+  })
+
   test('invalidation never revives superseded bindings', async () => {
     const f = await sourceExecutorFixture()
     const old = await inspect(f)

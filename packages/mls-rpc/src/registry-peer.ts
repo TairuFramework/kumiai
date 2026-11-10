@@ -1015,7 +1015,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     return await promise
   }
   const unbindManual = bindRegistryManualRunner(registry, key.groupID, activateManual)
-  const ready = track(Promise.resolve().then(resume))
+  const ready = track(registry.start().then(resume))
   void ready.catch((error: unknown) => {
     fail(error)
   })

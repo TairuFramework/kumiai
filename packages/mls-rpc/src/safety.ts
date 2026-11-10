@@ -19,7 +19,7 @@ import {
 import { acknowledgeBranchAbandonment, branchAbandonmentEvents } from './branch-history.js'
 import { copyBytes } from './bytes.js'
 import { createClearReportedHold, writeAppHoldReport } from './clear-hold.js'
-import { coordinatorBinding } from './entry-capability.js'
+import { coordinatorBinding, type EntryReads } from './entry-capability.js'
 import {
   createManualRecoveryStore,
   manualRecoveryStatus,
@@ -48,7 +48,6 @@ import {
   readRetainedTrust,
   registrySafety,
 } from './registry/safety.js'
-import { readRecoverySource } from './registry/source.js'
 import type { GroupHandleRegistry } from './registry/types.js'
 import { flushConditionEvents, groupCondition } from './safety-conditions.js'
 import { clearSuccessorTombstone, retireToSuccessor } from './successor.js'
@@ -119,6 +118,21 @@ async function readReportControl(read: () => Promise<ControlSnapshot>): Promise<
     // biome-ignore lint/style/useErrorCause: The constructor forwards cause.
     throw new GroupUnavailableError({ reason: 'invalid', cause })
   }
+}
+
+async function publicInstalledIdentity(reads: EntryReads, key: GroupKey): Promise<EpochIdentity> {
+  const metadata = await reads.metadata(key.incarnation)
+  if (
+    metadata === null ||
+    metadata.deleted ||
+    metadata.groupID !== key.groupID ||
+    metadata.incarnation !== key.incarnation ||
+    !Number.isSafeInteger(metadata.version) ||
+    metadata.version < 1
+  )
+    throw new GroupUnavailableError({ reason: 'invalid' })
+  const trust = await readRetainedTrust(reads, key)
+  return { ...trust.installed, authenticator: copyBytes(trust.installed.authenticator) }
 }
 
 function validateEvidence(evidence: GroupForkEvidence, identity: EpochIdentity): void {
@@ -192,8 +206,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
         if (lifetime?.activeIncarnation !== key.incarnation || lifetime.groupID !== key.groupID)
           return null
         try {
-          const source = await readRecoverySource(reads, key.groupID)
-          return source.identity
+          return await publicInstalledIdentity(reads, key)
         } catch (error) {
           if (
             error instanceof RetainedTrustUnavailableError ||
@@ -231,12 +244,10 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
             const lifetime = await reads.lifetime()
             if (lifetime?.groupID !== key.groupID || lifetime.activeIncarnation !== key.incarnation)
               throw new ForkReportRefusedError({ reason: 'key' })
-            const source = await readRecoverySource(reads, key.groupID)
-            if (source.identity === null)
-              throw new ForkReportRefusedError({ reason: 'authenticator' })
-            validateEvidence(evidence, source.identity)
+            const identity = await publicInstalledIdentity(reads, key)
+            validateEvidence(evidence, identity)
             capability.reportHold(key, halt)
-            return { expected: lifetime, value: source.identity }
+            return { expected: lifetime, value: identity }
           },
           async (stores, identity) => {
             const target = stores.incarnation(key.incarnation)
