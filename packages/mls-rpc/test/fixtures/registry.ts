@@ -1535,6 +1535,7 @@ export async function createNotMemberFixture(
     remoteEpoch?: number
     splitEpoch?: number
     mode?: 'real-mls' | 'double'
+    options?: GroupOptions
     ownershipContext?: OwnershipContextPort
     backgroundMaintenance?: 'gated'
   } = {},
@@ -1649,6 +1650,7 @@ export async function createNotMemberFixture(
     groupID: own.groupID,
     identity: base.requester.identity,
     ownershipContext: params.ownershipContext,
+    options: params.options,
   })
   const remote = await createRegistryFixture({
     mode: 'real-mls',
@@ -1656,6 +1658,7 @@ export async function createNotMemberFixture(
     groupID: own.groupID,
     identity: base.responder.identity,
     ownershipContext: params.ownershipContext,
+    options: params.options,
   })
   const localKey = await local.registry.seed(
     await registryHandle({

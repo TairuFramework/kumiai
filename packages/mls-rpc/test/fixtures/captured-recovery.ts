@@ -15,6 +15,7 @@ import {
   encodeClientState,
   encodeEpochCheckpoint,
   type GroupHandle,
+  type GroupOptions,
   parseMLSCredentialIdentity,
   processWelcome,
   proposeSelfRemoval,
@@ -578,6 +579,7 @@ export async function createForkRecoveryRealFixture(
   _transactional = false,
   params: {
     mode?: 'real-mls' | 'double'
+    options?: GroupOptions
     holes?: Array<number>
     ownership?: 'supplied' | 'absent'
     noticeEpoch?: number
@@ -614,6 +616,7 @@ export async function createForkRecoveryRealFixture(
   const makeRegistry = (identity: OwnIdentity) =>
     createRegistryFixture({
       mode: modeFor(identity),
+      options: params.options,
       backgroundMaintenance: params.backgroundMaintenance,
       setup: 'empty',
       groupID,

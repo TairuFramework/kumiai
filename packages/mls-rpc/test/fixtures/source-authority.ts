@@ -1,4 +1,6 @@
 import { nobleCrypto } from '@kokuin/crypto'
+import { randomIdentity } from '@kokuin/token'
+import { encodeEnvelope, encodeFrame } from '@kumiai/hub-tunnel'
 import * as Mls from '@kumiai/mls'
 import {
   checkpointKeyHash,
@@ -15,35 +17,51 @@ import {
   processWelcome,
   removeMember,
 } from '@kumiai/mls'
-import type { LogHub } from '@kumiai/rpc'
+import type { LogHub, RecoveryContinuation } from '@kumiai/rpc'
 import {
   APP_TOPIC_LABEL,
   appBatch,
   asLogPosition,
+  type BuiltCommit,
   bindAppCompletionCoverage,
   type CapturedPendingRecovery,
+  type CapturedRejoinRecord,
+  type ControlValidation,
   createGroupPeer,
   createOpenedAppHandler,
   digestAppliedCommit,
   encodeAppAAD,
+  encodeCommitFrame,
+  encodeHandshakeFrame,
   frameID,
+  HANDSHAKE_KIND,
+  type Operation,
+  type WelcomeObligation,
 } from '@kumiai/rpc'
 import type {
   ConformanceSourceAuthorityFixture,
   ConformanceSourceBoundary,
   ConformanceSourceCounts,
 } from '@kumiai/rpc-conformance'
+import { toB64 } from '@sozai/codec'
+import { decode, mlsMessageDecoder } from 'ts-mls'
 import { vi } from 'vitest'
 
+import { simpleHandleAccess } from '../../src/access.js'
 import { createRegistryAppPublication } from '../../src/app-publication.js'
+import { finaliseAppSettlements } from '../../src/app-settlement.js'
+import { createAutoRotationScheduler } from '../../src/auto-rotation.js'
 import { createCheckpointService } from '../../src/checkpoint.js'
 import { createControlAdoptionPort } from '../../src/control-adoption.js'
 import { createControlBuildPort } from '../../src/control-build.js'
 import { createControlValidationPort } from '../../src/control-validation.js'
 import { createGroupCrypto } from '../../src/crypto.js'
+import { createDeviceCleanup } from '../../src/device-cleanup.js'
+import { validateDevicePackages } from '../../src/device-packages.js'
 import { createHandlerCompletion } from '../../src/handler-completion.js'
 import { createManualRecoveryStore, type ManualRecoveryStore } from '../../src/manual-recovery.js'
 import { createLedgerEntrySlot } from '../../src/mls.js'
+import { MLSEncryptor } from '../../src/mls-encryptor.js'
 import { decodeStoredValue, physicalRecordKey, recordAAD } from '../../src/persistence-codec.js'
 import type {
   GroupStateRecord,
@@ -53,6 +71,8 @@ import type {
 import { createRecoveryContinuationPort } from '../../src/registry/continuation.js'
 import { registryReceiveSlots } from '../../src/registry/live-receive.js'
 import { registryRecoveryCoordinator } from '../../src/registry/recovery-coordinator.js'
+import { serveRetiredObligations } from '../../src/registry/retired.js'
+import type { ManagedBuildInput } from '../../src/registry/source-control-commands.js'
 import { createRecoverySwitchFactory } from '../../src/registry/switch-write.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import {
@@ -60,7 +80,11 @@ import {
   type RegistryPeer,
   type RegistryPeerOptions,
 } from '../../src/registry-peer.js'
+import { quarantineRestoredGroup } from '../../src/restore-quarantine.js'
+import { buildRevokeProofOperation } from '../../src/revoke.js'
 import { deferred } from '../../src/runtime.js'
+import { createGroupSafety } from '../../src/safety.js'
+import { retireToSuccessor } from '../../src/successor.js'
 import {
   drainRegistryMaintenance,
   dropRegistryOwner,
@@ -72,8 +96,9 @@ import { createCapturedFormerMember, createForkRecoveryRealFixture } from './cap
 import { provisionDevicePackage } from './device-packages.js'
 import { orderedCoverage } from './handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './ownership-context.js'
-import { buildRealRotation } from './real-group.js'
+import { buildRealRotation, loadLifecyclePipelineFixture } from './real-group.js'
 import {
+  createNotMemberFixture,
   createRegistryFixture,
   type RegistryFixture,
   registryFixtureCapturedRecovery,
@@ -82,6 +107,7 @@ import {
   registryFixtureSourceDiagnostics,
 } from './registry.js'
 import { createRegistryCryptoGroup } from './registry-crypto.js'
+import { createRegistryLeaseFixture } from './registry-lease.js'
 import { registryHandle } from './registry-welcome.js'
 import { MemoryControlHandle, memoryModel } from './sealed-memory-mls.js'
 import { flushReady } from './source-executor.js'
@@ -96,8 +122,14 @@ const { createHubMux } = (await import(
     localDID: string
     sourceWire: Awaited<ReturnType<RegistryFixture['registry']['sourceWire']>>
   }): {
-    publish(params: { topicID: string; payload: Uint8Array }): Promise<unknown>
-    fetchTopic(params: { topicID: string }): Promise<unknown>
+    publish(params: {
+      topicID: string
+      payload: Uint8Array
+      publishID?: string
+      retain?: 'log' | 'mailbox'
+      expectedHead?: string | null
+    }): Promise<{ sequenceID: string }>
+    fetchTopic(params: { topicID: string }): Promise<Awaited<ReturnType<LogHub['fetchTopic']>>>
     retainTopic(topicID: string): void
     dispose(): Promise<void>
   }
@@ -171,6 +203,13 @@ export async function createSourceAuthorityFixture(
       const suite = await originalProvider.getCiphersuiteImpl(...args)
       return {
         ...suite,
+        signature: {
+          ...suite.signature,
+          async sign(...input: Parameters<typeof suite.signature.sign>) {
+            await enter('sign')
+            return await suite.signature.sign(...input)
+          },
+        },
         kdf: {
           ...suite.kdf,
           async expand(...input: Parameters<typeof suite.kdf.expand>) {
@@ -180,12 +219,6 @@ export async function createSourceAuthorityFixture(
           async extract(...input: Parameters<typeof suite.kdf.extract>) {
             await enter('derive')
             return suite.kdf.extract(...input)
-          },
-        },
-        signature: {
-          ...suite.signature,
-          async sign(...input: Parameters<typeof suite.signature.sign>) {
-            return suite.signature.sign(...input)
           },
         },
         hpke: {
@@ -336,6 +369,17 @@ export async function createSourceAuthorityFixture(
       checkpointSignatureInput(checkpointBody),
     ),
   )
+  const tunnelPlain = encodeFrame({
+    v: 1,
+    sessionID: crypto.randomUUID(),
+    seq: 0,
+    kind: 'message',
+    body: {
+      header: {},
+      payload: { typ: 'request', rid: crypto.randomUUID(), prc: 'authority/check' },
+    },
+  })
+  const tunnelCipher = await group.sender.handle.encrypt({ plaintext: tunnelPlain })
   const ephemeral: Array<Uint8Array> = []
   const durable: Array<{
     ciphertext: Uint8Array
@@ -391,6 +435,11 @@ export async function createSourceAuthorityFixture(
   const originalPublish = hub.publish.bind(hub)
   hub.publish = async (...args) => {
     counts.publish++
+    const fault = faults.get('publish')
+    if (fault !== undefined) {
+      faults.delete('publish')
+      throw fault
+    }
     const result = await originalPublish(...args)
     const pause = transportSettlement
     if (pause !== undefined) {
@@ -548,41 +597,49 @@ export async function createSourceAuthorityFixture(
     return key
   }
   const peerOwners: Array<RegistryPeer> = []
+  let manualSafety: ReturnType<typeof createGroupSafety> | undefined
+  let safetyTargetCalls = 0
+  let manualCommitTopic = 'authority-manual-control'
   let peerOptions: RegistryPeerOptions | undefined
   let confirmedCallback: RegistryPeerOptions['onConfirmedRecovery'] | undefined
-  async function startPeer() {
+  async function startPeer(
+    peerFixture = f,
+    peerKey = group.key,
+    buildInput: ManagedBuildInput = { kind: 'rotation' },
+    deliverWelcome?: (obligation: WelcomeObligation) => Promise<void>,
+  ) {
     const target = preparedRecovery?.record.target ?? {
       targetID: 'registry-recovery-hub',
       topicID: `commits/${key.groupID}`,
     }
     const owner = await createRegistryPeer({
-      registry: f.registry,
-      key: group.key,
-      recovery: f.environment,
+      registry: peerFixture.registry,
+      key: peerKey,
+      recovery: peerFixture.environment,
       target,
-      resolveTarget: async (id) => ({ id, commitTopicID: 'authority-manual-control', hub }),
+      resolveTarget: async (id) => ({ id, commitTopicID: manualCommitTopic, hub }),
       continuation: createRecoveryContinuationPort({
-        registry: f.registry,
-        persistence: f.device.groups,
+        registry: peerFixture.registry,
+        persistence: peerFixture.device.groups,
       }),
       createMLS: (current, _confirmed, options) =>
         createRegistryGroupMLS({
-          registry: f.registry,
+          registry: peerFixture.registry,
           key: current,
-          recovery: f.environment,
-          identity: f.identity,
+          recovery: peerFixture.environment,
+          identity: peerFixture.identity,
           entrySlot: createLedgerEntrySlot(),
           target: options.target,
           manualRecovery: options.manualRecovery,
         }),
       createPeer: async (current, options) => {
         peerOptions = options
-        const currentAccess = await f.registry.access(current.groupID)
-        const ports = f.device.groups.ports(current)
+        const currentAccess = await peerFixture.registry.access(current.groupID)
+        const ports = peerFixture.device.groups.ports(current)
         const build = createControlBuildPort({
           access: currentAccess,
           control: ports.control,
-          resolveBuild: async () => ({ kind: 'rotation' }),
+          resolveBuild: async () => buildInput,
           now: Date.now,
           newID: () => crypto.randomUUID(),
         })
@@ -596,20 +653,22 @@ export async function createSourceAuthorityFixture(
           appOutbox: ports.outbox,
           appPublication: createRegistryAppPublication(currentAccess),
           appOutboxLimit: 16,
-          localDID: f.identity.id,
+          localDID: peerFixture.identity.id,
           protocols: {},
           handlers: {},
           prepareBuild: build.prepareBuild,
           validation: createControlValidationPort({
             access: currentAccess,
-            identity: f.identity,
-            options: f.environment.options,
+            identity: peerFixture.identity,
+            options: peerFixture.environment.options,
           }),
           adopt: createControlAdoptionPort({ access: currentAccess, control: ports.control }).adopt,
-          readEvidence: () => f.device.groups.readEvidence(current),
-          deliverWelcome: async () => {
-            throw new Error('Unexpected Welcome delivery in source witness')
-          },
+          readEvidence: () => peerFixture.device.groups.readEvidence(current),
+          deliverWelcome:
+            deliverWelcome ??
+            (async () => {
+              throw new Error('Unexpected Welcome delivery in source witness')
+            }),
         })
       },
     })
@@ -628,7 +687,87 @@ export async function createSourceAuthorityFixture(
   let manualRecord: ManualRecoveryRecord | undefined
   let lastResult: unknown
   let maintenanceGate: ReturnType<typeof gateRegistryMaintenance> | undefined
+  let controlAdoption: Parameters<ReturnType<typeof createControlAdoptionPort>['adopt']> | undefined
   let adoption: Awaited<ReturnType<RegistryFixture['acceptedOrdinary']>> | undefined
+  const auxiliaries: Array<RegistryFixture> = []
+  let inviteAccess: typeof access | undefined
+  const controlIntent = {
+    id: crypto.randomUUID(),
+    kind: 'rotation' as const,
+    revokes: false,
+    body: new Uint8Array(),
+    seq: 9,
+    enqueuedAt: Date.now(),
+    deadline: Date.now() + 60_000,
+    stage: 'intent' as const,
+  }
+  const controlBuilder = createControlBuildPort({
+    access,
+    control: f.device.groups.ports(key).control,
+    resolveBuild: async () => ({ kind: 'rotation' }),
+    now: Date.now,
+    newID: () => crypto.randomUUID(),
+  })
+  const frameControl: Parameters<typeof controlBuilder.prepareBuild>[1] = async (
+    built,
+    entries,
+  ) => ({
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.commit,
+      payload: encodeCommitFrame({ commit: built.commit, sealedEntries: entries.sealed }),
+    }),
+    publishID: crypto.randomUUID(),
+    expectedHead: null,
+  })
+  let validationBuilt: BuiltCommit | undefined
+  let validationFacade: ControlValidation | undefined
+  let tunnel: MLSEncryptor | undefined
+  let tunnelInput: Uint8Array | undefined
+  let completionContinuation: RecoveryContinuation | undefined
+  let safetyAckID: string | undefined
+  let legacyReply: Uint8Array | undefined
+  let legacyCandidate: Uint8Array | undefined
+  let ledgerReply: Uint8Array | undefined
+  let publicInfo: Parameters<typeof Mls.verifyRecoveryPublicGroupInfo>[0] | undefined
+  const confirmation = {
+    groupID: sourceGroupID,
+    requestID: crypto.randomUUID(),
+    position: '0001',
+    commitDigest: digestAppliedCommit(controlCommit),
+  }
+  let verdictInput: Parameters<typeof mls.sealRecoveryVerdict>[0] | undefined
+  let recoveryValidationCommit: Uint8Array | undefined
+  let signedConfirmation: Uint8Array | undefined
+  const inviteRecipient = randomIdentity()
+  let notMember: Awaited<ReturnType<typeof createNotMemberFixture>> | undefined
+  let notMemberProof:
+    | Awaited<ReturnType<Awaited<ReturnType<typeof createNotMemberFixture>>['proof']>>
+    | undefined
+  let rotationLease: Awaited<ReturnType<typeof createRegistryLeaseFixture>> | undefined
+  let rotationScheduler: ReturnType<typeof createAutoRotationScheduler> | undefined
+  const rotationRequests: Array<unknown> = []
+  let retiredFixture: RegistryFixture | undefined
+  let retiredKey: typeof key | undefined
+  let revokeOperation: Operation | undefined
+  let revokeMLS: typeof mls | undefined
+  let revokeInput: Mls.RevokeProofInput | undefined
+  let forkFixture: Awaited<ReturnType<typeof createForkRecoveryRealFixture>> | undefined
+  let forkCapture:
+    | Awaited<ReturnType<Awaited<ReturnType<typeof createForkRecoveryRealFixture>>['reply']>>
+    | undefined
+  let forkAuthority:
+    | Awaited<
+        ReturnType<NonNullable<NonNullable<typeof mls.capturedRecovery>['authoriseForkRecovery']>>
+      >
+    | undefined
+  let branchRecord: CapturedRejoinRecord | undefined
+  let forkBuilt:
+    | Awaited<ReturnType<Awaited<ReturnType<typeof createForkRecoveryRealFixture>>['build']>>
+    | undefined
+  let cleanup: ReturnType<typeof createDeviceCleanup> | undefined
+  const cleanupStop = new AbortController()
+  let cleanupCalls = 0
+  let successorKey: typeof key | undefined
   let timerFixture: Awaited<ReturnType<typeof createForkRecoveryRealFixture>> | undefined
   let timerService: ReturnType<typeof createCheckpointService> | undefined
   let emittedNotices = 0
@@ -641,6 +780,7 @@ export async function createSourceAuthorityFixture(
   let heldRequest:
     | { requestID: string; request: Uint8Array; requestKey: Uint8Array; sealed: Uint8Array }
     | undefined
+  const releaseReferences: Array<Uint8Array> = []
   let absence: Uint8Array | undefined
   const publication = {
     seq: 5151,
@@ -663,6 +803,583 @@ export async function createSourceAuthorityFixture(
     heldRequest = { ...held, requestID, sealed }
   }
   async function prepareAlias(alias: string) {
+    if (alias === 'releaseRecoveryRequest') {
+      for (let index = 0; index < 2; index++) {
+        const request = await mls.createRecoveryRequest({
+          requestID: crypto.randomUUID(),
+          comparisonEpoch: access.epoch(),
+        })
+        releaseReferences.push(request.requestKey)
+      }
+    }
+    if (
+      ['prepareBuild', 'validationHeader', 'validationVerifyOwn', 'validationFrame'].includes(alias)
+    ) {
+      await f.device.groups
+        .ports(key)
+        .control.apply({ putOperations: [controlIntent] }, crypto.randomUUID())
+      if (alias !== 'prepareBuild') {
+        const result = await controlBuilder.prepareBuild(controlIntent, frameControl)
+        if (result.kind !== 'saved') throw new Error('Genuine ordinary build not saved')
+        const built = (await f.device.groups.ports(key).control.load()).commitOnce
+        if (built == null) throw new Error('Missing actual saved build')
+        validationBuilt = built
+        const restored = await createControlValidationPort({
+          access,
+          identity: f.identity,
+          options: f.environment.options,
+        }).restoreValidation(built)
+        if (restored === null) throw new Error('Valid ordinary validation refused')
+        validationFacade = restored
+      }
+    }
+    if (alias === 'retiredWelcome') {
+      const id = `${sourceGroupID}-retired`
+      const aux = await createRegistryFixture({
+        mode: options.mode,
+        setup: 'empty',
+        groupID: id,
+        identity: f.identity,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
+      })
+      auxiliaries.push(aux)
+      retiredFixture = aux
+      retiredKey = await aux.registry.seed(await aux.makeHandle(0, id), { packageUse: null })
+      const admin = await aux.registry.access(id)
+      const recipient = randomIdentity()
+      const bundle = await createKeyPackageBundle({ identity: recipient, cryptoProvider: provider })
+      const invitation = await admin.createInvite({
+        recipientDID: recipient.id,
+        permission: 'member',
+      })
+      const backendFailure = new Error('retained Welcome backend failure')
+      const owner = await startPeer(
+        aux,
+        retiredKey,
+        { kind: 'invite', invite: invitation.invite, keyPackage: bundle.publicPackage },
+        async (obligation) => {
+          faults.set('publish', backendFailure)
+          await hub.publish({
+            senderDID: aux.identity.id,
+            topicID: 'authority-welcome',
+            payload: obligation.welcome,
+          })
+        },
+      )
+      const peer = owner.peer()
+      if (peer === null) throw new Error('Missing real invitation peer')
+      await peer.enqueue({
+        id: crypto.randomUUID(),
+        kind: 'invite',
+        revokes: false,
+        body: new Uint8Array(),
+      })
+      for (let turn = 0; turn < 1000; turn++) {
+        if ((await aux.device.groups.ports(retiredKey).control.load()).welcomes.length > 0) break
+        await new Promise((resolve) => setTimeout(resolve, 2))
+      }
+      if ((await aux.device.groups.ports(retiredKey).control.load()).welcomes.length === 0)
+        throw new Error('Real peer did not persist its accepted Welcome')
+      owner.dispose()
+      await owner.drained()
+      const successor = await aux.registry.seed(await aux.makeHandle(0, `${id}-successor`), {
+        packageUse: null,
+      })
+      await retireToSuccessor({
+        registry: aux.registry,
+        persistence: aux.device.groups,
+        source: retiredKey,
+        successor,
+      })
+    }
+    if (alias === 'quarantine') {
+      await f.device.groups.ports(key).outbox.put(publication)
+      await authority.declare()
+    }
+    if (alias === 'drainOpened') await witness.invoke('openBatch')
+    if (alias === 'finalise') {
+      const ports = f.device.groups.ports(key)
+      await ports.anchor.save({
+        anchor: {
+          epoch: access.epoch(),
+          secret: (await cryptoPort.exportSecret({ label: APP_TOPIC_LABEL })).secret,
+        },
+      })
+      const attemptID = crypto.randomUUID()
+      const snapshot = await createRegistryAppPublication(access).snapshot('chat')
+      if (snapshot === null) throw new Error('Missing genuine publication snapshot')
+      const entry = {
+        ...publication,
+        lastAttempt: {
+          incarnation: key.incarnation,
+          epoch: access.epoch(),
+          floor: null,
+          attempts: 1,
+          publishID: attemptID,
+          segment: snapshot.segment,
+          topicID: snapshot.topicID,
+        },
+      }
+      await ports.outbox.put(entry)
+      const prepared = await createRegistryAppPublication(access).prepare(entry, null)
+      const attempt = prepared.entry.lastAttempt
+      if (attempt === null) throw new Error('Missing actual prepared attempt')
+      const accepted = await mux.publish({
+        topicID: prepared.snapshot.topicID,
+        payload: prepared.payload,
+        publishID: attempt.publishID,
+      })
+      const recorded = await ports.outbox.recordSettlement(
+        entry.seq,
+        {
+          sequenceID: accepted.sequenceID,
+          attemptID: attempt.publishID,
+          topicID: attempt.topicID,
+          outcome: 'published',
+        },
+        {
+          identity: prepared.snapshot.identity,
+          stateVersion: prepared.snapshot.stateVersion,
+          attemptID: attempt.publishID,
+        },
+      )
+      if (!recorded.recorded) throw new Error(`Real publication not recorded: ${recorded.reason}`)
+    }
+    if (['notMemberHandler', 'sealRosterAbsence'].includes(alias)) {
+      notMember = await createNotMemberFixture({
+        mode: options.mode,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
+      })
+      notMemberProof = await notMember.proof()
+    }
+    if (['rotation', 'lazyRotation'].includes(alias)) {
+      rotationLease = await createRegistryLeaseFixture(
+        options.mode,
+        'seed',
+        500,
+        options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        { cryptoProvider: provider },
+      )
+      if (alias === 'rotation')
+        rotationScheduler = createAutoRotationScheduler({ access: rotationLease.access() })
+    }
+    if (['revoke', 'revokeInvalid'].includes(alias)) {
+      const lifecycle = await loadLifecyclePipelineFixture()
+      const proof = await lifecycle.managementFixture('root')
+      const native = (
+        await Mls.createGroup({
+          identity: proof.alice,
+          groupID: `${sourceGroupID}-revoke`,
+          controllerLog: proof.log,
+          controller: proof.creatorBinding,
+          cryptoProvider: provider,
+        })
+      ).group
+      const aux = await createRegistryFixture({
+        mode: options.mode,
+        setup: 'empty',
+        groupID: native.groupID,
+        identity: proof.alice,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
+      })
+      auxiliaries.push(aux)
+      const installed = await aux.registry.seed(
+        await registryHandle({
+          mode: options.mode,
+          handle: native,
+          options: aux.environment.options,
+        }),
+        { packageUse: null },
+      )
+      revokeMLS = await createRegistryGroupMLS({
+        registry: aux.registry,
+        key: installed,
+        identity: proof.alice,
+        recovery: aux.environment,
+        entrySlot: createLedgerEntrySlot(),
+        target: { targetID: 'authority-revoke', topicID: 'revoke-control' },
+      })
+      revokeInput = { log: await proof.nextLog('deny'), deny: [proof.deniedDID] }
+      if (alias === 'revokeInvalid') {
+        const first = revokeInput.log.chain[0]
+        if (first === undefined) throw new Error('Missing signed log prefix')
+        revokeInput = {
+          ...revokeInput,
+          log: {
+            ...revokeInput.log,
+            chain: [
+              {
+                ...first,
+                sigs: first.sigs.map((signature, index) =>
+                  index === 0 ? `${signature}x` : signature,
+                ),
+              },
+              ...revokeInput.log.chain.slice(1),
+            ],
+          },
+        }
+      }
+      revokeOperation = {
+        ...controlIntent,
+        kind: 'ledger',
+        revokes: true,
+        body: new TextEncoder().encode(
+          JSON.stringify({ type: 'revoke-proof', input: revokeInput }),
+        ),
+      }
+      await aux.device.groups
+        .ports(installed)
+        .control.apply({ putOperations: [revokeOperation] }, crypto.randomUUID())
+    }
+    if (['forkAuthorise', 'forkCheck', 'forkSettle', 'branchAbandonment'].includes(alias)) {
+      forkFixture = await createForkRecoveryRealFixture(false, {
+        mode: options.mode,
+        options: { cryptoProvider: provider },
+        ownership: options.ownershipContext ? 'supplied' : 'absent',
+        backgroundMaintenance: 'gated',
+      })
+      forkCapture = await forkFixture.reply()
+      if (alias !== 'forkAuthorise') {
+        forkAuthority = await forkFixture
+          .requester()
+          .capturedRecovery?.authoriseForkRecovery?.(forkCapture, forkFixture.noticeID)
+        if (forkAuthority == null) throw new Error('Genuine fork authority refused')
+        if (['forkSettle', 'branchAbandonment'].includes(alias)) {
+          forkBuilt = await forkFixture.build(forkAuthority, forkCapture)
+          if (forkBuilt === null) throw new Error('Genuine fork candidate refused')
+        }
+      }
+    }
+    if (alias === 'branchAbandonment') {
+      if (forkFixture === undefined || forkBuilt == null)
+        throw new Error('Missing genuine fork candidate')
+      const local = forkFixture.local()
+      const remote = forkFixture.remote()
+      const bound = createHubMux({
+        hub,
+        localDID: local.identity.id,
+        sourceWire: await local.registry.sourceWire(forkFixture.key),
+      })
+      muxes.push(bound)
+      const record = forkBuilt.record
+      const accepted = await bound.publish({
+        topicID: record.target.topicID,
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({
+            commit: forkBuilt.pending.commit,
+            sealedEntries: new Uint8Array(),
+          }),
+        }),
+      })
+      const responder = await createRegistryGroupMLS({
+        registry: remote.registry,
+        key: forkFixture.key,
+        identity: remote.identity,
+        recovery: remote.environment,
+        entrySlot: createLedgerEntrySlot(),
+        target: forkFixture.target,
+      })
+      const applied = await responder.processCommit({
+        commit: forkBuilt.pending.commit,
+        context: { senderDID: local.identity.id },
+      })
+      if (!applied.advanced) throw new Error('Real responder did not apply fork commit')
+      const position = asLogPosition(accepted.sequenceID)
+      const secret = await forkBuilt.pending.confirmationKey({
+        position,
+        commitDigest: record.digest,
+      })
+      const verdict = await responder.sealRecoveryVerdict({
+        request: record.request,
+        verdict: {
+          groupID: record.source.key.groupID,
+          requestID: record.requestID,
+          position,
+          commitDigest: record.digest,
+          verdict: 'confirmed',
+          epoch: forkBuilt.pending.epoch,
+          tag: Mls.confirmationTag({ key: secret, requestID: record.requestID }),
+        },
+      })
+      branchRecord = {
+        ...record,
+        stage: 'confirmed',
+        position,
+        verdict,
+        candidate: forkBuilt.pending.serialize(),
+        candidateIdentity: forkBuilt.pending.candidateIdentity,
+        switchMutationID: crypto.randomUUID(),
+      }
+      await local.installRows({ key: forkFixture.key, control: { putRejoin: branchRecord } })
+    }
+    if (alias === 'cleanup') {
+      cleanup = createDeviceCleanup({
+        persistence: f.device,
+        packages: validateDevicePackages(f.device, {
+          ...f.packages,
+          cleanup: async (row) => {
+            cleanupCalls++
+            await enter('publish')
+            return await f.packages.cleanup(row)
+          },
+        }),
+        signal: cleanupStop.signal,
+        assertDeviceNetwork: () => {},
+      })
+    }
+    if (alias === 'successor')
+      successorKey = await f.registry.seed(await f.makeHandle(0, `${sourceGroupID}-successor`), {
+        packageUse: null,
+      })
+    if (alias === 'safetyAck') {
+      await process(controlCommit)
+      const safety = createGroupSafety({
+        registry: f.registry,
+        persistence: f.device.groups,
+        mls,
+        resolveTarget: async (id) => ({ id, commitTopicID: 'authority-safety', hub }),
+      })
+      const identity = await safety.epochAuthenticator(key)
+      if (identity === null) throw new Error('Missing actual safety identity')
+      await safety.reportFork(key, {
+        kind: 'epoch-authenticator',
+        epoch: identity.epoch,
+        local: identity.authenticator,
+        remote: recoveryResponder.group.state.keySchedule.epochAuthenticator,
+      })
+      safetyAckID = (await safety.events(key))[0]?.id
+      if (safetyAckID === undefined) throw new Error('Missing genuine fork safety event')
+    }
+    if (alias === 'safetyRecover') {
+      manualCommitTopic = 'authority-safety'
+      await startPeer()
+      manualSafety = createGroupSafety({
+        registry: f.registry,
+        persistence: f.device.groups,
+        mls,
+        resolveTarget: async (id) => {
+          lastResult = { targetResolutions: ++safetyTargetCalls }
+          return { id, commitTopicID: 'authority-safety', hub }
+        },
+      })
+    }
+    if (alias === 'createInvite') {
+      if (realResponder === undefined) throw new Error('Missing real admin')
+      const aux = await createRegistryFixture({
+        mode: options.mode,
+        setup: 'empty',
+        groupID: sourceGroupID,
+        identity: realResponder.identity,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
+      })
+      auxiliaries.push(aux)
+      await aux.registry.seed(
+        await registryHandle({
+          mode: options.mode,
+          handle: realResponder.group,
+          options: aux.environment.options,
+        }),
+        { packageUse: await aux.packageUse() },
+      )
+      inviteAccess = await aux.registry.access(sourceGroupID)
+    }
+    if (
+      [
+        'sealGroupInfo',
+        'sealVerdict',
+        'sealLedger',
+        'openLedger',
+        'verifyRequest',
+        'rawRecoveryHelpers',
+      ].includes(alias)
+    )
+      await prepareHeldRequest()
+    if (alias === 'sealVerdict') {
+      if (heldRequest === undefined) throw new Error('Missing real request')
+      const confirmationKey = await mls.confirmationKey({
+        position: '0001',
+        commitDigest: digestAppliedCommit(controlCommit),
+      })
+      verdictInput = {
+        request: heldRequest.request,
+        verdict: {
+          groupID: sourceGroupID,
+          requestID: heldRequest.requestID,
+          position: '0001',
+          commitDigest: digestAppliedCommit(controlCommit),
+          verdict: 'confirmed',
+          epoch: access.epoch(),
+          tag: Mls.confirmationTag({ key: confirmationKey.key, requestID: heldRequest.requestID }),
+        },
+      }
+    }
+    if (alias === 'validateRecoveryCommit') {
+      await prepareHeldRequest()
+      if (heldRequest === undefined || realResponder === undefined)
+        throw new Error('Missing real external-commit inputs')
+      const sealed = await Mls.sealCapturedGroupInfo({
+        group: realResponder.group,
+        identity: realResponder.identity,
+        request: new TextDecoder().decode(heldRequest.request),
+        captureHead: null,
+      })
+      const candidate = await mls.capturedRecovery?.applyRecovery(
+        sealed,
+        heldRequest.requestID,
+        heldRequest.requestKey,
+      )
+      if (candidate == null || 'renewalRequired' in candidate)
+        throw new Error('Missing actual speculative external commit')
+      recoveryValidationCommit = candidate.commit
+    }
+    if (['legacyBuild', 'legacyRestore', 'sealLegacyGroupInfo'].includes(alias)) {
+      await prepareHeldRequest()
+      if (heldRequest === undefined) throw new Error('Missing genuine legacy request')
+      legacyReply = await Mls.sealGroupInfo({
+        group: recoveryResponder.group,
+        identity: recoveryResponder.identity,
+        request: new TextDecoder().decode(heldRequest.request),
+      })
+      if (alias === 'legacyRestore') {
+        const built = await mls.applyRecovery({
+          sealed: legacyReply,
+          requestID: heldRequest.requestID,
+          requestKey: heldRequest.requestKey,
+        })
+        if (built == null || 'renewalRequired' in built)
+          throw new Error('Real legacy build refused')
+        legacyCandidate = built.serialize()
+      }
+    }
+    if (alias === 'openLedger') {
+      if (heldRequest === undefined) throw new Error('Missing ledger request')
+      ledgerReply = await mls.sealLedger(heldRequest.request)
+    }
+    if (alias === 'verifyConfirmation')
+      signedConfirmation = await mls.signRecoveryConfirmation(confirmation)
+    if (alias === 'verifyGroupInfo') {
+      const encoded = (await Mls.exportGroupInfo({ group: recoveryResponder.group })).groupInfo
+      const decoded = decode(mlsMessageDecoder, encoded)
+      if (decoded == null || decoded.wireformat !== 4) throw new Error('Missing genuine GroupInfo')
+      publicInfo = decoded as Parameters<typeof Mls.verifyRecoveryPublicGroupInfo>[0]
+    }
+    if (['tunnelEncrypt', 'tunnelDecrypt', 'tunnelPublish'].includes(alias)) {
+      tunnel = new MLSEncryptor({
+        access,
+        sourceWire: await f.registry.sourceWire(key),
+        peerDID: group.sender.identity.id,
+        role: alias === 'tunnelDecrypt' ? 'listener' : 'dialer',
+      })
+      tunnelInput =
+        alias === 'tunnelDecrypt'
+          ? tunnelCipher
+          : alias === 'tunnelPublish'
+            ? await tunnel.encrypt(tunnelPlain)
+            : tunnelPlain
+    }
+    if (alias === 'controlAdopt') {
+      mux.retainTopic('authority-control-adoption')
+      const control = f.device.groups.ports(key).control
+      await control.apply({ putOperations: [controlIntent] }, crypto.randomUUID())
+      const built = await controlBuilder.prepareBuild(controlIntent, frameControl)
+      if (built.kind !== 'saved') throw new Error('Real control build not saved')
+      const slot = (await control.load()).commitOnce
+      if (slot === null) throw new Error('Missing real saved control slot')
+      const validation = await createControlValidationPort({
+        access,
+        identity: f.identity,
+        options: f.environment.options,
+      }).restoreValidation(slot)
+      if (validation === null || !(await validation.verifyOwn(slot)))
+        throw new Error('Real own commit failed private validation')
+      const accepted = await mux.publish({
+        topicID: 'authority-control-adoption',
+        payload: slot.payload,
+        publishID: slot.publishID,
+        retain: 'log',
+        expectedHead: null,
+      })
+      const delivered = await mux.fetchTopic({ topicID: 'authority-control-adoption' })
+      const message = delivered.messages.find(
+        (message) => message.sequenceID === accepted.sequenceID,
+      )
+      if (message === undefined) throw new Error('Actual accepted control frame was not delivered')
+      const checked = await validation.validateFrame(
+        {
+          position: asLogPosition(message.sequenceID),
+          payload: message.payload,
+          senderDID: message.senderDID,
+        },
+        slot,
+      )
+      if (checked.kind !== 'valid' || !checked.own)
+        throw new Error('Actual delivered own occurrence did not authenticate')
+      const position = asLogPosition(accepted.sequenceID)
+      await control.apply({ commitOnce: { ...slot, acceptedAs: position } }, crypto.randomUUID())
+      const source = (await access.read()).source
+      const expected = {
+        ...source,
+        occurrence: {
+          source,
+          coverage: 'complete' as const,
+          position,
+          payloadDigest: slot.payloadDigest,
+        },
+      }
+      controlAdoption = [
+        slot.journal,
+        expected,
+        {
+          mutationID: crypto.randomUUID(),
+          expected: { ...expected, journal: slot.journal },
+          anchorLanded: slot.digest,
+          changes: {
+            commitOnce: null,
+            putApplied: [
+              {
+                epoch: slot.epoch,
+                digest: slot.digest,
+                payloadDigest: slot.payloadDigest,
+                sequenceID: position,
+                opID: slot.opID,
+                removed: false,
+              },
+            ],
+            putOutcomes: [
+              {
+                id: crypto.randomUUID(),
+                opID: slot.opID,
+                at: Date.now(),
+                kind: 'landed',
+                position,
+              },
+            ],
+            cursor: { position, epoch: slot.epoch + 1 },
+          },
+        },
+      ]
+    }
+    if (['readRecoveryRecord'].includes(alias)) await prepareSwitch()
+    if (['loadRecoveryContinuation', 'finishRecoveryContinuation'].includes(alias))
+      await switchWith('valid')
+    if (alias === 'finishRecoveryContinuation') {
+      const saved = await createRecoveryContinuationPort({
+        registry: f.registry,
+        persistence: f.device.groups,
+      }).loadRecoveryContinuation(key)
+      if (saved === null) throw new Error('Missing real installed continuation')
+      completionContinuation = saved
+    }
+
     if (alias === 'checkpointRetry') {
       timerFixture = await createForkRecoveryRealFixture(false, {
         mode: options.mode,
@@ -923,6 +1640,404 @@ export async function createSourceAuthorityFixture(
     flushReady,
     async invoke(alias) {
       switch (alias) {
+        case 'retiredWelcome': {
+          if (retiredFixture === undefined || retiredKey === undefined)
+            throw new Error('Missing genuinely retired Welcome')
+          const retired = retiredFixture
+          lastResult = await serveRetiredObligations({
+            persistence: retired.device.groups,
+            key: retiredKey,
+            deliverWelcome: async (obligation) => {
+              await retired.device.load()
+              await hub.publish({
+                senderDID: retired.identity.id,
+                topicID: 'authority-retired-welcome',
+                payload: obligation.welcome,
+              })
+            },
+          })
+          break
+        }
+        case 'notMemberHandler':
+          if (notMember === undefined || notMemberProof === undefined)
+            throw new Error('Missing genuine absence')
+          lastResult = await notMember.diagnose(notMemberProof)
+          break
+        case 'sealRosterAbsence':
+          if (notMember === undefined || notMemberProof === undefined)
+            throw new Error('Missing genuine absence request')
+          lastResult = await notMember.remoteMLS.capturedRecovery?.sealRosterAbsence?.(
+            notMemberProof.request,
+            null,
+          )
+          break
+        case 'lazyRotation': {
+          if (rotationLease === undefined)
+            throw new Error('Missing real rotation-required registry')
+          const fixture = rotationLease.fixture()
+          await startPeer(fixture, rotationLease.key)
+          let identity = await fixture.registry.recoverySource(rotationLease.key.groupID)
+          for (let turn = 0; turn < 1000 && (identity.identity?.epoch ?? 0) === 0; turn++) {
+            await new Promise((resolve) => setTimeout(resolve, 2))
+            identity = await fixture.registry.recoverySource(rotationLease.key.groupID)
+          }
+          if ((identity.identity?.epoch ?? 0) === 0)
+            throw new Error('Lazy peer did not apply a real rotation')
+          lastResult = identity.identity
+          break
+        }
+        case 'rotation': {
+          if (rotationScheduler === undefined)
+            throw new Error('Missing genuine rotation-required source')
+          vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+          try {
+            rotationScheduler.bind({
+              enqueue: async (request) => {
+                rotationRequests.push(request)
+              },
+            })
+            await vi.advanceTimersByTimeAsync(0)
+            lastResult = [...rotationRequests]
+          } finally {
+            vi.useRealTimers()
+          }
+          break
+        }
+        case 'revoke':
+          if (revokeMLS === undefined || revokeOperation === undefined)
+            throw new Error('Missing signed revocation log')
+          lastResult = await buildRevokeProofOperation({ mls: revokeMLS, op: revokeOperation })
+          break
+        case 'forkAuthorise':
+          if (forkFixture === undefined || forkCapture === undefined)
+            throw new Error('Missing genuine fork capture')
+          lastResult = await forkFixture
+            .requester()
+            .capturedRecovery?.authoriseForkRecovery?.(forkCapture, forkFixture.noticeID)
+          break
+        case 'forkCheck':
+          if (forkFixture === undefined || forkCapture === undefined || forkAuthority == null)
+            throw new Error('Missing genuine authority')
+          lastResult = await registryRecoveryCoordinator(
+            forkFixture.local().registry,
+          ).checkForkRecoveryCapture(
+            {
+              attempt: {
+                id: forkAuthority.attemptID,
+                source: forkFixture.key,
+                forkRecovery: forkAuthority,
+              },
+              reply: forkCapture,
+            },
+            forkFixture.local().environment,
+          )
+          break
+        case 'forkSettle':
+          if (forkFixture === undefined || forkCapture === undefined || forkBuilt == null)
+            throw new Error('Missing genuine fork record')
+          lastResult = await registryRecoveryCoordinator(
+            forkFixture.local().registry,
+          ).settleForkRecoveryCapture(
+            { record: forkBuilt.record, reply: forkCapture },
+            forkFixture.local().environment,
+          )
+          break
+        case 'branchAbandonment':
+          if (forkFixture === undefined || branchRecord === undefined)
+            throw new Error('Missing actually confirmed fork record')
+          lastResult = await registryRecoveryCoordinator(
+            forkFixture.local().registry,
+          ).prepareBranchAbandonment({
+            source: forkFixture.key,
+            destination: { ...forkFixture.key, incarnation: forkFixture.key.incarnation + 1 },
+            mutationID: branchRecord.switchMutationID as string,
+          })
+          break
+        case 'provisionPackage':
+          lastResult = await provisionDevicePackage({
+            device: f.device,
+            identity: f.identity,
+            options: f.environment.options,
+            sourceID: 'source',
+            kind: 'ordinary',
+          })
+          break
+        case 'cleanup':
+          if (cleanup === undefined) throw new Error('Missing actual cleanup worker')
+          await cleanup.runOnce()
+          lastResult = { adapterCalls: cleanupCalls }
+          break
+        case 'safetyRecover': {
+          if (manualSafety === undefined) throw new Error('Missing precreated safety port')
+          const target = await manualSafety.recover(key, {
+            mode: 'resync',
+            targetID: 'authority-safety',
+            allowOpenFork: false,
+          })
+          lastResult = { targetResolutions: safetyTargetCalls, target }
+          break
+        }
+        case 'successor':
+          if (successorKey === undefined) throw new Error('Missing admitted successor')
+          lastResult = await retireToSuccessor({
+            registry: f.registry,
+            persistence: f.device.groups,
+            source: key,
+            successor: successorKey,
+          })
+          break
+        case 'prepareBuild':
+          lastResult = await controlBuilder.prepareBuild(controlIntent, frameControl)
+          break
+        case 'validationFrame':
+          if (validationFacade === undefined || validationBuilt === undefined)
+            throw new Error('Missing retained validation inputs')
+          lastResult = await validationFacade.validateFrame(
+            {
+              position: asLogPosition('0001'),
+              payload: validationBuilt.payload,
+              senderDID: f.identity.id,
+            },
+            validationBuilt,
+          )
+          break
+        case 'validationHeader':
+          if (validationFacade === undefined) throw new Error('Missing retained validation facade')
+          lastResult = await validationFacade.readCommitHeader(controlCommit)
+          break
+        case 'validationVerifyOwn':
+          if (validationFacade === undefined || validationBuilt === undefined)
+            throw new Error('Missing actual own build')
+          lastResult = await validationFacade.verifyOwn(validationBuilt)
+          break
+        case 'finishRecoveryContinuation': {
+          if (completionContinuation === undefined)
+            throw new Error('Missing retained completion proof')
+          lastResult = await createRecoveryContinuationPort({
+            registry: f.registry,
+            persistence: f.device.groups,
+          }).finishRecoveryContinuation({
+            continuation: completionContinuation,
+            ledger: completionContinuation.record.ledgerBefore,
+            mutationID: crypto.randomUUID(),
+          })
+          break
+        }
+        case 'releaseRecoveryRequest': {
+          const reference = releaseReferences.shift()
+          if (reference === undefined) throw new Error('Missing genuine unreleased reference')
+          const before = Array.from(reference)
+          mls.releaseRecoveryRequest(reference)
+          lastResult = { before, after: Array.from(reference) }
+          break
+        }
+        case 'readRecoveryRecord':
+          lastResult = await registryRecoveryCoordinator(f.registry).readRecoveryRecord(group.key)
+          break
+        case 'loadRecoveryContinuation':
+          lastResult = await createRecoveryContinuationPort({
+            registry: f.registry,
+            persistence: f.device.groups,
+          }).loadRecoveryContinuation(key)
+          break
+        case 'tunnelEncrypt':
+          if (tunnel === undefined || tunnelInput === undefined)
+            throw new Error('Missing real tunnel frame')
+          lastResult = await tunnel.encrypt(tunnelInput)
+          break
+        case 'tunnelDecrypt':
+          if (tunnel === undefined || tunnelInput === undefined)
+            throw new Error('Missing real encrypted tunnel frame')
+          lastResult = await tunnel.decrypt(tunnelInput)
+          break
+        case 'tunnelPublish':
+          if (tunnel === undefined || tunnelInput === undefined)
+            throw new Error('Missing tunnel publish frame')
+          lastResult = await tunnel.trackPublish(hub).publish({
+            senderDID: f.identity.id,
+            topicID: 'authority-tunnel',
+            payload: encodeEnvelope({
+              v: 1,
+              groupID: sourceGroupID,
+              ciphertext: toB64(tunnelInput),
+            }),
+          })
+          break
+        case 'legacyBuild':
+          if (legacyReply === undefined || heldRequest === undefined)
+            throw new Error('Missing actual legacy reply')
+          lastResult = await mls.applyRecovery({
+            sealed: legacyReply,
+            requestID: heldRequest.requestID,
+            requestKey: heldRequest.requestKey,
+          })
+          break
+        case 'legacyRestore':
+          if (legacyCandidate === undefined || heldRequest === undefined)
+            throw new Error('Missing actual legacy candidate')
+          lastResult = await mls.restoreRecovery(legacyCandidate, heldRequest.requestKey)
+          break
+        case 'sealLegacyGroupInfo':
+          if (heldRequest === undefined) throw new Error('Missing legacy signed request')
+          lastResult = await mls.sealGroupInfo(heldRequest.request)
+          break
+        case 'sealGroupInfo':
+          if (heldRequest === undefined) throw new Error('Missing genuine request')
+          lastResult = await mls.sealGroupInfo(heldRequest.request, null)
+          break
+        case 'sealVerdict':
+          if (verdictInput === undefined) throw new Error('Missing prepared verdict input')
+          lastResult = await mls.sealRecoveryVerdict(verdictInput)
+          break
+        case 'confirmationKey':
+          lastResult = await mls.confirmationKey({
+            position: '0001',
+            commitDigest: digestAppliedCommit(controlCommit),
+          })
+          break
+        case 'sealLedger':
+          if (heldRequest === undefined) throw new Error('Missing genuine request')
+          lastResult = await mls.sealLedger(heldRequest.request)
+          break
+        case 'openLedger':
+          if (heldRequest === undefined || ledgerReply === undefined)
+            throw new Error('Missing real sealed ledger')
+          lastResult = await mls.openSealedLedger({
+            requestID: heldRequest.requestID,
+            requestKey: heldRequest.requestKey,
+            sealed: ledgerReply,
+          })
+          break
+        case 'bootstrapLedger':
+          lastResult = await mls.bootstrapLedger(group.sender.handle.ledgerTokens)
+          break
+        case 'validateRecoveryCommit':
+          if (recoveryValidationCommit === undefined)
+            throw new Error('Missing genuine external commit')
+          lastResult = await mls.validateRecoveryCommit(recoveryValidationCommit)
+          break
+        case 'createInvite':
+          if (inviteAccess === undefined) throw new Error('Missing managed admin')
+          lastResult = await inviteAccess.createInvite({
+            recipientDID: inviteRecipient.id,
+            permission: 'member',
+          })
+          break
+        case 'controlAdopt': {
+          if (controlAdoption === undefined)
+            throw new Error('Missing actually delivered control adoption')
+          const result = await createControlAdoptionPort({
+            access,
+            control: f.device.groups.ports(key).control,
+          }).adopt(...controlAdoption)
+          lastResult = {
+            result,
+            epochBefore: controlAdoption[1].identity?.epoch,
+            epochAfter: (await f.registry.recoverySource(key.groupID)).identity?.epoch,
+          }
+          break
+        }
+        case 'verifyRequest':
+          if (heldRequest === undefined) throw new Error('Missing signed public request')
+          lastResult = await mls.verifyRecoveryRequest(heldRequest.request)
+          break
+        case 'verifyConfirmation':
+          if (signedConfirmation === undefined) throw new Error('Missing signed confirmation')
+          lastResult = await mls.verifyRecoveryConfirmation(
+            confirmation,
+            signedConfirmation,
+            f.identity.id,
+          )
+          break
+        case 'verifyGroupInfo':
+          if (publicInfo === undefined) throw new Error('Missing genuine public GroupInfo')
+          lastResult = await Mls.verifyRecoveryPublicGroupInfo(
+            publicInfo,
+            await provider.getCiphersuiteImpl(rosterFact.ciphersuite),
+          )
+          break
+        case 'start':
+          lastResult = await f.registry.start()
+          break
+        case 'drainOpened': {
+          const pending = f.registry.drainOpened(key)
+          await flushReady()
+          await completeSavedPlaintext()
+          await pending
+          lastResult = await access.pending.list()
+          break
+        }
+        case 'delete':
+          lastResult = await f.registry.delete(key)
+          break
+        case 'dispose':
+          lastResult = await f.registry.dispose()
+          break
+        case 'finalise':
+          await finaliseAppSettlements({ persistence: f.device.groups, key })
+          lastResult = await f.device.groups.ports(key).outbox.events()
+          break
+        case 'declare':
+          await authority.declare()
+          lastResult = await f.device.load()
+          break
+        case 'quarantine': {
+          const work = (await f.device.load()).restoreWork
+          if (work === null) throw new Error('Missing durable restore declaration')
+          await quarantineRestoredGroup({
+            persistence: f.device,
+            workID: work.id,
+            groupID: sourceGroupID,
+          })
+          lastResult = {
+            lifetime: await f.device.groups.load(sourceGroupID),
+            events: await f.device.groups.ports(key).outbox.events(),
+          }
+          break
+        }
+        case 'safetyStatus':
+          lastResult = await createGroupSafety({
+            registry: f.registry,
+            persistence: f.device.groups,
+            mls,
+            resolveTarget: async (id) => ({ id, commitTopicID: 'authority-safety', hub }),
+          }).status(key)
+          break
+        case 'safetyAck': {
+          const safety = createGroupSafety({
+            registry: f.registry,
+            persistence: f.device.groups,
+            mls,
+            resolveTarget: async (id) => ({ id, commitTopicID: 'authority-safety', hub }),
+          })
+          if (safetyAckID === undefined) throw new Error('Missing actual safety event ID')
+          await safety.ackEvent(key, safetyAckID)
+          lastResult = await safety.events(key)
+          break
+        }
+        case 'rawHostHelpers':
+          lastResult = await group.sender.handle.encrypt({ plaintext: body })
+          break
+        case 'rawRecoveryHelpers':
+          lastResult = await Mls.createRecoveryRequest({
+            group: group.sender.handle,
+            identity: group.sender.identity,
+            requestID: crypto.randomUUID(),
+          })
+          break
+        case 'rawAccessHelpers':
+          lastResult = await simpleHandleAccess({
+            key,
+            stateVersion: () => 1,
+            handle: () => group.sender.handle,
+            adopt: () => {
+              throw new Error('Raw read must not adopt')
+            },
+          }).read((group) =>
+            group.exportSecret({ label: 'authority-raw', context: new Uint8Array(), length: 32 }),
+          )
+          break
+
         case 'peerStart':
         case 'peerReplay': {
           const owner = await startPeer()
@@ -1242,13 +2357,13 @@ export async function createSourceAuthorityFixture(
           await checkpoint.ackForkNotice(key.groupID, 'absent-notice', 1)
           break
         case 'readEpoch':
-          await mls.readEpoch()
+          lastResult = await mls.readEpoch()
           break
         case 'roster':
-          await mls.rosterEntries()
+          lastResult = await mls.rosterEntries()
           break
         case 'ledger':
-          await access.read()
+          lastResult = await mls.getLedger()
           break
         case 'readCommitHeader':
           await mls.readCommitHeader(removalCommit)
@@ -1280,7 +2395,7 @@ export async function createSourceAuthorityFixture(
           lastResult = await mls.prepareRecovery()
           break
         case 'recoverySource':
-          await f.registry.recoverySource(key.groupID)
+          lastResult = await f.registry.recoverySource(key.groupID)
           break
         case 'fetch':
           await before('fetch')
@@ -1289,12 +2404,6 @@ export async function createSourceAuthorityFixture(
         case 'publish':
           await before('publish')
           await mux.publish({ topicID: 'authority-wire', payload: body })
-          break
-        case 'start':
-          await f.registry.start()
-          break
-        case 'drainOpened':
-          await f.registry.drainOpened(key)
           break
         case 'complete':
           await completeSavedPlaintext()
@@ -1432,6 +2541,14 @@ export async function createSourceAuthorityFixture(
     prepareSwitch,
     switchWith,
     cancel: async () => {
+      rotationScheduler?.stop()
+      await rotationLease?.fixture().registry.dispose()
+      await notMember?.local().registry.dispose()
+      await notMember?.remote.registry.dispose()
+      cleanupStop.abort()
+      await cleanup?.stop()
+      await forkFixture?.local().registry.dispose()
+      for (const aux of auxiliaries) await aux.registry.dispose()
       await timerFixture?.local().registry.dispose()
       await renewalFixture?.registry.dispose()
       await f.registry.dispose()
@@ -1467,6 +2584,8 @@ export async function createSourceAuthorityFixture(
       else await f.mutateMetadata(key, () => ({ ...originalMetadata, terminal: true }))
     },
     async declare() {
+      cleanupStop.abort()
+      await cleanup?.stop()
       enabled = false
       f = await f.reopen()
       enabled = true
@@ -1558,9 +2677,26 @@ export async function createSourceAuthorityFixture(
     pending: async () => (await access.pending.list()).length,
     completionEffect: async () =>
       (await f.inspectRows())['host-side']?.has('source-authority-completed') ?? false,
-    verifyPublic: async () => ({
-      checkpoint: (await checkpoint.compare(key, publicCheckpoint)).kind === 'agreement',
-    }),
+    verifyPublic: async () => {
+      if (heldRequest === undefined) await prepareAlias('verifyRequest')
+      if (signedConfirmation === undefined) await prepareAlias('verifyConfirmation')
+      if (publicInfo === undefined) await prepareAlias('verifyGroupInfo')
+      if (heldRequest === undefined || signedConfirmation === undefined || publicInfo === undefined)
+        throw new Error('Missing prepared public proofs')
+      return {
+        checkpoint: (await checkpoint.compare(key, publicCheckpoint)).kind === 'agreement',
+        request: (await mls.verifyRecoveryRequest(heldRequest.request)) !== null,
+        confirmation: await mls.verifyRecoveryConfirmation(
+          confirmation,
+          signedConfirmation,
+          f.identity.id,
+        ),
+        groupInfo: await Mls.verifyRecoveryPublicGroupInfo(
+          publicInfo,
+          await provider.getCiphersuiteImpl(rosterFact.ciphersuite),
+        ),
+      }
+    },
   }
   await f.registry.seed(await f.makeHandle(0, `${sourceGroupID}-conflict`), { packageUse: null })
   enabled = true
@@ -1576,6 +2712,13 @@ export async function createSourceAuthorityFixture(
       // Reconstruct the owning registry over the committed database, retaining the same probes.
       enabled = false
       for (const mux of muxes) await mux.dispose()
+      for (const aux of auxiliaries) await aux.close()
+      cleanupStop.abort()
+      await cleanup?.stop()
+      rotationScheduler?.stop()
+      await rotationLease?.close()
+      await notMember?.close()
+      await forkFixture?.close()
       await timerFixture?.close()
       await renewalFixture?.close()
       f = await f.reopen()
@@ -1601,6 +2744,13 @@ export async function createSourceAuthorityFixture(
         await owner.drained().catch(() => {})
       }
       for (const mux of muxes) await mux.dispose()
+      for (const aux of auxiliaries) await aux.close()
+      cleanupStop.abort()
+      await cleanup?.stop()
+      rotationScheduler?.stop()
+      await rotationLease?.close()
+      await notMember?.close()
+      await forkFixture?.close()
       await timerFixture?.close()
       await renewalFixture?.close()
       try {

@@ -45,6 +45,368 @@ export function testSourceAuthorityConformance<THandle>(params: {
           params.createFixture({ groupID: crypto.randomUUID(), ownershipContext })
 
         test.each([
+          'tunnelEncrypt',
+          'tunnelDecrypt',
+          'tunnelPublish',
+          'readEpoch',
+          'roster',
+          'ledger',
+          'sealGroupInfo',
+          'sealLegacyGroupInfo',
+          'legacyBuild',
+          'legacyRestore',
+          'sealVerdict',
+          'confirmationKey',
+          'sealLedger',
+          'openLedger',
+          'bootstrapLedger',
+          'validationHeader',
+          'validationVerifyOwn',
+          'validationFrame',
+          'validateRecoveryCommit',
+          'readCommitHeader',
+          'processCommit',
+          'createInvite',
+          'prepareBuild',
+          'controlAdopt',
+          'rotation',
+          'lazyRotation',
+          'revoke',
+          'forkAuthorise',
+          'forkCheck',
+          'forkSettle',
+          'branchAbandonment',
+          'sealRosterAbsence',
+          'notMemberHandler',
+          'safetyRecover',
+          'successor',
+        ])(
+          '%s remaining route has an ordinary primitive control and closed refusal',
+          async (alias) => {
+            const f = await fixture()
+            try {
+              await f.authority.prepareAlias(alias)
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              if (alias === 'controlAdopt') {
+                const value = f.authority.aliasResult() as {
+                  result: string
+                  epochBefore: number
+                  epochAfter: number
+                }
+                expect(value.result, 'actual delivered control occurrence installs').toBe(
+                  'installed',
+                )
+                expect(value.epochAfter, 'adoption changes applied metadata').toBe(
+                  value.epochBefore + 1,
+                )
+              }
+              if (alias === 'lazyRotation')
+                expect(
+                  f.witness.counts().publish,
+                  'lazy producer publishes its actual rotation',
+                ).toBeGreaterThan(0)
+              if (alias === 'forkAuthorise' || alias === 'branchAbandonment')
+                expect(
+                  f.authority.aliasResult(),
+                  'genuine proof produces the expected authority or abandonment',
+                ).not.toBeNull()
+              if (alias === 'forkCheck' || alias === 'validationVerifyOwn')
+                expect(
+                  f.authority.aliasResult(),
+                  'genuine captured proof or own build verifies',
+                ).toBe(true)
+              expect(
+                Object.values(f.witness.counts()).reduce((sum, value) => sum + value, 0),
+                `${alias} ordinary primitive entry`,
+              ).toBeGreaterThan(0)
+              const liveResult = f.authority.aliasResult()
+              await f.authority.cancel()
+              f.witness.resetCounts()
+              const closed = await f.witness.invoke(alias).catch((error: unknown) => error)
+              zero(f.witness.counts())
+              if (['successor', 'rotation'].includes(alias))
+                expect(
+                  f.authority.aliasResult(),
+                  `${alias} completion/shutdown grants no new source work`,
+                ).toEqual(liveResult)
+              else expect(closed, `${alias} refuses closed source`).toBeInstanceOf(Error)
+              zero(f.witness.counts())
+            } finally {
+              await f.close()
+            }
+          },
+        )
+
+        test.each(['drainOpened', 'finalise'])(
+          '%s completes real saved work independently of terminal source admission',
+          async (alias) => {
+            const f = await fixture()
+            try {
+              await f.authority.prepareAlias(alias)
+              await f.witness.remove()
+              f.witness.resetCounts()
+              const result = await f.witness.invoke(alias).catch((error: unknown) => error)
+              if (alias === 'finalise') expect(result).toMatchObject({ name: 'PeerRemovedError' })
+              else {
+                expect(result).not.toBeInstanceOf(Error)
+                expect(await f.authority.pending()).toBe(0)
+                expect(await f.authority.completionEffect()).toBe(true)
+              }
+              zero(f.witness.counts())
+            } finally {
+              await f.close()
+            }
+          },
+        )
+
+        test('manual safety recovery closes before resolving another target', async () => {
+          const f = await fixture()
+          let pending: Promise<unknown> | undefined
+          try {
+            await f.authority.prepareAlias('safetyRecover')
+            await f.witness.invoke('safetyRecover')
+            const calls = (f.authority.aliasResult() as { targetResolutions: number })
+              .targetResolutions
+            expect(calls, 'live ordinary target resolution').toBe(1)
+            await f.authority.cancel()
+            f.witness.resetCounts()
+            pending = f.witness.invoke('safetyRecover').catch((error: unknown) => error)
+            await f.witness.flushReady()
+            expect(
+              (f.authority.aliasResult() as { targetResolutions: number }).targetResolutions,
+              'closed manual recovery must not resolve another target',
+            ).toBe(calls)
+            zero(f.witness.counts())
+          } finally {
+            await f.close()
+            await pending
+          }
+        })
+
+        test('device cleanup releases D during the adapter and stops without source authority', async () => {
+          const f = await fixture()
+          const pause = f.witness.pauseNext('publish')
+          let active: Promise<void> | undefined
+          let stopping: Promise<void> | undefined
+          try {
+            await f.authority.prepareAlias('cleanup')
+            active = f.witness.invoke('cleanup')
+            await pause.entered
+            const before = (await f.authority.deviceRead()) as { revision: number }
+            await f.witness.invoke('provisionPackage')
+            const after = (await f.authority.deviceRead()) as { revision: number }
+            expect(
+              after.revision,
+              'ordinary provisioning advances while cleanup adapter is paused',
+            ).toBeGreaterThan(before.revision)
+            stopping = f.authority.cancel()
+            pause.release()
+            await active
+            await stopping
+            f.witness.resetCounts()
+            await f.witness.invoke('cleanup')
+            zero(f.witness.counts())
+          } finally {
+            pause.release()
+            await active
+            await stopping
+            await f.close()
+          }
+          const terminal = await fixture()
+          try {
+            await terminal.authority.prepareAlias('cleanup')
+            await terminal.witness.remove()
+            terminal.witness.resetCounts()
+            await terminal.witness.invoke('cleanup')
+            expect(
+              terminal.witness.counts().publish,
+              'group terminal does not retire device cleanup',
+            ).toBeGreaterThan(0)
+            expect(terminal.witness.counts()['private-restore']).toBe(0)
+          } finally {
+            await terminal.close()
+          }
+        })
+
+        test('revocation double authenticates the same damaged controller proof as real MLS', async () => {
+          const f = await fixture()
+          try {
+            await f.authority.prepareAlias('revokeInvalid')
+            f.witness.resetCounts()
+            await expect(
+              f.witness.invoke('revoke'),
+              'damaged signed proof cannot build a revocation',
+            ).rejects.toThrow()
+            expect(
+              Object.values(f.witness.counts()).reduce((a, b) => a + b, 0),
+              'damaged proof reaches the actual validator',
+            ).toBeGreaterThan(0)
+          } finally {
+            await f.close()
+          }
+        })
+
+        test.each([
+          'verifyRequest',
+          'verifyConfirmation',
+          'verifyGroupInfo',
+          'releaseRecoveryRequest',
+          'readRecoveryRecord',
+          'loadRecoveryContinuation',
+          'finishRecoveryContinuation',
+          'safetyStatus',
+          'safetyAck',
+          'start',
+          'drainOpened',
+          'finalise',
+          'delete',
+          'dispose',
+          'cleanup',
+          'declare',
+          'quarantine',
+          'retiredWelcome',
+          'rawHostHelpers',
+          'rawRecoveryHelpers',
+          'rawAccessHelpers',
+          'recoverySource',
+        ])('%s explicit public storage or host authority control', async (alias) => {
+          const f = await fixture()
+          try {
+            await f.authority.prepareAlias(alias)
+            await f.witness.invoke(alias)
+            if (
+              ![
+                'start',
+                'drainOpened',
+                'finalise',
+                'delete',
+                'dispose',
+                'finishRecoveryContinuation',
+                'safetyAck',
+              ].includes(alias)
+            )
+              expect(
+                f.authority.aliasResult(),
+                `${alias} actual ordinary result`,
+              ).not.toBeUndefined()
+            if (alias === 'cleanup')
+              expect(
+                (f.authority.aliasResult() as { adapterCalls: number }).adapterCalls,
+                'cleanup enters the actual registered adapter',
+              ).toBeGreaterThan(0)
+            if (alias === 'retiredWelcome') {
+              expect(
+                (f.authority.aliasResult() as { delivered: Array<string> }).delivered,
+              ).toHaveLength(1)
+              expect(f.witness.counts().publish).toBeGreaterThan(0)
+            }
+            if (['verifyRequest', 'verifyConfirmation', 'verifyGroupInfo'].includes(alias)) {
+              expect(
+                f.authority.aliasResult(),
+                'valid independently prepared public proof',
+              ).toBeTruthy()
+              await f.witness.remove()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              expect(
+                f.authority.aliasResult(),
+                'public proof remains valid after terminal',
+              ).toBeTruthy()
+              zero(f.witness.counts())
+            }
+            if (alias === 'releaseRecoveryRequest') {
+              const assertReleased = () => {
+                const result = f.authority.aliasResult() as {
+                  before: Array<number>
+                  after: Array<number>
+                }
+                expect(
+                  result.before.some((value) => value !== 0),
+                  'real opaque reference',
+                ).toBe(true)
+                expect(
+                  result.after.every((value) => value === 0),
+                  'release clears caller reference',
+                ).toBe(true)
+              }
+              assertReleased()
+              await f.witness.remove()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              assertReleased()
+              zero(f.witness.counts())
+            }
+            if (['rawHostHelpers', 'rawRecoveryHelpers', 'rawAccessHelpers'].includes(alias)) {
+              expect(
+                Object.values(f.witness.counts()).reduce((a, b) => a + b, 0),
+                'actual raw host crypto control',
+              ).toBeGreaterThan(0)
+              await f.witness.remove()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              expect(
+                Object.values(f.witness.counts()).reduce((a, b) => a + b, 0),
+                'independently retained host authority survives managed terminal',
+              ).toBeGreaterThan(0)
+              f.witness.resetCounts()
+              await expect(f.witness.invoke('seal')).rejects.toThrow()
+              zero(f.witness.counts())
+            }
+            if (alias === 'finalise')
+              expect(f.authority.aliasResult()).toEqual(
+                expect.arrayContaining([expect.objectContaining({ kind: 'published' })]),
+              )
+            if (alias === 'drainOpened') expect(f.authority.aliasResult()).toEqual([])
+            if (
+              [
+                'readRecoveryRecord',
+                'loadRecoveryContinuation',
+                'finishRecoveryContinuation',
+                'safetyAck',
+              ].includes(alias)
+            ) {
+              await f.authority.cancel()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              zero(f.witness.counts())
+            }
+            if (
+              ['start', 'drainOpened', 'finalise', 'safetyStatus', 'recoverySource'].includes(alias)
+            ) {
+              await f.witness.remove()
+              f.witness.resetCounts()
+              const result = await f.witness.invoke(alias).catch((error: unknown) => error)
+              expect(
+                result,
+                'completed storage work remains a source-free no-op',
+              ).not.toBeInstanceOf(Error)
+              zero(f.witness.counts())
+            }
+            if (alias === 'quarantine') {
+              expect(f.authority.aliasResult()).toMatchObject({
+                lifetime: { restorePending: true },
+                events: expect.arrayContaining([
+                  expect.objectContaining({ kind: 'failed', reason: 'database-restored' }),
+                ]),
+              })
+              const before = f.authority.aliasResult()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              expect(f.authority.aliasResult()).toEqual(before)
+              zero(f.witness.counts())
+            }
+            if (['delete', 'dispose', 'declare', 'quarantine'].includes(alias)) {
+              f.witness.resetCounts()
+              await expect(f.witness.invoke('seal')).rejects.toThrow()
+              zero(f.witness.counts())
+            }
+          } finally {
+            await f.close()
+          }
+        })
+
+        test.each([
           'manualRunner',
           'manualTarget',
           'peerStart',
@@ -430,6 +792,132 @@ export function testSourceAuthorityConformance<THandle>(params: {
             await expect(f.witness.invoke('exportSecret')).rejects.toThrow()
             zero(f.witness.counts())
             expect(exported, 'returned epoch bytes remain host-owned').toEqual(copy)
+          } finally {
+            await f.close()
+          }
+        })
+
+        test.each(['switch', 'quarantine'])(
+          'callback clone and private-byte containment has positive export control (%s exporter)',
+          async (closure) => {
+            const f = await fixture()
+            try {
+              const exporter = await f.witness.retain('exporter')
+              f.witness.resetCounts()
+              await exporter.invoke()
+              expect(
+                f.witness.counts().export,
+                'same retained exporter live control',
+              ).toBeGreaterThan(0)
+              if (closure === 'switch') await f.witness.switchIncarnation()
+              else await f.authority.declare()
+              f.witness.resetCounts()
+              await expect(
+                exporter.invoke(),
+                `${closure} exporter refuses original authority`,
+              ).rejects.toThrow()
+              zero(f.witness.counts())
+            } finally {
+              await f.close()
+            }
+          },
+        )
+
+        test.each([
+          'safetyRecover',
+          'controlAdopt',
+          'adopt',
+          'processCommit',
+          'legacyRestore',
+          'legacyBuild',
+          'sealLegacyGroupInfo',
+          'cachedRead',
+          'cachedControl',
+          'seal',
+          'receive',
+          'wrap',
+          'unwrap',
+          'openBatch',
+          'streamingOpen',
+          'publication',
+          'publicationSnapshot',
+          'exportSecret',
+          'checkpointSign',
+          'recoveryRequest',
+          'recoverySign',
+          'recoveryExport',
+          'inspectCapture',
+          'openVerdict',
+          'buildCandidate',
+          'restoreCandidate',
+          'candidateKey',
+          'candidateSerialize',
+          'candidateMark',
+          'candidateJudge',
+          'validationHeader',
+          'validationVerifyOwn',
+          'validationFrame',
+          'prepareBuild',
+          'readCommitHeader',
+          'validateRecoveryCommit',
+          'readEpoch',
+          'roster',
+          'ledger',
+          'sealLedger',
+          'openLedger',
+          'bootstrapLedger',
+          'sealGroupInfo',
+          'sealVerdict',
+          'confirmationKey',
+          'tunnelEncrypt',
+          'tunnelDecrypt',
+          'tunnelPublish',
+        ])(
+          'device quarantine is isolated and precedes every managed route (%s precreated port)',
+          async (alias) => {
+            const f = await fixture()
+            try {
+              await f.authority.prepareAlias(alias)
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              if (!['publicationSnapshot', 'candidateSerialize', 'candidateMark'].includes(alias))
+                expect(
+                  Object.values(f.witness.counts()).reduce((a, b) => a + b, 0),
+                  `${alias} same-adapter live control`,
+                ).toBeGreaterThan(0)
+              await f.authority.declare()
+              f.witness.resetCounts()
+              const result = await f.witness.invoke(alias).catch((error: unknown) => error)
+              if (alias === 'publicationSnapshot') expect(f.authority.aliasResult()).toBeNull()
+              else
+                expect(result, `${alias} cannot use predeclaration authority`).toBeInstanceOf(Error)
+              zero(f.witness.counts())
+            } finally {
+              await f.close()
+            }
+          },
+        )
+
+        test('device quarantine is isolated and precedes every managed route (queued maintenance)', async () => {
+          const live = await fixture()
+          try {
+            await live.authority.prepareAlias('maintenance')
+            live.witness.resetCounts()
+            await live.witness.invoke('maintenance')
+            expect(Object.values(live.witness.counts()).reduce((a, b) => a + b, 0)).toBeGreaterThan(
+              0,
+            )
+          } finally {
+            await live.close()
+          }
+          const f = await fixture()
+          try {
+            await f.authority.prepareAlias('maintenance')
+            await f.authority.declare()
+            f.witness.resetCounts()
+            await expect(f.witness.invoke('maintenance')).rejects.toThrow()
+            await f.witness.flushReady()
+            zero(f.witness.counts())
           } finally {
             await f.close()
           }
@@ -878,13 +1366,13 @@ export function testSourceAuthorityConformance<THandle>(params: {
             expect(
               await f.authority.verifyPublic().catch((error: unknown) => error),
               'public verification stays source-free',
-            ).toEqual({ checkpoint: true })
+            ).toEqual({ checkpoint: true, request: true, confirmation: true, groupInfo: true })
             await f.witness.remove()
             f.witness.resetCounts()
             expect(
               await f.authority.verifyPublic().catch((error: unknown) => error),
               'public verification stays source-free',
-            ).toEqual({ checkpoint: true })
+            ).toEqual({ checkpoint: true, request: true, confirmation: true, groupInfo: true })
             zero(f.witness.counts())
             await expect(f.witness.invoke('checkpointSign')).rejects.toThrow()
             zero(f.witness.counts())

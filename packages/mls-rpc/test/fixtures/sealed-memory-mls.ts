@@ -30,10 +30,12 @@ import {
   readLedgerHead,
   restoreGroup,
   restrictCommitAuthoring,
+  revokeWithProof,
   type SendAdmission,
   signLedgerEntry,
   type VerifiedLedgerEntry,
   verifyLedgerEntry,
+  withCommitPermit,
 } from '@kumiai/mls'
 import {
   assertApplicationSend,
@@ -1182,7 +1184,7 @@ export async function restoreMemoryControlHandle(params: {
     {
       restoreSource: restoreMemoryControlSource,
       restoreValidationSource: restoreMemoryControlHandle,
-      build: (op, input, handle) => buildSealedMemoryOperation(op, handle, false, input),
+      build: (op, input, handle) => buildSealedMemoryOperation(op, handle, false, input, options),
       validation: sealedMemoryValidation,
     },
   )
@@ -1208,7 +1210,56 @@ export async function buildSealedMemoryOperation(
   handle: GroupHandle,
   namedEntries = false,
   managed?: ManagedBuildInput,
+  options: GroupOptions = {},
 ): Promise<HostBuilt> {
+  if (managed?.kind === 'revoke') {
+    const before = new Set(handle.listMembers().map((member) => member.id))
+    const priorTokens = new Set(handle.ledgerTokens)
+    const state = decodeClientState(encodeClientState(handle.state))
+    if (state === undefined) throw new Error('Missing validated memory proof state')
+    const proofSource = await restoreMemoryControlSource({
+      state,
+      credential: handle.credential,
+      ledgerEntries: handle.ledgerTokens,
+      options: {
+        ...options,
+        crypto: handle.crypto,
+        cryptoProvider: {
+          ...options.cryptoProvider,
+          getCiphersuiteImpl: async () => handle.context.cipherSuite,
+        },
+      },
+    })
+    const { value: proven } = await withCommitPermit(
+      async () => proofSource,
+      (permitted) => revokeWithProof({ group: permitted, ...managed.input }),
+    )
+    if (proven.status !== 'built') throw new OperationRejectedError(JSON.stringify(proven))
+    const input = managed.input
+    if (
+      'reset' in input ||
+      input.remove?.length ||
+      input.survivors?.length ||
+      input.evidence?.length ||
+      !input.deny?.length
+    )
+      throw new OperationRejectedError(
+        'Memory adapter only models denial ledger effects without membership changes',
+      )
+    const after = proven.result.newGroup.listMembers()
+    if (after.length !== before.size || after.some((member) => !before.has(member.id)))
+      throw new OperationRejectedError('Memory adapter cannot encode revocation membership changes')
+    return await buildSealedMemoryOperation(
+      op,
+      handle,
+      namedEntries,
+      {
+        kind: 'ledger',
+        tokens: proven.result.newGroup.ledgerTokens.filter((token) => !priorTokens.has(token)),
+      },
+      options,
+    )
+  }
   const rotationIdentity = isAutoRotation(op) ? assertAutoRotation(op, handle) : null
   if (
     managed?.kind === 'remove' &&

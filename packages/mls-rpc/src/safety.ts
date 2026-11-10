@@ -308,6 +308,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
         (supplied !== null && !validCallTimeTarget(supplied))
       )
         throw new TypeError('Invalid manual recovery choice')
+      await params.registry.start()
       const target = supplied ?? (await params.resolveTarget(targetID))
       if (
         target.id !== targetID ||

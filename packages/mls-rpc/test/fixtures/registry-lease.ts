@@ -3,6 +3,7 @@ import {
   createGroup,
   encodeClientState,
   exportGroupInfo,
+  type GroupOptions,
   joinGroupExternal,
   ownApplicationGeneration,
   restoreGroup,
@@ -57,15 +58,18 @@ export async function createRegistryLeaseFixture(
   source: 'seed' | 'welcome' = 'seed',
   initialGeneration = 0,
   ownershipContext?: OwnershipContextPort,
+  options?: GroupOptions,
 ) {
   const id = `lease-${mode}-${crypto.randomUUID()}`
   const group =
-    source === 'welcome' ? await createRegistryCryptoGroup(mode, id, 2, { ownershipContext }) : null
+    source === 'welcome'
+      ? await createRegistryCryptoGroup(mode, id, 2, { ownershipContext, options })
+      : null
   let peerFixture: Awaited<ReturnType<typeof createRegistryFixture>> | null = null
   let peer: RegistryHandleAccess | null = null
   let fixture =
     group?.fixture() ??
-    (await createRegistryFixture({ mode, setup: 'empty', groupID: id, ownershipContext }))
+    (await createRegistryFixture({ mode, setup: 'empty', groupID: id, ownershipContext, options }))
   const input = group === null ? await fixture.makeHandle(0) : null
   if (input !== null && initialGeneration !== 0) {
     await input.advanceSenderGeneration({ target: initialGeneration })
