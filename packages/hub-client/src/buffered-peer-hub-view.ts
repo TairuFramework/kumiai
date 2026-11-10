@@ -48,7 +48,7 @@ type BufferedPeerHubViewParams = PeerScopedHubViewParams & {
 
 /** Retain the peer's receive sink through session teardown before decrypting buffered frames. */
 export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): BufferedPeerHubView {
-  const hub = createPeerScopedHubView(params)
+  const { isAcknowledged, ...hub } = createPeerScopedHubView(params)
   const drains = new Map<string, Drain>()
   let disposed = false
   const ready = (message: StoredMessage): boolean => {
@@ -241,21 +241,38 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
           try {
             while (!closed) {
               const index = current.queue.findIndex(
-                (frame) => frame.expiresAt == null || ready(frame.message),
+                (frame) =>
+                  isAcknowledged(frame.message.sequenceID) ||
+                  frame.expiresAt == null ||
+                  ready(frame.message),
               )
               if (index !== -1) {
                 const frame = current.queue.splice(index, 1)[0] as BufferedFrame
                 current.queuedIDs.delete(frame.message.sequenceID)
+                // A replay can enter this queue while the original is still being handled.
+                if (isAcknowledged(frame.message.sequenceID)) {
+                  try {
+                    void Promise.resolve(current.inner.ack?.(frame.message.sequenceID)).catch(
+                      () => {},
+                    )
+                  } catch {
+                    // Local acknowledgement already proves this replay was handled.
+                  }
+                  continue
+                }
                 return { value: frame.message, done: false }
               }
               if (current.done) {
                 if (current.error != null) throw current.error
                 break
               }
+              let wake: (() => void) | undefined
               await new Promise<void>((resolve) => {
+                wake = resolve
                 current.wake = resolve
               })
-              current.wake = undefined
+              // A successor may have installed its own resolver before this read resumes.
+              if (current.wake === wake) current.wake = undefined
             }
             return { value: undefined, done: true }
           } finally {

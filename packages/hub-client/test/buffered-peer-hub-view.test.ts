@@ -450,3 +450,56 @@ test('unsubscribe is suppressed and another sender is filtered before epoch insp
   expect(f.epochs.inspectEpoch).toHaveBeenCalledTimes(1)
   expect(f.acked).toEqual([])
 })
+
+test.each(['input', 'dispose'] as const)(
+  'an immediate reader handoff preserves the successor wakeup (%s)',
+  async (trigger) => {
+    const f = fixture()
+    const first = f.view.receive(receiveParams)
+    const firstNext = first[Symbol.asyncIterator]().next()
+    first.return?.()
+    const successor = f.view.receive(receiveParams)
+    let successorResult: IteratorResult<StoredMessage> | undefined
+    const successorNext = successor[Symbol.asyncIterator]()
+      .next()
+      .then((result) => {
+        successorResult = result
+        return result
+      })
+    expect(await firstNext).toEqual({ done: true, value: undefined })
+    expect(successorResult).toBeUndefined()
+    if (trigger === 'input') await f.push(f.message('successor'))
+    else f.view.dispose()
+    await settle()
+    expect(successorResult, `successor pending read must settle on ${trigger}`).toEqual(
+      trigger === 'input'
+        ? { done: false, value: expect.objectContaining({ sequenceID: 'successor' }) }
+        : { done: true, value: undefined },
+    )
+    await successorNext
+  },
+)
+
+test.each(['ready', 'held'] as const)(
+  'a replay buffered before acknowledgement never reaches the reader (%s)',
+  async (buffer) => {
+    const f = fixture(30_000)
+    const receive = f.view.receive(receiveParams)
+    const iterator = receive[Symbol.asyncIterator]()
+    const original = f.message('s1')
+    await f.push(original)
+    expect(await iterator.next()).toMatchObject({ value: { sequenceID: 's1' } })
+    // The hub can replay a known sequence with bytes claiming a future epoch.
+    const replay = buffer === 'held' ? f.message('s1', true) : original
+    await f.push(replay, f.message('s2'))
+    await receive.ack?.('s1')
+    expect(await iterator.next(), 'buffered acknowledged replay must be skipped').toMatchObject({
+      done: false,
+      value: { sequenceID: 's2' },
+    })
+    expect(f.acked, 'buffered replay is acknowledged again').toEqual(['s1', 's1'])
+    if (buffer === 'held') f.rotate()
+    await f.push(f.message('s3'))
+    expect(await iterator.next()).toMatchObject({ value: { sequenceID: 's3' } })
+  },
+)

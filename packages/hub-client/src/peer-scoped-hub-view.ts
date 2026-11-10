@@ -10,7 +10,9 @@ export type PeerScopedHubViewParams = {
 }
 
 /** Filter hub-attested senders before decryption. MLS remains the authorisation boundary. */
-export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParams): MailboxHub {
+export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParams): MailboxHub & {
+  isAcknowledged(sequenceID: string): boolean
+} {
   // A reconnect can replay an acknowledged ciphertext after MLS has consumed it.
   // Keep recent hub IDs across session respawns so replay never reaches decrypt.
   const acknowledged = new Set<string>()
@@ -85,5 +87,5 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
     ...(hub.events != null ? { events: hub.events } : {}),
   }
 
-  return view
+  return { ...view, isAcknowledged: (sequenceID) => acknowledged.has(sequenceID) }
 }
