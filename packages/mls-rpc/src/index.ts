@@ -70,6 +70,7 @@ export {
   isAutoRotation,
 } from './auto-rotation.js'
 export { incrementOthersSeen, recordOwnBranchMessage } from './branch-history.js'
+export { createBufferedEpochInspection } from './buffered-epochs.js'
 export { createCheckpointPort, createCheckpointService } from './checkpoint.js'
 export { createControlAdoptionPort } from './control-adoption.js'
 export {

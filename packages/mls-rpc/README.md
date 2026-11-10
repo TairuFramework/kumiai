@@ -523,6 +523,39 @@ These internal outcomes stay out of host callbacks and `outcomes()`, including a
 Its `role` is `dialer` or `listener`. Only outstanding dialer replies may use retained past-epoch or unnamed frames.
 `trackPublish(hub)` removes failed publication tracking. `clear()` clears request tracking, and `watchPeerRemoval(dispose)` closes unavailable or removed peers.
 
+For a buffered encrypted tunnel, construct the hub-client view before the encryptor and transport, then register the removal watcher.
+`createBufferedEpochInspection` adapts committed runtime epochs for unauthenticated buffering. Unknown or malformed ciphertext passes through to MLS admission.
+
+```ts
+const sourceWire = await registry.sourceWire(access.key)
+const view = createBufferedPeerHubView({
+  hub,
+  peerDID,
+  groupID,
+  epochs: createBufferedEpochInspection(access.runtime),
+})
+const encryptor = new MLSEncryptor({ access, sourceWire, peerDID, role })
+const transport = createEncryptedHubTunnelTransport({
+  hub: encryptor.trackPublish(view),
+  encryptor,
+  groupID,
+  sessionID,
+  localDID,
+  sendTopicID,
+  receiveTopicID,
+})
+const unwatch = encryptor.watchPeerRemoval(() => transport.dispose())
+
+// Dispose in this order so teardown can finish using the view and encryptor.
+unwatch()
+await transport.dispose()
+view.dispose()
+encryptor.clear()
+```
+
+Import `createBufferedPeerHubView` from `@kumiai/hub-client` and `createEncryptedHubTunnelTransport` from `@kumiai/hub-tunnel`.
+Import `createBufferedEpochInspection` and `MLSEncryptor` from `@kumiai/mls-rpc`.
+
 ## Durable group safety
 
 `GroupSafety.epochAuthenticator(key)` reads a defensive copy of active installed trust without writing.
