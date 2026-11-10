@@ -144,10 +144,13 @@ Phase 2.3e supplies source containment, transactional Welcome installation and d
   Closing admission precedes terminal/switch/readmission submission and remains closed through unknown outcomes.
   Proven rollback permits fresh authority. Old gates, facades and prepared results never revive. Hosts reconstruct every peer and adapter after displacement.
   `GroupCrypto.exportSecret` remains unchanged. Returned epoch bytes remain host-owned.
+  Hub subscription retries recheck current source authority before every call. Coordinator fail-stop revokes peer source authority, so no subscription starts afterwards.
 - Device cleanup now starts after normal startup or proven installation. Adapter calls release device ownership and use the shared device network policy.
   Retirement and registry replacement preserve debt. Disposal stops timers and awaits started adapter calls outside ownership.
   Unsupported targeted removal retains debt until expiry. Retired Welcome obligations keep separate host delivery authority and repeat after acceptance-before-deletion crashes.
 - **Breaking -- restored databases:** declare backup restoration before device use with `declareRestoredFromBackup()`.
+  A failed declaration rejects with `BackupRestoreDeclarationError`, keeping the storage error as `cause`. Startup then refuses until the host declares again, including after reopening or restarting.
+  Consuming a package writes hub cleanup debt for every source that advertises it.
   Startup quarantines every listed group before publication, failing certified and unproven restored debt with stable `database-restored` events.
   Original failure payloads survive reconstruction and acknowledgement. Terminal saved plaintext completes through canonical completion without source crypto or network.
   Phase 2 retains `RestoreWork.stage='invalidate'` and the full group list, refusing startup until later package and resynchronisation work is implemented.
