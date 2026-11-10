@@ -18,6 +18,7 @@ import {
 import type {
   AppOutboxEntry,
   GroupKey,
+  MemoryStoreRows,
   MemoryTransaction,
   PendingAppFrame,
   TransactionalGroupEffects,
@@ -63,9 +64,11 @@ export async function restoreFixture(
   supplied: boolean,
   effects?: TransactionalGroupEffects<MemoryTransaction>,
   declared = true,
+  mode: 'real-mls' | 'double' = 'double',
+  hostRows: MemoryStoreRows = {},
 ) {
   const identity = randomIdentity()
-  let db = createMemoryTransaction({ rows: {} })
+  let db = createMemoryTransaction({ rows: hostRows })
   const atRest = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(89) })
   const options = {
     get db() {
@@ -83,7 +86,7 @@ export async function restoreFixture(
       id: key.groupID,
       incarnation: key.incarnation,
       epoch: 0,
-      mode: 'double',
+      mode,
       identity,
     })
     const prior = await device.groups.loadTrust(key.groupID)

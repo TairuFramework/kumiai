@@ -109,6 +109,7 @@ import {
 } from './registry.js'
 import { createRegistryCryptoGroup } from './registry-crypto.js'
 import { createRegistryLeaseFixture } from './registry-lease.js'
+import { fixtureDeviceCleanup } from './registry-restoration.js'
 import { registryHandle } from './registry-welcome.js'
 import { MemoryControlHandle, memoryModel } from './sealed-memory-mls.js'
 import { flushReady } from './source-executor.js'
@@ -1244,6 +1245,18 @@ export async function createSourceAuthorityFixture(
       await local.installRows({ key: forkFixture.key, control: { putRejoin: branchRecord } })
     }
     if (alias === 'cleanup') {
+      // Isolate the direct-worker probe from lifecycle cleanup's shared unsupported parking.
+      await fixtureDeviceCleanup(f.device).stop()
+      const packageUse = await provisionDevicePackage({
+        device: f.device,
+        identity: f.identity,
+        options: f.environment.options,
+        sourceID: 'source',
+        kind: 'ordinary',
+      })
+      await f.registry.seed(await f.makeHandle(1, `${sourceGroupID}-device-cleanup`), {
+        packageUse,
+      })
       cleanup = createDeviceCleanup({
         persistence: f.device,
         packages: validateDevicePackages(f.device, {

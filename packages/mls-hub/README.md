@@ -45,89 +45,56 @@ nothing decided anything.
   It returns `join`, `alreadyJoined`, `replace`, or `refused`.
 - `HubRetryableError`, `HubRefusedError`, `HubCallStage` — the two outcomes of a failed hub call.
 
+For managed persistence, use the registry installation transaction shown below. The host supplies `db`, `atRest`, `identity` and `hubClient`.
+
 ```ts
-import {
-  createKeyPackagePool,
-  createLastResortProvisioner,
-  judgeWelcomeAdmission,
-  openWelcome,
-} from '@kumiai/mls-hub'
+import { createKeyPackagePool, createLastResortProvisioner, openWelcome } from '@kumiai/mls-hub'
+import { createGroupHandleRegistry, createMemoryDevicePersistence, createMemoryPackageStores } from '@kumiai/mls-rpc'
 
-const pool = createKeyPackagePool({
-  sourceID: 'ordinary',
-  identity,
-  client: hubClient,
-  store: poolStore,
-})
-const lastResort = createLastResortProvisioner({
-  sourceID: 'fallback',
-  identity,
-  client: hubClient,
-  store: lastResortStore,
-})
-
-// At startup and on whatever cadence the host already has. Idempotent and cheap when nothing is due.
-const stocked = await pool.ensureStocked()
-if (stocked.isError()) {
-  // Retryable: the hub was unreachable, or answered something that clears on its own. Nothing to
-  // fix here — the next call self-corrects. See *Retryable and refused* below.
+const providerID = 'local-device'
+const options = {
+  keyRetention: { retainKeysForGenerations: 1000, maximumForwardRatchetSteps: 1000 },
 }
-const provisioned = await lastResort.ensureProvisioned()
-if (provisioned.isError()) {
-  // Same as above.
-}
-// Terser, if the host would rather crash than carry on: `await pool.ensureStocked().value`.
-
-// When a Welcome arrives, try the ordinary pool before the last-resort slot.
-const sources = [pool, lastResort]
-const opened = await openWelcome(sources, { identity, invite, welcome, ratchetTree })
-if ('joined' in opened) {
-  const { group } = opened.joined
-  const admission = judgeWelcomeAdmission({
-    held: await host.held(group.groupID),
-    spentEpochAuthenticators: await host.spentEpochAuthenticators(group.groupID),
-    welcome: {
-      epoch: Number(group.epoch),
-      epochAuthenticator: group.state.keySchedule.epochAuthenticator,
+const device = createMemoryDevicePersistence({ db, atRest, providerID, ownerDID: identity.id })
+const ordinary = createMemoryPackageStores({ device, sourceID: 'ordinary' }).ordinary
+const lastResortStore = createMemoryPackageStores({ device, sourceID: 'fallback' }).lastResort
+const pool = createKeyPackagePool({ sourceID: 'ordinary', identity, client: hubClient, store: ordinary, options })
+const fallback = createLastResortProvisioner({ sourceID: 'fallback', identity, client: hubClient, store: lastResortStore, options })
+const participant = { providerID, ownerDID: identity.id }
+const registry = createGroupHandleRegistry({
+  providerID,
+  persistence: device,
+  recovery: { identity, options },
+  packages: {
+    ...participant,
+    sources: [{ ...pool, ...participant }, { ...fallback, ...participant }],
+    stores: [
+      { ...participant, sourceID: pool.sourceID, kind: 'ordinary', store: ordinary },
+      { ...participant, sourceID: fallback.sourceID, kind: 'last-resort', store: lastResortStore },
+    ],
+    async rotateAvailability() {
+      await pool.ensureStocked().value
+      await fallback.ensureProvisioned().value
     },
-  })
-  if (admission === 'join' || admission === 'replace') {
-    if (admission === 'replace') await host.stopAndDrainPeer(group.groupID)
-    await host.seed(group, opened.packageUse, { replace: admission === 'replace' })
-  } else if (admission === 'alreadyJoined') {
-    await host.savePackageUse(group.groupID, opened.packageUse)
-  }
-  if (admission !== 'refused') {
-    const source = sources.find((source) => source.sourceID === opened.packageUse.sourceID)
-    if (source == null) throw new Error('Missing Welcome source')
-    await source.consume(opened.packageUse.ref, group.groupID)
-    await host.clearPackageUse(group.groupID)
-  }
+    async cleanup() { return 'unsupported' },
+  },
+})
+await registry.start()
+const opened = await openWelcome([pool, fallback], { identity, invite, welcome, ratchetTree, options })
+if ('joined' in opened) {
+  const key = await registry.seed(opened.joined.group, { packageUse: opened.packageUse })
+  // Construct the destination peer from key and newly admitted registry access.
 }
 ```
 
-For `replace`, the host compare-and-sets the stored version and uses one root transaction to
-install the joined state and `packageUse`, apply rpc's `readmissionChanges(snapshot)` and clear the
-anchor slot. Open operations and the rejoin record become `unknown` outcomes and are deleted;
-applied commits, external responses and the commit cursor are cleared. Keep prior outcomes and
-Welcome obligations. Restart the peer as a fresh join so it captures the anchor at the joined
-epoch. Installation records the joined authenticator in the retained spent set.
-Spent authenticators refuse before epoch comparison, including alternate Welcome representations.
-An unspent Welcome at or below a live held epoch returns `alreadyJoined`. A newer unspent Welcome returns `replace`.
-Absent or deleted state admits any unspent Welcome. Tombstones have no highest epoch floor.
-Fork-halted state refuses. A live null epoch refuses and requires recovery.
-
-`held` contains `incarnation`, `epoch`, `deleted`, and `forkHalted`. Incarnations are positive safe integers.
-Epochs are non-negative safe integers. Only the held epoch may be null.
-Authenticators are non-empty `Uint8Array` values. Malformed parameters throw `TypeError`.
-The host derives live held epochs from installed trust, even when private state bytes are unavailable.
-Missing or invalid administrative metadata refuses before judgment. Missing surviving spent sets must never default to empty.
-
-`bundles()` throws if any retained record fails to decode, rather than skipping it and serving the
-rest — so one corrupt retired record blocks every join from that source. Deliberate within a single
-store: one that breaks its round-trip contract once is not trusted for its live record either.
-`openWelcome` isolates that rule per source, so a corrupt pool record cannot deny the
-last-resort fallback.
+This memory provider illustrates matched participants. Durable providers must preserve the same transaction and database loss boundary.
+Genesis uses `registry.seed(group, { packageUse: null })`. Welcome installation requires the returned kinded `packageUse`.
+Explicit readmission also supplies `replace: true` after the existing peer drains.
+Do not consume separately after managed installation. Installation burns the ordinary private row, writes its receipt and queues cleanup atomically.
+Repeated ordinary delivery refuses before decryption. Last-resort delivery opens again, then the registry refuses spent authenticators without reinstalling.
+Cleanup starts after normal startup or proven installation. Its adapter runs outside ownership, so same-device provisioning can progress.
+Debt survives retirement and registry replacement. Registry disposal stops retries and awaits already started adapter calls.
+The current hub lacks targeted removal. Returning `unsupported` retains the residual until expiry and never restores a private key.
 
 ## Retryable and refused
 
@@ -178,29 +145,19 @@ where the host stores private keys, never log it, and never publish it.
 hub keeps serving packages whose private halves are gone, leaving the owner silently unaddable —
 the exact outage these stores exist to prevent. Tests and throwaway processes only.
 
-### One store namespace per source
+### Package namespaces and standalone hosts
 
-Give each source a stable, distinct `sourceID` and a dedicated receipt-store namespace.
-At startup, consume each saved `packageUse` through its named source, then clear that reference.
-Ordinary consumption atomically deletes the package and writes the receipt. Last-resort consumption is a no-op and `receipt(ref)` always returns `null`.
-Repeated last-resort Welcomes reopen and pass through spent-authenticator admission.
-Receipts survive package pruning. Ambiguous writes reject with `StorageOutcomeUnknownError`, prompting receipt read-back.
+Each source has a stable, distinct `sourceID` and one matched kinded store participant.
+Managed ordinary records and receipts use the canonical device/ref identity `JSON.stringify(['ordinary', ref])`, shared across source aliases.
+A receipt records consumption, never admission or membership. Last-resort records remain reusable and use group spent-authenticator admission.
+All package keys, receipts, group trust and cleanup belong to the same database loss boundary.
+Keeping only the signing identity after total database loss cannot decrypt exact or alternate old Welcomes. Fresh invitation remains possible.
 
-Ordinary package deletion retains the owner and ref without private material until `consume` writes its receipt.
-This includes pruning and `release`: a saved join with an outstanding `packageUse` must remain consumable after either deletion.
-Store adapters persist this metadata durably and include it when checking that a ref belongs to exactly one owner.
-Unknown refs still reject consumption. Unconsumed deletion metadata has no expiry because a saved join may resume arbitrarily late.
-
-WARNING: ordinary package reuse is detected at consumption, after the host has saved the joined state.
-`openWelcome` authenticates without reserving or consuming the package. Receipts exist only after the host calls `consume`.
-Two genuine Welcomes for different groups naming the same ordinary package can therefore both return joined states before either consumption.
-Both groups can be saved. The first consumption succeeds, and the second rejects because its group differs from the receipt.
-
-Replaying either Welcome then returns `{refused: 'package-consumed', packageUse}` without claiming either group's membership.
-The helper cannot prevent that second save with these ports.
-Hosts must serialise open, admission, save and consume for each package ref within its source.
-Hosts must finish consuming saved `packageUse`s at startup before admitting further Welcomes.
-Serialisation through successful consumption closes this window within that host. There is no cross-host reservation protocol.
+Standalone pool consumers retain responsibility for serialising open, admission, save and consume across every alias of one ordinary ref.
+`openWelcome` alone makes no reservation. Saving two joined groups before consuming can save both before the second consumption refuses.
+Standalone startup must finish any saved `packageUse` consumption before further Welcome admission.
+Ordinary deletion retains owner/ref metadata until consumption writes its receipt, including after pruning or `release`.
+Unknown refs refuse consumption. Receipts survive pruning. Ambiguous writes require completion proof before advancing.
 
 The two ports are not interchangeable, and wiring one store to both mixes secret material held
 under different lifecycles: an ordinary package is single-use and released on join, a last-resort

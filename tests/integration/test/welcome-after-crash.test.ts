@@ -3,6 +3,7 @@ import {
   commitInvite,
   createInvite,
   createKeyPackageBundle,
+  createLastResortKeyPackageBundle,
   encodeClientState,
   type GroupHandle,
   removeMember,
@@ -33,7 +34,7 @@ import { createWireHub } from './log-hub-over-wire.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-async function setup() {
+async function setup(kind: 'ordinary' | 'last-resort' = 'ordinary') {
   const hub = createWireHub()
   const identity = randomIdentity()
   const invitee = randomIdentity()
@@ -47,6 +48,8 @@ async function setup() {
     invitee,
     bodies: createEntryBodies(),
   })
+  if (kind === 'last-resort')
+    material.bundle = await createLastResortKeyPackageBundle({ identity: invitee })
   const device = await createRegistryFixture({
     mode: 'real-mls',
     setup: 'empty',
@@ -60,12 +63,12 @@ async function setup() {
     options: device.environment.options,
     identity: invitee,
     sourceID: 'invitee-pool',
-    kind: 'ordinary',
+    kind,
     bundle: material.bundle,
   })
   Object.assign(
     device.packages,
-    createDevicePackages(device.device, [{ sourceID: 'invitee-pool', kind: 'ordinary' }]),
+    createDevicePackages(device.device, [{ sourceID: 'invitee-pool', kind }]),
   )
   const source: BundleSource | undefined = device.packages.sources[0]
   if (source === undefined) throw new Error('Missing package source')
@@ -441,3 +444,121 @@ test('declared backup keeps Welcome installation quarantined across restart', as
     await device.close()
   }
 })
+
+test.each(['ordinary', 'last-resort'] as const)(
+  'accepted Welcome delivery repeats after sender reconstruction without receiver reinstall (%s)',
+  async (kind) => {
+    const ctx = await setup(kind)
+    const accepted = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let receiver = ctx.device
+    let sender: ReturnType<typeof makeMember> | undefined
+    let committing: Promise<unknown> | undefined
+    let delivered: WelcomeObligation | undefined
+    try {
+      await ctx.member.peer.dispose()
+      await ctx.member.peer.drained()
+      await ctx.member.disconnect()
+      sender = makeMember({
+        hub: ctx.hub,
+        identity: ctx.member.identity,
+        group: await restoreMemberHandle(ctx.member, ctx.entrySlot),
+        entrySlot: ctx.entrySlot,
+        restartOf: ctx.member,
+        deliverWelcome: async (obligation) => {
+          delivered = structuredClone(obligation)
+          const opened = await openWelcome([ctx.source], {
+            identity: ctx.invitee,
+            options: receiver.environment.options,
+            ...decodeArtifact(obligation.welcome),
+          })
+          if (!('joined' in opened)) throw new Error('Fresh transport delivery must open')
+          expect(opened.joined.group.findMemberLeafIndex(ctx.invitee.id)).not.toBeNull()
+          const key = await receiver.registry.seed(opened.joined.group, {
+            packageUse: opened.packageUse,
+          })
+          expect(key).toEqual({ groupID: 'welcome-crash', incarnation: 1 })
+          accepted.resolve()
+          await release.promise
+          throw new Error('Sender lost after transport acceptance')
+        },
+      })
+      await sender.peer.resync()
+      const request = buildInviteCommit(sender, ctx.material, () => {})
+      committing = sender.peer.commit(request).catch((error: unknown) => error)
+      await accepted.promise
+      expect(
+        (await sender.control.load()).welcomes,
+        'acceptance before deletion retains the sender obligation',
+      ).toEqual([delivered])
+      const disposing = sender.peer.dispose()
+      release.resolve()
+      await committing
+      await disposing
+      await sender.peer.drained()
+      await sender.disconnect()
+      receiver = await receiver.reopen()
+      Object.assign(
+        receiver.packages,
+        createDevicePackages(receiver.device, [{ sourceID: 'invitee-pool', kind }]),
+      )
+      const source = receiver.packages.sources[0]
+      if (source === undefined || delivered === undefined)
+        throw new Error('Missing reconstructed delivery')
+      const before = await receiver.device.groups.loadState({
+        groupID: 'welcome-crash',
+        incarnation: 1,
+      })
+      const bundles = vi.spyOn(source, 'bundles')
+      let repeats = 0
+      const previous = sender
+      sender = makeMember({
+        hub: ctx.hub,
+        identity: ctx.member.identity,
+        group: await restoreMemberHandle(previous, ctx.entrySlot),
+        entrySlot: ctx.entrySlot,
+        restartOf: previous,
+        deliverWelcome: async (obligation) => {
+          expect(obligation).toEqual(delivered)
+          const opened = await openWelcome([source], {
+            identity: ctx.invitee,
+            options: receiver.environment.options,
+            ...decodeArtifact(obligation.welcome),
+          })
+          if (kind === 'ordinary') {
+            expect(opened).toEqual({
+              refused: 'package-consumed',
+              packageUse: { sourceID: 'invitee-pool', ref: ctx.ref, kind },
+            })
+            expect(bundles, 'ordinary receipt refuses before decrypt').not.toHaveBeenCalled()
+          } else {
+            if (!('joined' in opened))
+              throw new Error('Last-resort delivery must reach spent admission')
+            expect(opened.joined.group.findMemberLeafIndex(ctx.invitee.id)).not.toBeNull()
+            await expect(
+              receiver.registry.seed(opened.joined.group, { packageUse: opened.packageUse }),
+            ).rejects.toMatchObject({ reason: 'spent' })
+            expect(bundles).toHaveBeenCalledTimes(1)
+          }
+          repeats++
+        },
+      })
+      await sender.peer.resync()
+      expect(repeats, 'reconstructed sender retries the retained obligation').toBe(1)
+      expect((await sender.control.load()).welcomes).toEqual([])
+      expect(
+        await receiver.device.groups.loadState({ groupID: 'welcome-crash', incarnation: 1 }),
+        'redelivery never reinstalls the receiver',
+      ).toEqual(before)
+    } finally {
+      release.resolve()
+      await committing
+      await sender?.peer.dispose()
+      await sender?.peer.drained()
+      await receiver.close()
+      await ctx.member.peer.dispose()
+      await ctx.member.peer.drained()
+      await ctx.hub.dispose()
+    }
+  },
+)

@@ -39,8 +39,8 @@ depend on both.
   (see below); `createCheckpointPort` is its read/sign half.
 - `recordOwnBranchMessage`, `incrementOthersSeen` — the branch journal writes a non-memory provider makes inside its group transaction.
 - `deriveRecoverySecret`, `RECOVERY_LABEL` — the default recovery secret.
-  `GroupMLS.createRecoveryRequest` returns explicit request keys. `applyRecovery` creates candidates,
-  and `restoreRecovery(candidate, requestKey)` restores them.
+  `GroupMLS.createRecoveryRequest` returns opaque request references for registry-managed access.
+  Standalone access retains the explicit raw-key boundary.
 - `OpenAppInput`, `OpenAppResult`, `PreOpenAppFrameRef`, `PendingAppFrame`, `PendingAppFrames`,
   `MAX_OPEN_BATCH_FRAMES` (64), `RECEIVE_SAVE_ATTEMPTS` (3), `KeyRetentionRangeError` and
   `InvalidCandidateError` — registry open and restore contracts. `InvalidAppEntryError` re-exports the rpc class.
@@ -52,7 +52,7 @@ depend on both.
 
 ## Share one access instance
 
-Both factories take the same `access` instance. The adapter reads the current handle through
+Standalone factories take the same `UnmanagedHandleAccess` instance. The adapter reads the current handle through
 `handle: () => GroupHandle`, because authored commits and recovery replace it wholesale. A host
 adopts an authored commit through `access.replace(next, adoption, prepare)` after acceptance.
 The `prepare(current)` callback checks source identity and carries ratchet progress under the
@@ -897,7 +897,7 @@ Custom `recoverySecret` requires equivalent `recoverySecretFromTrust` at constru
 `RecoveryCandidateError`, `RegistryResyncRefusedError`, `RegistryRetiringError`, `RegistryRetireHookError` and `RegistryRecoveryReplacementError` expose actionable failures.
 `SeedAdmissionRefusedError` reports Welcome admission refusal. Existing conflict, uncertainty, movement and safety errors remain exported.
 Unadopted legacy attempts retry with `legacy-recovery-record`, preserving saved bytes; successor retirement is the explicit exit.
-Application attempt co-commit and handler batching use the shared group scheduler. Package burn and backup restore remain follow-up work. Phase-3 providers are excluded.
+Application attempt co-commit and handler batching use the shared group scheduler. Welcome burn and declared restore quarantine share device persistence. Database-provider evidence remains deferred.
 The integration witnesses reconstruct memory persistence. They do not provide phase-6 child-process SIGKILL evidence.
 
 ## Handler completion and host migration
@@ -919,7 +919,7 @@ For the memory fixture's actual `MemoryTransaction`, the host side-row operation
 async function saveEffect(tx: MemoryTransaction, idempotencyKey: string, bytes: Uint8Array) {
   const rows = tx.rows['host-side']
   if (rows === undefined) throw new Error('Missing transaction side-row namespace')
-  rows.set(idempotencyKey, bytes.slice())
+  rows.set(idempotencyKey, new Uint8Array(bytes))
 }
 ```
 
@@ -973,3 +973,45 @@ closes. This stops source workers while keeping saved-plaintext completion avail
 does not cancel the persistence entry that closed admission. After proven rollback, construct a
 fresh peer with a freshly admitted gate; the previous gate stays revoked. Managed tunnel seals
 must match the encryptor gate's exact incarnation and generation.
+
+
+## Managed Welcome and declared backup restore migration
+
+The [mls-hub example](../mls-hub/README.md) wires kinded sources and matched stores to one device coordinator.
+`packages` is required, including empty source/store arrays for genesis-only hosts. Foreign identities, duplicate sources and unmatched stores refuse construction.
+Descriptors must identify the actual provider and loss boundary. They cannot turn unrelated host storage into one atomic database.
+`openWelcome` returns `{ joined, packageUse }` or `{ refused: 'package-consumed', packageUse }`.
+Pass the returned `packageUse` to `registry.seed(group, { packageUse })`. Genesis explicitly passes `null`.
+Ordinary installation atomically burns the device/ref-wide private record, records consumption across aliases and queues device cleanup.
+Last-resort reuse still requires unspent authenticated group identity. A consumed receipt never proves membership.
+
+Normal startup and proven installation schedule device cleanup. No group peer owns that debt, and retiring a group preserves it.
+Cleanup releases device ownership before calling the adapter. Provisioning can run during a suspended adapter call.
+Retries survive registry replacement through durable debt. Disposal stops timers and awaits started calls outside device and group owners.
+`unsupported` preserves the residual until expiry. The current hub cannot eagerly remove a particular ordinary copy.
+Retired Welcome obligations use the host's separate delivery authority, such as `serveRetiredObligations`.
+Transport acceptance permits obligation deletion. A crash between acceptance and deletion repeats delivery without receiver reinstallation.
+
+Managed access is data-only: `read()` and `readControl()` return copied public snapshots without callbacks, journals, credentials or private state.
+Use named crypto/control commands and command-backed builders. Managed recovery requests and candidates are opaque references, including switch inputs.
+References retain their original incarnation and lifecycle generation. A stale facade cannot follow a new active incarnation.
+Capture `await registry.sourceWire(key)` when constructing source-facing peers and tunnels. Invocation checks that exact generation.
+Closing admission precedes the closing transaction. Unknown outcomes keep admission closed until proof, and rollback requires newly admitted authority.
+Reconstruct every peer and its adapters after displacement or proven rollback. Old gates, facades and prepared results stay revoked.
+`GroupCrypto.exportSecret({ label, length })` remains unchanged. Initiating it requires source authority, and returned epoch bytes are host-owned.
+Standalone `UnmanagedHandleAccess` and independently retained raw keys remain trusted host boundaries. They provide no managed containment guarantee.
+
+Every peer supplies canonical `completion` for its exact key. `recoveryCompletion` separately settles recovery and never acknowledges application plaintext.
+Every retained handler requires atomic `crypto.pending`, including plain function handlers.
+Custom completion without ordered traversal coverage removes saved records but cannot advance a durable cursor. Its traversal cursor remains volatile.
+Production AppLane supplies that ordered coverage. Source closure still permits sealed pending/cursor codecs, saved handlers and storage-only acknowledgements.
+
+After loading a backup, call `await registry.declareRestoredFromBackup()` before `start()`, access, peer construction or source work.
+Declaration is durable and idempotent across reconstruction. It cannot be added after device use begins.
+Startup quarantines every listed group before publication or certified finalisation, failing certified and unproven restored outbox entries alike.
+`database-restored` events preserve original procedure, data and attempt metadata. Their stable IDs include work ID, group, incarnation and sequence.
+Read and acknowledge those events through the stored outbox port. Acknowledgement persists without releasing quarantine.
+Terminal saved plaintext remains available through canonical completion, without opening private MLS state or starting source transport.
+The phase-2 policy keeps `RestoreWork.stage = 'invalidate'` and the full `remainingGroups` list, including after acknowledgement and reconstruction.
+Startup continues refusing `GroupUnavailableError({ reason: 'restore-pending' })`. Cleanup and all restored-device network workers remain stopped.
+Package invalidation/rotation and restored-group resynchronisation remain phase-4 work. Undeclared backup restoration remains outside the supported model.

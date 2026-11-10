@@ -1,7 +1,9 @@
 import * as mls from '@kumiai/mls'
+import { openWelcome } from '@kumiai/mls-hub'
 import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import { createRegistryFixture } from './fixtures/registry.js'
 import { alternateWireWelcome } from './fixtures/registry-welcome.js'
 
 test('alternate Welcome really joins', async () => {
@@ -50,5 +52,35 @@ test('alternate Welcome really joins', async () => {
     expect(bundles[0]).toEqual(snapshots[0])
   } finally {
     spy.mockRestore()
+  }
+})
+
+test('identity alone after database loss cannot decrypt exact or alternate old Welcomes', async () => {
+  const wire = await alternateWireWelcome()
+  expect(wire.exact.findMemberLeafIndex(wire.identity.id)).not.toBeNull()
+  expect(wire.alternateHandle.findMemberLeafIndex(wire.identity.id)).not.toBeNull()
+  const lost = await createRegistryFixture({
+    groupID: wire.exact.groupID,
+    identity: wire.identity,
+    mode: 'real-mls',
+    setup: 'empty',
+  })
+  const decrypt = vi.spyOn(mls, 'processWelcome')
+  try {
+    decrypt.mockClear()
+    for (const welcome of [wire.original, wire.alternate]) {
+      await expect(
+        openWelcome(lost.packages.sources, {
+          identity: wire.identity,
+          invite: wire.invite,
+          welcome,
+        }),
+      ).rejects.toThrow()
+      expect(decrypt, 'old package material is absent before MLS decrypt').not.toHaveBeenCalled()
+    }
+    expect(await lost.device.groups.list()).toEqual([])
+  } finally {
+    decrypt.mockRestore()
+    await lost.close()
   }
 })

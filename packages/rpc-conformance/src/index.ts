@@ -236,3 +236,4 @@ export {
   createMemorySourceWire,
   createMemorySourceWireAuthority,
 } from './source-wire.js'
+export { testWelcomeRestoreConformance } from './welcome-restore.js'

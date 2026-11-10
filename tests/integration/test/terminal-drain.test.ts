@@ -17,12 +17,59 @@ import { expect, test, vi } from 'vitest'
 import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
 import { createLedgerEntrySlot } from '../../../packages/mls-rpc/src/mls.js'
 import { createRegistryGroupMLS } from '../../../packages/mls-rpc/src/registry-group-mls.js'
+import { createDevicePackages } from '../../../packages/mls-rpc/test/fixtures/device-packages.js'
 import { createRealGroup } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import { createRegistryCryptoGroup } from '../../../packages/mls-rpc/test/fixtures/registry-crypto.js'
+import { createFixtureRegistry } from '../../../packages/mls-rpc/test/fixtures/registry-restoration.js'
+import { keys, restoreFixture } from '../../../packages/mls-rpc/test/fixtures/restore-quarantine.js'
 import { flushReady } from '../../../packages/mls-rpc/test/fixtures/source-executor.js'
 import { createHubMux } from '../../../packages/rpc/src/hub-mux.js'
 import { buildRemoveCommit, type Member, makeMember, restoreMemberHandle } from './app-lane-e2e.js'
 import { createWireHub } from './log-hub-over-wire.js'
+
+test('declared backup retains terminal plaintext for reconstructed canonical completion', async () => {
+  const f = await restoreFixture(true, undefined, false, 'real-mls', {
+    'terminal-host-effect': new Map(),
+  })
+  const construct = () =>
+    createFixtureRegistry({
+      persistence: f.device,
+      providerID: f.device.providerID,
+      packages: createDevicePackages(f.device),
+      recovery: { identity: f.identity, options: {} },
+    })
+  let registry = construct()
+  try {
+    await registry.declareRestoredFromBackup()
+    await expect(registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+    expect(await f.capability().read(keys[0].groupID, (reads) => reads.pendingFrames(1))).toEqual([
+      f.pending,
+    ])
+    await registry.dispose()
+    f.reopen()
+    registry = construct()
+    const completion = createHandlerCompletion({ persistence: f.device.groups, key: keys[0] })
+    await expect(registry.start()).rejects.toMatchObject({ reason: 'restore-pending' })
+    await completion.transact([f.pending.frame.id], async (tx, records) => {
+      expect(records).toEqual([f.pending])
+      const rows = tx.rows['terminal-host-effect']
+      if (rows === undefined) throw new Error('Missing host namespace')
+      rows.set(f.pending.idempotencyKey, new Uint8Array(f.pending.payload))
+    })
+    expect(f.db.snapshot()['terminal-host-effect']?.get(f.pending.idempotencyKey)).toEqual(
+      f.pending.payload,
+    )
+    expect(await f.capability().read(keys[0].groupID, (reads) => reads.pendingFrames(1))).toEqual(
+      [],
+    )
+    expect(f.privateOpens()).toBe(0)
+    expect(f.sourceRestore).not.toHaveBeenCalled()
+    expect(f.network).not.toHaveBeenCalled()
+  } finally {
+    await registry.dispose()
+    vi.restoreAllMocks()
+  }
+})
 
 test('abandon releases a real MLS revoke blocked on an application submission', async () => {
   const group = await createRealGroup(1, 'abandon-submission-drain')

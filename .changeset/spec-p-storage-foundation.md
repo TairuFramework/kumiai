@@ -111,8 +111,8 @@ Phase 2.3c adds durable application publication and retirement drainage:
   prevents resuming superseded resync work while preserving owed outcomes and Welcome obligations.
 - Accepted plaintext and capture-inspection byte fields own their bytes even for Node Buffer inputs.
 
-Default handlers, publication and external status delivery remain at least once. Declared restore
-(2.3e), HTTP smoke (2.4), real provider faults and child-process SIGKILL evidence remain outstanding.
+Default handlers, publication and external status delivery remain at least once.
+HTTP smoke, real provider faults and child-process SIGKILL evidence remain outstanding.
 
 Phase 2.3d adds handler completion and batching:
 
@@ -129,3 +129,30 @@ Document exact-key handler policies, authenticated metadata, transactional side 
 Terminal-first self-removal blocks private crypto and network continuations while saved plaintext drains through canonical completion.
 Portable saved-ID assertions and memory reconstruction complement production traversal/control-route witnesses.
 Provider fault, HTTP smoke and child-process SIGKILL evidence remain pending in later phases.
+
+Phase 2.3e supplies source containment, transactional Welcome installation and declared restore quarantine:
+
+- **Breaking -- Welcome:** `BundleSource.kind` is required. `openWelcome` returns `{joined, packageUse}` or `{refused: 'package-consumed', packageUse}`.
+  Registry seeds require `packageUse`, explicitly `null` for genesis. Ordinary burn, device/ref-wide receipt, installation and cleanup debt co-commit across aliases.
+  Last-resort packages remain reusable. Receipts prove consumption rather than membership. Managed hosts remove separate post-save consumption.
+- **Breaking -- registry construction:** required matched package participants share the device provider, owner and database loss boundary.
+  Source/store identities, kinds, uniqueness and bijection are validated before use. Package keys, group trust, receipts and restore work share that loss boundary.
+- **Breaking -- managed access:** callback-based private reads, mutations, replacements and refreshes are removed.
+  Public copied `GroupReadSnapshot` and `PublicControlSnapshot` replace handle/journal exposure. Named commands own builders, validation, adoption, rotation and recovery.
+  Managed requests, candidates and switches use opaque references. Standalone `UnmanagedHandleAccess` retains its distinct trusted raw-handle/key boundary.
+- **Breaking -- source transport:** registry gates bind exact incarnation and lifecycle generation at invocation.
+  Closing admission precedes terminal/switch/readmission submission and remains closed through unknown outcomes.
+  Proven rollback permits fresh authority. Old gates, facades and prepared results never revive. Hosts reconstruct every peer and adapter after displacement.
+  `GroupCrypto.exportSecret` remains unchanged. Returned epoch bytes remain host-owned.
+- Device cleanup now starts after normal startup or proven installation. Adapter calls release device ownership and use the shared device network policy.
+  Retirement and registry replacement preserve debt. Disposal stops timers and awaits started adapter calls outside ownership.
+  Unsupported targeted removal retains debt until expiry. Retired Welcome obligations keep separate host delivery authority and repeat after acceptance-before-deletion crashes.
+- **Breaking -- restored databases:** declare backup restoration before device use with `declareRestoredFromBackup()`.
+  Startup quarantines every listed group before publication, failing certified and unproven restored debt with stable `database-restored` events.
+  Original failure payloads survive reconstruction and acknowledgement. Terminal saved plaintext completes through canonical completion without source crypto or network.
+  Phase 2 retains `RestoreWork.stage='invalidate'` and the full group list, refusing startup until later package and resynchronisation work is implemented.
+- Every retained handler requires pending storage and canonical exact-key `completion`. `recoveryCompletion` remains separate.
+  Custom completion without ordered coverage leaves its traversal cursor volatile and cannot advance durable cursors.
+
+Shared source-authority and Welcome/restore contracts run on real MLS and the sealed-memory double.
+Memory reconstruction evidence does not close real-provider faults, HTTP/buffered transport, package stages or child-process SIGKILL gates.

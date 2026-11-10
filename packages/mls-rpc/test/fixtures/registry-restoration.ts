@@ -1,6 +1,7 @@
 import type { GroupHandle } from '@kumiai/mls'
 import { vi } from 'vitest'
 
+import * as cleanup from '../../src/device-cleanup.js'
 import type { GroupTransaction } from '../../src/persistence-types.js'
 import { createGroupHandleRegistry } from '../../src/registry/registry.js'
 import * as restoration from '../../src/registry/restore.js'
@@ -16,6 +17,13 @@ const restorations = new WeakMap<
 >()
 const realState = restoration.restoreRegistryState
 const realCandidate = restoration.restoreRegistryCandidate
+const createCleanup = cleanup.createDeviceCleanup
+const cleanups = new WeakMap<object, ReturnType<typeof createCleanup>>()
+export function fixtureDeviceCleanup(device: object) {
+  const worker = cleanups.get(device)
+  if (worker === undefined) throw new Error('Missing registry device cleanup worker')
+  return worker
+}
 function instrumentRestoration(): void {
   if (!vi.isMockFunction(restoration.restoreRegistryState))
     vi.spyOn(restoration, 'restoreRegistryState').mockImplementation(
@@ -38,6 +46,12 @@ export function createFixtureRegistry<TTx extends GroupTransaction>(
   },
 ) {
   instrumentRestoration()
+  if (!vi.isMockFunction(cleanup.createDeviceCleanup))
+    vi.spyOn(cleanup, 'createDeviceCleanup').mockImplementation((params) => {
+      const worker = createCleanup(params)
+      cleanups.set(params.persistence, worker)
+      return worker
+    })
   const { restore, restoreCandidate, ...managed } = params
   const registry = createGroupHandleRegistry(managed)
   const previous = restorations.get(params.recovery.identity)

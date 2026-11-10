@@ -158,6 +158,7 @@ export type ConformanceBundleSource<TBundle = unknown> = {
   receipt(ref: string): Promise<{ groupID: string } | null>
 }
 
+export type ConformanceDeviceCleanupResult = 'removed' | 'expired' | 'retry' | 'unsupported'
 export type ConformanceDevicePackageAdapters<TBundle = unknown> = {
   providerID: string
   ownerDID: string
@@ -170,7 +171,7 @@ export type ConformanceDevicePackageAdapters<TBundle = unknown> = {
     store: ConformanceKeyPackagePoolStore | ConformanceLastResortStore
   }>
   rotateAvailability(): Promise<void>
-  cleanup(row: ConformanceHubCleanupRow): Promise<'removed' | 'expired' | 'retry' | 'unsupported'>
+  cleanup(row: ConformanceHubCleanupRow): Promise<ConformanceDeviceCleanupResult>
 }
 
 export type ConformanceLastResortStore = Omit<ConformanceKeyPackagePoolStore, 'list' | 'put'> & {

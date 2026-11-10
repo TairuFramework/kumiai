@@ -83,6 +83,8 @@ export async function alternateWireWelcome(): Promise<{
   alternate: Uint8Array
   exact: GroupHandle
   alternateHandle: GroupHandle
+  identity: OwnIdentity
+  invite: Awaited<ReturnType<typeof createInvite>>['invite']
 }> {
   const identity = randomIdentity()
   const options: GroupOptions = {
@@ -136,7 +138,7 @@ export async function alternateWireWelcome(): Promise<{
   }
   const exact = await join(original)
   const alternateHandle = await join(alternate)
-  return { original, alternate, exact, alternateHandle }
+  return { original, alternate, exact, alternateHandle, identity, invite }
 }
 
 export async function createRegistryWelcomeHistory(params: {

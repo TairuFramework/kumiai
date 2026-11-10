@@ -11,6 +11,7 @@ import {
 import { finaliseAppSettlementsResult } from '../app-settlement.js'
 import { bindRegistryCheckpoint } from '../checkpoint.js'
 import { retirementDomain } from '../closing-preparation.js'
+import { createDeviceCleanup } from '../device-cleanup.js'
 import { bindDeviceLifecycleState, type DeviceLifecycleState } from '../device-lifecycle.js'
 import { validateDevicePackages } from '../device-packages.js'
 import type { ClosingPreparation, Prepared } from '../entry-capability.js'
@@ -301,6 +302,12 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         throw new GroupUnavailableError({ reason: 'restore-pending' })
     },
   }
+  const cleanup = createDeviceCleanup({
+    persistence,
+    packages,
+    signal: finaliserStop.signal,
+    assertDeviceNetwork: () => lifecycle.assertCurrent(),
+  })
   function declareRestoredFromBackup(): Promise<void> {
     try {
       capability.assertRoot()
@@ -360,6 +367,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       }
       started = true
       lifecycleState.phase = 'started'
+      cleanup.kick()
     })()
     try {
       await starting
@@ -1134,7 +1142,12 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     }
     disposal = (async () => {
       try {
-        await Promise.allSettled([...(starting === null ? [] : [starting]), ...inflight])
+        // Adapter calls may use device roots. Drain them before acquiring any owner.
+        await Promise.allSettled([
+          cleanup.stop(),
+          ...(starting === null ? [] : [starting]),
+          ...inflight,
+        ])
         const results = await Promise.allSettled(
           [...slots].map(async ([groupID, slot]) => {
             const key = slot.hooks?.key ?? slot.owner?.key
@@ -1235,6 +1248,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       try {
         const result = await track(seed(group, { ...options, packageUse }))
         groupSlot(result.key.groupID).pendingHandoff = closing ? null : result.reservation
+        cleanup.kick()
         return result.key
       } catch (error) {
         await diagnoseFailure(error)

@@ -667,7 +667,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           sourceID: 'hub',
           ref: 'package',
           kind: 'ordinary' as const,
-          notAfter: 12345,
+          notAfter: Math.floor(Date.now() / 1000) + 3600,
         }
         await fixture.device.transition(
           { mutationID: 'device-cleanup', expectedRevision: device.revision, group: null },

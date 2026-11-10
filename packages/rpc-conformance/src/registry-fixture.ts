@@ -410,3 +410,23 @@ export type ConformanceSourceAuthorityFixture<THandle> = Omit<
   }
   reopen(): Promise<ConformanceSourceAuthorityFixture<THandle>>
 }
+
+export type ConformanceWelcomeRestoreFixture<THandle> = Omit<
+  ConformanceRegistryFixture<THandle>,
+  'reopen'
+> & {
+  prepareWelcomePair(kind: ConformancePackageUse['kind']): Promise<{
+    first: { handle: THandle; packageUse: ConformancePackageUse }
+    second: { handle: THandle; packageUse: ConformancePackageUse }
+  }>
+  seedRestoreEntries(): Promise<
+    Array<{
+      key: ConformanceGroupKey
+      entry: ConformanceStorageAppOutboxEntry
+      certified: boolean
+    }>
+  >
+  cleanupPass(): Promise<void>
+  cleanupResults(results: Array<'removed' | 'expired' | 'retry' | 'unsupported'>): void
+  reopen(): Promise<ConformanceWelcomeRestoreFixture<THandle>>
+}

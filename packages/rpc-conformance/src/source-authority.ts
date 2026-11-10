@@ -1030,6 +1030,11 @@ export function testSourceAuthorityConformance<THandle>(params: {
           try {
             await f.authority.prepareAlias('cleanup')
             active = f.witness.invoke('cleanup')
+            await f.witness.flushReady()
+            expect(
+              f.witness.counts().publish,
+              'production cleanup debt reaches the adapter probe',
+            ).toBeGreaterThan(0)
             await pause.entered
             const before = (await f.authority.deviceRead()) as { revision: number }
             await f.witness.invoke('provisionPackage')

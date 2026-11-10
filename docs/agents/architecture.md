@@ -75,6 +75,8 @@ and any matching anchor landed mark. A failed transaction leaves the live handle
 stores unchanged. The host resolves ambiguous state saves; the peer resolves state-free control
 applies by reading `lastMutation()`, with backoff capped at 15 seconds.
 
+The following raw build/adopt wiring describes standalone hosts. Managed hosts use named registry commands.
+
 `build(op)` produces a speculative candidate, exact commit bytes and a complete invitation artifact.
 `adopt(journal, expected, write)` compares the source identity, preserves ratchet progress and saves
 the candidate with its control changes. Outcomes remain durable until `ack(id)`. Welcome delivery
@@ -113,6 +115,34 @@ holds later events in that protocol. Live log-intent pushes await a retained fet
 later protocol or inbox frames can open for that group. A failed fetch retries while holding this
 ingress queue. A hung fetch stalls the group's live opens and retains queued ciphertext in memory.
 The delivery worker runs outside the commit and app-lane mutexes.
+
+## Managed device lifecycle
+
+Managed hosts use one `DevicePersistence` coordinator for groups, kinded packages, canonical receipts, cleanup and restore work.
+The [Welcome wiring example](../../packages/mls-hub/README.md) supplies matched provider/owner/source/store participants.
+Ordinary installation consumes a device/ref once across aliases in the same transaction as group installation.
+Last-resort packages remain reusable, with authenticated spent-group identity preventing reinstallations.
+Device cleanup runs after normal startup or proven installation, outside ownership during adapter calls.
+Cleanup debt survives retirement and replacement. Disposal stops timers and drains started calls before acquiring owners.
+Retired Welcome delivery retains separate host transport authority and deletes obligations only after acceptance.
+
+Managed registry access exposes copied data and named commands. Builders, recovery and switches keep reusable private authority inside commands.
+Source wire gates bind exact incarnation and lifecycle generation at actual transport invocation.
+Displacement or rollback requires reconstructing peers and adapters with fresh admission. Old references remain revoked.
+`GroupCrypto.exportSecret` stays unchanged, with returned epoch bytes owned by the host.
+Standalone raw handles and retained raw keys remain trusted host boundaries.
+
+Each retained handler requires atomic pending storage and exact-key canonical `completion`, independently of `recoveryCompletion`.
+Custom completion without ordered coverage cannot advance durable cursors. Its traversal cursor remains volatile.
+After terminal, completion opens sealed saved plaintext and cursor records without restoring MLS state or invoking source transport.
+
+Backup restoration requires `declareRestoredFromBackup()` before device use. Startup quarantines groups before publication and certified finalisation.
+Stable `database-restored` events preserve original failure data and replay until acknowledged. Saved plaintext completion remains available.
+Phase 2 retains the full `invalidate` work list and refuses startup with `restore-pending`, including after acknowledgement and reconstruction.
+Package invalidation/rotation and restored-group resynchronisation remain phase-4 work. Undeclared restoration remains outside the model.
+
+The source-authority and Welcome/restore conformance wrappers run against real MLS and the sealed-memory double.
+Contract gates include both wrappers in the complete mls-rpc package run. See its [migration guide](../../packages/mls-rpc/README.md).
 
 ## Stated residuals
 
