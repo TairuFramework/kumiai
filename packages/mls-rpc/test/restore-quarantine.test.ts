@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createHandlerCompletion } from '../src/handler-completion.js'
+import { memoryGroupOwnerQueues } from '../src/memory-group-persistence.js'
 import { memoryTransactionEntry } from '../src/memory-group-state.js'
 import { createRestoreQuarantineWriter } from '../src/memory-incarnation-stores.js'
+import type { MemoryTransaction, TransactionalGroupEffects } from '../src/persistence-types.js'
 import { memoryFaults } from '../src/testing.js'
 import { keys, restoreFixture, savedEntry, work } from './fixtures/restore-quarantine.js'
 
@@ -179,6 +181,49 @@ for (const supplied of [false, true])
       }
       await f.quarantine()
       expect((await f.view(keys[0])).entries).toEqual([])
+    })
+
+    test('restore captures the status effect getter once before finalisation', async () => {
+      let armed = false
+      let phase = (): string | undefined => undefined
+      const getterPhases: Array<string | undefined> = []
+      const effectPhases: Array<string | undefined> = []
+      const called: Array<string> = []
+      const committed: Array<string> = []
+      const statusEffect: NonNullable<TransactionalGroupEffects<MemoryTransaction>['outbox']> =
+        async function (this: TransactionalGroupEffects<MemoryTransaction>, tx, event) {
+          expect(this, 'captured status effect retains its receiver').toBe(effects)
+          effectPhases.push(memoryTransactionEntry(tx.rows)?.phase)
+          called.push(event.id)
+          tx.onCommit(() => committed.push(event.id))
+        }
+      const effects: TransactionalGroupEffects<MemoryTransaction> = {
+        get outbox() {
+          if (!armed) return undefined
+          getterPhases.push(phase())
+          return getterPhases.length === 1 ? statusEffect : undefined
+        },
+      }
+      const f = await restoreFixture(supplied, effects)
+      const owners = memoryGroupOwnerQueues(f.db)
+      if (owners === undefined) throw new Error('Missing restore ownership queues')
+      phase = () => owners.current()?.phase
+      armed = true
+      await f.quarantine()
+      expect(getterPhases, 'one getter evaluation in work before finalisation').toEqual(['work'])
+      const expected = [
+        '["database-restored","declared-backup","restore-A",1,7]',
+        '["database-restored","declared-backup","restore-A",1,9]',
+        '["database-restored","declared-backup","restore-A",2,7]',
+        '["database-restored","declared-backup","restore-A",2,9]',
+      ]
+      expect(called, 'one transactional status effect per restored entry').toEqual(expected)
+      expect(effectPhases).toEqual(['effects', 'effects', 'effects', 'effects'])
+      expect(committed, 'every status effect participates in the proven transaction').toEqual(
+        expected,
+      )
+      expect((await f.view(keys[0])).entries).toEqual([])
+      expect((await f.view(keys[1])).entries).toEqual([])
     })
 
     test('restore proof exposes hold failure events and removal together', async () => {

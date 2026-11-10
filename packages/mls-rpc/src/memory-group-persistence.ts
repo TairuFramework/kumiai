@@ -1877,6 +1877,7 @@ export function createMemoryGroupCoordinator(params: {
         )
           throw new GroupStateConflictError('Restore lifetime conflict')
         const events: Array<AppStatusEvent> = []
+        const outboxEffect = entry.callback(() => effects?.outbox?.bind(effects))
         await entry.enter('finalise')
         const beforeEffects = await coordinateMemoryTransaction(tx, async (tx) => {
           const raw = createUnlockedGroupStateStores({ tx, groupID: change.groupID, atRest })
@@ -1911,7 +1912,7 @@ export function createMemoryGroupCoordinator(params: {
         })
         await entry.enter('effects')
         for (const event of events)
-          await entry.callback(() => effects?.outbox?.(tx, copyStoredValue(event)))
+          await entry.callback(() => outboxEffect?.(tx, copyStoredValue(event)))
         await entry.enter('account')
         await coordinateMemoryTransaction(tx, async (tx) => {
           for (const namespace of new Set([...groupNamespaces, ...deviceNamespaces])) {
