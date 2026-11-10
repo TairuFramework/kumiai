@@ -11,6 +11,7 @@ import {
 import { finaliseAppSettlementsResult } from '../app-settlement.js'
 import { bindRegistryCheckpoint } from '../checkpoint.js'
 import { retirementDomain } from '../closing-preparation.js'
+import { bindDeviceLifecycleState, type DeviceLifecycleState } from '../device-lifecycle.js'
 import { validateDevicePackages } from '../device-packages.js'
 import type { ClosingPreparation, Prepared } from '../entry-capability.js'
 import {
@@ -272,25 +273,31 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   const finaliserStop = new AbortController()
   let starting: Promise<void> | null = null
   let started = false
-  let lifecycleState: 'pristine' | 'declaring' | 'starting' | 'started' | 'disposed' = 'pristine'
+  const lifecycleState: DeviceLifecycleState = { phase: 'pristine', restoreDeclared: false }
+  bindDeviceLifecycleState(registryBinding, lifecycleState)
   let declaration: Promise<void> | null = null
-  const restore = createRegistryRestore({ persistence })
+  const restore = createRegistryRestore({ persistence, signal: finaliserStop.signal })
   const lifecycle: DeviceLifecycle = {
-    async beforeUse() {
-      capability.assertRoot()
-      assertOpen()
-      // Claim use synchronously, before startup or any owner acquisition can yield.
-      if (lifecycleState === 'pristine') lifecycleState = 'starting'
-      if (lifecycleState === 'declaring') {
-        if (declaration === null) throw new GroupUnavailableError({ reason: 'restore-pending' })
-        await declaration
-      }
-      await initialise()
-      lifecycle.assertCurrent()
+    beforeUse() {
+      return track(
+        (async () => {
+          capability.assertRoot()
+          assertOpen()
+          // Claim use synchronously, before startup or any owner acquisition can yield.
+          if (lifecycleState.phase === 'pristine') lifecycleState.phase = 'starting'
+          if (lifecycleState.phase === 'declaring') {
+            if (declaration === null) throw new GroupUnavailableError({ reason: 'restore-pending' })
+            await declaration
+          }
+          assertOpen()
+          await initialise()
+          lifecycle.assertCurrent()
+        })(),
+      )
     },
     assertCurrent() {
       assertOpen()
-      if (lifecycleState === 'declaring')
+      if (lifecycleState.restoreDeclared)
         throw new GroupUnavailableError({ reason: 'restore-pending' })
     },
   }
@@ -298,9 +305,10 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     try {
       capability.assertRoot()
       assertOpen()
-      if (lifecycleState !== 'pristine' && lifecycleState !== 'declaring')
+      if (lifecycleState.phase !== 'pristine' && lifecycleState.phase !== 'declaring')
         throw new TypeError('Backup restore must be declared before device use')
-      lifecycleState = 'declaring'
+      lifecycleState.restoreDeclared = true
+      lifecycleState.phase = 'declaring'
       if (declaration !== null) return declaration
       const pending = track(restore.declare())
       declaration = pending
@@ -334,12 +342,15 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     if (starting !== null) return await starting
     starting = (async () => {
       const device = await persistence.load()
+      assertOpen()
       if (device.restoreWork !== null) {
-        lifecycleState = 'declaring'
+        lifecycleState.restoreDeclared = true
+        lifecycleState.phase = 'declaring'
         declaration ??= Promise.resolve()
       }
       await restore.resumeQuarantine()
       const lifetimes = await persistence.groups.list()
+      assertOpen()
       if (lifetimes.some((value) => value.restorePending))
         throw new GroupUnavailableError({ reason: 'restore-pending' })
       for (const lifetime of lifetimes) {
@@ -348,7 +359,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         void pending.catch(() => {})
       }
       started = true
-      lifecycleState = 'started'
+      lifecycleState.phase = 'started'
     })()
     try {
       await starting
@@ -368,10 +379,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         if (lifetime === null) return
         for (let incarnation = 1; incarnation <= lifetime.latestIncarnation; incarnation++) {
           // Terminal rows belong to the saved-handler drain and its clearing transaction.
-          await finaliseAppSettlementsResult({
+          const result = await finaliseAppSettlementsResult({
             persistence: persistence.groups,
             key: { groupID, incarnation },
           })
+          if (result.kind === 'restore-pending') return
         }
         return
       } catch (error) {
@@ -396,8 +408,11 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
   }
   async function settleAppPublications(groupID: string): Promise<void> {
     capability.assertRoot()
+    return await track(settleAppPublicationsOwned(groupID))
+  }
+  async function settleAppPublicationsOwned(groupID: string): Promise<void> {
     // Completion must neither claim source use nor recursively start the device.
-    if (lifecycleState === 'declaring') return
+    if (lifecycleState.phase === 'declaring') return
     if (!started) {
       if ((await persistence.load()).restoreWork !== null) return
       const lifetime = await persistence.groups.load(groupID)
@@ -1109,7 +1124,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     }
     if (disposal !== null) return disposal
     closing = true
-    lifecycleState = 'disposed'
+    lifecycleState.phase = 'disposed'
     disposeSwitches()
     finaliserStop.abort(new DisplacedGroupHandleError('Registry is disposed'))
     for (const slot of slots.values()) {

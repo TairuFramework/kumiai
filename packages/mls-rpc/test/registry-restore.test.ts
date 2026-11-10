@@ -8,6 +8,7 @@ import { createGroupCrypto } from '../src/crypto.js'
 import { deviceEntryCapability } from '../src/device-entry-capability.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
+import { memoryGroupOwnerQueues } from '../src/memory-group-persistence.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import type { PendingCommitFault } from '../src/persistence-types.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
@@ -194,6 +195,380 @@ describe('registry backup restore', () => {
       }
     },
   )
+
+  test('delayed completion cannot publish debt after declaration commits', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const { registry } = restoredRegistry(f)
+    const storage = registrySafety(registry)
+    if (storage === null) throw new Error('Missing storage authority')
+    const captured = deferred<void>()
+    const release = deferred<void>()
+    const load = f.device.load.bind(f.device)
+    const spy = vi.spyOn(f.device, 'load').mockImplementationOnce(async () => {
+      const record = await load()
+      expect(record.restoreWork).toBeNull()
+      captured.resolve()
+      await release.promise
+      return record
+    })
+    const completion = storage.settleAppPublications('restore-A')
+    try {
+      await captured.promise
+      await registry.declareRestoredFromBackup()
+      release.resolve()
+      await completion
+      await expect(registry.start()).rejects.toMatchObject(held)
+      const work = (await f.device.load()).restoreWork
+      if (work === null) throw new Error('Missing declared work')
+      for (const key of keys) {
+        const view = await f.view(key)
+        expect(view.entries).toEqual([])
+        expect(
+          view.events.filter((event) => event.kind === 'published'),
+          'declaration prevents published events',
+        ).toEqual([])
+        expect(
+          view.events.filter((event) => event.kind === 'failed'),
+          'both debt classes retain original data',
+        ).toEqual(
+          [7, 9].map((seq) => ({
+            ...key,
+            id: JSON.stringify(['database-restored', work.id, key.groupID, key.incarnation, seq]),
+            kind: 'failed',
+            reason: 'database-restored',
+            entry: { ...savedEntry(key.incarnation, seq), status: 'failed' },
+          })),
+        )
+      }
+      const completionPort = createHandlerCompletion({ persistence: f.device.groups, key: keys[0] })
+      await completionPort.transact([f.pending.frame.id], async (_tx, records) => {
+        expect(records).toEqual([f.pending])
+      })
+      expect(await f.capability().read('restore-A', (reads) => reads.pendingFrames(1))).toEqual([])
+      expect(f.privateOpens()).toBe(0)
+    } finally {
+      release.resolve()
+      spy.mockRestore()
+      await completion
+      await registry.dispose()
+    }
+  })
+
+  test('queued certified finalisation revalidates declaration inside its transaction', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const { registry } = restoredRegistry(f)
+    const key = keys[1]
+    const captured = deferred<void>()
+    const releaseList = deferred<void>()
+    const list = f.device.groups.list.bind(f.device.groups)
+    vi.spyOn(f.device.groups, 'list').mockImplementationOnce(async () => {
+      const lifetimes = await list()
+      captured.resolve()
+      await releaseList.promise
+      return lifetimes
+    })
+    const declaring = registry.declareRestoredFromBackup()
+    await captured.promise
+    const entry = f.capability()
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const blocker = entry.read(key.groupID, async () => {
+      entered.resolve()
+      await release.promise
+    })
+    await entered.promise
+    const finalise = entry.finaliseCertifiedApp(key, 7).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    try {
+      releaseList.resolve()
+      await declaring
+      release.resolve()
+      await blocker
+      const result = await finalise
+      expect(result, 'queued finaliser refuses declared device').toMatchObject(held)
+      expect((await f.view(key)).events.filter((event) => event.kind === 'published')).toEqual([])
+      await expect(registry.start()).rejects.toMatchObject(held)
+      expect((await f.view(key)).events.filter((event) => event.kind === 'failed')).toHaveLength(2)
+    } finally {
+      releaseList.resolve()
+      release.resolve()
+      await blocker
+      await finalise
+      await declaring
+      await registry.dispose()
+    }
+  })
+
+  test('declaration during finaliser effects rolls back before submission', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const hooks: Array<string> = []
+    const f = await restoreFixture(
+      false,
+      {
+        async outbox(tx, event) {
+          if (event.kind !== 'published') return
+          tx.onCommit(() => {
+            hooks.push('commit')
+          })
+          tx.onRollback(() => {
+            hooks.push('rollback')
+          })
+          entered.resolve()
+          await release.promise
+        },
+      },
+      false,
+    )
+    const { registry } = restoredRegistry(f)
+    const finalise = f
+      .capability()
+      .finaliseCertifiedApp(keys[1], 7)
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    let declaring: Promise<void> | undefined
+    try {
+      await entered.promise
+      declaring = registry.declareRestoredFromBackup()
+      release.resolve()
+      expect(await finalise).toMatchObject(held)
+      await declaring
+      expect(hooks, 'aborted finalisation settles rollback hooks only').toEqual(['rollback'])
+      expect((await f.view(keys[1])).events.filter((event) => event.kind === 'published')).toEqual(
+        [],
+      )
+      await expect(registry.start()).rejects.toMatchObject(held)
+      const failed = (await f.view(keys[1])).events.filter((event) => event.kind === 'failed')
+      expect(failed.map((event) => event.entry.data)).toEqual([
+        savedEntry(2, 7).data,
+        savedEntry(2, 9).data,
+      ])
+    } finally {
+      release.resolve()
+      await finalise
+      await declaring
+      await registry.dispose()
+    }
+  })
+
+  test('finaliser outcome drainage revalidates declaration before submission', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const { registry } = restoredRegistry(f)
+    const owners = memoryGroupOwnerQueues(f.db)
+    if (owners === undefined) throw new Error('Missing owners')
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const run = owners.run
+    owners.run = (kind, scopes, body, options) =>
+      run(
+        kind,
+        scopes,
+        async (entry) => {
+          if (kind === 'transition' && scopes.groupID === 'restore-A') {
+            const enter = entry.enter.bind(entry)
+            entry.enter = async (phase) => {
+              await enter(phase)
+              if (phase === 'outcome') {
+                entered.resolve()
+                await release.promise
+              }
+            }
+          }
+          return body(entry)
+        },
+        options,
+      )
+    const finalise = f
+      .capability()
+      .finaliseCertifiedApp(keys[1], 7)
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      )
+    let declaring: Promise<void> | undefined
+    try {
+      await entered.promise
+      declaring = registry.declareRestoredFromBackup()
+      release.resolve()
+      expect(await finalise, 'outcome drainage cannot submit stale finalisation').toMatchObject(
+        held,
+      )
+      await declaring
+      expect((await f.view(keys[1])).events.filter((event) => event.kind === 'published')).toEqual(
+        [],
+      )
+      await expect(registry.start()).rejects.toMatchObject(held)
+      expect(
+        (await f.view(keys[1])).events.filter((event) => event.kind === 'failed'),
+      ).toHaveLength(2)
+    } finally {
+      release.resolve()
+      await finalise
+      await declaring
+      owners.run = run
+      await registry.dispose()
+    }
+  })
+
+  test('startup waiting for declaration cannot outlive disposal', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const { registry } = restoredRegistry(f)
+    const captured = deferred<void>()
+    const releaseDeclaration = deferred<void>()
+    const releaseQuarantine = deferred<void>()
+    const load = f.device.load.bind(f.device)
+    vi.spyOn(f.device, 'load').mockImplementationOnce(async () => {
+      const record = await load()
+      captured.resolve()
+      await releaseDeclaration.promise
+      return record
+    })
+    const entry = deviceEntryCapability(f.device)
+    if (entry === null) throw new Error('Missing device capability')
+    const quarantine = entry.quarantineRestoredGroup.bind(entry)
+    const worker = vi
+      .spyOn(entry, 'quarantineRestoredGroup')
+      .mockImplementation(async (request) => {
+        await releaseQuarantine.promise
+        return quarantine(request)
+      })
+    const declaring = registry.declareRestoredFromBackup()
+    await captured.promise
+    const starting = registry.start().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    let disposed = false
+    const disposing = registry.dispose().then(() => {
+      disposed = true
+    })
+    try {
+      await flushReady()
+      expect(disposed, 'disposal drains outstanding declaration').toBe(false)
+      releaseDeclaration.resolve()
+      await declaring
+      await flushReady()
+      expect(worker, 'disposed registry must not begin quarantine').not.toHaveBeenCalled()
+      expect(await starting).toMatchObject({ name: 'DisplacedGroupHandleError' })
+      await disposing
+      expect(disposed).toBe(true)
+      await flushReady()
+      expect(worker).not.toHaveBeenCalled()
+    } finally {
+      releaseDeclaration.resolve()
+      releaseQuarantine.resolve()
+      await Promise.allSettled([declaring, starting, disposing])
+    }
+  })
+
+  test('registry replacement cannot reopen declared finalisation policy', async () => {
+    const f = await restoreFixture(false, undefined, false)
+    const first = restoredRegistry(f).registry
+    await first.declareRestoredFromBackup()
+    await first.dispose()
+    const second = restoredRegistry(f).registry
+    try {
+      await expect(
+        f.capability().finaliseCertifiedApp(keys[1], 7),
+        'replacement keeps the device declaration authoritative',
+      ).rejects.toMatchObject(held)
+      expect((await f.view(keys[1])).events.filter((event) => event.kind === 'published')).toEqual(
+        [],
+      )
+      await expect(second.start()).rejects.toMatchObject(held)
+      expect(
+        (await f.view(keys[1])).events.filter((event) => event.kind === 'failed'),
+      ).toHaveLength(2)
+    } finally {
+      await second.dispose()
+    }
+  })
+
+  test.each([1, 2])('disposal revalidates startup after device read %s', async (pauseAt) => {
+    const f = await restoreFixture(false)
+    const { registry } = restoredRegistry(f)
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const load = f.device.load.bind(f.device)
+    let reads = 0
+    vi.spyOn(f.device, 'load').mockImplementation(async () => {
+      const record = await load()
+      if (++reads === pauseAt) {
+        entered.resolve()
+        await release.promise
+      }
+      return record
+    })
+    const entry = deviceEntryCapability(f.device)
+    if (entry === null) throw new Error('Missing device capability')
+    const worker = vi.spyOn(entry, 'quarantineRestoredGroup')
+    const starting = registry.start().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    try {
+      await entered.promise
+      let disposed = false
+      const disposing = registry.dispose().then(() => {
+        disposed = true
+      })
+      await flushReady()
+      expect(disposed).toBe(false)
+      release.resolve()
+      await disposing
+      expect(
+        worker,
+        'disposed startup does not submit quarantine after a stale device read',
+      ).not.toHaveBeenCalled()
+      expect(await starting).toMatchObject({ name: 'DisplacedGroupHandleError' })
+    } finally {
+      release.resolve()
+      await starting
+      await registry.dispose()
+    }
+  })
+
+  test('disposal drains started quarantine and prevents further groups', async () => {
+    const f = await restoreFixture(false)
+    const { registry } = restoredRegistry(f)
+    const entry = deviceEntryCapability(f.device)
+    if (entry === null) throw new Error('Missing device capability')
+    const quarantine = entry.quarantineRestoredGroup.bind(entry)
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const worker = vi
+      .spyOn(entry, 'quarantineRestoredGroup')
+      .mockImplementation(async (request) => {
+        entered.resolve()
+        await release.promise
+        return quarantine(request)
+      })
+    const starting = registry.start().then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    try {
+      await entered.promise
+      let disposed = false
+      const disposing = registry.dispose().then(() => {
+        disposed = true
+      })
+      await flushReady()
+      expect(disposed, 'disposal waits for running quarantine').toBe(false)
+      release.resolve()
+      await disposing
+      expect(await starting).toMatchObject({ name: 'DisplacedGroupHandleError' })
+      expect(worker, 'disposal prevents the next quarantined group').toHaveBeenCalledTimes(1)
+    } finally {
+      release.resolve()
+      await starting
+      await registry.dispose()
+    }
+  })
 
   test('startup quarantine precedes certified finalisation', async () => {
     const f = await restoreFixture(false)

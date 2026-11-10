@@ -25,6 +25,7 @@ import {
 import { controlCompatible } from './control-compat.js'
 import { decodeControlJournal } from './control-journal.js'
 import { controlRetirementSources } from './control-write-context.js'
+import { appFinalisationBlocked } from './device-lifecycle.js'
 import {
   type AccountedGroupObservation,
   bindEntryCapability,
@@ -74,6 +75,7 @@ import {
   DisplacedGroupHandleError,
   GroupStateConflictError,
   GroupStateUncertainError,
+  GroupUnavailableError,
   PersistencePhaseError,
   ReentrantOwnershipError,
   SpentSetCorruptError,
@@ -242,6 +244,7 @@ export function createMemoryGroupCoordinator(params: {
   if (binding.owners !== owners)
     throw new GroupStateConflictError('Persistence ownership queue mismatch')
   owners.bindOwnershipContext(params.ownershipContext)
+  const lifecycleBinding = binding
   const proofs = binding.proofs
   const observers = binding.observers
   const migratedGroups = binding.migratedGroups
@@ -652,6 +655,7 @@ export function createMemoryGroupCoordinator(params: {
     readyToCommit?: () => void,
     administrative = false,
     entryEffects?: (stores: GroupStores<MemoryTransaction>, result: TValue) => Promise<void>,
+    blockedFinalisation?: { kind: 'restore-pending' },
   ): Promise<TValue> {
     let proof: Proof | undefined
     let id: string | undefined
@@ -672,8 +676,17 @@ export function createMemoryGroupCoordinator(params: {
             unchanged = error
             throw error
           }
+          const assertFinalisation = () => {
+            if (!administrative || !appFinalisationBlocked(lifecycleBinding)) return
+            if (blockedFinalisation !== undefined) {
+              if (proof !== undefined) proof.outcome = 'rolled-back'
+              unchangedGroupResult(blockedFinalisation)
+            }
+            throw new GroupUnavailableError({ reason: 'restore-pending' })
+          }
           const tx = boundTx(baseTx, entry)
           const attempt = entry.attempt()
+          let preparedForSubmission = false
           try {
             const raw = createUnlockedGroupStateStores({
               tx,
@@ -746,6 +759,7 @@ export function createMemoryGroupCoordinator(params: {
                 retainedProof.outcome = 'rolled-back'
               })
             }
+            assertFinalisation()
             const revision = proof.revision
             const before = snapshot(tx)
             tx.rows['group-owner']?.set(groupOwnerKey(change.groupID), {
@@ -1017,6 +1031,7 @@ export function createMemoryGroupCoordinator(params: {
               delete: effects?.delete?.bind(effects),
             }))
             await entry.enter('finalise')
+            assertFinalisation()
             if (entry.rollbackOnly)
               throw new GroupStateConflictError('Transaction is rollback-only')
             const retirementSource = controlRetirementSources.get(tx)
@@ -1457,7 +1472,9 @@ export function createMemoryGroupCoordinator(params: {
               entry,
               metadataOnly,
             )
-            readyToCommit?.()
+            // Codec and effect awaits may have admitted declaration since work began.
+            assertFinalisation()
+            preparedForSubmission = true
             return result
           } catch (error) {
             attempt.revoke(
@@ -1467,6 +1484,11 @@ export function createMemoryGroupCoordinator(params: {
             throw error
           } finally {
             if (participantTx === undefined && owners.failure === null) await entry.enter('outcome')
+            if (preparedForSubmission) {
+              // Outcome drainage can yield too; submission reads the current shared policy.
+              assertFinalisation()
+              readyToCommit?.()
+            }
           }
         },
         {
@@ -1595,6 +1617,8 @@ export function createMemoryGroupCoordinator(params: {
       capability.assertRoot()
       return collectCertifiedApps({ capability, binding, key, seqs: [seq] }).then((result) => {
         if (result.kind === 'terminal') throw new PeerRemovedError()
+        if (result.kind === 'restore-pending')
+          throw new GroupUnavailableError({ reason: 'restore-pending' })
       })
     },
     finaliseCertifiedAppBatch(requestedKey, inputs, budget) {
@@ -1648,6 +1672,8 @@ export function createMemoryGroupCoordinator(params: {
                   completed = true
                 },
                 true,
+                undefined,
+                { kind: 'restore-pending' },
               )
             } catch (error) {
               if (!completed || entry.phase !== 'settled' || owners.failure !== null) throw error

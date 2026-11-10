@@ -49,8 +49,12 @@ export async function restoreRegistryCandidate(
 // Storage authority only. The registry reserves declaration before invoking this service.
 export function createRegistryRestore<TTx extends GroupTransaction>(params: {
   persistence: DevicePersistence<TTx>
+  signal?: AbortSignal
 }): { declare(): Promise<void>; resumeQuarantine(): Promise<void> } {
-  const { persistence } = params
+  const { persistence, signal } = params
+  function assertActive(): void {
+    if (signal?.aborted) throw signal.reason
+  }
   return {
     async declare() {
       const device = await persistence.load()
@@ -67,12 +71,17 @@ export function createRegistryRestore<TTx extends GroupTransaction>(params: {
       )
     },
     async resumeQuarantine() {
+      assertActive()
       const device = await persistence.load()
+      assertActive()
       if (device.restoreWork === null) return
       const { id, remainingGroups } = device.restoreWork
       // Keep the full invalidate list: package stages cannot complete in this phase.
-      for (const groupID of remainingGroups)
+      for (const groupID of remainingGroups) {
+        assertActive()
         await quarantineRestoredGroup({ persistence, workID: id, groupID })
+      }
+      assertActive()
       throw new GroupUnavailableError({ reason: 'restore-pending' })
     },
   }

@@ -9,7 +9,7 @@ import {
 } from './entry-capability.js'
 import { groupBatchFor } from './group-batch-binding.js'
 import { statusEventID } from './memory-incarnation-stores.js'
-import { GroupStateConflictError } from './persistence-errors.js'
+import { GroupStateConflictError, GroupUnavailableError } from './persistence-errors.js'
 import type {
   GroupKey,
   GroupPersistence,
@@ -106,7 +106,7 @@ export function collectCertifiedApps<TTx extends GroupTransaction>(params: {
         })
         .then(
           (result) => {
-            if (result.kind === 'terminal') {
+            if (result.kind !== 'settled') {
               for (const request of selected) request.resolve(result)
               return
             }
@@ -151,6 +151,8 @@ export async function finaliseAppSettlements<TTx extends GroupTransaction>(param
 }): Promise<void> {
   const result = await finaliseAppSettlementsResult(params)
   if (result.kind === 'terminal') throw new PeerRemovedError()
+  if (result.kind === 'restore-pending')
+    throw new GroupUnavailableError({ reason: 'restore-pending' })
 }
 
 export async function finaliseAppSettlementsResult<TTx extends GroupTransaction>(params: {
