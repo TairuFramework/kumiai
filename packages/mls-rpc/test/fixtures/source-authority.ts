@@ -1920,11 +1920,12 @@ export async function createSourceAuthorityFixture(
             kind: 'ordinary',
           })
           break
-        case 'cleanup':
+        case 'cleanup': {
           if (cleanup === undefined) throw new Error('Missing actual cleanup worker')
-          await cleanup.runOnce()
-          lastResult = { adapterCalls: cleanupCalls }
+          const result = await cleanup.runOnce()
+          lastResult = { adapterCalls: cleanupCalls, result }
           break
+        }
         case 'safetyRecover': {
           if (manualSafety === undefined) throw new Error('Missing precreated safety port')
           const target = await manualSafety.recover(key, {
@@ -2273,11 +2274,11 @@ export async function createSourceAuthorityFixture(
             throw new Error('Missing genuine fork timer')
           vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
           try {
-            await timerService.importCheckpoint(timerFixture.key, timerFrame)
+            const result = await timerService.importCheckpoint(timerFixture.key, timerFrame)
             await timerService.readRecords()
             const scheduled = vi.getTimerCount()
             await vi.runOnlyPendingTimersAsync()
-            lastResult = { scheduled, emitted: emittedNotices }
+            lastResult = { scheduled, emitted: emittedNotices, result }
           } finally {
             vi.useRealTimers()
           }
@@ -2564,7 +2565,7 @@ export async function createSourceAuthorityFixture(
         case 'checkpointAck':
           if (checkpointAckTarget === undefined)
             throw new Error('Missing genuine checkpoint acknowledgement')
-          await checkpoint.ackForkNotice(
+          lastResult = await checkpoint.ackForkNotice(
             key.groupID,
             checkpointAckTarget.id,
             checkpointAckTarget.revision,
@@ -2637,7 +2638,7 @@ export async function createSourceAuthorityFixture(
           lastResult = await mux.publish({ topicID: 'authority-wire', payload: body })
           break
         case 'complete':
-          await completeSavedPlaintext()
+          lastResult = await completeSavedPlaintext()
           break
         case 'status':
           lastResult = await f.device.groups.ports(group.key).outbox.events()
@@ -2645,7 +2646,7 @@ export async function createSourceAuthorityFixture(
         case 'ack': {
           const outbox = f.device.groups.ports(group.key).outbox
           if (outboxAckIDs.length === 0) throw new Error('Missing genuine outbox acknowledgement')
-          for (const id of outboxAckIDs) await outbox.ackEvent(id)
+          for (const id of outboxAckIDs) lastResult = await outbox.ackEvent(id)
           break
         }
         default:

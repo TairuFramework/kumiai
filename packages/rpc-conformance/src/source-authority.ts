@@ -31,7 +31,12 @@ function zero(counts: ConformanceSourceCounts): void {
     expect(counts[boundary], `no ${boundary} primitive may initiate`).toBe(0)
 }
 
-type OutcomeFixture = { authority: { aliasResult(): unknown } }
+type OutcomeFixture = {
+  authority: Pick<
+    ConformanceSourceAuthorityFixture<unknown>['authority'],
+    'aliasResult' | 'expectedEpoch' | 'expectedLedger' | 'expectedCandidateEpoch' | 'groupID'
+  >
+}
 type OutcomeEvidence = {
   calibration: 'source-outcome'
   value: unknown
@@ -57,38 +62,85 @@ function resultOf(f: OutcomeFixture): unknown {
   const evidence = evidenceOf(f)
   return evidence === undefined ? f.authority.aliasResult() : evidence.value
 }
-function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
-  const evidence = evidenceOf(f)
-  if (evidence === undefined) return
-  const { value, expected, observed } = evidence
-  if (['seal', 'accessThenSeal', 'accounting', 'handoff'].includes(alias)) {
-    expect(value, `${alias} returns a successful sealed application`).toMatchObject({
-      epoch: expected.epoch,
-      ciphertext: expect.any(Uint8Array),
-      generation: expect.any(Number),
-    })
-    expect(
-      (value as { ciphertext: Uint8Array }).ciphertext.length,
-      `${alias} emits nonempty ciphertext`,
-    ).toBeGreaterThan(0)
-    if (expected.roundTrip)
+type OutcomeExpectation =
+  | {
+      kind: 'result'
+      assert(f: OutcomeFixture, alias: string): void
+    }
+  | {
+      kind: 'source-free/no-result'
+      reason: string
+      assert(f: OutcomeFixture, alias: string): void
+    }
+
+function evidenceOutcomes(
+  aliases: Array<string>,
+  assert: (evidence: OutcomeEvidence, alias: string) => void,
+): Array<[string, OutcomeExpectation]> {
+  return aliases.map((alias) => [
+    alias,
+    {
+      kind: 'result',
+      assert(f, name) {
+        const evidence = evidenceOf(f)
+        if (evidence === undefined) expect.fail(`Missing outcome evidence for alias "${name}"`)
+        assert(evidence, name)
+      },
+    },
+  ])
+}
+
+function resultOutcome(assert: (f: OutcomeFixture, alias: string) => void): OutcomeExpectation {
+  return { kind: 'result', assert }
+}
+
+function sourceFreeOutcome(
+  reason: string,
+  assert: (f: OutcomeFixture, alias: string) => void,
+): OutcomeExpectation {
+  return { kind: 'source-free/no-result', reason, assert }
+}
+
+function noResultOutcome(reason: string): OutcomeExpectation {
+  return sourceFreeOutcome(reason, (f, alias) => {
+    expect(resultOf(f), `${alias} completes its void contract: ${reason}`).toBeUndefined()
+  })
+}
+
+const outcomeExpectations = new Map<string, OutcomeExpectation>([
+  ...evidenceOutcomes(
+    ['seal', 'accessThenSeal', 'accounting', 'handoff'],
+    ({ value, expected, observed }, alias) => {
+      expect(value, `${alias} returns a successful sealed application`).toMatchObject({
+        epoch: expected.epoch,
+        ciphertext: expect.any(Uint8Array),
+        generation: expect.any(Number),
+      })
       expect(
-        observed,
-        `${alias} ciphertext authenticates exact plaintext and sender`,
-      ).toMatchObject({ payload: expected.payload, senderDID: expected.senderDID })
-  } else if (alias === 'wrap') {
+        (value as { ciphertext: Uint8Array }).ciphertext.length,
+        `${alias} emits nonempty ciphertext`,
+      ).toBeGreaterThan(0)
+      if (expected.roundTrip)
+        expect(
+          observed,
+          `${alias} ciphertext authenticates exact plaintext and sender`,
+        ).toMatchObject({ payload: expected.payload, senderDID: expected.senderDID })
+    },
+  ),
+  ...evidenceOutcomes(['wrap'], ({ value, expected, observed }) => {
     expect(value, 'wrap returns ciphertext bytes').toBeInstanceOf(Uint8Array)
     expect((value as Uint8Array).length, 'wrap emits nonempty ciphertext').toBeGreaterThan(0)
     expect(observed, 'wrapped ciphertext authenticates exact plaintext and sender').toMatchObject(
       expected,
     )
-  } else if (
-    alias === 'openEntries' ||
-    alias === 'retained-prepared' ||
-    alias === 'tunnelDecrypt'
-  ) {
-    expect(value, `${alias} returns exact decrypted contents`).toEqual(expected.plaintext)
-  } else if (alias === 'sealEntries') {
+  }),
+  ...evidenceOutcomes(
+    ['openEntries', 'retained-prepared', 'tunnelDecrypt'],
+    ({ value, expected }, alias) => {
+      expect(value, `${alias} returns exact decrypted contents`).toEqual(expected.plaintext)
+    },
+  ),
+  ...evidenceOutcomes(['sealEntries'], ({ value, expected, observed }) => {
     expect(value, 'sealed entries carry the installed epoch').toMatchObject({
       epoch: expected.epoch,
       sealed: expect.any(Uint8Array),
@@ -96,37 +148,51 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
     expect(observed, 'sealed entries authenticate and open to exact contents').toEqual(
       expected.plaintext,
     )
-  } else if (alias === 'exportSecret') {
+  }),
+  ...evidenceOutcomes(['exportSecret'], ({ value, expected }) => {
     expect(value, 'export returns the reference secret for this label and epoch').toEqual(expected)
-  } else if (alias === 'checkpointSign') {
+  }),
+  ...evidenceOutcomes(['checkpointSign'], ({ value, expected, observed }) => {
     expect(value, 'checkpoint signing returns a frame').toBeInstanceOf(Uint8Array)
     expect(observed, 'signed checkpoint authenticates installed state').toMatchObject(expected)
-  } else if (alias === 'checkpointCompare') {
+  }),
+  ...evidenceOutcomes(['checkpointCompare'], ({ value, expected }) => {
     expect(value, 'public comparison authenticates the known checkpoint').toMatchObject(expected)
-  } else if (alias === 'checkpointFact') {
+  }),
+  ...evidenceOutcomes(['checkpointFact'], ({ value, expected }) => {
     expect(value, 'fact read returns exact installed canonical bytes').toEqual(expected.canonical)
-  } else if (alias === 'checkpointExport') {
+  }),
+  ...evidenceOutcomes(['checkpointExport'], ({ value, expected, observed }) => {
     expect(value, 'checkpoint export returns a saved frame').toHaveLength(1)
     expect(observed, 'every exported checkpoint authenticates installed state').toEqual([
       expect.objectContaining(expected),
     ])
-  } else if (alias === 'checkpointEvents' || alias === 'checkpointRefresh') {
+  }),
+  ...evidenceOutcomes(['checkpointEvents', 'checkpointRefresh'], ({ value }, alias) => {
     expect(value, `${alias} returns the genuine empty initial view`).toEqual([])
-  } else if (['cachedRead', 'access', 'retained-access', 'retained-clone'].includes(alias)) {
-    expect(value, 'copied read retains exact source binding and identity').toMatchObject({
-      source: {
-        key: expected.key,
-        identity: { epoch: expected.epoch, authenticator: expect.any(Uint8Array) },
-      },
-    })
-  } else if (alias === 'cachedControl') {
+  }),
+  ...evidenceOutcomes(
+    ['cachedRead', 'access', 'retained-access', 'retained-clone'],
+    ({ value, expected }) => {
+      expect(value, 'copied read retains exact source binding and identity').toMatchObject({
+        source: {
+          key: expected.key,
+          identity: { epoch: expected.epoch, authenticator: expect.any(Uint8Array) },
+        },
+      })
+    },
+  ),
+  ...evidenceOutcomes(['cachedControl'], ({ value, expected }) => {
     expect(value, 'copied control returns the initial successful snapshot').toMatchObject(expected)
-  } else if (alias === 'candidateJudge') {
+  }),
+  ...evidenceOutcomes(['candidateJudge'], ({ value, expected }) => {
     expect(value, 'candidate authenticates the confirmed verdict').toBe(expected.judgement)
-  } else if (alias === 'candidateKey') {
+  }),
+  ...evidenceOutcomes(['candidateKey'], ({ value, expected, observed }) => {
     expect(value, 'candidate returns confirmation key bytes').toBeInstanceOf(Uint8Array)
     expect(observed, 'candidate key reproduces authenticated confirmation tag').toBe(expected.tag)
-  } else if (alias === 'candidateSerialize') {
+  }),
+  ...evidenceOutcomes(['candidateSerialize'], ({ value, expected, observed }) => {
     expect(value, 'candidate serialization returns sealed bytes').toBeInstanceOf(Uint8Array)
     expect(value, 'candidate serialization returns the exact validated cached bytes').toEqual(
       expected.bytes,
@@ -136,16 +202,19 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
       observed,
       'candidate serialization returns independent copies with pinned identity',
     ).toEqual({ copied: true, identity: expected.identity })
-  } else if (alias === 'candidateMark') {
+  }),
+  ...evidenceOutcomes(['candidateMark'], ({ value, expected, observed }) => {
     expect(value, 'binding marking completes its void contract').toBeUndefined()
     expect(observed, 'marked controller candidate requires genuine binding renewal').toEqual(
       expected,
     )
-  } else if (alias === 'candidateAccept') {
+  }),
+  ...evidenceOutcomes(['candidateAccept'], ({ value, expected }) => {
     expect(value, 'candidate acceptance installs the authenticated destination').toMatchObject(
       expected,
     )
-  } else if (alias === 'buildCandidate' || alias === 'restoreCandidate') {
+  }),
+  ...evidenceOutcomes(['buildCandidate', 'restoreCandidate'], ({ value, expected }, alias) => {
     expect(value, `${alias} returns a usable authenticated candidate`).not.toBeNull()
     expect(value).not.toHaveProperty('renewalRequired')
     if (expected.epoch !== undefined) expect(value).toMatchObject({ epoch: expected.epoch })
@@ -155,7 +224,8 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
       (value as { serialize(): Uint8Array }).serialize(),
       `${alias} returns restorable bytes`,
     ).toBeInstanceOf(Uint8Array)
-  } else if (alias === 'recoveryRequest') {
+  }),
+  ...evidenceOutcomes(['recoveryRequest'], ({ value, expected, observed }) => {
     expect(value, 'recovery request returns genuine opaque reference bytes').toMatchObject({
       request: expect.any(Uint8Array),
       requestKey: expect.any(Uint8Array),
@@ -163,37 +233,47 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
     expect(observed, 'recovery request signature authenticates requester and group').toMatchObject(
       expected,
     )
-  } else if (alias === 'recoverySign') {
+  }),
+  ...evidenceOutcomes(['recoverySign'], ({ observed }) => {
     expect(observed, 'recovery confirmation signature verifies its exact binding').toBe(true)
-  } else if (alias === 'sealLedger') {
+  }),
+  ...evidenceOutcomes(['sealLedger'], ({ expected, observed }) => {
     expect(observed, 'sealed ledger authenticates exact source contents').toEqual(expected.ledger)
-  } else if (alias === 'sealGroupInfo') {
+  }),
+  ...evidenceOutcomes(['sealGroupInfo'], ({ expected, observed }) => {
     expect(observed, 'sealed capture authenticates the installed source identity').toEqual(expected)
-  } else if (alias === 'sealLegacyGroupInfo') {
+  }),
+  ...evidenceOutcomes(['sealLegacyGroupInfo'], ({ expected, observed }) => {
     expect(observed, 'sealed legacy info builds an authenticated recovery candidate').toMatchObject(
       expected,
     )
-  } else if (alias === 'sealVerdict') {
+  }),
+  ...evidenceOutcomes(['sealVerdict'], ({ expected, observed }) => {
     expect(observed, 'sealed verdict opens with authenticated signer and exact binding').toEqual(
       expected,
     )
-  } else if (alias === 'sealRosterAbsence') {
+  }),
+  ...evidenceOutcomes(['sealRosterAbsence'], ({ expected, observed }) => {
     expect(observed, 'sealed absence authenticates request requester and responder').toMatchObject(
       expected,
     )
-  } else if (alias === 'tunnelEncrypt') {
+  }),
+  ...evidenceOutcomes(['tunnelEncrypt'], ({ expected, observed }) => {
     expect(
       observed,
       'tunnel ciphertext authenticates sender and exact frame contents',
     ).toMatchObject(expected)
-  } else if (alias === 'recoveryExport') {
+  }),
+  ...evidenceOutcomes(['recoveryExport'], ({ value, expected }) => {
     expect(value, 'recovery export returns rendezvous secret bytes').toBeInstanceOf(Uint8Array)
     expect(value, 'recovery export matches the independently derived rendezvous secret').toEqual(
       expected.secret,
     )
-  } else if (alias === 'confirmationKey') {
+  }),
+  ...evidenceOutcomes(['confirmationKey'], ({ value, expected }) => {
     expect(value, 'confirmation key matches the independently derived bound key').toEqual(expected)
-  } else if (alias === 'roster') {
+  }),
+  ...evidenceOutcomes(['roster'], ({ value, expected }) => {
     expect(
       (value as Array<{ did: string; leafIndex: number }>)
         .map(({ did, leafIndex }) => ({ did, leafIndex }))
@@ -204,36 +284,44 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
         .slice()
         .sort((a, b) => a.did.localeCompare(b.did)),
     )
-  } else if (alias === 'openVerdict') {
+  }),
+  ...evidenceOutcomes(['openVerdict'], ({ value, expected }) => {
     expect(
       value,
       'opened verdict authenticates the expected signer and confirmed binding',
     ).toMatchObject(expected)
-  } else if (alias === 'rosterAbsence') {
+  }),
+  ...evidenceOutcomes(['rosterAbsence'], ({ value, expected }) => {
     expect(value, 'roster absence authenticates the expected request and identities').toMatchObject(
       expected,
     )
-  } else if (alias === 'inspectCapture') {
+  }),
+  ...evidenceOutcomes(['inspectCapture'], ({ value, expected }) => {
     expect(value, 'capture inspection authenticates the exact responder epoch identity').toEqual(
       expected,
     )
-  } else if (alias === 'verifyRequest') {
+  }),
+  ...evidenceOutcomes(['verifyRequest'], ({ value, expected }) => {
     expect(
       value,
       'public request verification authenticates exact requester and request',
     ).toMatchObject(expected)
-  } else if (alias === 'verifyConfirmation' || alias === 'verifyGroupInfo') {
+  }),
+  ...evidenceOutcomes(['verifyConfirmation', 'verifyGroupInfo'], ({ value }, alias) => {
     expect(value, `${alias} returns a successful verification`).toBe(true)
-  } else if (alias === 'recoverySource') {
+  }),
+  ...evidenceOutcomes(['recoverySource'], ({ value, expected }) => {
     expect(value, 'recovery source retains the exact installed public identity').toMatchObject(
       expected,
     )
-  } else if (alias === 'recoveryConstruction') {
+  }),
+  ...evidenceOutcomes(['recoveryConstruction'], ({ value }) => {
     expect(value, 'managed recovery construction returns the ordinary bound port').toMatchObject({
       createRecoveryRequest: expect.any(Function),
       capturedRecovery: { applyRecovery: expect.any(Function) },
     })
-  } else if (
+  }),
+  ...evidenceOutcomes(
     [
       'manualRunner',
       'seed',
@@ -243,24 +331,28 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
       'manualTarget',
       'resolveSwitch',
       'reconcile',
-    ].includes(alias)
-  ) {
-    expect(value, `${alias} returns the expected successful ordinary outcome`).toMatchObject(
-      expected,
-    )
-    if (alias === 'manualRunner')
-      expect(observed, 'manual runner durably completes its same-key move').toMatchObject({
-        stage: 'completed',
-        destination: expected,
-      })
-  } else if (alias === 'adopt') {
+    ],
+    ({ value, expected, observed }, alias) => {
+      expect(value, `${alias} returns the expected successful ordinary outcome`).toMatchObject(
+        expected,
+      )
+      if (alias === 'manualRunner')
+        expect(observed, 'manual runner durably completes its same-key move').toMatchObject({
+          stage: 'completed',
+          destination: expected,
+        })
+    },
+  ),
+  ...evidenceOutcomes(['adopt'], ({ value, expected, observed }) => {
     expect(value, 'ordinary adoption installs its accepted candidate').toBe('installed')
     expect(observed, 'ordinary adoption persists the new installed epoch').toMatchObject(expected)
-  } else if (alias === 'publicationSnapshot') {
+  }),
+  ...evidenceOutcomes(['publicationSnapshot'], ({ value, expected }) => {
     expect(value, 'publication snapshot retains exact authenticated source binding').toMatchObject(
       expected,
     )
-  } else if (alias === 'maintenance') {
+  }),
+  ...evidenceOutcomes(['maintenance'], ({ value, expected, observed }) => {
     expect(value, 'maintenance leaves a usable source sender').toMatchObject({
       sealed: { epoch: expected.epoch, ciphertext: expect.any(Uint8Array) },
     })
@@ -268,7 +360,8 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
       payload: expected.payload,
       senderDID: expected.senderDID,
     })
-  } else if (alias === 'rotation') {
+  }),
+  ...evidenceOutcomes(['rotation'], ({ value, expected, observed }) => {
     expect(value, 'rotation enqueues an actual usable rotation request').toEqual([
       expect.objectContaining({
         kind: 'rotation',
@@ -280,21 +373,27 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
     expect(observed, 'rotation request binds exact installed source identity').toEqual([
       expected.identity,
     ])
-  } else if (alias === 'safetyRecover') {
+  }),
+  ...evidenceOutcomes(['safetyRecover'], ({ value, expected }) => {
     expect(value, 'safety recovery returns the exact lawful destination').toEqual(expected)
-  } else if (alias === 'successor') {
+  }),
+  ...evidenceOutcomes(['successor'], ({ value, expected }) => {
     expect(value, 'retirement returns the exact admitted successor').toEqual(expected)
-  } else if (alias === 'bootstrapLedger') {
+  }),
+  ...evidenceOutcomes(['bootstrapLedger'], ({ value, expected, observed }) => {
     expect(value, 'bootstrap completes its idempotent void contract').toBeUndefined()
     expect(observed, 'bootstrap retains the exact authenticated ledger').toEqual(expected.ledger)
-  } else if (alias === 'prepareBuild') {
+  }),
+  ...evidenceOutcomes(['prepareBuild'], ({ value, expected, observed }) => {
     expect(value, 'build preparation returns saved success').toMatchObject({ kind: 'saved' })
     expect(observed, 'build preparation durably saves its actual operation').toMatchObject(expected)
-  } else if (alias === 'revoke') {
+  }),
+  ...evidenceOutcomes(['revoke'], ({ expected, observed }) => {
     expect(observed, 'revocation build carries the authenticated source author').toMatchObject(
       expected,
     )
-  } else if (alias === 'createInvite') {
+  }),
+  ...evidenceOutcomes(['createInvite'], ({ value, expected, observed }) => {
     expect(value, 'invitation binds the exact recipient inviter and group').toMatchObject(expected)
     const invite = expected.invite as { groupID: string; recipientDID: string; inviterID: string }
     expect(observed, 'invitation contains a verified recipient membership grant').toEqual(
@@ -309,48 +408,56 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
         }),
       ]),
     )
-  } else if (['start', 'delete', 'dispose', 'finishRecoveryContinuation'].includes(alias)) {
-    expect(value, `${alias} completes its void lifecycle contract`).toBeUndefined()
-  } else if (alias === 'safetyAck') {
+  }),
+  ...evidenceOutcomes(['safetyAck'], ({ value, expected }) => {
     expect(value, 'safety acknowledgement returns persisted event data').toBeInstanceOf(Array)
     expect(
       (value as Array<{ id: string }>).some((event) => event.id === expected.eventID),
       'safety acknowledgement removes its actual event',
     ).toBe(false)
-  } else if (alias === 'status') {
+  }),
+  ...evidenceOutcomes(['status'], ({ value, expected }) => {
     expect(value, 'outbox status returns actual event data').toBeInstanceOf(Array)
     for (const id of expected.ids as Array<string>)
       expect(value).toEqual(expect.arrayContaining([expect.objectContaining({ id })]))
-  } else if (['peerStart', 'peerReplay', 'confirmedCallback'].includes(alias)) {
+  }),
+  ...evidenceOutcomes(['peerStart', 'peerReplay', 'confirmedCallback'], ({ value }, alias) => {
     expect(value, `${alias} returns a successful running or completed-source status`).toMatchObject(
       { kind: expect.stringMatching(/^(running|source-revoked)$/) },
     )
-  } else if (alias === 'rawAccessHelpers') {
+  }),
+  ...evidenceOutcomes(['rawAccessHelpers'], ({ value, expected }) => {
     expect(value, 'unmanaged access returns the exact host-authority export').toEqual(
       expected.secret,
     )
-  } else if (alias === 'rawHostHelpers') {
+  }),
+  ...evidenceOutcomes(['rawHostHelpers'], ({ expected, observed }) => {
     expect(
       observed,
       'unmanaged host ciphertext authenticates its exact plaintext and sender',
     ).toMatchObject(expected)
-  } else if (alias === 'rawRecoveryHelpers') {
+  }),
+  ...evidenceOutcomes(['rawRecoveryHelpers'], ({ expected, observed }) => {
     expect(observed, 'unmanaged recovery request authenticates its host requester').toMatchObject(
       expected,
     )
-  } else if (alias === 'publish' || alias === 'retained-wire') {
+  }),
+  ...evidenceOutcomes(['publish', 'retained-wire'], ({ value }) => {
     expect(value, 'wire publication returns an actual accepted position').toMatchObject({
       sequenceID: expect.any(String),
     })
-  } else if (alias === 'fetch') {
+  }),
+  ...evidenceOutcomes(['fetch'], ({ value }) => {
     expect(value, 'wire fetch returns the ordinary fetched message list').toMatchObject({
       messages: expect.any(Array),
     })
-  } else if (alias === 'checkpointInspect') {
+  }),
+  ...evidenceOutcomes(['checkpointInspect'], ({ value, expected }) => {
     expect(value, 'checkpoint inspection includes the actual installed fact').toEqual(
       expect.arrayContaining([expect.objectContaining({ kind: 'fact', id: expected.factID })]),
     )
-  } else if (alias === 'checkpointCoverage') {
+  }),
+  ...evidenceOutcomes(['checkpointCoverage'], ({ value, expected }) => {
     expect(value, 'checkpoint coverage retains the actual installed epoch').toMatchObject({
       groupID: expected.groupID,
       retained: expect.arrayContaining([
@@ -361,35 +468,42 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
         }),
       ]),
     })
-  } else if (alias === 'checkpointIntake') {
+  }),
+  ...evidenceOutcomes(['checkpointIntake'], ({ value, expected, observed }) => {
     expect(value, 'agreement intake completes its idempotent void contract').toBeUndefined()
     expect(observed, 'agreement intake uses a valid authenticated checkpoint').toMatchObject(
       expected,
     )
-  } else if (
-    alias === 'readRecoveryRecord' ||
-    alias === 'loadRecoveryContinuation' ||
-    alias === 'safetyStatus'
-  ) {
-    expect(value, `${alias} returns the expected actual persisted data`).toMatchObject(expected)
-  } else if (alias === 'forkAuthorise') {
+  }),
+  ...evidenceOutcomes(
+    ['readRecoveryRecord', 'loadRecoveryContinuation', 'safetyStatus'],
+    ({ value, expected }, alias) => {
+      expect(value, `${alias} returns the expected actual persisted data`).toMatchObject(expected)
+    },
+  ),
+  ...evidenceOutcomes(['forkAuthorise'], ({ value, expected }) => {
     expect(value, 'fork authorisation binds the actual source and notice').toMatchObject({
       ...expected,
       attemptID: expect.any(String),
       evidence: expect.any(Uint8Array),
     })
-  } else if (alias === 'branchAbandonment') {
+  }),
+  ...evidenceOutcomes(['branchAbandonment'], ({ value, expected }) => {
     expect(value, 'branch abandonment reports the actual source and notice').toMatchObject(expected)
-  } else if (alias === 'lazyRotation') {
+  }),
+  ...evidenceOutcomes(['lazyRotation'], ({ value, expected }) => {
     expect(value, 'lazy rotation returns its actual installed epoch identity').toMatchObject({
       ...expected,
       authenticator: expect.any(Uint8Array),
     })
-  } else if (alias === 'retained-exporter' || alias === 'retained-callback') {
+  }),
+  ...evidenceOutcomes(['retained-exporter', 'retained-callback'], ({ value, expected }, alias) => {
     expect(value, `${alias} returns the exact reference epoch secret`).toEqual(expected)
-  } else if (alias === 'prepareRecovery') {
+  }),
+  ...evidenceOutcomes(['prepareRecovery'], ({ value }) => {
     expect(value, 'recovery preparation succeeds').toBe('ready')
-  } else if (alias === 'publication') {
+  }),
+  ...evidenceOutcomes(['publication'], ({ value, expected, observed }) => {
     expect(value, 'publication prepares an actual frame for the accepted entry').toMatchObject({
       entry: { seq: expected.seq },
       payload: expect.any(Uint8Array),
@@ -403,7 +517,8 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
       observed,
       'publication frame authenticates exact entry contents and author',
     ).toMatchObject({ payload: expected.payload, senderDID: expected.senderDID })
-  } else if (alias === 'notMemberHandler') {
+  }),
+  ...evidenceOutcomes(['notMemberHandler'], ({ value, expected, observed }) => {
     expect(value, 'absence handler completes its void contract').toBeUndefined()
     expect(observed, 'absence handler persists the actual authenticated condition').toEqual(
       expect.arrayContaining([
@@ -414,42 +529,302 @@ function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
         }),
       ]),
     )
-  } else if (
-    alias === 'validationHeader' ||
-    alias === 'readCommitHeader' ||
-    alias === 'validationFrame'
-  ) {
-    const { epoch, external, ...authenticated } = expected
-    const header = alias === 'validationFrame' ? (value as { header: unknown }).header : value
-    expect(header, `${alias} authenticates the expected commit author`).toMatchObject(authenticated)
-    expect((header as { epoch: number }).epoch, `${alias} retains the cleartext epoch hint`).toBe(
-      epoch,
-    )
-    expect(
-      (header as { external?: boolean }).external ?? false,
-      `${alias} identifies member commit structure`,
-    ).toBe(external)
-  } else if (alias === 'receive') {
+  }),
+  ...evidenceOutcomes(
+    ['validationHeader', 'readCommitHeader', 'validationFrame'],
+    ({ value, expected }, alias) => {
+      const { epoch, external, ...authenticated } = expected
+      const header = alias === 'validationFrame' ? (value as { header: unknown }).header : value
+      expect(header, `${alias} authenticates the expected commit author`).toMatchObject(
+        authenticated,
+      )
+      expect((header as { epoch: number }).epoch, `${alias} retains the cleartext epoch hint`).toBe(
+        epoch,
+      )
+      expect(
+        (header as { external?: boolean }).external ?? false,
+        `${alias} identifies member commit structure`,
+      ).toBe(external)
+
+      if (alias === 'validationFrame')
+        expect(value, 'actual frame authenticates and advances own commit').toMatchObject({
+          kind: 'valid',
+          own: true,
+          advanced: true,
+          removed: false,
+        })
+    },
+  ),
+  ...evidenceOutcomes(['receive'], ({ value, expected }) => {
     expect(value, 'receive returns one successful authenticated plaintext').toHaveLength(1)
     expect(
       (value as Array<unknown>)[0],
       'receive authenticates sender and exact decrypted contents',
     ).toMatchObject({ kind: 'opened', ...expected })
-  } else if (alias === 'unwrap') {
+  }),
+  ...evidenceOutcomes(['unwrap'], ({ value, expected }) => {
     expect(value, 'unwrap authenticates sender and exact decrypted contents').toMatchObject(
       expected,
     )
-  } else if (['openBatch', 'unwrapBatch', 'streamingOpen'].includes(alias)) {
-    const results =
-      alias === 'streamingOpen'
-        ? (value as { results: Array<unknown> }).results
-        : (value as Array<unknown>)
-    expect(results, `${alias} returns one successful durable open`).toHaveLength(1)
-    expect(
-      results[0],
-      `${alias} authenticates sender frame and exact decrypted contents`,
-    ).toMatchObject({ kind: 'opened', record: expected })
-  }
+  }),
+  ...evidenceOutcomes(
+    ['openBatch', 'unwrapBatch', 'streamingOpen'],
+    ({ value, expected }, alias) => {
+      const results =
+        alias === 'streamingOpen'
+          ? (value as { results: Array<unknown> }).results
+          : (value as Array<unknown>)
+      expect(results, `${alias} returns one successful durable open`).toHaveLength(1)
+      expect(
+        results[0],
+        `${alias} authenticates sender frame and exact decrypted contents`,
+      ).toMatchObject({ kind: 'opened', record: expected })
+    },
+  ),
+  [
+    'validationVerifyOwn',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'genuine own build verifies').toBe(true)
+    }),
+  ],
+  [
+    'validateRecoveryCommit',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'external recovery commit passes authenticated dry run').toMatchObject({
+        epoch: f.authority.expectedEpoch(),
+        valid: true,
+      })
+    }),
+  ],
+  [
+    'openLedger',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'opened ledger matches authenticated source contents').toEqual(
+        f.authority.expectedLedger(),
+      )
+    }),
+  ],
+  [
+    'processCommit',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'ordinary commit applies and advances').toMatchObject({
+        applied: true,
+        advanced: true,
+      })
+    }),
+  ],
+  [
+    'readEpoch',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'actual source epoch').toBe(f.authority.expectedEpoch())
+    }),
+  ],
+  [
+    'ledger',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'actual source ledger').toEqual(f.authority.expectedLedger())
+    }),
+  ],
+  [
+    'tunnelPublish',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'actual encrypted frame is accepted').toMatchObject({
+        sequenceID: expect.any(String),
+      })
+    }),
+  ],
+  [
+    'forkCheck',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'genuine captured fork proof verifies').toBe(true)
+    }),
+  ],
+  [
+    'forkSettle',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'fork capture settles its genuine empty head').toEqual({
+        kind: 'head-only',
+        head: null,
+      })
+    }),
+  ],
+  ...['legacyBuild', 'legacyRestore'].map((alias): [string, OutcomeExpectation] => [
+    alias,
+    resultOutcome((f) => {
+      const pending = resultOf(f) as {
+        epoch: number
+        candidateIdentity: { epoch: number }
+        commit: Uint8Array
+        serialize(): Uint8Array
+      }
+      expect(pending, 'legacy recovery returns usable candidate').not.toBeNull()
+      expect(pending, 'legacy recovery is not renewal refusal').not.toHaveProperty(
+        'renewalRequired',
+      )
+      expect(pending.epoch, 'legacy candidate advances epoch').toBe(
+        f.authority.expectedCandidateEpoch(),
+      )
+      expect(
+        pending.candidateIdentity.epoch,
+        'legacy candidate identity agrees with its epoch',
+      ).toBe(pending.epoch)
+      expect(pending.commit, 'legacy candidate carries actual commit bytes').toBeInstanceOf(
+        Uint8Array,
+      )
+      expect(pending.commit.length).toBeGreaterThan(0)
+      expect(pending.serialize(), 'legacy candidate serializes restorable bytes').toBeInstanceOf(
+        Uint8Array,
+      )
+      expect(pending.serialize().length).toBeGreaterThan(0)
+    }),
+  ]),
+  [
+    'controlAdopt',
+    resultOutcome((f) => {
+      const value = resultOf(f) as { result: string; epochBefore: number; epochAfter: number }
+      expect(value.result, 'actual delivered control occurrence installs').toBe('installed')
+      expect(value.epochAfter, 'adoption changes applied metadata').toBe(value.epochBefore + 1)
+    }),
+  ],
+  [
+    'bindingRenewal',
+    resultOutcome((f) => {
+      expect(
+        resultOf(f),
+        'marked genuine controller binding reaches the released renewal callback',
+      ).toEqual({ renewalRequired: true })
+    }),
+  ],
+  [
+    'releaseRecoveryRequest',
+    resultOutcome((f) => {
+      const value = resultOf(f) as { before: Array<number>; after: Array<number> }
+      expect(
+        value.before.some((byte) => byte !== 0),
+        'release starts with a real opaque reference',
+      ).toBe(true)
+      expect(
+        value.after.every((byte) => byte === 0),
+        'release clears caller reference',
+      ).toBe(true)
+    }),
+  ],
+  [
+    'drainOpened',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'opened drain removes all actual pending entries').toEqual([])
+    }),
+  ],
+  [
+    'finalise',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'finalisation records the actual published settlement').toEqual(
+        expect.arrayContaining([expect.objectContaining({ kind: 'published' })]),
+      )
+    }),
+  ],
+  [
+    'cleanup',
+    sourceFreeOutcome(
+      'Device cleanup uses device-owned adapters and returns no group source value.',
+      (f) => {
+        expect(
+          (resultOf(f) as { result: unknown }).result,
+          'cleanup completes its void worker contract',
+        ).toBeUndefined()
+        expect(resultOf(f), 'cleanup enters the actual registered adapter').toMatchObject({
+          adapterCalls: expect.any(Number),
+        })
+        expect(
+          (resultOf(f) as { adapterCalls: number }).adapterCalls,
+          'cleanup adapter progress',
+        ).toBeGreaterThan(0)
+      },
+    ),
+  ],
+  [
+    'declare',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'declaration durably retains all restore work').toMatchObject({
+        restoreWork: {
+          stage: 'invalidate',
+          remainingGroups: expect.arrayContaining([f.authority.groupID()]),
+        },
+      })
+    }),
+  ],
+  [
+    'quarantine',
+    resultOutcome((f) => {
+      expect(
+        resultOf(f),
+        'quarantine marks the lifetime and fails its real outbox entry',
+      ).toMatchObject({
+        lifetime: { restorePending: true },
+        events: expect.arrayContaining([
+          expect.objectContaining({ kind: 'failed', reason: 'database-restored' }),
+        ]),
+      })
+    }),
+  ],
+  [
+    'retiredWelcome',
+    resultOutcome((f) => {
+      expect(
+        (resultOf(f) as { delivered: Array<string> }).delivered,
+        'retired Welcome actually delivers its obligation',
+      ).toHaveLength(1)
+    }),
+  ],
+  [
+    'checkpointRetry',
+    sourceFreeOutcome(
+      'Fork retry emits stored public notices and returns no source value.',
+      (f) => {
+        const value = resultOf(f) as { scheduled: number; emitted: number; result: unknown }
+        expect(value.result, 'fork retry completes its void import contract').toBeUndefined()
+        expect(value.scheduled, 'actual fork retry timer scheduled').toBeGreaterThan(0)
+        expect(value.emitted, 'actual fork callback emitted').toBeGreaterThan(0)
+      },
+    ),
+  ],
+  [
+    'provisionPackage',
+    resultOutcome((f) => {
+      expect(resultOf(f), 'provisioning returns the ordinary package identity').toMatchObject({
+        kind: 'ordinary',
+        sourceID: 'source',
+        ref: expect.any(String),
+      })
+    }),
+  ],
+  ['start', noResultOutcome('Startup drains storage work and returns no source value.')],
+  [
+    'delete',
+    noResultOutcome('Deletion closes and drains the registry entry without a source result.'),
+  ],
+  ['dispose', noResultOutcome('Disposal drains owned work and returns no source value.')],
+  [
+    'finishRecoveryContinuation',
+    noResultOutcome('Completion consumes installed proofs without opening the source.'),
+  ],
+  [
+    'checkpointAck',
+    noResultOutcome(
+      'Checkpoint acknowledgement updates stored notice revisions without source access.',
+    ),
+  ],
+  ['ack', noResultOutcome('Outbox acknowledgement removes stored events without source access.')],
+  [
+    'complete',
+    noResultOutcome('Saved plaintext completion runs from durable work without source access.'),
+  ],
+])
+
+function assertPositiveOutcome(f: OutcomeFixture, alias: string): void {
+  const expectation = outcomeExpectations.get(alias)
+  if (expectation === undefined) expect.fail(`No positive outcome expectation for alias "${alias}"`)
+  expectation.assert(f, alias)
 }
 
 export function testSourceAuthorityConformance<THandle>(params: {
@@ -464,6 +839,20 @@ export function testSourceAuthorityConformance<THandle>(params: {
       describe(`ownershipContext=${ownershipContext}`, () => {
         const fixture = () =>
           params.createFixture({ groupID: crypto.randomUUID(), ownershipContext })
+
+        test('positive outcome assertions reject an unregistered alias by name', async () => {
+          const f = await fixture()
+          try {
+            await f.witness.invoke('seal')
+            assertPositiveOutcome(f, 'seal')
+            expect(
+              () => assertPositiveOutcome(f, 'unregistered-source-alias'),
+              'missing outcome expectation must name the alias',
+            ).toThrow('No positive outcome expectation for alias "unregistered-source-alias"')
+          } finally {
+            await f.close()
+          }
+        })
 
         test.each([
           'tunnelEncrypt',
@@ -510,146 +899,11 @@ export function testSourceAuthorityConformance<THandle>(params: {
               f.witness.resetCounts()
               await f.witness.invoke(alias)
               assertPositiveOutcome(f, alias)
-              if (alias === 'readEpoch')
-                expect(resultOf(f), 'actual source epoch').toBe(f.authority.expectedEpoch())
-              if (alias === 'ledger')
-                expect(resultOf(f), 'actual source ledger').toEqual(f.authority.expectedLedger())
-              if (alias === 'roster') {
-                expect(resultOf(f), 'actual source roster').toBeInstanceOf(Array)
-                expect((resultOf(f) as Array<unknown>).length).toBeGreaterThan(0)
-              }
-              if (alias === 'processCommit')
-                expect(resultOf(f), 'ordinary commit applies and advances').toMatchObject({
-                  applied: true,
-                  advanced: true,
-                })
-              if (alias === 'tunnelPublish')
-                expect(resultOf(f), 'actual encrypted frame is accepted').toMatchObject({
-                  sequenceID: expect.any(String),
-                })
-              if (alias === 'confirmationKey') {
-                const value = resultOf(f) as { key: Uint8Array; epoch: number }
-                expect(value.epoch).toBe(f.authority.expectedEpoch())
-                expect(value.key, 'actual confirmation key bytes').toBeInstanceOf(Uint8Array)
-                expect(value.key.length).toBeGreaterThan(0)
-              }
-              if (alias === 'forkSettle')
-                expect(resultOf(f), 'fork capture settles its genuine empty head').toEqual({
-                  kind: 'head-only',
-                  head: null,
-                })
-              if (alias === 'bootstrapLedger')
-                expect(resultOf(f), `${alias} completes its void contract`).toBeUndefined()
-              if (alias === 'revoke')
-                expect(resultOf(f), 'authenticated revocation produces a build').toMatchObject({
-                  id: expect.any(String),
-                  built: { commit: expect.any(Uint8Array) },
-                })
-              if (alias === 'lazyRotation') expect(resultOf(f)).toMatchObject({ epoch: 1 })
-              if (alias === 'rotation')
-                expect((resultOf(f) as Array<unknown>).length).toBeGreaterThan(0)
-              if (alias === 'safetyRecover')
-                expect(resultOf(f)).toMatchObject({
-                  targetResolutions: 1,
-                  target: expect.anything(),
-                })
-              if (alias === 'successor')
-                expect(resultOf(f)).toMatchObject({
-                  groupID: expect.any(String),
-                  incarnation: 1,
-                })
-              if (alias === 'validationFrame')
-                expect(
-                  resultOf(f),
-                  'actual frame authenticates and advances own commit',
-                ).toMatchObject({ kind: 'valid', own: true, advanced: true, removed: false })
-              if (alias === 'openLedger')
-                expect(resultOf(f), 'opened ledger matches authenticated source contents').toEqual(
-                  f.authority.expectedLedger(),
-                )
-              if (alias === 'validateRecoveryCommit')
-                expect(
-                  resultOf(f),
-                  'external recovery commit passes authenticated dry run',
-                ).toMatchObject({ epoch: f.authority.expectedEpoch(), valid: true })
-              if (alias === 'legacyBuild' || alias === 'legacyRestore') {
-                const pending = resultOf(f) as {
-                  epoch: number
-                  candidateIdentity: { epoch: number }
-                  commit: Uint8Array
-                  serialize(): Uint8Array
-                }
-                expect(pending, 'legacy recovery returns usable candidate').not.toBeNull()
-                expect(pending, 'legacy recovery is not renewal refusal').not.toHaveProperty(
-                  'renewalRequired',
-                )
-                expect(pending.epoch, 'legacy candidate advances epoch').toBe(
-                  f.authority.expectedCandidateEpoch(),
-                )
-                expect(pending.candidateIdentity.epoch).toBe(pending.epoch)
-                expect(pending.commit).toBeInstanceOf(Uint8Array)
-                expect(pending.commit.length).toBeGreaterThan(0)
-                expect(
-                  pending.serialize(),
-                  'legacy candidate serializes restorable bytes',
-                ).toBeInstanceOf(Uint8Array)
-                expect(pending.serialize().length).toBeGreaterThan(0)
-              }
-
-              if (
-                [
-                  'sealGroupInfo',
-                  'sealLegacyGroupInfo',
-                  'sealVerdict',
-                  'sealLedger',
-                  'tunnelEncrypt',
-                  'tunnelDecrypt',
-                  'sealRosterAbsence',
-                ].includes(alias)
-              ) {
-                expect(resultOf(f), `${alias} returns actual bytes`).toBeInstanceOf(Uint8Array)
-                expect((resultOf(f) as Uint8Array).length).toBeGreaterThan(0)
-              }
-              if (alias === 'createInvite')
-                expect(resultOf(f), 'managed inviter returns an actual invitation').toMatchObject({
-                  invite: {
-                    groupID: f.authority.groupID(),
-                    recipientDID: expect.any(String),
-                    inviterID: expect.any(String),
-                    ledgerEntries: expect.any(Array),
-                  },
-                })
-              if (alias === 'notMemberHandler')
-                expect(resultOf(f), 'ordinary not-member handler completes').toBeUndefined()
-              if (alias === 'prepareBuild')
-                expect(resultOf(f), 'ordinary builder saves a usable build').toMatchObject({
-                  kind: 'saved',
-                })
-              if (alias === 'controlAdopt') {
-                const value = resultOf(f) as {
-                  result: string
-                  epochBefore: number
-                  epochAfter: number
-                }
-                expect(value.result, 'actual delivered control occurrence installs').toBe(
-                  'installed',
-                )
-                expect(value.epochAfter, 'adoption changes applied metadata').toBe(
-                  value.epochBefore + 1,
-                )
-              }
               if (alias === 'lazyRotation')
                 expect(
                   f.witness.counts().publish,
                   'lazy producer publishes its actual rotation',
                 ).toBeGreaterThan(0)
-              if (alias === 'forkAuthorise' || alias === 'branchAbandonment')
-                expect(
-                  resultOf(f),
-                  'genuine proof produces the expected authority or abandonment',
-                ).toBeTruthy()
-              if (alias === 'forkCheck' || alias === 'validationVerifyOwn')
-                expect(resultOf(f), 'genuine captured proof or own build verifies').toBe(true)
               expect(
                 Object.values(entryCounts(f)).reduce((sum, value) => sum + value, 0),
                 `${alias} ordinary primitive entry`,
@@ -747,6 +1001,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
             await pause.entered
             const before = (await f.authority.deviceRead()) as { revision: number }
             await f.witness.invoke('provisionPackage')
+            assertPositiveOutcome(f, 'provisionPackage')
             const after = (await f.authority.deviceRead()) as { revision: number }
             expect(
               after.revision,
@@ -840,15 +1095,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
               ].includes(alias)
             )
               expect(resultOf(f), `${alias} actual ordinary result`).not.toBeUndefined()
-            if (alias === 'cleanup')
-              expect(
-                (resultOf(f) as { adapterCalls: number }).adapterCalls,
-                'cleanup enters the actual registered adapter',
-              ).toBeGreaterThan(0)
-            if (alias === 'retiredWelcome') {
-              expect((resultOf(f) as { delivered: Array<string> }).delivered).toHaveLength(1)
-              expect(f.witness.counts().publish).toBeGreaterThan(0)
-            }
+            if (alias === 'retiredWelcome') expect(f.witness.counts().publish).toBeGreaterThan(0)
             if (['verifyRequest', 'verifyConfirmation', 'verifyGroupInfo'].includes(alias)) {
               expect(resultOf(f), 'valid independently prepared public proof').toBeTruthy()
               await f.witness.remove()
@@ -859,26 +1106,10 @@ export function testSourceAuthorityConformance<THandle>(params: {
               zero(f.witness.counts())
             }
             if (alias === 'releaseRecoveryRequest') {
-              const assertReleased = () => {
-                const result = resultOf(f) as {
-                  before: Array<number>
-                  after: Array<number>
-                }
-                expect(
-                  result.before.some((value) => value !== 0),
-                  'real opaque reference',
-                ).toBe(true)
-                expect(
-                  result.after.every((value) => value === 0),
-                  'release clears caller reference',
-                ).toBe(true)
-              }
-              assertReleased()
               await f.witness.remove()
               f.witness.resetCounts()
               await f.witness.invoke(alias)
               assertPositiveOutcome(f, alias)
-              assertReleased()
               zero(f.witness.counts())
             }
             if (['rawHostHelpers', 'rawRecoveryHelpers', 'rawAccessHelpers'].includes(alias)) {
@@ -898,11 +1129,6 @@ export function testSourceAuthorityConformance<THandle>(params: {
               await expect(f.witness.invoke('seal')).rejects.toThrow()
               zero(f.witness.counts())
             }
-            if (alias === 'finalise')
-              expect(resultOf(f)).toEqual(
-                expect.arrayContaining([expect.objectContaining({ kind: 'published' })]),
-              )
-            if (alias === 'drainOpened') expect(resultOf(f)).toEqual([])
             if (
               [
                 'readRecoveryRecord',
@@ -930,12 +1156,6 @@ export function testSourceAuthorityConformance<THandle>(params: {
               zero(f.witness.counts())
             }
             if (alias === 'quarantine') {
-              expect(resultOf(f)).toMatchObject({
-                lifetime: { restorePending: true },
-                events: expect.arrayContaining([
-                  expect.objectContaining({ kind: 'failed', reason: 'database-restored' }),
-                ]),
-              })
               const before = resultOf(f)
               f.witness.resetCounts()
               await f.witness.invoke(alias)
@@ -1002,11 +1222,6 @@ export function testSourceAuthorityConformance<THandle>(params: {
                   (resultOf(f) as { workerPrimitives: number }).workerPrimitives,
                   'released ordinary maintenance worker initiates an actual primitive',
                 ).toBeGreaterThan(0)
-              if (alias === 'bindingRenewal')
-                expect(
-                  resultOf(f),
-                  'marked genuine controller binding reaches the released renewal callback',
-                ).toEqual({ renewalRequired: true })
               if (alias === 'inspectCapture')
                 expect(resultOf(f), 'valid standard-group capture must authenticate').not.toBeNull()
               if (
@@ -1083,13 +1298,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
             await f.authority.prepareAlias('checkpointRetry')
             f.witness.resetCounts()
             await f.witness.invoke('checkpointRetry')
-            expect(
-              resultOf(f),
-              'ordinary fork refresh schedules and emits through its real timer',
-            ).toMatchObject({ scheduled: expect.any(Number), emitted: expect.any(Number) })
-            const result = resultOf(f) as { scheduled: number; emitted: number }
-            expect(result.scheduled, 'actual timer scheduled').toBeGreaterThan(0)
-            expect(result.emitted, 'actual fork callback emitted').toBeGreaterThan(0)
+            assertPositiveOutcome(f, 'checkpointRetry')
             zero(f.witness.counts())
             await f.authority.cancel()
             f.witness.resetCounts()
@@ -1794,6 +2003,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
               'recovery never restores the damaged source',
             ).toBe(0)
             await f.witness.invoke('restoreCandidate')
+            assertPositiveOutcome(f, 'restoreCandidate')
             expect(
               f.witness.counts()['private-restore'],
               'trust-only candidate restoration control',
