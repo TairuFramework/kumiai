@@ -3,7 +3,11 @@ import type { AnyClientMessageOf, AnyServerMessageOf, ProtocolDefinition } from 
 import { type RequestHandler, serve } from '@enkaku/server'
 import { createBufferedPeerHubView } from '@kumiai/hub-client'
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import { createEncryptedHubTunnelTransport, type MailboxHub } from '@kumiai/hub-tunnel'
+import {
+  createEncryptedHubTunnelTransport,
+  type EncryptedHubTunnelTransportParams,
+  type MailboxHub,
+} from '@kumiai/hub-tunnel'
 import { createBufferedEpochInspection } from '@kumiai/mls-rpc'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
@@ -32,6 +36,11 @@ async function waitFor(name: string, check: () => void | Promise<void>) {
   } catch (cause) {
     throw new Error(`Timed out waiting for ${name}`, { cause })
   }
+}
+
+function recordLifecycle<T>(calls: Array<string>, name: string, call: () => T): T {
+  calls.push(name)
+  return call()
 }
 
 async function setup(mode: 'real-mls' | 'double') {
@@ -96,53 +105,129 @@ async function setup(mode: 'real-mls' | 'double') {
   const peerHub = observe(hub.connect(peerIdentity))
   const receive = vi.spyOn(access, 'receive')
   const peerReceive = vi.spyOn(peer, 'receive')
-  const localView = createBufferedPeerHubView({
-    hub: localHub,
-    peerDID: peerIdentity.id,
-    groupID,
-    epochs: createBufferedEpochInspection(access.runtime),
-  })
-  const localEncryptor = new MLSEncryptor({
-    access,
-    sourceWire: await fixture.fixture().registry.sourceWire(fixture.key),
-    peerDID: peerIdentity.id,
-    role: 'dialer',
-  })
-  const localTransport = createEncryptedHubTunnelTransport<ServerMessage, ClientMessage>({
-    hub: localEncryptor.trackPublish(localView),
+  const localConstruction: Array<string> = []
+  const localDisposal: Array<string> = []
+  const localView = recordLifecycle(localConstruction, 'view', () =>
+    createBufferedPeerHubView({
+      hub: localHub,
+      peerDID: peerIdentity.id,
+      groupID,
+      epochs: createBufferedEpochInspection(access.runtime),
+    }),
+  )
+  const localSourceWire = await fixture.fixture().registry.sourceWire(fixture.key)
+  const localEncryptor = recordLifecycle(
+    localConstruction,
+    'encryptor',
+    () =>
+      new MLSEncryptor({
+        access,
+        sourceWire: localSourceWire,
+        peerDID: peerIdentity.id,
+        role: 'dialer',
+      }),
+  )
+  const localTrackPublish = vi.spyOn(localEncryptor, 'trackPublish')
+  const localTransportParams: EncryptedHubTunnelTransportParams = {
+    hub: recordLifecycle(localConstruction, 'trackPublish', () =>
+      localEncryptor.trackPublish(localView),
+    ),
     encryptor: localEncryptor,
     groupID,
     sessionID,
     localDID: localIdentity.id,
     sendTopicID: peerTopic,
     receiveTopicID: localTopic,
-  })
+  }
+  const localTransport = recordLifecycle(localConstruction, 'transport', () =>
+    createEncryptedHubTunnelTransport<ServerMessage, ClientMessage>(localTransportParams),
+  )
   const close = vi.fn(() => localTransport.dispose())
-  const unwatchLocal = localEncryptor.watchPeerRemoval(close)
+  const unwatchLocal = recordLifecycle(localConstruction, 'watchPeerRemoval', () =>
+    localEncryptor.watchPeerRemoval(close),
+  )
+  const localViewDispose = localView.dispose.bind(localView)
+  const localClear = localEncryptor.clear.bind(localEncryptor)
+  const local = {
+    name: 'local',
+    construction: localConstruction,
+    disposal: localDisposal,
+    view: localView,
+    viewDispose: vi
+      .spyOn(localView, 'dispose')
+      .mockImplementation(() => recordLifecycle(localDisposal, 'view.dispose', localViewDispose)),
+    encryptor: localEncryptor,
+    clear: vi
+      .spyOn(localEncryptor, 'clear')
+      .mockImplementation(() => recordLifecycle(localDisposal, 'encryptor.clear', localClear)),
+    trackPublish: localTrackPublish,
+    transport: localTransport,
+    transportParams: localTransportParams,
+    unwatch: () => recordLifecycle(localDisposal, 'unwatch', unwatchLocal),
+    subscribeParams: { subscriberDID: localIdentity.id, topicID: localTopic },
+  }
 
-  const peerView = createBufferedPeerHubView({
-    hub: peerHub,
-    peerDID: localIdentity.id,
-    groupID,
-    epochs: createBufferedEpochInspection(peer.runtime),
-  })
-  const peerEncryptor = new MLSEncryptor({
-    access: peer,
-    sourceWire: await fixture.peerSourceWire(),
-    peerDID: localIdentity.id,
-    role: 'listener',
-  })
-  const peerTransport = createEncryptedHubTunnelTransport<ClientMessage, ServerMessage>({
-    hub: peerEncryptor.trackPublish(peerView),
+  const peerConstruction: Array<string> = []
+  const peerDisposal: Array<string> = []
+  const peerView = recordLifecycle(peerConstruction, 'view', () =>
+    createBufferedPeerHubView({
+      hub: peerHub,
+      peerDID: localIdentity.id,
+      groupID,
+      epochs: createBufferedEpochInspection(peer.runtime),
+    }),
+  )
+  const peerSourceWire = await fixture.peerSourceWire()
+  const peerEncryptor = recordLifecycle(
+    peerConstruction,
+    'encryptor',
+    () =>
+      new MLSEncryptor({
+        access: peer,
+        sourceWire: peerSourceWire,
+        peerDID: localIdentity.id,
+        role: 'listener',
+      }),
+  )
+  const peerTrackPublish = vi.spyOn(peerEncryptor, 'trackPublish')
+  const peerTransportParams: EncryptedHubTunnelTransportParams = {
+    hub: recordLifecycle(peerConstruction, 'trackPublish', () =>
+      peerEncryptor.trackPublish(peerView),
+    ),
     encryptor: peerEncryptor,
     groupID,
     sessionID,
     localDID: peerIdentity.id,
     sendTopicID: localTopic,
     receiveTopicID: peerTopic,
-  })
+  }
+  const peerTransport = recordLifecycle(peerConstruction, 'transport', () =>
+    createEncryptedHubTunnelTransport<ClientMessage, ServerMessage>(peerTransportParams),
+  )
   const peerClose = vi.fn(() => peerTransport.dispose())
-  const unwatchPeer = peerEncryptor.watchPeerRemoval(peerClose)
+  const unwatchPeer = recordLifecycle(peerConstruction, 'watchPeerRemoval', () =>
+    peerEncryptor.watchPeerRemoval(peerClose),
+  )
+  const peerViewDispose = peerView.dispose.bind(peerView)
+  const peerClear = peerEncryptor.clear.bind(peerEncryptor)
+  const remote = {
+    name: 'peer',
+    construction: peerConstruction,
+    disposal: peerDisposal,
+    view: peerView,
+    viewDispose: vi
+      .spyOn(peerView, 'dispose')
+      .mockImplementation(() => recordLifecycle(peerDisposal, 'view.dispose', peerViewDispose)),
+    encryptor: peerEncryptor,
+    clear: vi
+      .spyOn(peerEncryptor, 'clear')
+      .mockImplementation(() => recordLifecycle(peerDisposal, 'encryptor.clear', peerClear)),
+    trackPublish: peerTrackPublish,
+    transport: peerTransport,
+    transportParams: peerTransportParams,
+    unwatch: () => recordLifecycle(peerDisposal, 'unwatch', unwatchPeer),
+    subscribeParams: { subscriberDID: peerIdentity.id, topicID: peerTopic },
+  }
   const handle = vi.fn<RequestHandler<Protocol, 'echo'>>(async ({ param }) => param)
   const server = serve<Protocol>({
     transport: peerTransport,
@@ -150,18 +235,22 @@ async function setup(mode: 'real-mls' | 'double') {
     handlers: { echo: handle },
   })
   const client = new Client<Protocol>({ transport: localTransport })
-  onTestFinished(async () => {
-    unwatchLocal()
-    unwatchPeer()
-    await localTransport.dispose()
-    await peerTransport.dispose()
-    localView.dispose()
-    peerView.dispose()
-    localEncryptor.clear()
-    peerEncryptor.clear()
-    await client.dispose()
-    await server.dispose()
-  })
+  let disposal: Promise<void> | undefined
+  const dispose = () => {
+    disposal ??= (async () => {
+      for (const side of [local, remote]) {
+        side.unwatch()
+        await side.transport.dispose()
+        side.disposal.push('transport.dispose completed')
+        side.view.dispose()
+        side.encryptor.clear()
+      }
+      await client.dispose()
+      await server.dispose()
+    })()
+    return disposal
+  }
+  onTestFinished(dispose)
   // Complete both mailbox subscriptions before the first request can publish.
   await Promise.all([
     localView.subscribe({ subscriberDID: localIdentity.id, topicID: localTopic }),
@@ -169,6 +258,8 @@ async function setup(mode: 'real-mls' | 'double') {
   ])
   return {
     fixture,
+    lifecycle: { local, peer: remote },
+    dispose,
     transactionCounts: () => [...transactionCounts],
     access,
     peer,
@@ -190,6 +281,82 @@ async function setup(mode: 'real-mls' | 'double') {
 }
 
 for (const mode of ['real-mls', 'double'] as const) {
+  test(`encrypted tunnel construction and disposal preserve lifecycle order / ${mode}`, async () => {
+    const tunnel = await setup(mode)
+    expect(tunnel.lifecycle, 'fixture exposes both sides for lifecycle assertions').toBeDefined()
+    for (const side of [tunnel.lifecycle.local, tunnel.lifecycle.peer]) {
+      expect(
+        side.construction,
+        `${side.name} constructs the buffered encrypted tunnel in order`,
+      ).toEqual(['view', 'encryptor', 'trackPublish', 'transport', 'watchPeerRemoval'])
+      expect(side.trackPublish).toHaveBeenCalledExactlyOnceWith(side.view)
+      expect(side.transportParams.hub, `${side.name} transport uses the tracked view`).toBe(
+        side.trackPublish.mock.results[0]?.value,
+      )
+      expect(side.transportParams.encryptor).toBe(side.encryptor)
+    }
+    expect(await tunnel.client.request('echo', { param: 'before cleanup' })).toBe('before cleanup')
+
+    function holdDisposal(side: typeof tunnel.lifecycle.local | typeof tunnel.lifecycle.peer) {
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const dispose = side.transport.dispose.bind(side.transport)
+      vi.spyOn(side.transport, 'dispose').mockImplementationOnce(async (reason) => {
+        side.disposal.push('transport.dispose started')
+        entered.resolve()
+        await release.promise
+        await dispose(reason)
+      })
+      return { entered: entered.promise, release: release.resolve }
+    }
+
+    const local = holdDisposal(tunnel.lifecycle.local)
+    const peer = holdDisposal(tunnel.lifecycle.peer)
+    const disposal = tunnel.dispose()
+    try {
+      for (const [side, held] of [
+        [tunnel.lifecycle.local, local],
+        [tunnel.lifecycle.peer, peer],
+      ] as const) {
+        await held.entered
+        expect(
+          side.disposal,
+          `${side.name} waits for transport disposal before releasing crypto`,
+        ).toEqual(['unwatch', 'transport.dispose started'])
+        expect(
+          side.viewDispose,
+          `${side.name} view stays live during transport disposal`,
+        ).not.toHaveBeenCalled()
+        expect(
+          side.clear,
+          `${side.name} encryptor stays live during transport disposal`,
+        ).not.toHaveBeenCalled()
+        await expect(side.view.subscribe(side.subscribeParams)).resolves.toBeUndefined()
+        held.release()
+      }
+      await disposal
+      await tunnel.dispose()
+      for (const side of [tunnel.lifecycle.local, tunnel.lifecycle.peer]) {
+        expect(
+          side.disposal,
+          `${side.name} disposes the view before clearing the encryptor`,
+        ).toEqual([
+          'unwatch',
+          'transport.dispose started',
+          'transport.dispose completed',
+          'view.dispose',
+          'encryptor.clear',
+        ])
+        expect(side.viewDispose).toHaveBeenCalledOnce()
+        expect(side.clear).toHaveBeenCalledOnce()
+      }
+    } finally {
+      local.release()
+      peer.release()
+      await disposal
+    }
+  })
+
   test(`request and reply cross the encrypted tunnel / ${mode}`, async () => {
     const tunnel = await setup(mode)
     expect(await tunnel.client.request('echo', { param: 'hello' })).toBe('hello')
