@@ -68,6 +68,7 @@ import type {
   ManualRecoveryRecord,
   PendingAppFrame,
 } from '../../src/persistence-types.js'
+import { deriveRecoverySecretFromTrust } from '../../src/recovery.js'
 import { createRecoveryContinuationPort } from '../../src/registry/continuation.js'
 import { registryReceiveSlots } from '../../src/registry/live-receive.js'
 import { registryRecoveryCoordinator } from '../../src/registry/recovery-coordinator.js'
@@ -161,6 +162,11 @@ function latch() {
     arrive: () => entered.resolve(),
     wait: released.promise,
   }
+}
+
+function requiredFixtureValue<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error('Missing source authority fixture value')
+  return value
 }
 
 type Options = { mode: 'real-mls' | 'double'; groupID: string; ownershipContext: boolean }
@@ -269,6 +275,7 @@ export async function createSourceAuthorityFixture(
   let access = group.access()
   let key = group.key
   const initialEpoch = access.epoch()
+  let adapterEpoch = initialEpoch
   let closed = false
   let failStopError: unknown
   const sourceGroupID = key.groupID
@@ -446,6 +453,30 @@ export async function createSourceAuthorityFixture(
   const body = new Uint8Array([1, 2, 3])
   let cryptoPort = createGroupCrypto({ access })
   const entries = await cryptoPort.sealEntries(body)
+  const hostSource = group.group.members[0]?.handle
+  if (hostSource === undefined) throw new Error('Missing independent source reference')
+  const referenceSecrets = new Map<string, Uint8Array>()
+  for (const label of ['authority-export', 'retained-exporter', 'retained-callback'])
+    referenceSecrets.set(
+      label,
+      await hostSource.exportSecret({ label, context: new Uint8Array(), length: 32 }),
+    )
+  const nativeReference = await Mls.restoreGroup({
+    state: requiredFixtureValue(Mls.decodeClientState(encodeClientState(hostSource.state))),
+    credential: hostSource.credential,
+    ledgerEntries: hostSource.ledgerTokens,
+    options: f.environment.options,
+  })
+  const referenceConfirmationKey = await Mls.confirmationKey({
+    group: nativeReference,
+    position: '0001',
+    commitDigest: digestAppliedCommit(controlCommit),
+  })
+  const referenceRecoverySecret = await deriveRecoverySecretFromTrust(
+    (await f.registry.recoverySource(key.groupID)).trust,
+    f.environment.options,
+  )
+
   const hub = new FakeHub()
   let transportSettlement: ReturnType<typeof latch> | undefined
   const originalPublish = hub.publish.bind(hub)
@@ -539,6 +570,11 @@ export async function createSourceAuthorityFixture(
       coverage?.unbind()
     }
   }
+  const referenceRawSecret = await group.sender.handle.exportSecret({
+    label: 'authority-raw',
+    context: new Uint8Array(),
+    length: 32,
+  })
   let preparedWelcome:
     | { handle: GroupHandle; packageUse: Awaited<ReturnType<RegistryFixture['packageUse']>> }
     | undefined
@@ -765,6 +801,7 @@ export async function createSourceAuthorityFixture(
   let retiredFixture: RegistryFixture | undefined
   let retiredKey: typeof key | undefined
   let revokeOperation: Operation | undefined
+  let revokeAuthor: string | undefined
   let revokeMLS: typeof mls | undefined
   let revokeInput: Mls.RevokeProofInput | undefined
   let forkFixture: Awaited<ReturnType<typeof createForkRecoveryRealFixture>> | undefined
@@ -790,9 +827,11 @@ export async function createSourceAuthorityFixture(
   let timerFrame: Uint8Array | undefined
   let renewalFixture: RegistryFixture | undefined
   let renewalInvoke: (() => Promise<unknown>) | undefined
+  let renewalMark: (() => void) | undefined
   let absentHandle: Parameters<RegistryFixture['registry']['seed']>[0] | undefined
   let openedCandidateVerdict: Awaited<ReturnType<typeof mls.openRecoveryVerdict>> | undefined
   let candidate: CapturedPendingRecovery | undefined
+  let expectedCandidateBytes: Uint8Array | undefined
   let heldRequest:
     | { requestID: string; request: Uint8Array; requestKey: Uint8Array; sealed: Uint8Array }
     | undefined
@@ -1054,6 +1093,7 @@ export async function createSourceAuthorityFixture(
     if (['revoke', 'revokeInvalid'].includes(alias)) {
       const lifecycle = await loadLifecyclePipelineFixture()
       const proof = await lifecycle.managementFixture('root')
+      revokeAuthor = proof.alice.id
       const native = (
         await Mls.createGroup({
           identity: proof.alice,
@@ -1532,7 +1572,7 @@ export async function createSourceAuthorityFixture(
         },
       })
     }
-    if (alias === 'bindingRenewal') {
+    if (alias === 'bindingRenewal' || alias === 'candidateMark') {
       const former = await createCapturedFormerMember(true)
       const source = former.requester.handle
       const renewed = await createRegistryFixture({
@@ -1578,7 +1618,8 @@ export async function createSourceAuthorityFixture(
       const pending = await port.capturedRecovery?.applyRecovery(sealed, requestID, held.requestKey)
       if (pending == null || 'renewalRequired' in pending)
         throw new Error('Genuine controller candidate refused')
-      pending.markBindingUnusable()
+      renewalMark = () => pending.markBindingUnusable()
+      if (alias === 'bindingRenewal') renewalMark()
       renewalInvoke = async () =>
         port.capturedRecovery?.applyRecovery(sealed, requestID, held.requestKey)
     }
@@ -1670,7 +1711,7 @@ export async function createSourceAuthorityFixture(
       )
       if (candidate === undefined) throw new Error('Missing captured candidate')
     }
-    if (alias === 'candidateJudge') {
+    if (alias === 'candidateJudge' || alias === 'candidateKey') {
       if (preparedRecovery === undefined || candidate === undefined)
         throw new Error('Missing candidate verdict')
       const record = preparedRecovery.record
@@ -1734,6 +1775,8 @@ export async function createSourceAuthorityFixture(
       absence = sealed
     }
     if (alias === 'checkpointExport') await checkpoint.signInstalled(installedFact.id)
+    if (alias === 'candidateSerialize' && candidate !== undefined)
+      expectedCandidateBytes = candidate.serialize()
   }
   let pendingFault: ReturnType<RegistryFixture['armNextWorkFault']> | undefined
   const witness: ConformanceSourceAuthorityFixture<GroupHandle>['witness'] = {
@@ -1750,6 +1793,10 @@ export async function createSourceAuthorityFixture(
     },
     flushReady,
     async invoke(alias) {
+      const originKey = { ...key }
+      const originEpoch = adapterEpoch
+      let expected: Record<string, unknown> | undefined
+      let verify: ((value: unknown) => Promise<unknown>) | undefined
       switch (alias) {
         case 'retiredWelcome': {
           if (retiredFixture === undefined || retiredKey === undefined)
@@ -1901,6 +1948,11 @@ export async function createSourceAuthorityFixture(
           lastResult = await controlBuilder.prepareBuild(controlIntent, frameControl)
           break
         case 'validationFrame':
+          expected = {
+            epoch: initialEpoch,
+            committerDID: f.identity.id,
+            external: false,
+          }
           if (validationFacade === undefined || validationBuilt === undefined)
             throw new Error('Missing retained validation inputs')
           lastResult = await validationFacade.validateFrame(
@@ -1913,6 +1965,11 @@ export async function createSourceAuthorityFixture(
           )
           break
         case 'validationHeader':
+          expected = {
+            epoch: initialEpoch,
+            committerDID: group.group.committer.identity.id,
+            external: false,
+          }
           if (validationFacade === undefined) throw new Error('Missing retained validation facade')
           lastResult = await validationFacade.readCommitHeader(controlCommit)
           break
@@ -2269,10 +2326,13 @@ export async function createSourceAuthorityFixture(
           lastResult = {
             workerPrimitives: Object.values(counts).reduce((sum, count) => sum + count, 0),
           }
-          await access.seal(body, {
-            aad: encodeAppAAD({ topicID: 'authority-maintenance', intent: 'log' }),
-            intent: 'log',
-          })
+          lastResult = {
+            ...(lastResult as { workerPrimitives: number }),
+            sealed: await access.seal(body, {
+              aad: encodeAppAAD({ topicID: 'authority-maintenance', intent: 'log' }),
+              intent: 'log',
+            }),
+          }
           break
         case 'handoff':
           lastResult = await access.seal(body, {
@@ -2285,6 +2345,12 @@ export async function createSourceAuthorityFixture(
           const binding = appBatch(cryptoPort)
           if (input === undefined || binding === undefined)
             throw new Error('Missing streaming input')
+          expected = {
+            frame: input.frame,
+            payload: encodeEventFrame({ prc: 'posted', data: { saved: true } }),
+            senderDID: group.sender.identity.id,
+            epoch: initialEpoch,
+          }
           lastResult = await binding.scheduler.schedule({
             source: 'authority-streaming',
             kind: 'open',
@@ -2319,7 +2385,6 @@ export async function createSourceAuthorityFixture(
             heldRequest.requestID,
             heldRequest.requestKey,
           )
-          if (lastResult == null) throw new Error('Valid roster absence refused')
           break
         }
         case 'openVerdict': {
@@ -2331,7 +2396,6 @@ export async function createSourceAuthorityFixture(
             requestID: record.requestID,
             sealed: record.verdict,
           })
-          if (lastResult === null) throw new Error('Valid verdict refused')
           break
         }
         case 'buildCandidate': {
@@ -2341,14 +2405,23 @@ export async function createSourceAuthorityFixture(
             heldRequest.requestID,
             heldRequest.requestKey,
           )
-          if (lastResult == null || 'renewalRequired' in (lastResult as object))
-            throw new Error('Valid candidate refused')
           break
         }
         case 'candidateMark':
-          if (candidate === undefined) throw new Error('Missing candidate')
-          candidate.markBindingUnusable()
-          lastResult = candidate.epoch
+          if (renewalMark === undefined || renewalInvoke === undefined)
+            throw new Error('Missing genuine controller candidate')
+          lastResult = renewalMark()
+          verify = async () => {
+            const result = await requiredFixtureValue(renewalInvoke)()
+            return {
+              renewalRequired:
+                result !== null &&
+                typeof result === 'object' &&
+                'renewalRequired' in result &&
+                result.renewalRequired === true,
+            }
+          }
+          expected = { renewalRequired: true }
           break
         case 'candidateJudge': {
           if (candidate === undefined || openedCandidateVerdict == null)
@@ -2373,11 +2446,14 @@ export async function createSourceAuthorityFixture(
         case 'candidateAccept': {
           if (candidate === undefined || preparedRecovery === undefined)
             throw new Error('Missing retained candidate')
+          const acceptedIdentity = candidate.candidateIdentity
           await candidate.onAccepted(
             preparedRecovery.source,
             preparedRecovery.proof,
             createRecoverySwitchFactory(preparedRecovery.record),
           )
+          lastResult = await f.registry.recoverySource(key.groupID)
+          expected = { identity: acceptedIdentity }
           break
         }
         case 'checkpointFact':
@@ -2398,71 +2474,92 @@ export async function createSourceAuthorityFixture(
         case 'accessThenSeal':
           access = await f.registry.access(key.groupID)
           await warm()
-          await access.seal(body, { aad: new Uint8Array(), intent: 'ephemeral' })
+          lastResult = await access.seal(body, { aad: new Uint8Array(), intent: 'ephemeral' })
           break
         case 'processCommit':
           lastResult = await process(controlCommit)
           break
         case 'access':
-          await f.registry.access(key.groupID)
+          lastResult = await (await f.registry.access(key.groupID)).read()
           break
         case 'cachedRead':
-          await access.read()
+          lastResult = await access.read()
           break
         case 'cachedControl':
-          await access.readControl()
+          lastResult = await access.readControl()
           break
         case 'seal':
-          await access.seal(body, { aad: new Uint8Array(), intent: 'ephemeral' })
+          lastResult = await access.seal(body, { aad: new Uint8Array(), intent: 'ephemeral' })
           break
         case 'wrap':
-          await cryptoPort.wrap({ bytes: body })
+          lastResult = await cryptoPort.wrap({ bytes: body })
           break
         case 'receive': {
           const ciphertext = ephemeral.shift()
           if (ciphertext === undefined) throw new Error('Exhausted calibrated inputs')
-          await access.receive([{ ciphertext, expectedAAD: new Uint8Array() }])
+          expected = {
+            payload: body,
+            senderDID: group.sender.identity.id,
+            aad: new Uint8Array(),
+            frameEpoch: initialEpoch,
+            handleEpoch: initialEpoch,
+          }
+          lastResult = await access.receive([{ ciphertext, expectedAAD: new Uint8Array() }])
           break
         }
         case 'unwrap': {
           const ciphertext = ephemeral.shift()
           if (ciphertext === undefined) throw new Error('Exhausted calibrated inputs')
-          await cryptoPort.unwrap({ bytes: ciphertext })
+          expected = {
+            payload: body,
+            senderDID: group.sender.identity.id,
+            frameEpoch: initialEpoch,
+            epoch: initialEpoch,
+          }
+          lastResult = await cryptoPort.unwrap({ bytes: ciphertext })
           break
         }
         case 'openBatch':
         case 'unwrapBatch': {
           const input = durable.shift()
           if (input === undefined) throw new Error('Exhausted calibrated durable inputs')
+          expected = {
+            frame: input.frame,
+            payload: encodeEventFrame({ prc: 'posted', data: { saved: true } }),
+            senderDID: group.sender.identity.id,
+            epoch: initialEpoch,
+          }
           const results =
             alias === 'openBatch'
               ? await access.openBatch([input])
               : await cryptoPort.unwrapBatch([input])
+          lastResult = results
           for (const result of results) if (result.kind === 'opened') saved.push(result.record)
           break
         }
         case 'sealEntries':
-          await cryptoPort.sealEntries(body)
+          lastResult = await cryptoPort.sealEntries(body)
           break
         case 'openEntries':
-          await cryptoPort.openEntries(entries.sealed)
+          lastResult = await cryptoPort.openEntries(entries.sealed)
           break
         case 'exportSecret': {
           const value = await cryptoPort.exportSecret({ label: 'authority-export' })
+          lastResult = value
           exported = value.secret
           break
         }
         case 'checkpointSign':
-          await checkpoint.signInstalled(installedFact.id)
+          lastResult = await checkpoint.signInstalled(installedFact.id)
           break
         case 'checkpointCompare':
-          await checkpoint.compare(key, publicCheckpoint)
+          lastResult = await checkpoint.compare(key, publicCheckpoint)
           break
         case 'checkpointIntake':
-          await checkpoint.importCheckpoint(key, publicCheckpoint)
+          lastResult = await checkpoint.importCheckpoint(key, publicCheckpoint)
           break
         case 'checkpointInspect':
-          await checkpoint.readRecords()
+          lastResult = await checkpoint.readRecords()
           break
         case 'checkpointAck':
           if (checkpointAckTarget === undefined)
@@ -2483,6 +2580,11 @@ export async function createSourceAuthorityFixture(
           lastResult = await mls.getLedger()
           break
         case 'readCommitHeader':
+          expected = {
+            epoch: initialEpoch,
+            committerDID: group.group.committer.identity.id,
+            external: false,
+          }
           lastResult = await mls.readCommitHeader(removalCommit)
           break
         case 'restoreCandidate': {
@@ -2492,7 +2594,8 @@ export async function createSourceAuthorityFixture(
             preparedRecovery.record.requestKey,
           )
           if (candidate === undefined) throw new Error('Missing captured candidate')
-          candidate.serialize()
+          lastResult = candidate
+          expected = { identity: preparedRecovery.record.candidateIdentity }
           break
         }
         case 'recoveryRequest':
@@ -2505,7 +2608,7 @@ export async function createSourceAuthorityFixture(
               entrySlot: createLedgerEntrySlot(),
               target: { targetID: 'authority-hub', topicID: 'authority-control' },
             })
-          await mls.createRecoveryRequest({ requestID: crypto.randomUUID() })
+          lastResult = await mls.createRecoveryRequest({ requestID: crypto.randomUUID() })
           break
         case 'recoveryConstruction':
           lastResult = await createRegistryGroupMLS({
@@ -2526,18 +2629,18 @@ export async function createSourceAuthorityFixture(
         case 'fetch':
           await before('fetch')
           if (reconstructAdapters) mux = await makeMux()
-          await mux.fetchTopic({ topicID: 'authority-wire' })
+          lastResult = await mux.fetchTopic({ topicID: 'authority-wire' })
           break
         case 'publish':
           await before('publish')
           if (reconstructAdapters) mux = await makeMux()
-          await mux.publish({ topicID: 'authority-wire', payload: body })
+          lastResult = await mux.publish({ topicID: 'authority-wire', payload: body })
           break
         case 'complete':
           await completeSavedPlaintext()
           break
         case 'status':
-          await f.device.groups.ports(group.key).outbox.events()
+          lastResult = await f.device.groups.ports(group.key).outbox.events()
           break
         case 'ack': {
           const outbox = f.device.groups.ports(group.key).outbox
@@ -2548,44 +2651,534 @@ export async function createSourceAuthorityFixture(
         default:
           throw new TypeError(`Unknown source authority alias: ${alias}`)
       }
+      switch (alias) {
+        case 'seal':
+        case 'accessThenSeal':
+        case 'accounting':
+        case 'handoff': {
+          expected = { epoch: originEpoch, payload: body, senderDID: f.identity.id }
+          const observer =
+            originKey.incarnation === 1 && originEpoch === initialEpoch
+              ? hostSource
+              : preparedWelcome?.handle
+          if (observer !== undefined) {
+            expected.roundTrip = true
+            verify = async (value) =>
+              observer.decrypt({ message: (value as { ciphertext: Uint8Array }).ciphertext })
+          }
+          break
+        }
+        case 'wrap':
+          expected = { payload: body, senderDID: f.identity.id }
+          verify = async (value) => hostSource.decrypt({ message: value as Uint8Array })
+          break
+        case 'openEntries':
+          expected = { plaintext: body }
+          break
+        case 'sealEntries':
+          expected = { epoch: access.epoch(), plaintext: body }
+          verify = async (value) => cryptoPort.openEntries((value as { sealed: Uint8Array }).sealed)
+          break
+        case 'exportSecret':
+          expected = { epoch: access.epoch(), secret: referenceSecrets.get('authority-export') }
+          break
+        case 'checkpointSign':
+          expected = { kind: 'agreement' }
+          verify = async (value) => checkpoint.compare(key, value as Uint8Array)
+          break
+        case 'checkpointCompare':
+          expected = { kind: 'agreement' }
+          break
+        case 'checkpointFact':
+          expected = { canonical: installedFact.canonical }
+          break
+        case 'checkpointExport':
+          expected = { kind: 'agreement' }
+          verify = async (value) =>
+            Promise.all((value as Array<Uint8Array>).map((frame) => checkpoint.compare(key, frame)))
+          break
+        case 'checkpointEvents':
+        case 'checkpointRefresh':
+          expected = { empty: true }
+          break
+        case 'access':
+        case 'cachedRead':
+          expected = { key: { ...key }, epoch: initialEpoch }
+          break
+        case 'cachedControl':
+          expected = { control: { controlHold: null, commitOnce: null } }
+          break
+        case 'candidateJudge':
+          expected = { judgement: 'authoritative' }
+          break
+        case 'candidateKey':
+          if (
+            preparedRecovery === undefined ||
+            openedCandidateVerdict?.verdict.verdict !== 'confirmed'
+          )
+            throw new Error('Missing authentic confirmation tag')
+          expected = { tag: openedCandidateVerdict.verdict.tag }
+          verify = async (value) =>
+            Mls.confirmationTag({
+              key: value as Uint8Array,
+              requestID: requiredFixtureValue(preparedRecovery).record.requestID,
+            })
+          break
+        case 'candidateSerialize':
+          if (expectedCandidateBytes === undefined || candidate === undefined)
+            throw new Error('Missing validated cached candidate bytes')
+          expected = { bytes: expectedCandidateBytes, identity: candidate.candidateIdentity }
+          verify = async (value) => {
+            const bytes = value as Uint8Array
+            const first = bytes[0]
+            if (first === undefined) return { copied: false }
+            bytes[0] = first ^ 1
+            const serialized = requiredFixtureValue(candidate).serialize()
+            bytes[0] = first
+            return {
+              copied: serialized[0] === first,
+              identity: requiredFixtureValue(candidate).candidateIdentity,
+            }
+          }
+          break
+        case 'buildCandidate':
+          if (heldRequest === undefined) throw new Error('Missing genuine capture')
+          expected = { epoch: Number(recoveryResponder.group.epoch) + 1 }
+          break
+        case 'tunnelDecrypt':
+          expected = { plaintext: tunnelPlain }
+          break
+        case 'recoveryRequest':
+          expected = { groupID: sourceGroupID, requesterDID: f.identity.id }
+          verify = async (value) =>
+            mls.verifyRecoveryRequest((value as { request: Uint8Array }).request)
+          break
+        case 'recoverySign':
+          expected = { signatureValid: true }
+          verify = async (value) =>
+            mls.verifyRecoveryConfirmation(
+              {
+                groupID: sourceGroupID,
+                requestID: 'source-authority-confirmation',
+                position: '0001',
+                commitDigest: digestAppliedCommit(controlCommit),
+              },
+              value as Uint8Array,
+              f.identity.id,
+            )
+          break
+        case 'sealLedger':
+          if (heldRequest === undefined) throw new Error('Missing actual ledger request')
+          expected = { ledger: [...hostSource.ledgerTokens] }
+          verify = async (value) =>
+            mls.openSealedLedger({
+              sealed: value as Uint8Array,
+              requestID: requiredFixtureValue(heldRequest).requestID,
+              requestKey: requiredFixtureValue(heldRequest).requestKey,
+            })
+          break
+        case 'sealGroupInfo':
+          if (heldRequest === undefined) throw new Error('Missing actual capture request')
+          expected = {
+            groupID: sourceGroupID,
+            epoch: access.epoch(),
+            authenticator: new Uint8Array(hostSource.state.keySchedule.epochAuthenticator),
+          }
+          verify = async (value) =>
+            requiredFixtureValue(mls.capturedRecovery).inspectCapture({
+              ...requiredFixtureValue(heldRequest),
+              sealed: value as Uint8Array,
+              epochFloor: null,
+            })
+          break
+        case 'sealLegacyGroupInfo':
+          if (heldRequest === undefined) throw new Error('Missing actual legacy request')
+          expected = { groupID: sourceGroupID, epoch: access.epoch() + 1 }
+          verify = async (value) => {
+            const built = await mls.applyRecovery({
+              sealed: value as Uint8Array,
+              requestID: requiredFixtureValue(heldRequest).requestID,
+              requestKey: requiredFixtureValue(heldRequest).requestKey,
+            })
+            return built !== null && !('renewalRequired' in built) ? built.candidateIdentity : built
+          }
+          break
+        case 'sealVerdict':
+          if (heldRequest === undefined || verdictInput === undefined)
+            throw new Error('Missing actual verdict request')
+          expected = { signer: f.identity.id, verdict: verdictInput.verdict }
+          verify = async (value) =>
+            mls.openRecoveryVerdict({
+              sealed: value as Uint8Array,
+              requestID: requiredFixtureValue(heldRequest).requestID,
+              requestKey: requiredFixtureValue(heldRequest).requestKey,
+            })
+          break
+        case 'sealRosterAbsence':
+          if (notMember === undefined || notMemberProof === undefined)
+            throw new Error('Missing actual absence request')
+          expected = {
+            requestID: notMemberProof.requestID,
+            requesterDID: notMember.local().identity.id,
+            responderDID: notMember.remote.identity.id,
+          }
+          verify = async (value) => {
+            const port = requiredFixtureValue(
+              requiredFixtureValue(notMember).mls().capturedRecovery,
+            )
+            const proof = requiredFixtureValue(notMemberProof)
+            return await requiredFixtureValue(port.checkRosterAbsence).call(
+              port,
+              value as Uint8Array,
+              proof.requestID,
+              proof.requestKey,
+            )
+          }
+          break
+        case 'tunnelEncrypt':
+          expected = { payload: tunnelPlain, senderDID: f.identity.id }
+          verify = async (value) => hostSource.decrypt({ message: value as Uint8Array })
+          break
+        case 'rawAccessHelpers':
+          expected = { secret: referenceRawSecret }
+          break
+        case 'rawHostHelpers':
+          expected = { payload: body, senderDID: group.sender.identity.id }
+          verify = async (value) =>
+            group.group.committer.handle.decrypt({ message: value as Uint8Array })
+          break
+        case 'rawRecoveryHelpers':
+          expected = { groupID: sourceGroupID, requesterDID: group.sender.identity.id }
+          verify = async (value) =>
+            mls.verifyRecoveryRequest(
+              new TextEncoder().encode((value as { request: string }).request),
+            )
+          break
+        case 'publish':
+          expected = { accepted: true }
+          break
+        case 'fetch':
+          expected = { fetched: true }
+          break
+        case 'checkpointInspect':
+          expected = { factID: installedFact.id }
+          break
+        case 'checkpointCoverage':
+          expected = { groupID: sourceGroupID, key: { ...key }, epoch: initialEpoch }
+          break
+        case 'checkpointIntake':
+          expected = { kind: 'agreement' }
+          verify = async () => checkpoint.compare(key, publicCheckpoint)
+          break
+        case 'readRecoveryRecord':
+          expected = {
+            id: requiredFixtureValue(preparedRecovery).record.id,
+            requestID: requiredFixtureValue(preparedRecovery).record.requestID,
+          }
+          break
+        case 'loadRecoveryContinuation':
+          expected = { record: { id: requiredFixtureValue(preparedRecovery).record.id } }
+          break
+        case 'safetyStatus':
+          expected = { hold: null, condition: null }
+          break
+        case 'forkAuthorise':
+          expected = {
+            source: requiredFixtureValue(forkFixture).key,
+            noticeID: requiredFixtureValue(forkFixture).noticeID,
+          }
+          break
+        case 'branchAbandonment':
+          expected = {
+            ...requiredFixtureValue(forkFixture).key,
+            kind: 'branch-abandoned',
+            noticeID: requiredFixtureValue(forkFixture).noticeID,
+          }
+          break
+        case 'lazyRotation':
+          expected = { ...requiredFixtureValue(rotationLease).key, epoch: 1 }
+          break
+        case 'recoveryExport':
+          expected = { secret: referenceRecoverySecret }
+          break
+        case 'confirmationKey':
+          expected = { key: referenceConfirmationKey, epoch: initialEpoch }
+          break
+        case 'roster':
+          expected = {
+            roster: hostSource
+              .listMembers()
+              .map((member) => ({ did: member.id, leafIndex: member.leafIndex })),
+          }
+          break
+        case 'openVerdict':
+          if (preparedRecovery === undefined) throw new Error('Missing genuine confirmed recovery')
+          expected = {
+            signer: recoveryResponder.identity.id,
+            verdict: {
+              groupID: sourceGroupID,
+              requestID: preparedRecovery.record.requestID,
+              position: preparedRecovery.record.position,
+              commitDigest: preparedRecovery.record.digest,
+              verdict: 'confirmed',
+              epoch: preparedRecovery.record.candidateIdentity.epoch,
+            },
+          }
+          break
+        case 'rosterAbsence':
+          if (heldRequest === undefined || realResponder === undefined)
+            throw new Error('Missing genuine absence')
+          expected = {
+            groupID: sourceGroupID,
+            requestID: heldRequest.requestID,
+            requesterDID: f.identity.id,
+            responderDID: realResponder.identity.id,
+          }
+          break
+        case 'inspectCapture':
+          expected = {
+            groupID: sourceGroupID,
+            epoch: Number(recoveryResponder.group.epoch),
+            authenticator: new Uint8Array(
+              recoveryResponder.group.state.keySchedule.epochAuthenticator,
+            ),
+          }
+          break
+        case 'verifyRequest':
+          if (heldRequest === undefined) throw new Error('Missing actual signed request')
+          expected = {
+            groupID: sourceGroupID,
+            requesterDID: f.identity.id,
+            requestID: heldRequest.requestID,
+          }
+          break
+        case 'verifyConfirmation':
+        case 'verifyGroupInfo':
+          expected = { verified: true }
+          break
+        case 'recoverySource':
+          expected = {
+            key: { ...key },
+            identity: {
+              epoch: initialEpoch,
+              authenticator: new Uint8Array(hostSource.state.keySchedule.epochAuthenticator),
+            },
+          }
+          break
+        case 'recoveryConstruction':
+          expected = { port: true }
+          break
+        case 'manualRunner':
+          expected = { groupID: sourceGroupID, incarnation: 1 }
+          verify = async () =>
+            requiredFixtureValue(manualStore).readManualRecovery(
+              requiredFixtureValue(manualRecord).id,
+            )
+          break
+        case 'seed':
+        case 'switch':
+        case 'switchReplay':
+          expected = { groupID: sourceGroupID, incarnation: 2 }
+          break
+        case 'seedAbsent':
+          expected = { groupID: requiredFixtureValue(absentHandle).groupID, incarnation: 1 }
+          break
+        case 'manualTarget':
+          expected = { id: 'authority-manual' }
+          break
+        case 'resolveSwitch':
+          expected = { kind: 'rolled-back' }
+          break
+        case 'reconcile':
+          expected = { kind: 'head-only', head: null }
+          break
+        case 'adopt':
+          if (adoption?.expected.identity == null)
+            throw new Error('Missing authenticated adoption source')
+          expected = { key: { ...key }, identity: { epoch: adoption.expected.identity.epoch + 1 } }
+          verify = async () => f.registry.recoverySource(key.groupID)
+          break
+        case 'publicationSnapshot':
+          expected = {
+            identity: {
+              ...key,
+              epoch: initialEpoch,
+              authenticator: new Uint8Array(hostSource.state.keySchedule.epochAuthenticator),
+            },
+          }
+          break
+        case 'maintenance':
+          expected = { epoch: access.epoch(), payload: body, senderDID: f.identity.id }
+          verify = async (value) =>
+            hostSource.decrypt({
+              message: (value as { sealed: { ciphertext: Uint8Array } }).sealed.ciphertext,
+            })
+          break
+        case 'rotation': {
+          const source = requiredFixtureValue(
+            requiredFixtureValue(rotationLease).access().runtime.snapshot(),
+          )
+          expected = {
+            identity: {
+              groupID: source.groupID,
+              incarnation: source.incarnation,
+              epoch: source.epoch,
+              authenticator: source.authenticator,
+            },
+          }
+          verify = async (value) =>
+            (value as Array<{ body: Uint8Array }>).map((request) => decodeStoredValue(request.body))
+          break
+        }
+        case 'safetyRecover':
+          expected = { targetResolutions: 1, target: { ...key } }
+          break
+        case 'successor':
+          expected = { ...requiredFixtureValue(successorKey) }
+          break
+        case 'finishRecoveryContinuation':
+          expected = { void: true }
+          break
+        case 'bootstrapLedger':
+          expected = { ledger: [...hostSource.ledgerTokens] }
+          verify = async () => mls.getLedger()
+          break
+        case 'prepareBuild':
+          expected = { opID: controlIntent.id, epoch: initialEpoch }
+          verify = async () => {
+            const saved = (await f.device.groups.ports(key).control.load()).commitOnce
+            return saved === null
+              ? null
+              : { opID: saved.opID, epoch: saved.epoch, payload: saved.payload }
+          }
+          break
+        case 'revoke':
+          expected = { committerDID: revokeAuthor, epoch: 0 }
+          verify = async (value) =>
+            requiredFixtureValue(revokeMLS).readCommitHeader(
+              (value as { built: { commit: Uint8Array } }).built.commit,
+            )
+          break
+        case 'createInvite':
+          expected = {
+            invite: {
+              groupID: sourceGroupID,
+              recipientDID: inviteRecipient.id,
+              inviterID: requiredFixtureValue(realResponder).identity.id,
+            },
+          }
+          verify = async (value) =>
+            Promise.all(
+              (value as { invite: { ledgerEntries: Array<string> } }).invite.ledgerEntries.map(
+                (token) => Mls.verifyLedgerEntry({ token, crypto: hostSource.crypto }),
+              ),
+            )
+          break
+        case 'peerStart':
+        case 'peerReplay':
+        case 'confirmedCallback':
+          expected = { running: true }
+          break
+        case 'start':
+        case 'delete':
+        case 'dispose':
+          expected = { void: true }
+          break
+        case 'safetyAck':
+          expected = { eventID: safetyAckID }
+          break
+        case 'status':
+          expected = { ids: [...outboxAckIDs] }
+          break
+        case 'prepareRecovery':
+          expected = { ready: true }
+          break
+        case 'publication':
+          expected = {
+            seq: publication.seq,
+            payload: publication.data,
+            epoch: initialEpoch,
+            senderDID: f.identity.id,
+          }
+          verify = async (value) =>
+            hostSource.decrypt({ message: (value as { payload: Uint8Array }).payload })
+          break
+        case 'notMemberHandler':
+          expected = { condition: 'not-member' }
+          verify = async () => requiredFixtureValue(notMember).service().readRecords()
+          break
+      }
+      if (expected !== undefined) {
+        const value = lastResult
+        const primitiveCounts = { ...counts }
+        let observed: unknown
+        try {
+          observed = await verify?.(value)
+        } catch (error) {
+          observed = { error }
+        }
+        lastResult = { calibration: 'source-outcome', value, expected, observed, primitiveCounts }
+      }
     },
     async retain(kind) {
       const heldAccess = access
       const heldCrypto = cryptoPort
       const heldMux = mux
       const epochBytes = await heldCrypto.sealEntries(body)
+      const heldKey = { ...key }
+      const heldEpoch = heldAccess.epoch()
+      const recordRetained = (value: unknown, expected: Record<string, unknown>) => {
+        lastResult = {
+          calibration: 'source-outcome',
+          value,
+          expected,
+          primitiveCounts: { ...counts },
+        }
+      }
       switch (kind) {
         case 'access':
           return {
             invoke: async () => {
-              await heldAccess.read()
+              recordRetained(await heldAccess.read(), { key: heldKey, epoch: heldEpoch })
             },
           }
         case 'clone': {
           const clone = { ...heldAccess }
           return {
             invoke: async () => {
-              await clone.read()
+              recordRetained(await clone.read(), { key: heldKey, epoch: heldEpoch })
             },
           }
         }
         case 'prepared':
           return {
             invoke: async () => {
-              await heldCrypto.openEntries(epochBytes.sealed)
+              recordRetained(await heldCrypto.openEntries(epochBytes.sealed), { plaintext: body })
             },
           }
         case 'wire':
           return {
             invoke: async () => {
-              await heldMux.publish({ topicID: 'authority-wire', payload: body })
+              recordRetained(
+                await heldMux.publish({ topicID: 'authority-wire', payload: body }),
+                {},
+              )
             },
           }
         case 'callback': {
           const callback = () => heldCrypto.exportSecret({ label: 'retained-callback' })
           return {
             invoke: async () => {
-              await callback()
+              const value = await callback()
+              lastResult = {
+                calibration: 'source-outcome',
+                value,
+                expected: {
+                  secret: referenceSecrets.get('retained-callback'),
+                  epoch: heldAccess.epoch(),
+                },
+                primitiveCounts: { ...counts },
+              }
             },
           }
         }
@@ -2593,7 +3186,16 @@ export async function createSourceAuthorityFixture(
           const exporter = heldCrypto.exportSecret.bind(heldCrypto)
           return {
             invoke: async () => {
-              await exporter({ label: 'retained-exporter' })
+              const value = await exporter({ label: 'retained-exporter' })
+              lastResult = {
+                calibration: 'source-outcome',
+                value,
+                expected: {
+                  secret: referenceSecrets.get('retained-exporter'),
+                  epoch: heldAccess.epoch(),
+                },
+                primitiveCounts: { ...counts },
+              }
             },
           }
         }
@@ -2752,6 +3354,10 @@ export async function createSourceAuthorityFixture(
       await cleanup?.stop()
       enabled = false
       f = await f.reopen()
+      if (renewalFixture !== undefined) {
+        renewalFixture = await renewalFixture.reopen()
+        await renewalFixture.registry.declareRestoredFromBackup()
+      }
       enabled = true
       await f.registry.declareRestoredFromBackup()
     },
@@ -2809,6 +3415,7 @@ export async function createSourceAuthorityFixture(
     },
     async fresh() {
       access = await f.registry.access(key.groupID)
+      adapterEpoch = access.epoch()
       cryptoPort = createGroupCrypto({ access })
       mux = await makeMux()
       await warm()
