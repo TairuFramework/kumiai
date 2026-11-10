@@ -368,11 +368,17 @@ export type ConformanceSourceAuthorityFixture<THandle> = Omit<
   authority: {
     prepareAlias(alias: string): Promise<void>
     aliasResult(): unknown
+    acknowledgementState(kind: 'checkpoint' | 'outbox'): Promise<unknown>
+    expectedLedger(): Array<string>
+    expectedEpoch(): number
+    expectedCandidateEpoch(): number
     deviceRead(): Promise<unknown>
     failNext(boundary: ConformanceSourceBoundary, error: Error): void
     restartStartup(): Promise<ConformanceBoundaryPause>
     prepareWelcome(): Promise<void>
     probeDeviceRoot(): Promise<unknown>
+    probeAfterAwaitDeviceRoot(): ConformanceBoundaryPause & { result: Promise<unknown> }
+    pausePrivate(): ConformanceBoundaryPause & { kind: 'derivation' | 'settlement' }
     prepareSwitch(): Promise<void>
     switchWith(change: 'valid' | 'mutation' | 'version'): Promise<ConformanceGroupKey>
     cancel(): Promise<void>

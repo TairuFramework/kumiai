@@ -174,6 +174,14 @@ export async function createSourceAuthorityFixture(
   const faults = new Map<ConformanceSourceBoundary, Error>()
   let enabled = false
   let suspendedHandle: GroupHandle | undefined
+  let settlement: ReturnType<typeof latch> | undefined
+  let postAwaitRoot: (() => Promise<void>) | undefined
+  let reconstructAdapters = false
+  const afterPrivateAwait = async () => {
+    const probe = postAwaitRoot
+    postAwaitRoot = undefined
+    await probe?.()
+  }
   let exported: Uint8Array | undefined
   const restorations: Array<() => void> = []
   const before = async (boundary: ConformanceSourceBoundary) => {
@@ -190,6 +198,7 @@ export async function createSourceAuthorityFixture(
     deviceRoot = undefined
     root?.()
     await before(boundary)
+    await afterPrivateAwait()
     const fault = faults.get(boundary)
     if (fault !== undefined) {
       faults.delete(boundary)
@@ -259,6 +268,7 @@ export async function createSourceAuthorityFixture(
   let f = group.fixture()
   let access = group.access()
   let key = group.key
+  const initialEpoch = access.epoch()
   let closed = false
   let failStopError: unknown
   const sourceGroupID = key.groupID
@@ -281,7 +291,13 @@ export async function createSourceAuthorityFixture(
         await enter(boundary)
         // Pause a completed non-cancellable primitive; its continuation still needs authority.
         const value: unknown = await Reflect.apply(original, this, args)
-        await enter('derive')
+        const pause = settlement
+        settlement = undefined
+        if (pause !== undefined) {
+          pause.arrive()
+          await pause.wait
+          await afterPrivateAwait()
+        }
         return value
       }
       return Reflect.apply(original, this, args)
@@ -421,11 +437,11 @@ export async function createSourceAuthorityFixture(
     identity: realResponder.identity,
     group: (await commitKeyRotation(realResponder.group)).newGroup,
   }
-  const controlCommit =
+  let controlCommit =
     options.mode === 'real-mls'
       ? await buildRealRotation(realResponder.group)
       : memoryModel(group.group.committer.handle).buildCommit([])
-  const removalCommit = await group.prepareCommit(0)
+  let removalCommit = await group.prepareCommit(0)
   await mls.readCommitHeader(controlCommit)
   const body = new Uint8Array([1, 2, 3])
   let cryptoPort = createGroupCrypto({ access })
@@ -468,7 +484,7 @@ export async function createSourceAuthorityFixture(
   let mux = await makeMux()
   async function process(commit: Uint8Array) {
     const epoch = access.epoch()
-    await mls.processCommit({
+    return await mls.processCommit({
       commit,
       context: {
         adoption: (staged) => ({
@@ -781,6 +797,8 @@ export async function createSourceAuthorityFixture(
     | { requestID: string; request: Uint8Array; requestKey: Uint8Array; sealed: Uint8Array }
     | undefined
   const releaseReferences: Array<Uint8Array> = []
+  let checkpointAckTarget: { id: string; revision: number } | undefined
+  let outboxAckIDs: Array<string> = []
   let absence: Uint8Array | undefined
   const publication = {
     seq: 5151,
@@ -803,6 +821,72 @@ export async function createSourceAuthorityFixture(
     heldRequest = { ...held, requestID, sealed }
   }
   async function prepareAlias(alias: string) {
+    if (alias === 'ack') {
+      await prepareAlias('finalise')
+      await witness.invoke('finalise')
+      outboxAckIDs = (await f.device.groups.ports(key).outbox.events()).map((event) => event.id)
+      if (outboxAckIDs.length === 0) throw new Error('Missing genuine published outbox event')
+    }
+    if (alias === 'checkpointAck') {
+      if (realResponder === undefined) throw new Error('Missing real fork source')
+      let admin: GroupHandle
+      if (options.mode === 'real-mls') {
+        const rotated = await commitKeyRotation(realResponder.group)
+        admin = rotated.newGroup
+        controlCommit = rotated.commitMessage
+      } else {
+        admin = await registryHandle({
+          mode: options.mode,
+          handle: realResponder.group,
+          options: f.environment.options,
+        })
+        controlCommit = memoryModel(admin).buildCommit([])
+        await memoryModel(admin).adopt(controlCommit)
+      }
+      await process(controlCommit)
+      if (options.mode === 'double')
+        removalCommit = memoryModel(admin).buildCommit([], { removes: [f.identity.id] })
+      else {
+        const leafIndex = admin.findMemberLeafIndex(f.identity.id)
+        if (leafIndex === undefined) throw new Error('Missing actual terminal removal target')
+        removalCommit = (await removeMember({ group: admin, leafIndex })).commitMessage
+      }
+      const branch = (await commitKeyRotation(realResponder.group)).newGroup
+      const remote = await createRegistryFixture({
+        mode: options.mode,
+        setup: 'empty',
+        groupID: sourceGroupID,
+        identity: realResponder.identity,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
+      })
+      auxiliaries.push(remote)
+      const remoteKey = await remote.registry.seed(
+        await registryHandle({
+          mode: options.mode,
+          handle: branch,
+          options: remote.environment.options,
+        }),
+        { packageUse: await remote.packageUse() },
+      )
+      const service = createCheckpointService({
+        registry: remote.registry,
+        key: remoteKey,
+        identity: remote.identity,
+      })
+      const fact = (await service.readRecords()).find(
+        (row) => row.kind === 'fact' && row.epoch === Number(branch.epoch),
+      )
+      if (fact === undefined) throw new Error('Missing installed genuine branch fact')
+      await service.signInstalled(fact.id)
+      const frame = (await service.exportCheckpoints(remoteKey, [Number(branch.epoch)]))[0]
+      if (frame === undefined) throw new Error('Missing genuine branch checkpoint')
+      await checkpoint.importCheckpoint(key, frame)
+      const notice = (await checkpoint.forkNotices(key.groupID))[0]
+      if (notice === undefined) throw new Error('Genuine conflicting branch produced no notice')
+      checkpointAckTarget = { id: notice.id, revision: notice.revision }
+    }
     if (alias === 'releaseRecoveryRequest') {
       for (let index = 0; index < 2; index++) {
         const request = await mls.createRecoveryRequest({
@@ -1222,24 +1306,51 @@ export async function createSourceAuthorityFixture(
         },
       }
     }
-    if (alias === 'validateRecoveryCommit') {
-      await prepareHeldRequest()
-      if (heldRequest === undefined || realResponder === undefined)
-        throw new Error('Missing real external-commit inputs')
-      const sealed = await Mls.sealCapturedGroupInfo({
-        group: realResponder.group,
+    if (['validateRecoveryCommit', 'validateRecoveryCommitDamaged'].includes(alias)) {
+      if (realResponder === undefined) throw new Error('Missing genuine remote member')
+      const remote = await createRegistryFixture({
+        mode: options.mode,
+        setup: 'empty',
+        groupID: sourceGroupID,
         identity: realResponder.identity,
-        request: new TextDecoder().decode(heldRequest.request),
-        captureHead: null,
+        options: { cryptoProvider: provider },
+        ownershipContext: options.ownershipContext ? createAsyncLocalOwnershipContext() : undefined,
+        backgroundMaintenance: 'gated',
       })
-      const candidate = await mls.capturedRecovery?.applyRecovery(
+      auxiliaries.push(remote)
+      const remoteKey = await remote.registry.seed(
+        await registryHandle({
+          mode: options.mode,
+          handle: realResponder.group,
+          options: remote.environment.options,
+        }),
+        { packageUse: await remote.packageUse() },
+      )
+      const remoteMLS = await createRegistryGroupMLS({
+        registry: remote.registry,
+        key: remoteKey,
+        recovery: remote.environment,
+        identity: remote.identity,
+        entrySlot: createLedgerEntrySlot(),
+        target: { targetID: 'authority-hub', topicID: 'authority-control' },
+      })
+      const requestID = crypto.randomUUID()
+      const request = await remoteMLS.createRecoveryRequest({ requestID })
+      const sealed = await mls.sealGroupInfo(request.request, null)
+      const candidate = await remoteMLS.capturedRecovery?.applyRecovery(
         sealed,
-        heldRequest.requestID,
-        heldRequest.requestKey,
+        requestID,
+        request.requestKey,
       )
       if (candidate == null || 'renewalRequired' in candidate)
-        throw new Error('Missing actual speculative external commit')
-      recoveryValidationCommit = candidate.commit
+        throw new Error('Genuine remote external commit refused')
+      recoveryValidationCommit = new Uint8Array(candidate.commit)
+      if (alias === 'validateRecoveryCommitDamaged') {
+        const index = recoveryValidationCommit.length - 1
+        const byte = recoveryValidationCommit[index]
+        if (byte === undefined) throw new Error('Genuine external commit has no tag byte')
+        recoveryValidationCommit[index] = byte ^ 1
+      }
     }
     if (['legacyBuild', 'legacyRestore', 'sealLegacyGroupInfo'].includes(alias)) {
       await prepareHeldRequest()
@@ -2290,7 +2401,7 @@ export async function createSourceAuthorityFixture(
           await access.seal(body, { aad: new Uint8Array(), intent: 'ephemeral' })
           break
         case 'processCommit':
-          await process(controlCommit)
+          lastResult = await process(controlCommit)
           break
         case 'access':
           await f.registry.access(key.groupID)
@@ -2354,7 +2465,13 @@ export async function createSourceAuthorityFixture(
           await checkpoint.readRecords()
           break
         case 'checkpointAck':
-          await checkpoint.ackForkNotice(key.groupID, 'absent-notice', 1)
+          if (checkpointAckTarget === undefined)
+            throw new Error('Missing genuine checkpoint acknowledgement')
+          await checkpoint.ackForkNotice(
+            key.groupID,
+            checkpointAckTarget.id,
+            checkpointAckTarget.revision,
+          )
           break
         case 'readEpoch':
           lastResult = await mls.readEpoch()
@@ -2366,7 +2483,7 @@ export async function createSourceAuthorityFixture(
           lastResult = await mls.getLedger()
           break
         case 'readCommitHeader':
-          await mls.readCommitHeader(removalCommit)
+          lastResult = await mls.readCommitHeader(removalCommit)
           break
         case 'restoreCandidate': {
           if (preparedRecovery === undefined) throw new Error('Missing prepared captured recovery')
@@ -2379,6 +2496,15 @@ export async function createSourceAuthorityFixture(
           break
         }
         case 'recoveryRequest':
+          if (reconstructAdapters)
+            mls = await createRegistryGroupMLS({
+              registry: f.registry,
+              key,
+              recovery: f.environment,
+              identity: f.identity,
+              entrySlot: createLedgerEntrySlot(),
+              target: { targetID: 'authority-hub', topicID: 'authority-control' },
+            })
           await mls.createRecoveryRequest({ requestID: crypto.randomUUID() })
           break
         case 'recoveryConstruction':
@@ -2399,10 +2525,12 @@ export async function createSourceAuthorityFixture(
           break
         case 'fetch':
           await before('fetch')
+          if (reconstructAdapters) mux = await makeMux()
           await mux.fetchTopic({ topicID: 'authority-wire' })
           break
         case 'publish':
           await before('publish')
+          if (reconstructAdapters) mux = await makeMux()
           await mux.publish({ topicID: 'authority-wire', payload: body })
           break
         case 'complete':
@@ -2413,7 +2541,8 @@ export async function createSourceAuthorityFixture(
           break
         case 'ack': {
           const outbox = f.device.groups.ports(group.key).outbox
-          for (const event of await outbox.events()) await outbox.ackEvent(event.id)
+          if (outboxAckIDs.length === 0) throw new Error('Missing genuine outbox acknowledgement')
+          for (const id of outboxAckIDs) await outbox.ackEvent(id)
           break
         }
         default:
@@ -2517,6 +2646,22 @@ export async function createSourceAuthorityFixture(
   const authority: ConformanceSourceAuthorityFixture<GroupHandle>['authority'] = {
     prepareAlias,
     aliasResult: () => lastResult,
+    async acknowledgementState(kind) {
+      if (kind === 'checkpoint')
+        return {
+          targets: checkpointAckTarget === undefined ? [] : [checkpointAckTarget],
+          notices: await checkpoint.forkNotices(key.groupID),
+          events: await checkpoint.events(key.groupID),
+          records: await checkpoint.readRecords(),
+        }
+      return {
+        targets: outboxAckIDs.map((id) => ({ id })),
+        events: await f.device.groups.ports(key).outbox.events(),
+      }
+    },
+    expectedLedger: () => [...group.sender.handle.ledgerTokens],
+    expectedEpoch: () => initialEpoch,
+    expectedCandidateEpoch: () => Number(recoveryResponder.group.epoch) + 1,
     deviceRead: () => f.device.load(),
     failNext(boundary, error) {
       faults.set(boundary, error)
@@ -2531,6 +2676,25 @@ export async function createSourceAuthorityFixture(
       return { entered: pause.started, release: pause.release }
     },
     prepareWelcome,
+    pausePrivate() {
+      if (options.mode === 'real-mls')
+        return { ...witness.pauseNext('derive'), kind: 'derivation' as const }
+      const pause = latch()
+      settlement = pause
+      releases.add(pause.release)
+      return { entered: pause.entered, release: pause.release, kind: 'settlement' as const }
+    },
+    probeAfterAwaitDeviceRoot() {
+      const pause = latch()
+      const result = deferred<unknown>()
+      releases.add(pause.release)
+      postAwaitRoot = async () => {
+        void f.device.load().then(result.resolve, result.resolve)
+        pause.arrive()
+        await pause.wait
+      }
+      return { entered: pause.entered, release: pause.release, result: result.promise }
+    },
     probeDeviceRoot() {
       const result = deferred<unknown>()
       deviceRoot = () => {
@@ -2722,6 +2886,7 @@ export async function createSourceAuthorityFixture(
       await timerFixture?.close()
       await renewalFixture?.close()
       f = await f.reopen()
+      reconstructAdapters = true
       enabled = true
       return {
         ...f,

@@ -88,6 +88,147 @@ export function testSourceAuthorityConformance<THandle>(params: {
               await f.authority.prepareAlias(alias)
               f.witness.resetCounts()
               await f.witness.invoke(alias)
+              if (alias === 'readEpoch')
+                expect(f.authority.aliasResult(), 'actual source epoch').toBe(
+                  f.authority.expectedEpoch(),
+                )
+              if (alias === 'ledger')
+                expect(f.authority.aliasResult(), 'actual source ledger').toEqual(
+                  f.authority.expectedLedger(),
+                )
+              if (alias === 'roster') {
+                expect(f.authority.aliasResult(), 'actual source roster').toBeInstanceOf(Array)
+                expect((f.authority.aliasResult() as Array<unknown>).length).toBeGreaterThan(0)
+              }
+              if (alias === 'processCommit')
+                expect(
+                  f.authority.aliasResult(),
+                  'ordinary commit applies and advances',
+                ).toMatchObject({ applied: true, advanced: true })
+              if (alias === 'tunnelPublish')
+                expect(
+                  f.authority.aliasResult(),
+                  'actual encrypted frame is accepted',
+                ).toMatchObject({ sequenceID: expect.any(String) })
+              if (alias === 'confirmationKey') {
+                const value = f.authority.aliasResult() as { key: Uint8Array; epoch: number }
+                expect(value.epoch).toBe(f.authority.expectedEpoch())
+                expect(value.key, 'actual confirmation key bytes').toBeInstanceOf(Uint8Array)
+                expect(value.key.length).toBeGreaterThan(0)
+              }
+              if (alias === 'forkSettle')
+                expect(
+                  f.authority.aliasResult(),
+                  'fork capture settles its genuine empty head',
+                ).toEqual({ kind: 'head-only', head: null })
+              if (alias === 'bootstrapLedger')
+                expect(
+                  f.authority.aliasResult(),
+                  `${alias} completes its void contract`,
+                ).toBeUndefined()
+              if (alias === 'revoke')
+                expect(
+                  f.authority.aliasResult(),
+                  'authenticated revocation produces a build',
+                ).toMatchObject({
+                  id: expect.any(String),
+                  built: { commit: expect.any(Uint8Array) },
+                })
+              if (alias === 'lazyRotation')
+                expect(f.authority.aliasResult()).toMatchObject({ epoch: 1 })
+              if (alias === 'rotation')
+                expect((f.authority.aliasResult() as Array<unknown>).length).toBeGreaterThan(0)
+              if (alias === 'safetyRecover')
+                expect(f.authority.aliasResult()).toMatchObject({
+                  targetResolutions: 1,
+                  target: expect.anything(),
+                })
+              if (alias === 'successor')
+                expect(f.authority.aliasResult()).toMatchObject({
+                  groupID: expect.any(String),
+                  incarnation: 1,
+                })
+              if (alias === 'validationFrame')
+                expect(
+                  f.authority.aliasResult(),
+                  'actual frame authenticates and advances own commit',
+                ).toMatchObject({ kind: 'valid', own: true, advanced: true, removed: false })
+              if (alias === 'openLedger')
+                expect(
+                  f.authority.aliasResult(),
+                  'opened ledger matches authenticated source contents',
+                ).toEqual(f.authority.expectedLedger())
+              if (alias === 'validateRecoveryCommit')
+                expect(
+                  f.authority.aliasResult(),
+                  'external recovery commit passes authenticated dry run',
+                ).toMatchObject({ epoch: f.authority.expectedEpoch(), valid: true })
+              if (alias === 'legacyBuild' || alias === 'legacyRestore') {
+                const pending = f.authority.aliasResult() as {
+                  epoch: number
+                  candidateIdentity: { epoch: number }
+                  commit: Uint8Array
+                  serialize(): Uint8Array
+                }
+                expect(pending, 'legacy recovery returns usable candidate').not.toBeNull()
+                expect(pending, 'legacy recovery is not renewal refusal').not.toHaveProperty(
+                  'renewalRequired',
+                )
+                expect(pending.epoch, 'legacy candidate advances epoch').toBe(
+                  f.authority.expectedCandidateEpoch(),
+                )
+                expect(pending.candidateIdentity.epoch).toBe(pending.epoch)
+                expect(pending.commit).toBeInstanceOf(Uint8Array)
+                expect(pending.commit.length).toBeGreaterThan(0)
+                expect(
+                  pending.serialize(),
+                  'legacy candidate serializes restorable bytes',
+                ).toBeInstanceOf(Uint8Array)
+                expect(pending.serialize().length).toBeGreaterThan(0)
+              }
+              if (['validationHeader', 'readCommitHeader'].includes(alias))
+                expect(
+                  f.authority.aliasResult(),
+                  'ordinary control header is authenticated',
+                ).toMatchObject({ epoch: f.authority.expectedEpoch() })
+              if (
+                [
+                  'sealGroupInfo',
+                  'sealLegacyGroupInfo',
+                  'sealVerdict',
+                  'sealLedger',
+                  'tunnelEncrypt',
+                  'tunnelDecrypt',
+                  'sealRosterAbsence',
+                ].includes(alias)
+              ) {
+                expect(f.authority.aliasResult(), `${alias} returns actual bytes`).toBeInstanceOf(
+                  Uint8Array,
+                )
+                expect((f.authority.aliasResult() as Uint8Array).length).toBeGreaterThan(0)
+              }
+              if (alias === 'createInvite')
+                expect(
+                  f.authority.aliasResult(),
+                  'managed inviter returns an actual invitation',
+                ).toMatchObject({
+                  invite: {
+                    groupID: f.authority.groupID(),
+                    recipientDID: expect.any(String),
+                    inviterID: expect.any(String),
+                    ledgerEntries: expect.any(Array),
+                  },
+                })
+              if (alias === 'notMemberHandler')
+                expect(
+                  f.authority.aliasResult(),
+                  'ordinary not-member handler completes',
+                ).toBeUndefined()
+              if (alias === 'prepareBuild')
+                expect(
+                  f.authority.aliasResult(),
+                  'ordinary builder saves a usable build',
+                ).toMatchObject({ kind: 'saved' })
               if (alias === 'controlAdopt') {
                 const value = f.authority.aliasResult() as {
                   result: string
@@ -110,7 +251,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
                 expect(
                   f.authority.aliasResult(),
                   'genuine proof produces the expected authority or abandonment',
-                ).not.toBeNull()
+                ).toBeTruthy()
               if (alias === 'forkCheck' || alias === 'validationVerifyOwn')
                 expect(
                   f.authority.aliasResult(),
@@ -137,6 +278,25 @@ export function testSourceAuthorityConformance<THandle>(params: {
             }
           },
         )
+
+        test('recovery validation rejects a damaged authenticated external commit', async () => {
+          const f = await fixture()
+          try {
+            await f.authority.prepareAlias('validateRecoveryCommitDamaged')
+            f.witness.resetCounts()
+            await f.witness.invoke('validateRecoveryCommit')
+            expect(
+              f.authority.aliasResult(),
+              'damaged external commit supplies no valid proof or refusal authority',
+            ).toEqual({ epoch: f.authority.expectedEpoch() })
+            expect(
+              Object.values(f.witness.counts()).reduce((sum, value) => sum + value, 0),
+              'damaged input reaches actual validation',
+            ).toBeGreaterThan(0)
+          } finally {
+            await f.close()
+          }
+        })
 
         test.each(['drainOpened', 'finalise'])(
           '%s completes real saved work independently of terminal source admission',
@@ -606,11 +766,49 @@ export function testSourceAuthorityConformance<THandle>(params: {
         ])('%s remains storage or public-only after terminal', async (alias) => {
           const f = await fixture()
           try {
-            await f.witness.invoke(alias)
-            await f.witness.remove()
-            f.witness.resetCounts()
-            await f.witness.invoke(alias)
-            zero(f.witness.counts())
+            if (['checkpointAck', 'ack'].includes(alias)) {
+              await f.authority.prepareAlias(alias)
+              const kind = alias === 'ack' ? 'outbox' : 'checkpoint'
+              const before = (await f.authority.acknowledgementState(kind)) as {
+                targets: Array<{ id: string; revision?: number }>
+                events: Array<{ id?: string; notice?: { id: string } }>
+              }
+              expect(
+                before.targets.length,
+                'acknowledgement has genuine persisted targets',
+              ).toBeGreaterThan(0)
+              expect(
+                before.events.length,
+                'genuine targets have unacknowledged events',
+              ).toBeGreaterThan(0)
+              await f.witness.remove()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              const after = (await f.authority.acknowledgementState(kind)) as {
+                events: Array<{ id?: string; notice?: { id: string } }>
+                notices: Array<{ id: string; acknowledgedRevision: number }>
+              }
+              for (const target of before.targets) {
+                expect(
+                  after.events.some(
+                    (event) => (kind === 'outbox' ? event.id : event.notice?.id) === target.id,
+                  ),
+                  'persisted acknowledgement removes its actual event',
+                ).toBe(false)
+                if (kind === 'checkpoint')
+                  expect(
+                    after.notices.find((notice) => notice.id === target.id)?.acknowledgedRevision,
+                    'actual checkpoint revision is durably acknowledged',
+                  ).toBe(target.revision)
+              }
+              zero(f.witness.counts())
+            } else {
+              await f.witness.invoke(alias)
+              await f.witness.remove()
+              f.witness.resetCounts()
+              await f.witness.invoke(alias)
+              zero(f.witness.counts())
+            }
           } finally {
             await f.close()
           }
@@ -656,7 +854,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
                 'same-adapter live crypto control',
               ).toBeGreaterThan(0)
               const transactions = f.authority.transactions()
-              pause = w.pauseNext('derive')
+              pause = f.authority.pausePrivate()
               const active = w.invoke(operation).catch((error: unknown) => error)
               await pause.entered
               const progress = f.authority.progress()
@@ -690,6 +888,53 @@ export function testSourceAuthorityConformance<THandle>(params: {
             }
           },
         )
+
+        test('reconstructed adapters calibrate fresh admission', async () => {
+          const original = await fixture()
+          const reopened = await original.reopen()
+          try {
+            for (const alias of ['access', 'fetch', 'publish', 'recoveryRequest']) {
+              reopened.witness.resetCounts()
+              const result = await reopened.witness.invoke(alias).catch((error: unknown) => error)
+              expect(
+                result,
+                `${alias} reconstruction succeeds on nonterminal control`,
+              ).not.toBeInstanceOf(Error)
+              expect(
+                Object.values(reopened.witness.counts()).reduce((sum, value) => sum + value, 0),
+                `${alias} reconstructed adapter initiates actual primitive`,
+              ).toBeGreaterThan(0)
+            }
+          } finally {
+            await reopened.close()
+          }
+        })
+
+        test('private suspension counts only actual primitive entry', async () => {
+          const f = await fixture()
+          const pause = f.authority.pausePrivate()
+          try {
+            f.witness.resetCounts()
+            const active = f.witness.invoke('seal')
+            await pause.entered
+            expect(
+              Object.values(f.witness.counts()).reduce((sum, value) => sum + value, 0),
+              'ordinary command initiates actual crypto',
+            ).toBeGreaterThan(0)
+            if (pause.kind === 'settlement')
+              expect(f.witness.counts().derive, 'settlement pause is not derivation entry').toBe(0)
+            else
+              expect(
+                f.witness.counts().derive,
+                'provider derivation actually entered',
+              ).toBeGreaterThan(0)
+            pause.release()
+            await active
+          } finally {
+            pause.release()
+            await f.close()
+          }
+        })
 
         test('terminal commit with delayed proof blocks deferred invocation', async () => {
           const f = await fixture()
@@ -731,8 +976,14 @@ export function testSourceAuthorityConformance<THandle>(params: {
             const reopened = await f.reopen()
             try {
               reopened.witness.resetCounts()
-              for (const alias of ['access', 'fetch', 'publish', 'recoveryRequest'])
-                await reopened.witness.invoke(alias).catch(() => {})
+              for (const alias of ['access', 'fetch', 'publish', 'recoveryRequest']) {
+                const outcome = await reopened.witness
+                  .invoke(alias)
+                  .catch((error: unknown) => error)
+                expect(outcome, `${alias} fresh terminal adapter refuses`).toMatchObject({
+                  name: 'PeerRemovedError',
+                })
+              }
               zero(reopened.witness.counts())
             } finally {
               await reopened.close()
@@ -926,6 +1177,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
         test('saved plaintext completion survives terminal source refusal', async () => {
           const f = await fixture()
           try {
+            await f.authority.prepareAlias('ack')
             await f.witness.invoke('openBatch')
             expect(f.witness.counts().open, 'live durable open control').toBeGreaterThan(0)
             await f.witness.remove()
@@ -941,6 +1193,20 @@ export function testSourceAuthorityConformance<THandle>(params: {
             expect(await f.authority.completionEffect()).toBe(true)
             await f.witness.invoke('status')
             await f.witness.invoke('ack')
+            const acknowledged = (await f.authority.acknowledgementState('outbox')) as {
+              targets: Array<{ id: string }>
+              events: Array<{ id: string }>
+            }
+            expect(
+              acknowledged.targets.length,
+              'saved completion has real acknowledgement targets',
+            ).toBeGreaterThan(0)
+            expect(
+              acknowledged.events.some((event) =>
+                acknowledged.targets.some((target) => target.id === event.id),
+              ),
+              'saved completion acknowledges its actual outbox event',
+            ).toBe(false)
             zero(f.witness.counts())
           } finally {
             await f.close()
@@ -991,7 +1257,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
             await f.witness.invoke('seal')
             expect(f.witness.counts().seal).toBeGreaterThan(0)
             const transactions = f.authority.transactions()
-            pause = f.witness.pauseNext('derive')
+            pause = f.authority.pausePrivate()
             const active = f.witness.invoke('seal')
             await pause.entered
             let removed = false
@@ -1014,7 +1280,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
           }
 
           const cancelled = await fixture()
-          const held = cancelled.witness.pauseNext('derive')
+          const held = cancelled.authority.pausePrivate()
           try {
             const active = cancelled.witness.invoke('seal').catch((error: unknown) => error)
             await held.entered
@@ -1175,7 +1441,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
           try {
             await f.witness.invoke('openBatch')
             const order: Array<string> = []
-            pause = f.witness.pauseNext('derive')
+            pause = f.authority.pausePrivate()
             const active = f.witness.invoke('seal').then(() => {
               order.push('A1')
             })
@@ -1214,7 +1480,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
           try {
             await completion.witness.invoke('openBatch')
             const order: Array<string> = []
-            pause = completion.witness.pauseNext('derive')
+            pause = completion.authority.pausePrivate()
             const active = completion.witness.invoke('seal').then(() => {
               order.push('A1')
             })
@@ -1267,11 +1533,12 @@ export function testSourceAuthorityConformance<THandle>(params: {
           const f = await fixture()
           let pause: ReturnType<typeof f.witness.pauseNext> | undefined
           let welcome: Promise<unknown> | undefined
+          let post: ReturnType<typeof f.authority.probeAfterAwaitDeviceRoot> | undefined
           try {
             await f.authority.prepareWelcome()
             f.witness.resetCounts()
             const root = f.authority.probeDeviceRoot()
-            pause = f.witness.pauseNext('derive')
+            pause = f.authority.pausePrivate()
             const active = f.witness.invoke('seal')
             await pause.entered
             let installed = false
@@ -1282,17 +1549,41 @@ export function testSourceAuthorityConformance<THandle>(params: {
             expect(installed, 'Combined Welcome waits for the warmed command to release G').toBe(
               false,
             )
+            if (ownershipContext) post = f.authority.probeAfterAwaitDeviceRoot()
             pause.release()
+            if (post !== undefined) {
+              let settled = false
+              let outcome: unknown
+              void post.result.then((value) => {
+                settled = true
+                outcome = value
+              })
+              await post.entered
+              await f.witness.flushReady()
+              expect(settled, 'post-await device root refuses promptly while Combined waits').toBe(
+                true,
+              )
+              expect(outcome, 'post-await G holder refuses device-root dependency').toMatchObject({
+                name: 'ReentrantOwnershipError',
+              })
+              expect(installed, 'post-await probe retains G until released').toBe(false)
+              post.release()
+            }
             expect(await root, 'G holder refuses device-root dependency').toMatchObject({
               name: 'ReentrantOwnershipError',
             })
             await active
             await welcome
+            expect(
+              await f.authority.deviceRead(),
+              'device progresses after post-await release',
+            ).toHaveProperty('revision')
             await f.authority.fresh()
             await f.witness.invoke('seal')
             expect(f.witness.counts().seal).toBeGreaterThan(0)
           } finally {
             pause?.release()
+            post?.release()
             await welcome
             await f.close()
           }
@@ -1301,7 +1592,7 @@ export function testSourceAuthorityConformance<THandle>(params: {
         test('issued Combined Welcome drains during registry disposal', async () => {
           const f = await fixture()
           await f.authority.prepareWelcome()
-          const pause = f.witness.pauseNext('derive')
+          const pause = f.authority.pausePrivate()
           try {
             const active = f.witness.invoke('seal').catch((error: unknown) => error)
             await pause.entered

@@ -349,9 +349,15 @@ function envelope(state: ClientState, mls: MemoryMLS): ClientState {
   )?.extensionData
   const anchor = anchorData instanceof Uint8Array ? decodeGroupAnchor(anchorData) : null
   const slots = mls.memberSlots()
-  const tree: ClientState['ratchetTree'] = Array.from({
-    length: Math.max(state.ratchetTree.length, ...slots.map(([index]) => index * 2 + 1)),
-  })
+  const changingEpoch = state.groupContext.epoch !== BigInt(mls.epoch())
+  // Native validation needs authenticated parent nodes until the model changes epoch.
+  const tree: ClientState['ratchetTree'] = Array.from(
+    {
+      length: Math.max(state.ratchetTree.length, ...slots.map(([index]) => index * 2 + 1)),
+    },
+    (_, index) =>
+      !changingEpoch && index % 2 === 1 ? structuredClone(state.ratchetTree[index]) : undefined,
+  )
   for (const [index, did] of slots) {
     const held = leaves.get(normalizeDID(did))
     if (held !== undefined) tree[index * 2] = structuredClone(held)
@@ -374,7 +380,6 @@ function envelope(state: ClientState, mls: MemoryMLS): ClientState {
       }
     }
   }
-  const changingEpoch = state.groupContext.epoch !== BigInt(mls.epoch())
   const next: ClientState = {
     ...state,
     ratchetTree: tree,
@@ -917,6 +922,7 @@ export class MemoryControlHandle extends GroupHandle {
   }
 
   override async readCommitHeader(commit: Uint8Array) {
+    if (decodeMemoryCommit(commit) === null) return this.#projection().readCommitHeader(commit)
     const header = await this.#mls.readCommitHeader(commit)
     if (header === null) return null
     const authenticated = verifyMemoryCommitTag(commit, this.#mls.authenticator())
