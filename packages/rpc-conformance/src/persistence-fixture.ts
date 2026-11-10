@@ -1034,3 +1034,15 @@ export type {
   ConformanceManualRecoveryStatus,
   ConformancePersistedManualRecovery,
 } from './manual-recovery.js'
+
+export type ConformanceSourceBoundary =
+  | 'private-restore'
+  | 'open'
+  | 'seal'
+  | 'sign'
+  | 'export'
+  | 'derive'
+  | 'fetch'
+  | 'publish'
+export type ConformanceSourceCounts = Record<ConformanceSourceBoundary, number>
+export type ConformanceBoundaryPause = { entered: Promise<void>; release(): void }

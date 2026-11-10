@@ -34,6 +34,7 @@ import type {
 } from './manual-recovery.js'
 import type {
   ConformanceAppSettlementObligation,
+  ConformanceBoundaryPause,
   ConformanceDevicePackageAdapters,
   ConformanceDevicePersistence,
   ConformanceEpochIdentity,
@@ -47,6 +48,7 @@ import type {
   ConformancePackageUse,
   ConformancePendingAppFrames,
   ConformancePersistenceEvent,
+  ConformanceSourceBoundary,
   ConformanceStorageAppOutboxEntry,
 } from './persistence-fixture.js'
 import type { ConformanceGroupSafety } from './safety.js'
@@ -335,4 +337,67 @@ export async function switchRecovery<THandle>(
     await fixture.manageRecoveryCandidate(registry, candidate, params),
     params,
   )
+}
+
+export type ConformanceRetainedKind =
+  | 'access'
+  | 'clone'
+  | 'prepared'
+  | 'wire'
+  | 'callback'
+  | 'exporter'
+export type ConformanceSourceWitness = {
+  pauseNext(boundary: ConformanceSourceBoundary): ConformanceBoundaryPause
+  counts(): Record<ConformanceSourceBoundary, number>
+  resetCounts(): void
+  flushReady(): Promise<void>
+  invoke(alias: string): Promise<void>
+  retain(kind: ConformanceRetainedKind): Promise<{ invoke(): Promise<void> }>
+  remove(): Promise<void>
+  failStop(): Promise<void>
+  switchIncarnation(): Promise<ConformanceGroupKey>
+  readmitWelcome(): Promise<ConformanceGroupKey>
+  damageState(): Promise<void>
+  completeSavedPlaintext(): Promise<void>
+}
+export type ConformanceSourceAuthorityFixture<THandle> = Omit<
+  ConformanceRegistryFixture<THandle>,
+  'reopen'
+> & {
+  witness: ConformanceSourceWitness
+  authority: {
+    failNext(boundary: ConformanceSourceBoundary, error: Error): void
+    restartStartup(): Promise<ConformanceBoundaryPause>
+    prepareWelcome(): Promise<void>
+    probeDeviceRoot(): Promise<unknown>
+    prepareSwitch(): Promise<void>
+    switchWith(change: 'valid' | 'mutation' | 'version'): Promise<ConformanceGroupKey>
+    cancel(): Promise<void>
+    holdTransportSettlement(): ConformanceBoundaryPause
+    enqueueUnpublished(): Promise<void>
+    abandoned(): Promise<boolean>
+    damageMetadata(damage: 'missing' | 'unreadable' | 'terminal'): Promise<void>
+    declare(): Promise<void>
+    groupID(): string
+    restoreWork(): Promise<unknown>
+    transactions(): number
+    progress(): unknown
+    lease(): unknown
+    holdTerminalProof(): ConformanceBoundaryPause
+    terminalCommitted(): Promise<boolean>
+    rollbackNext(): ConformanceBoundaryPause
+    fresh(): Promise<void>
+    freshRecovery(): Promise<void>
+    readResults(): Promise<{
+      read: unknown
+      control: unknown
+      callbackCalls: number
+      diagnostic: unknown
+    }>
+    exported(): Uint8Array
+    pending(): Promise<number>
+    completionEffect(): Promise<boolean>
+    verifyPublic(): Promise<{ checkpoint: boolean }>
+  }
+  reopen(): Promise<ConformanceSourceAuthorityFixture<THandle>>
 }

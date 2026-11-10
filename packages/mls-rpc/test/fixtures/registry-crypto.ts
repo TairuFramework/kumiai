@@ -17,7 +17,7 @@ import type {
   OwnershipContextPort,
 } from '../../src/persistence-types.js'
 import { applyManagedCommit } from './managed-commit.js'
-import { createRealGroup, testHandleAccess } from './real-group.js'
+import { createRealGroup, type RealGroup, testHandleAccess } from './real-group.js'
 import { createRegistryFixture, registryFixtureObserveStagedDecrypts } from './registry.js'
 import { createFixtureRegistry } from './registry-restoration.js'
 import { registryHandle } from './registry-welcome.js'
@@ -36,10 +36,12 @@ export async function createRegistryCryptoGroup(
     entryLabel?: string
     options?: GroupOptions
     ownershipContext?: OwnershipContextPort
+    observeRealGroup?(group: RealGroup): void
     beforeRegistry?(capability: EntryCapability<MemoryTransaction>): void
   } = {},
 ) {
   const group = await createRealGroup(size, `registry-crypto-conformance-${mode}-${id}`)
+  config.observeRealGroup?.(group)
   const local = group.members[0]
   if (local === undefined) throw new Error('Missing registry crypto member')
   let fixture = await createRegistryFixture({

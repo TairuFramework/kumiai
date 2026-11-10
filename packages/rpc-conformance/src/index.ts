@@ -230,6 +230,7 @@ export {
   testReportedHoldStorageConformance,
   testRosterAbsenceConformance,
 } from './safety.js'
+export { sourceBoundaries, testSourceAuthorityConformance } from './source-authority.js'
 export {
   type ConformanceSourceWireGate,
   createMemorySourceWire,
