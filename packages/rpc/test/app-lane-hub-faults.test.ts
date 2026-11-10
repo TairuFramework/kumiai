@@ -619,10 +619,13 @@ describe('app pulls against a faulty hub', () => {
     })
     f.lane.kick()
     await vi.waitFor(
-      () => expect(observed.arrays.some((values) => values.length === 1_000)).toBe(true),
-      { timeout: 2000 },
+      () => {
+        expect(fetch).toHaveBeenCalledTimes(10)
+        expect(observed.arrays.some((values) => values.length === 1_000)).toBe(true)
+        expect(f.drains.pending).toBe(0)
+      },
+      { timeout: 25_000 },
     )
-    await vi.waitFor(() => expect(f.drains.pending).toBe(0), { timeout: 2000 })
     observed.check()
     expect(fetch).toHaveBeenCalledTimes(10)
   })

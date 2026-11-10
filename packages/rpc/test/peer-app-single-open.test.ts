@@ -1,5 +1,6 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
+import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createDurableTestCrypto, type FakeCrypto } from './fixtures/fake-crypto.js'
 import { makeMLSPeer } from './fixtures/peer.js'
@@ -42,9 +43,12 @@ describe('the app lane opens each live frame once', () => {
       crypto: counting,
       handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
     })
-    await flush()
+    const { secret } = await bob.crypto.exportSecret({ label: APP_TOPIC_LABEL })
+    const topicID = protocolTopic({ secret, epoch: 1, protocol: 'chat' })
+    await vi.waitFor(() => expect(hub.subscriberCount(topicID)).toBe(2), { timeout: 25_000 })
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'once' } })
+    await vi.waitFor(() => expect(seen).toEqual([{ text: 'once' }]), { timeout: 25_000 })
     await flush()
 
     // Delivered, and the count is what the assertion is about.

@@ -1,7 +1,7 @@
 import { BROADCAST_VERSION } from '@kumiai/broadcast'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { toUTF } from '@sozai/codec'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
@@ -14,8 +14,6 @@ import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { memoryOperationHost } from './fixtures/peer.js'
-
-const flush = () => new Promise((r) => setTimeout(r, 30))
 
 /**
  * A per-procedure `retain: 'log'` marker declared in the group protocol makes a logged event
@@ -67,23 +65,27 @@ describe('per-procedure retention for app events', () => {
       'room/posted': (ctx: { data: unknown }) => void postedSeen.push(ctx.data),
       'room/typing': (ctx: { data: unknown }) => void typingSeen.push(ctx.data),
     })
-    await flush()
+    const { secret } = await alice.crypto.exportSecret({ label: APP_TOPIC_LABEL })
+    const topicID = protocolTopic({ secret, epoch: 1, protocol: 'room' })
+    await vi.waitFor(() => expect(hub.subscriberCount(topicID)).toBe(2), { timeout: 25_000 })
 
     // Both procedures share the one `room` topic. The logged one is dispatched to the log lane,
     // the ephemeral one to the live mailbox lane.
     await alice.peer.protocol('room').dispatch('room/posted', { data: { text: 'kept' } })
     await alice.peer.protocol('room').dispatch('room/typing', { data: { text: 'gone' } })
-    await flush()
 
     // Both reach the online subscriber's handler live — the logged event is not diverted off the
     // live path by being retained.
-    expect(postedSeen).toEqual([{ text: 'kept' }])
-    expect(typingSeen).toEqual([{ text: 'gone' }])
+    await vi.waitFor(
+      () => {
+        expect(postedSeen).toEqual([{ text: 'kept' }])
+        expect(typingSeen).toEqual([{ text: 'gone' }])
+      },
+      { timeout: 25_000 },
+    )
 
     // Only the logged event is retained: draining the topic returns it and nothing else, decoded
     // to its plaintext — proving pull-ability independently of the live delivery above.
-    const { secret } = await alice.crypto.exportSecret({ label: APP_TOPIC_LABEL })
-    const topicID = protocolTopic({ secret, epoch: 1, protocol: 'room' })
     const drained = await hub.fetchTopic({ subscriberDID: 'bob', topicID })
     expect(drained.messages).toHaveLength(1)
 
