@@ -528,13 +528,21 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
     const removed: Array<string> = []
     for (const { topic_id } of topicRows) {
       const subscriberRetention = retentionByTopic.get(topic_id) ?? 0
-      const effective = Math.max(olderThan, subscriberRetention, defaultRetention)
-      const threshold = now - effective * 1000
-
-      while (true) {
+      for (let attempt = 1; ; attempt++) {
         try {
           const ids = await withStoreTransaction(db, async (trx) => {
             const head = await lockTopic(trx, topic_id)
+            let currentRetention = subscriberRetention
+            if (adapter.kind === 'sqlite') {
+              // Each WAL retry must observe subscription changes in its new snapshot.
+              const row = await trx
+                .selectFrom('hub_subscriptions')
+                .select((eb) => eb.fn.max('retention').as('maxRetention'))
+                .where('topic_id', '=', topic_id)
+                .executeTakeFirst()
+              currentRetention = Number(row?.maxRetention ?? 0)
+            }
+            const threshold = now - Math.max(olderThan, currentRetention, defaultRetention) * 1000
 
             // Log removal is prefix-only by position. A clock that moved backwards can leave a due
             // frame above one that is not; removing it would punch a hole a cursor cannot see.
@@ -579,6 +587,7 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
         } catch (error) {
           // A concurrent WAL writer invalidates SQLite's read snapshot. Only a new root can retry.
           if (
+            attempt >= 3 ||
             adapter.kind !== 'sqlite' ||
             db.isTransaction ||
             !(error instanceof Error) ||
