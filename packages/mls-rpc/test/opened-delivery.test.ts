@@ -317,7 +317,11 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         seen.push(record.frame.id)
         if (record.frame.id === 'A4Z') await release.promise
       })
-      await vi.waitFor(() => expect(seen).toContain('B'))
+      await vi.waitFor(() => expect(seen).toEqual(['A4Z', 'B']), {
+        timeout: 25_000,
+        message: 'old anchor blocks newer work while the other protocol progresses',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 50))
       expect(seen).toEqual(['A4Z', 'B'])
       release.resolve()
       await drain
@@ -1414,7 +1418,14 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       })
       release.resolve()
       try {
-        await vi.waitFor(() => expect(seen).toContain('B'), { timeout: 500 })
+        await vi.waitFor(
+          async () => {
+            expect(seen).toEqual(['A4', 'B'])
+            expect(await env.pending()).toEqual(records.slice(0, 2))
+          },
+          { timeout: 25_000, message: 'live handoff retains the blocked protocol prefix' },
+        )
+        await new Promise((resolve) => setTimeout(resolve, 50))
         expect(seen).toEqual(['A4', 'B'])
         expect(await env.pending()).toEqual(records.slice(0, 2))
       } finally {

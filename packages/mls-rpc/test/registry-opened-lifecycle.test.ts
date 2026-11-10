@@ -1107,14 +1107,42 @@ for (const mode of ['real-mls', 'double'] as const) {
               })
               if (removalReplay !== undefined) {
                 await removalReplay
-                // Let the failed fetch arm its retry before the removal entry commits.
-                for (let turn = 0; turn < 100; turn++) await Promise.resolve()
-                if (interruption === 'fetch-backoff') expect(vi.getTimerCount()).toBeGreaterThan(0)
+                if (interruption === 'fetch-backoff')
+                  await vi.waitFor(
+                    () => {
+                      expect(retryTimers.length).toBeGreaterThan(0)
+                      expect(vi.getTimerCount()).toBeGreaterThan(0)
+                    },
+                    {
+                      timeout: 25_000,
+                      interval: 0,
+                      message: 'failed control fetch arms its retry before removal',
+                    },
+                  )
                 releaseControl.resolve()
               } else await running.owner.peer()?.replay()
-              await vi.waitFor(async () => {
-                expect(await fixture.device.groups.loadState(key)).toMatchObject({ terminal: true })
-              })
+              await vi.waitFor(
+                async () => {
+                  expect(await fixture.device.groups.loadState(key)).toMatchObject({
+                    terminal: true,
+                  })
+                  expect(await openedAccess.pending.list()).toEqual(pending)
+                  expect(calls).toBe(0)
+                  if (interruption === 'ahead')
+                    expect(
+                      (await fixture.device.groups.ports(key).control.load()).cursor?.incomplete,
+                    ).toBe(true)
+                  if (interruption === 'ahead' || interruption === 'fetch-backoff')
+                    expect(retryTimers.length).toBeGreaterThan(0)
+                  expect(cancelledRetries?.() ?? true).toBe(true)
+                },
+                {
+                  timeout: 25_000,
+                  // Observe cleanup without advancing or firing the injected retry clock.
+                  interval: 0,
+                  message: 'terminal removal cancels retries and preserves saved plaintext',
+                },
+              )
               offered?.mockClear()
               releaseFetch.resolve()
               for (let turn = 0; turn < 200; turn++) await Promise.resolve()

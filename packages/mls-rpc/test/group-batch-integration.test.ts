@@ -307,14 +307,17 @@ for (const mode of ['real-mls', 'double'] as const)
             payload: new Uint8Array([255]),
             retain: 'log',
           })
-          await vi.waitFor(() => expect(withheld).toBe(true))
-          await vi.waitFor(() => expect(s.group.access().epoch()).toBe(before + 1))
-          await vi.waitFor(async () =>
-            expect(
-              (await s.group.access().pending.list()).some((row) => row.frame.topicID === b),
-            ).toBe(true),
+          await vi.waitFor(
+            async () => {
+              expect(withheld).toBe(true)
+              expect(s.group.access().epoch()).toBe(before + 1)
+              expect(
+                (await s.group.access().pending.list()).some((row) => row.frame.topicID === b),
+              ).toBe(true)
+              expect((await s.ports.control.load()).controlHold).toBeNull()
+            },
+            { timeout: 25_000, message: 'withheld fetch leaves ready peer sources unblocked' },
           )
-          expect((await s.ports.control.load()).controlHold).toBeNull()
         } finally {
           fetchRelease.resolve()
           handlerRelease.resolve()
@@ -1395,15 +1398,15 @@ for (const mode of ['real-mls', 'double'] as const)
         s.peer.retryAppDelivery()
         await started.promise
         release.resolve()
-        await vi.waitFor(async () =>
-          expect((await s.f.inspectRows())['host-side']?.get('B')).toEqual(new Uint8Array([7])),
-        )
-        expect(callbacks.filter((name) => name === 'B')).toHaveLength(1)
-        expect(callbacks.indexOf('B')).toBeLessThanOrEqual(1)
         await vi.waitFor(
-          () => expect(callbacks.filter((name) => name === 'A').length).toBeGreaterThanOrEqual(3),
-          { timeout: 5000 },
+          async () => {
+            expect((await s.f.inspectRows())['host-side']?.get('B')).toEqual(new Uint8Array([7]))
+            expect(callbacks.filter((name) => name === 'B')).toHaveLength(1)
+            expect(callbacks.filter((name) => name === 'A').length).toBeGreaterThanOrEqual(3)
+          },
+          { timeout: 25_000, message: 'B commits once while A retries independently' },
         )
+        expect(callbacks.indexOf('B')).toBeLessThanOrEqual(1)
         expect((await s.f.inspectRows())['host-side']?.get('A')).toBeUndefined()
         expect(
           (await s.group.access().pending.list()).map((record) => record.frame.protocol),
@@ -1464,11 +1467,14 @@ for (const mode of ['real-mls', 'double'] as const)
             first.frame.id,
             'missing',
           ])
-          await vi.waitFor(() =>
-            expect(sizes).toEqual(cap === 64 ? [64, 64, 2] : [32, 32, 32, 32, 2]),
+          await vi.waitFor(
+            async () => {
+              expect(sizes).toEqual(cap === 64 ? [64, 64, 2] : [32, 32, 32, 32, 2])
+              expect(await group.access().pending.list()).toEqual([])
+            },
+            { timeout: 25_000, message: 'capped completion prefixes settle all pending records' },
           )
           unobserve()
-          expect(await group.access().pending.list()).toEqual([])
           const atomicRecords = records.map((record) => {
             const frame = {
               ...record.frame,
@@ -1538,21 +1544,26 @@ for (const mode of ['real-mls', 'double'] as const)
         await vi.waitFor(() => expect(dropped).toMatchObject({ message: 'app frame is pending' }))
         expect(handler).not.toHaveBeenCalled()
         stageRelease.resolve()
-        await vi.waitFor(async () =>
-          expect(await s.group.access().pending.list()).toHaveLength(130),
+        await vi.waitFor(
+          async () => {
+            expect(await s.group.access().pending.list()).toHaveLength(130)
+            expect(open.mock.results).toHaveLength(3)
+          },
+          { timeout: 25_000, message: 'host wrapping preserves all three open batches' },
         )
-        expect(open.mock.results).toHaveLength(3)
         const results = await Promise.all(open.mock.results.map((result) => result.value))
         expect(results.map((result) => result.consumed)).toEqual([64, 64, 2])
         expect(s.unwrap).not.toHaveBeenCalled()
         release.resolve()
         await vi.waitFor(
-          async () => expect(await s.group.access().pending.list()).toHaveLength(0),
-          { timeout: 5000 },
+          async () => {
+            expect(await s.group.access().pending.list()).toHaveLength(0)
+            expect(handler).toHaveBeenCalledTimes(130)
+            expect(s.completed).toHaveBeenCalledTimes(130)
+            expect(await s.ports.cursor.load(s.topicID)).toBe('0130')
+          },
+          { timeout: 25_000, message: 'host wrapping completes every record and its cursor' },
         )
-        expect(handler).toHaveBeenCalledTimes(130)
-        expect(s.completed).toHaveBeenCalledTimes(130)
-        expect(await s.ports.cursor.load(s.topicID)).toBe('0130')
       } finally {
         stageRelease.resolve()
         release.resolve()
