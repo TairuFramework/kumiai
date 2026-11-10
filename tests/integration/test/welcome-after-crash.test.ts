@@ -14,6 +14,10 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { judgeWelcomeAdmission } from '../../../packages/mls-hub/src/admission.js'
 import { type BundleSource, openWelcome } from '../../../packages/mls-hub/src/join.js'
+import {
+  coordinatorBinding,
+  entryCapability,
+} from '../../../packages/mls-rpc/src/entry-capability.js'
 import { createMemoryPackageStores } from '../../../packages/mls-rpc/src/memory-package-stores.js'
 import {
   createDevicePackages,
@@ -27,8 +31,12 @@ import {
   createFoundingGroup,
   makeMember,
   mintInvite,
-  restoreMemberHandle,
 } from './app-lane-e2e.js'
+import {
+  assertReconstructedMember,
+  committedMemberJournal,
+  reconstructMemberState,
+} from './fixtures/member-reconstruction.js'
 import { createMemoryHostDatabase } from './host-db.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
@@ -131,10 +139,10 @@ test('Welcome after crash: restart delivers the complete invitation after instal
     restarted = makeMember({
       hub: ctx.hub,
       identity: ctx.member.identity,
-      group: await restoreMemberHandle(ctx.member, ctx.entrySlot),
+      ...(await reconstructMemberState(ctx.member, ctx.entrySlot)),
       entrySlot: ctx.entrySlot,
-      restartOf: ctx.member,
     })
+    assertReconstructedMember(ctx.member, restarted)
     await restarted.peer.resync()
     expect(staleDeliveries).toBe(0)
     const recovered = await restarted.control.load()
@@ -145,12 +153,12 @@ test('Welcome after crash: restart delivers the complete invitation after instal
     await restarted.peer.drained()
     await restarted.disconnect()
     const inboxes = new Map<string, Array<Uint8Array>>()
+    const previous = restarted
     const restartParams = {
       hub: ctx.hub,
       identity: ctx.member.identity,
-      group: await restoreMemberHandle(ctx.member, ctx.entrySlot),
+      ...(await reconstructMemberState(previous, ctx.entrySlot)),
       entrySlot: ctx.entrySlot,
-      restartOf: ctx.member,
       deliverWelcome: async (obligation: WelcomeObligation) => {
         for (const recipient of obligation.recipients) {
           const inbox = inboxes.get(recipient) ?? []
@@ -160,6 +168,7 @@ test('Welcome after crash: restart delivers the complete invitation after instal
       },
     }
     restarted = makeMember(restartParams)
+    assertReconstructedMember(previous, restarted)
     await restarted.peer.resync()
     expect(staleDeliveries).toBe(0)
     expect([...inboxes.keys()]).toEqual([ctx.invitee.id])
@@ -219,9 +228,8 @@ test('restart after handoff acknowledgement walks the own invite before Welcome 
     restarted = makeMember({
       hub: ctx.hub,
       identity: ctx.member.identity,
-      group: await restoreMemberHandle(ctx.member, ctx.entrySlot),
+      ...(await reconstructMemberState(ctx.member, ctx.entrySlot)),
       entrySlot: ctx.entrySlot,
-      restartOf: ctx.member,
       deliverWelcome: async (row) => {
         const control = await restarted?.control.load()
         expect(control?.commitOnce).toBeNull()
@@ -230,6 +238,7 @@ test('restart after handoff acknowledgement walks the own invite before Welcome 
         accepted.push(structuredClone(row))
       },
     })
+    assertReconstructedMember(ctx.member, restarted)
     await restarted.peer.resync()
     expect(accepted).toEqual([
       {
@@ -462,9 +471,8 @@ test.each(['ordinary', 'last-resort'] as const)(
       sender = makeMember({
         hub: ctx.hub,
         identity: ctx.member.identity,
-        group: await restoreMemberHandle(ctx.member, ctx.entrySlot),
+        ...(await reconstructMemberState(ctx.member, ctx.entrySlot)),
         entrySlot: ctx.entrySlot,
-        restartOf: ctx.member,
         deliverWelcome: async (obligation) => {
           delivered = structuredClone(obligation)
           const opened = await openWelcome([ctx.source], {
@@ -483,6 +491,7 @@ test.each(['ordinary', 'last-resort'] as const)(
           throw new Error('Sender lost after transport acceptance')
         },
       })
+      assertReconstructedMember(ctx.member, sender)
       await sender.peer.resync()
       const request = buildInviteCommit(sender, ctx.material, () => {})
       committing = sender.peer.commit(request).catch((error: unknown) => error)
@@ -497,10 +506,29 @@ test.each(['ordinary', 'last-resort'] as const)(
       await disposing
       await sender.peer.drained()
       await sender.disconnect()
+      const previousReceiver = receiver
+      const previousRegistry = receiver.registry
       receiver = await receiver.reopen()
       Object.assign(
         receiver.packages,
         createDevicePackages(receiver.device, [{ sourceID: 'invitee-pool', kind }]),
+      )
+      expect(receiver.device, 'receiver reconstruction replaces device persistence').not.toBe(
+        previousReceiver.device,
+      )
+      expect(receiver.device.groups).not.toBe(previousReceiver.device.groups)
+      expect(coordinatorBinding(receiver.device.groups)).not.toBeNull()
+      expect(coordinatorBinding(receiver.device.groups)).not.toBe(
+        coordinatorBinding(previousReceiver.device.groups),
+      )
+      expect(entryCapability(receiver.device.groups)).not.toBe(
+        entryCapability(previousReceiver.device.groups),
+      )
+      expect(receiver.registry).not.toBe(previousRegistry)
+      expect(receiver.packages).not.toBe(previousReceiver.packages)
+      expect(receiver.packages.sources[0]).not.toBe(previousReceiver.packages.sources[0])
+      expect(receiver.packages.stores[0]?.store).not.toBe(
+        previousReceiver.packages.stores[0]?.store,
       )
       const source = receiver.packages.sources[0]
       if (source === undefined || delivered === undefined)
@@ -515,9 +543,8 @@ test.each(['ordinary', 'last-resort'] as const)(
       sender = makeMember({
         hub: ctx.hub,
         identity: ctx.member.identity,
-        group: await restoreMemberHandle(previous, ctx.entrySlot),
+        ...(await reconstructMemberState(previous, ctx.entrySlot)),
         entrySlot: ctx.entrySlot,
-        restartOf: previous,
         deliverWelcome: async (obligation) => {
           expect(obligation).toEqual(delivered)
           const opened = await openWelcome([source], {
@@ -543,9 +570,14 @@ test.each(['ordinary', 'last-resort'] as const)(
           repeats++
         },
       })
+      assertReconstructedMember(previous, sender)
       await sender.peer.resync()
       expect(repeats, 'reconstructed sender retries the retained obligation').toBe(1)
       expect((await sender.control.load()).welcomes).toEqual([])
+      expect(
+        (await committedMemberJournal(sender)).control.welcomes,
+        'fresh committed sender journal acknowledges repeated delivery',
+      ).toEqual([])
       expect(
         await receiver.device.groups.loadState({ groupID: 'welcome-crash', incarnation: 1 }),
         'redelivery never reinstalls the receiver',

@@ -188,10 +188,12 @@ export type StateStore = {
 export function createMemoryStateStore(
   key: GroupKey = { groupID: 'state', incarnation: 1 },
   retainedDatabase?: MemoryHostDatabase,
+  committed?: NonNullable<Parameters<typeof createMemoryHostDatabase>[0]>['committed'],
 ): StateStore {
   const database =
     retainedDatabase ??
     createMemoryHostDatabase({
+      committed,
       isTerminal: (blob) => {
         const journal = JSON.parse(new TextDecoder().decode(blob)) as { state: Array<number> }
         return (

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { normalizeDID } from '@kokuin/token'
 import { decodeClientState, decodeEpochRosterFact, type GroupHandle } from '@kumiai/mls'
-import type { MemoryTransaction, PendingAppFrame } from '@kumiai/mls-rpc'
+import type { MemoryStoreRows, MemoryTransaction, PendingAppFrame } from '@kumiai/mls-rpc'
 import type { AppCursorStore, HandlerCompletion } from '@kumiai/rpc'
 
 import {
@@ -10,7 +10,13 @@ import {
 } from '../../../packages/mls-rpc/src/checkpoint-capture.js'
 import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
 import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
-import { physicalRecordKey, sealRecord } from '../../../packages/mls-rpc/src/persistence-codec.js'
+import {
+  decodeStoredValue,
+  encodeStoredValue,
+  physicalRecordKey,
+  recordAAD,
+  sealRecord,
+} from '../../../packages/mls-rpc/src/persistence-codec.js'
 import { recoveryTrustFor } from '../../../packages/mls-rpc/src/registry/trust.js'
 import {
   createMemoryGroupPersistence,
@@ -23,6 +29,39 @@ import type { MemoryHostTransaction } from '../../../packages/rpc/test/fixtures/
 import type { StateStore } from './app-lane-e2e.js'
 
 const members = new WeakMap<StateStore['database'], MemberPersistence>()
+type Commit = Parameters<Parameters<MemoryHostTransaction>[1]>[0]
+type SerializedMember = { rows: MemoryStoreRows; credential: GroupHandle['credential'] }
+type MemberBacking = {
+  db: ReturnType<typeof createMemoryTransaction>
+  owners: ReturnType<typeof createOwnerQueues>
+  persistence: ReturnType<typeof createMemoryGroupPersistence>
+  atRest: ReturnType<typeof createDeterministicAtRestCodec>
+  serialize(): Promise<Uint8Array>
+}
+const backings = new WeakMap<MemberPersistence, MemberBacking>()
+
+function memberCodec() {
+  return createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(61) })
+}
+
+export function memberPersistenceBacking(member: MemberPersistence): MemberBacking {
+  const backing = backings.get(member)
+  if (backing === undefined) throw new Error('Missing member persistence backing')
+  return backing
+}
+
+export async function readMemberSnapshot(bytes: Uint8Array, key: StateStore['control']['key']) {
+  const saved = decodeStoredValue(bytes) as SerializedMember
+  const address = { ...key, namespace: 'host-journal', recordID: 'state' }
+  const journal = saved.rows['host-journal']?.get(physicalRecordKey(address))
+  if (!(journal instanceof Uint8Array)) throw new Error('Missing committed member journal')
+  return {
+    ...saved,
+    journal: decodeStoredValue(
+      await memberCodec().open(journal, recordAAD(address)),
+    ) as Parameters<Commit>[0],
+  }
+}
 
 export type MemberPersistence = {
   stateStore: StateStore
@@ -36,15 +75,20 @@ export type MemberPersistence = {
 }
 
 /** The host journal participates in the production transaction before its cache and fault seams publish. */
-export function createMemberPersistence(base: StateStore, initial: GroupHandle): MemberPersistence {
+export function createMemberPersistence(
+  base: StateStore,
+  initial: GroupHandle,
+  restoredRows?: MemoryStoreRows,
+): MemberPersistence {
   const retained = members.get(base.database)
   if (retained !== undefined) return retained
   const key = { ...base.control.key }
-  const db = createMemoryTransaction({ rows: { 'host-journal': new Map() } })
-  const atRest = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(61) })
+  const db = createMemoryTransaction({ rows: restoredRows ?? { 'host-journal': new Map() } })
+  const atRest = memberCodec()
+  const owners = createOwnerQueues()
   const persistence = createMemoryGroupPersistence({
     db,
-    owners: createOwnerQueues(),
+    owners,
     atRest,
     providerID: `integration-member:${key.groupID}`,
   })
@@ -57,7 +101,6 @@ export function createMemberPersistence(base: StateStore, initial: GroupHandle):
     initialising?: boolean
   }>()
   let ready = Promise.resolve()
-  type Commit = Parameters<Parameters<MemoryHostTransaction>[1]>[0]
   const transact = async (work: Parameters<MemoryHostTransaction>[1]) => {
     const mutationID = crypto.randomUUID()
     let publish: (() => void) | undefined
@@ -209,7 +252,9 @@ export function createMemberPersistence(base: StateStore, initial: GroupHandle):
     if (writes.getStore()?.initialising !== true) await ready
     return await transact(work)
   })
-  ready = writes.run({ handle: initial, initialising: true }, () => base.save(initial))
+  // A reconstructed stack must not invent an initial save over the committed snapshot.
+  if (restoredRows === undefined)
+    ready = writes.run({ handle: initial, initialising: true }, () => base.save(initial))
   const list = async () => {
     await ready
     return entry.read(key.groupID, (reads) => reads.pendingFrames(key.incarnation))
@@ -260,5 +305,17 @@ export function createMemberPersistence(base: StateStore, initial: GroupHandle):
   }
   members.set(base.database, member)
   members.set(database, member)
+  backings.set(member, {
+    db,
+    owners,
+    persistence,
+    atRest,
+    async serialize() {
+      await ready
+      const record = await persistence.loadState(key)
+      if (record === null || record.deleted) throw new Error('Missing committed member state')
+      return encodeStoredValue({ rows: db.snapshot(), credential: record.credential })
+    },
+  })
   return member
 }

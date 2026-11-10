@@ -24,7 +24,12 @@ import { createFixtureRegistry } from '../../../packages/mls-rpc/test/fixtures/r
 import { keys, restoreFixture } from '../../../packages/mls-rpc/test/fixtures/restore-quarantine.js'
 import { flushReady } from '../../../packages/mls-rpc/test/fixtures/source-executor.js'
 import { createHubMux } from '../../../packages/rpc/src/hub-mux.js'
-import { buildRemoveCommit, type Member, makeMember, restoreMemberHandle } from './app-lane-e2e.js'
+import { buildRemoveCommit, type Member, makeMember } from './app-lane-e2e.js'
+import {
+  assertReconstructedMember,
+  committedMemberJournal,
+  reconstructMemberState,
+} from './fixtures/member-reconstruction.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 test('declared backup retains terminal plaintext for reconstructed canonical completion', async () => {
@@ -202,16 +207,16 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
     })
     const retained = await bob.appOutbox.list()
     const seen: Array<unknown> = []
-    const restartedHandle = await restoreMemberHandle(bob, recipient.slot)
+    const restored = await reconstructMemberState(bob, recipient.slot)
+    const restartedHandle = restored.group
     const cryptoCalls = (['encrypt', 'decrypt', 'decryptStaged', 'exportSecret'] as const).map(
       (name) => vi.spyOn(restartedHandle, name),
     )
     again = makeMember({
       hub,
       identity: recipient.identity,
-      group: restartedHandle,
+      ...restored,
       entrySlot: recipient.slot,
-      restartOf: bob,
       handlers: {
         'chat/posted': async (event: { data: unknown } & GroupHandlerMetadata) => {
           expect(event).toMatchObject({
@@ -226,6 +231,7 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
         },
       },
     })
+    assertReconstructedMember(bob, again)
     await again.peer.outcomes()
     await vi.waitFor(() => expect(seen).toEqual([{ text: 'opened before removal' }]))
     await new Promise((resolve) => setTimeout(resolve, 25))
@@ -234,6 +240,10 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
     handler.resolve()
     await vi.waitFor(async () => expect(await again?.appOutbox.list()).toEqual([]))
     expect((await again.crypto.pending?.list())?.length).toBe(0)
+    expect(
+      (await committedMemberJournal(again)).appEntries.size,
+      'fresh terminal journal persists outbox clearing',
+    ).toBe(0)
     for (const call of cryptoCalls) expect(call).not.toHaveBeenCalled()
   } finally {
     handler.resolve()

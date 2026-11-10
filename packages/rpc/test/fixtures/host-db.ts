@@ -146,9 +146,10 @@ export function createMemoryHostDatabase(
     migration?: MemoryMigrationBackend
     readIdentity?: (state: Uint8Array, key: GroupKey) => EpochIdentity | null
     isTerminal?: (state: Uint8Array) => boolean
+    committed?: Array<[string, GroupRecord]>
   } = {},
 ): MemoryHostDatabase {
-  let version = 0
+  let version = Math.max(0, ...(options.committed ?? []).map(([, row]) => row.version))
   const readers = new Map<string, (state: Uint8Array, key: GroupKey) => EpochIdentity | null>()
   const readIdentity = (storageID: string, state: Uint8Array, key: GroupKey) =>
     (readers.get(storageID) ?? options.readIdentity)?.(state, key) ?? null
@@ -163,7 +164,7 @@ export function createMemoryHostDatabase(
     }
   }
 
-  const groups = new Map<string, GroupRecord>()
+  const groups = new Map<string, GroupRecord>(structuredClone(options.committed ?? []))
   let legacy = options.legacy === undefined ? undefined : structuredClone(options.legacy)
   let migration = options.migration
   async function activate(storageID: string): Promise<void> {
