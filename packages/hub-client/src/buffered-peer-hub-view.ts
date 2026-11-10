@@ -19,15 +19,36 @@ export type BufferedEpochInspection = {
 }
 
 type BufferedFrame = { message: StoredMessage; expiresAt?: number }
+// Retired readers retain their own resolver, never a successor's shared wakeup slot.
+type Reader = {
+  closed: boolean
+  reading: boolean
+  wake?: () => void
+}
+
 type Drain = {
   inner: HubReceiveSubscription
   queue: Array<BufferedFrame>
   queuedIDs: Set<string>
-  wake?: () => void
   timer?: unknown
-  reader: boolean
+  reader?: Reader
   done: boolean
   error?: unknown
+}
+
+function wakeReader(drain: Drain): void {
+  const reader = drain.reader
+  if (reader != null && !reader.closed) reader.wake?.()
+}
+
+function closeReader(drain: Drain, reader: Reader): void {
+  if (reader.closed) return
+  reader.closed = true
+  // Delayed cleanup can run after a successor acquires this drain.
+  if (drain.reader === reader) drain.reader = undefined
+  const wake = reader.wake
+  reader.wake = undefined
+  wake?.()
 }
 
 export class BufferedPeerHubViewError extends Error {
@@ -109,7 +130,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
       drain.timer = timers.setTimeout(
         () => {
           expire(drain)
-          drain.wake?.()
+          wakeReader(drain)
         },
         Math.max(0, next - now),
       )
@@ -129,7 +150,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
   const unwatchEpoch = params.epochs.onEpochChanged(() => {
     for (const drain of drains.values()) {
       expire(drain)
-      drain.wake?.()
+      wakeReader(drain)
     }
   })
   return {
@@ -164,7 +185,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
       const key = `${did}/${options?.topicID ?? ''}`
       let drain = drains.get(key)
       // Each drain has one transport reader. A successor acquires it only after teardown returns it.
-      if (drain?.reader)
+      if (drain?.reader != null)
         throw new BufferedPeerHubViewError('Hub tunnel buffer already has a reader')
       const carried: Array<BufferedFrame> = []
       if (drain?.done === true) {
@@ -183,7 +204,6 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
           queue: carried,
           queuedIDs: new Set(carried.map((frame) => frame.message.sequenceID)),
           done: false,
-          reader: false,
         }
         drains.set(key, drain)
         const current = drain
@@ -212,7 +232,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
                   : {}),
               })
               expire(current)
-              current.wake?.()
+              wakeReader(current)
             }
           } catch (error) {
             current.error = error
@@ -220,32 +240,29 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
             if (!disposed) clearRetention()
             current.done = true
             current.inner.return?.()
-            current.wake?.()
+            wakeReader(current)
           }
         })()
       }
       const current = drain
-      current.reader = true
-      let closed = false
-      let reading = false
-      const close = () => {
-        closed = true
-        current.reader = false
-        current.wake?.()
-      }
+      const reader: Reader = { closed: false, reading: false }
+      current.reader = reader
+      const ownsReader = () => current.reader === reader && !reader.closed
+      const close = () => closeReader(current, reader)
       const iterator: AsyncIterator<StoredMessage> = {
         next: async () => {
-          if (reading)
+          if (reader.reading)
             throw new BufferedPeerHubViewError('Hub tunnel buffer reader has a pending read')
-          reading = true
+          reader.reading = true
           try {
-            while (!closed) {
+            while (ownsReader()) {
               const index = current.queue.findIndex(
                 (frame) =>
                   isAcknowledged(frame.message.sequenceID) ||
                   frame.expiresAt == null ||
                   ready(frame.message),
               )
+              if (!ownsReader()) break
               if (index !== -1) {
                 const frame = current.queue.splice(index, 1)[0] as BufferedFrame
                 current.queuedIDs.delete(frame.message.sequenceID)
@@ -269,19 +286,27 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
               let wake: (() => void) | undefined
               await new Promise<void>((resolve) => {
                 wake = resolve
-                current.wake = resolve
+                if (ownsReader()) reader.wake = resolve
+                else resolve()
               })
-              // A successor may have installed its own resolver before this read resumes.
-              if (current.wake === wake) current.wake = undefined
+              if (ownsReader() && reader.wake === wake) reader.wake = undefined
             }
+            close()
             return { value: undefined, done: true }
+          } catch (error) {
+            close()
+            throw error
           } finally {
-            reading = false
+            reader.reading = false
           }
         },
         return: async () => {
           close()
           return { value: undefined, done: true }
+        },
+        throw: async (error) => {
+          close()
+          throw error
         },
       }
       return {
@@ -291,6 +316,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
       }
     },
     dispose: () => {
+      if (disposed) return
       disposed = true
       unwatchEpoch()
       unwatchHub?.()
@@ -300,8 +326,8 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
         if (drain.timer != null) timers.clearTimeout(drain.timer)
         drain.queue.length = 0
         drain.queuedIDs.clear()
+        if (drain.reader != null) closeReader(drain, drain.reader)
         drain.inner.return?.()
-        drain.wake?.()
       }
       drains.clear()
     },

@@ -503,3 +503,99 @@ test.each(['ready', 'held'] as const)(
     expect(await iterator.next()).toMatchObject({ value: { sequenceID: 's3' } })
   },
 )
+
+test.each(['subscription', 'iterator'] as const)(
+  'repeated reader return preserves successor ownership and settles all reads (%s)',
+  async (api) => {
+    const f = fixture()
+    const a = f.view.receive(receiveParams)
+    const aIterator = a[Symbol.asyncIterator]()
+    const aNext = aIterator.next()
+    if (api === 'subscription') a.return?.()
+    else void aIterator.return?.()
+    const b = f.view.receive(receiveParams)
+    const bIterator = b[Symbol.asyncIterator]()
+    let bResult: IteratorResult<StoredMessage> | undefined
+    const bNext = bIterator.next().then((result) => {
+      bResult = result
+      return result
+    })
+    // Delayed cleanup uses the other return API, after B has acquired ownership.
+    if (api === 'subscription') void aIterator.return?.()
+    else a.return?.()
+    let cError: unknown
+    let cNext: Promise<IteratorResult<StoredMessage>> | undefined
+    let cResult: IteratorResult<StoredMessage> | undefined
+    try {
+      const c = f.view.receive(receiveParams)
+      cNext = c[Symbol.asyncIterator]()
+        .next()
+        .then((result) => {
+          cResult = result
+          return result
+        })
+    } catch (error) {
+      cError = error
+    }
+    expect(await aNext).toEqual({ done: true, value: undefined })
+    await f.push(f.message('first'), f.message('second'))
+    expect(bResult, 'B must retain ownership after A returns again').toMatchObject({
+      done: false,
+      value: { sequenceID: 'first' },
+    })
+    await bNext
+    expect(await bIterator.next()).toMatchObject({ value: { sequenceID: 'second' } })
+    let bDisposed: IteratorResult<StoredMessage> | undefined
+    const bPending = bIterator.next().then((result) => {
+      bDisposed = result
+      return result
+    })
+    f.view.dispose()
+    f.view.dispose()
+    await settle()
+    expect(bDisposed, 'disposal must settle B pending read').toEqual({
+      done: true,
+      value: undefined,
+    })
+    if (cNext != null) {
+      expect(cResult, 'disposal must settle C if it was admitted').toBeDefined()
+      await cNext
+    }
+    expect(cError, 'occupied drain must reject C with a reader error').toMatchObject({
+      name: 'BufferedPeerHubViewError',
+      message: expect.stringContaining('reader'),
+    })
+    await bPending
+  },
+)
+
+test('iterator throw releases only its reader and remains idempotent after handoff', async () => {
+  const f = fixture()
+  const a = f.view.receive(receiveParams)
+  const aIterator = a[Symbol.asyncIterator]()
+  const aNext = aIterator.next()
+  const failure = new Error('reader cancelled')
+  expect(aIterator.throw, 'reader iterator must support cancellation by throw').toBeTypeOf(
+    'function',
+  )
+  await expect(aIterator.throw?.(failure)).rejects.toBe(failure)
+  const b = f.view.receive(receiveParams)
+  const bNext = b[Symbol.asyncIterator]().next()
+  await expect(aIterator.throw?.(failure)).rejects.toBe(failure)
+  expect(() => f.view.receive(receiveParams)).toThrow('reader')
+  f.view.dispose()
+  expect(await aNext).toEqual({ done: true, value: undefined })
+  expect(await bNext).toEqual({ done: true, value: undefined })
+})
+
+test('a failed reader releases its ownership before a replacement drain starts', async () => {
+  const f = fixture()
+  const a = f.view.receive(receiveParams)
+  const next = a[Symbol.asyncIterator]().next()
+  f.fail()
+  await expect(next).rejects.toThrow('receive failed')
+  expect(
+    () => f.view.receive(receiveParams),
+    'failed read must release its ownership',
+  ).not.toThrow()
+})
