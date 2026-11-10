@@ -35,7 +35,9 @@
   },
   "dependencies": {
     "@enkaku/client": "catalog:",
+    "@kokuin/token": "catalog:",
     "@kumiai/hub-protocol": "workspace:^",
+    "@kumiai/hub-tunnel": "workspace:^",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@sozai/codec": "catalog:",
@@ -44,7 +46,6 @@
   "devDependencies": {
     "@enkaku/protocol": "catalog:",
     "@enkaku/transport": "catalog:",
-    "@kokuin/token": "catalog:",
     "@kumiai/hub-server": "workspace:^",
     "@kumiai/hub-wake": "workspace:^",
     "@kumiai/mls": "workspace:^"

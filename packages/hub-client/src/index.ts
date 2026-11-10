@@ -1,6 +1,12 @@
 export { openWakeHint, type WakeHint } from '@kumiai/hub-protocol'
 
 export {
+  type BufferedEpochInspection,
+  type BufferedPeerHubView,
+  BufferedPeerHubViewError,
+  createBufferedPeerHubView,
+} from './buffered-peer-hub-view.js'
+export {
   type FetchKeyPackagesParams,
   type FetchTopicParams,
   type FetchTopicResult,

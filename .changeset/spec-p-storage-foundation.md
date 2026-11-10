@@ -159,3 +159,8 @@ Phase 2.3e supplies source containment, transactional Welcome installation and d
 
 Shared source-authority and Welcome/restore contracts run on real MLS and the sealed-memory double.
 Memory reconstruction evidence does not close real-provider faults, HTTP/buffered transport, package stages or child-process SIGKILL gates.
+
+`@kumiai/hub-client` now exports `createBufferedPeerHubView`, `BufferedPeerHubView`, `BufferedEpochInspection` and `BufferedPeerHubViewError`.
+The view injects epoch inspection, filters peers before decryption and preserves bounded buffering and acknowledged replay suppression.
+Retention-aware subscriptions run serially per topic and invalidate cached successes after failures, reconnects or ended drains.
+Disposal removes epoch and hub-event listeners. Hub-client now depends on `@kumiai/hub-tunnel` and uses `@kokuin/token` as a runtime dependency.

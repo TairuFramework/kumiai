@@ -323,9 +323,15 @@ importers:
       '@enkaku/client':
         specifier: 'catalog:'
         version: 0.23.0(@logtape/logtape@2.4.2)
+      '@kokuin/token':
+        specifier: 'catalog:'
+        version: 0.7.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@kumiai/hub-tunnel':
+        specifier: workspace:^
+        version: link:../hub-tunnel
       '@noble/curves':
         specifier: 'catalog:'
         version: 2.4.0
@@ -345,9 +351,6 @@ importers:
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.0(@logtape/logtape@2.4.2)
-      '@kokuin/token':
-        specifier: 'catalog:'
-        version: 0.7.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-server':
         specifier: workspace:^
         version: link:../hub-server
