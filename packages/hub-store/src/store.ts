@@ -531,45 +531,63 @@ export function createHubStore(params: CreateHubStoreParams): SQLHubStore {
       const effective = Math.max(olderThan, subscriberRetention, defaultRetention)
       const threshold = now - effective * 1000
 
-      const ids = await withStoreTransaction(db, async (trx) => {
-        const head = await lockTopic(trx, topic_id)
+      while (true) {
+        try {
+          const ids = await withStoreTransaction(db, async (trx) => {
+            const head = await lockTopic(trx, topic_id)
 
-        // Log removal is prefix-only by position. A clock that moved backwards can leave a due
-        // frame above one that is not; removing it would punch a hole a cursor cannot see.
-        const keptRow = await trx
-          .selectFrom('hub_messages')
-          .select((eb) => eb.fn.min('sequence_id').as('firstKept'))
-          .where('topic_id', '=', topic_id)
-          .where('retain', '=', 'log')
-          .where('stored_at', '>', threshold)
-          .executeTakeFirst()
-        const firstKept = (keptRow?.firstKept as string | null | undefined) ?? null
+            // Log removal is prefix-only by position. A clock that moved backwards can leave a due
+            // frame above one that is not; removing it would punch a hole a cursor cannot see.
+            const keptRow = await trx
+              .selectFrom('hub_messages')
+              .select((eb) => eb.fn.min('sequence_id').as('firstKept'))
+              .where('topic_id', '=', topic_id)
+              .where('retain', '=', 'log')
+              .where('stored_at', '>', threshold)
+              .executeTakeFirst()
+            const firstKept = (keptRow?.firstKept as string | null | undefined) ?? null
 
-        const frames = await trx
-          .selectFrom('hub_messages')
-          .select(['sequence_id', 'retain'])
-          .where('topic_id', '=', topic_id)
-          .where((eb) => {
-            const mailbox = eb.and([eb('retain', '=', 'mailbox'), eb('stored_at', '<=', threshold)])
-            // A mailbox-only topic has no row to lock. Never admit its first concurrent log.
-            if (head == null) return mailbox
-            const log = [eb('retain', '=', 'log'), eb('sequence_id', '<=', head)]
-            if (firstKept != null) log.push(eb('sequence_id', '<', firstKept))
-            return eb.or([mailbox, eb.and(log)])
+            const frames = await trx
+              .selectFrom('hub_messages')
+              .select(['sequence_id', 'retain'])
+              .where('topic_id', '=', topic_id)
+              .where((eb) => {
+                const mailbox = eb.and([
+                  eb('retain', '=', 'mailbox'),
+                  eb('stored_at', '<=', threshold),
+                ])
+                // A mailbox-only topic has no row to lock. Never admit its first concurrent log.
+                if (head == null) return mailbox
+                const log = [eb('retain', '=', 'log'), eb('sequence_id', '<=', head)]
+                if (firstKept != null) log.push(eb('sequence_id', '<', firstKept))
+                return eb.or([mailbox, eb.and(log)])
+              })
+              .orderBy('sequence_id', 'asc')
+              .execute()
+            if (frames.length === 0) return []
+
+            const frameIDs = frames.map((frame) => frame.sequence_id)
+            await deleteFrames(trx, frameIDs)
+            const lastLog = frames.findLast((frame) => frame.retain === 'log')
+            if (lastLog != null) {
+              await advanceRemovedThrough(trx, topic_id, lastLog.sequence_id)
+            }
+            return frameIDs
           })
-          .orderBy('sequence_id', 'asc')
-          .execute()
-        if (frames.length === 0) return []
-
-        const frameIDs = frames.map((frame) => frame.sequence_id)
-        await deleteFrames(trx, frameIDs)
-        const lastLog = frames.findLast((frame) => frame.retain === 'log')
-        if (lastLog != null) {
-          await advanceRemovedThrough(trx, topic_id, lastLog.sequence_id)
+          removed.push(...ids)
+          break
+        } catch (error) {
+          // A concurrent WAL writer invalidates SQLite's read snapshot. Only a new root can retry.
+          if (
+            adapter.kind !== 'sqlite' ||
+            db.isTransaction ||
+            !(error instanceof Error) ||
+            !('errcode' in error) ||
+            error.errcode !== 517 // SQLITE_BUSY_SNAPSHOT
+          )
+            throw error
         }
-        return frameIDs
-      })
-      removed.push(...ids)
+      }
     }
     removed.sort()
 

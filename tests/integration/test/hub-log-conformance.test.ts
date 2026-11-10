@@ -11,7 +11,7 @@ import { afterEach } from 'vitest'
 // hub-server already declares the conformance dependency, so its build orders these declarations.
 import {
   type ConformanceLogHub,
-  testLogAckConformance,
+  testAckConformance,
   testLogHubConformance,
   testTopicAuthorizationConformance,
 } from '../../../packages/hub-conformance/lib/index.js'
@@ -168,11 +168,12 @@ testLogHubConformance({
   reconnect: (hub, did) => hub.reconnect(did),
 })
 
-testLogAckConformance({
+testAckConformance({
   label: 'HubClient over hub-server wire',
   createHub: createWireLogHub,
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
+  redeliver: ({ hub, subscriberDID }) => hub.reconnect(subscriberDID),
 })
 
 type HubTransports = DirectTransports<
