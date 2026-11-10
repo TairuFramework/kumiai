@@ -107,6 +107,11 @@ function noResultOutcome(reason: string): OutcomeExpectation {
   })
 }
 
+function assertNonemptyBytes(value: unknown, alias: string): void {
+  expect(value, `${alias} returns actual bytes`).toBeInstanceOf(Uint8Array)
+  expect((value as Uint8Array).length, `${alias} returns nonempty bytes`).toBeGreaterThan(0)
+}
+
 const outcomeExpectations = new Map<string, OutcomeExpectation>([
   ...evidenceOutcomes(
     ['seal', 'accessThenSeal', 'accounting', 'handoff'],
@@ -120,11 +125,10 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
         (value as { ciphertext: Uint8Array }).ciphertext.length,
         `${alias} emits nonempty ciphertext`,
       ).toBeGreaterThan(0)
-      if (expected.roundTrip)
-        expect(
-          observed,
-          `${alias} ciphertext authenticates exact plaintext and sender`,
-        ).toMatchObject({ payload: expected.payload, senderDID: expected.senderDID })
+      expect(
+        observed,
+        `${alias} ciphertext authenticates exact plaintext and sender`,
+      ).toMatchObject({ payload: expected.payload, senderDID: expected.senderDID })
     },
   ),
   ...evidenceOutcomes(['wrap'], ({ value, expected, observed }) => {
@@ -137,6 +141,7 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
   ...evidenceOutcomes(
     ['openEntries', 'retained-prepared', 'tunnelDecrypt'],
     ({ value, expected }, alias) => {
+      if (alias === 'tunnelDecrypt') assertNonemptyBytes(value, alias)
       expect(value, `${alias} returns exact decrypted contents`).toEqual(expected.plaintext)
     },
   ),
@@ -237,28 +242,34 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
   ...evidenceOutcomes(['recoverySign'], ({ observed }) => {
     expect(observed, 'recovery confirmation signature verifies its exact binding').toBe(true)
   }),
-  ...evidenceOutcomes(['sealLedger'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['sealLedger'], ({ value, expected, observed }, alias) => {
+    assertNonemptyBytes(value, alias)
     expect(observed, 'sealed ledger authenticates exact source contents').toEqual(expected.ledger)
   }),
-  ...evidenceOutcomes(['sealGroupInfo'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['sealGroupInfo'], ({ value, expected, observed }, alias) => {
+    assertNonemptyBytes(value, alias)
     expect(observed, 'sealed capture authenticates the installed source identity').toEqual(expected)
   }),
-  ...evidenceOutcomes(['sealLegacyGroupInfo'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['sealLegacyGroupInfo'], ({ value, expected, observed }, alias) => {
+    assertNonemptyBytes(value, alias)
     expect(observed, 'sealed legacy info builds an authenticated recovery candidate').toMatchObject(
       expected,
     )
   }),
-  ...evidenceOutcomes(['sealVerdict'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['sealVerdict'], ({ value, expected, observed }, alias) => {
+    assertNonemptyBytes(value, alias)
     expect(observed, 'sealed verdict opens with authenticated signer and exact binding').toEqual(
       expected,
     )
   }),
-  ...evidenceOutcomes(['sealRosterAbsence'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['sealRosterAbsence'], ({ value, expected, observed }, alias) => {
+    assertNonemptyBytes(value, alias)
     expect(observed, 'sealed absence authenticates request requester and responder').toMatchObject(
       expected,
     )
   }),
-  ...evidenceOutcomes(['tunnelEncrypt'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['tunnelEncrypt'], ({ value, expected, observed }, alias) => {
+    assertNonemptyBytes(value, alias)
     expect(
       observed,
       'tunnel ciphertext authenticates sender and exact frame contents',
@@ -271,9 +282,16 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
     )
   }),
   ...evidenceOutcomes(['confirmationKey'], ({ value, expected }) => {
+    expect(value, 'confirmation returns actual key bytes and epoch').toMatchObject({
+      epoch: expected.epoch,
+      key: expect.any(Uint8Array),
+    })
+    expect((value as { key: Uint8Array }).key.length).toBeGreaterThan(0)
     expect(value, 'confirmation key matches the independently derived bound key').toEqual(expected)
   }),
   ...evidenceOutcomes(['roster'], ({ value, expected }) => {
+    expect(value, 'actual source roster').toBeInstanceOf(Array)
+    expect((value as Array<unknown>).length, 'source roster is nonempty').toBeGreaterThan(0)
     expect(
       (value as Array<{ did: string; leafIndex: number }>)
         .map(({ did, leafIndex }) => ({ did, leafIndex }))
@@ -388,13 +406,20 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
     expect(value, 'build preparation returns saved success').toMatchObject({ kind: 'saved' })
     expect(observed, 'build preparation durably saves its actual operation').toMatchObject(expected)
   }),
-  ...evidenceOutcomes(['revoke'], ({ expected, observed }) => {
+  ...evidenceOutcomes(['revoke'], ({ value, expected, observed }) => {
+    expect(value, 'authenticated revocation produces a build').toMatchObject({
+      id: expect.any(String),
+      built: { commit: expect.any(Uint8Array) },
+    })
     expect(observed, 'revocation build carries the authenticated source author').toMatchObject(
       expected,
     )
   }),
   ...evidenceOutcomes(['createInvite'], ({ value, expected, observed }) => {
     expect(value, 'invitation binds the exact recipient inviter and group').toMatchObject(expected)
+    expect(value, 'managed inviter returns an actual invitation').toMatchObject({
+      invite: { ledgerEntries: expect.any(Array) },
+    })
     const invite = expected.invite as { groupID: string; recipientDID: string; inviterID: string }
     expect(observed, 'invitation contains a verified recipient membership grant').toEqual(
       expect.arrayContaining([
@@ -783,6 +808,13 @@ const outcomeExpectations = new Map<string, OutcomeExpectation>([
       (f) => {
         const value = resultOf(f) as { scheduled: number; emitted: number; result: unknown }
         expect(value.result, 'fork retry completes its void import contract').toBeUndefined()
+        expect(
+          value,
+          'ordinary fork refresh schedules and emits through its real timer',
+        ).toMatchObject({
+          scheduled: expect.any(Number),
+          emitted: expect.any(Number),
+        })
         expect(value.scheduled, 'actual fork retry timer scheduled').toBeGreaterThan(0)
         expect(value.emitted, 'actual fork callback emitted').toBeGreaterThan(0)
       },

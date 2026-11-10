@@ -97,7 +97,7 @@ import { createCapturedFormerMember, createForkRecoveryRealFixture } from './cap
 import { provisionDevicePackage } from './device-packages.js'
 import { orderedCoverage } from './handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './ownership-context.js'
-import { buildRealRotation, loadLifecyclePipelineFixture } from './real-group.js'
+import { buildRealRotation, loadLifecyclePipelineFixture, testHandleAccess } from './real-group.js'
 import {
   createNotMemberFixture,
   createRegistryFixture,
@@ -2658,14 +2658,29 @@ export async function createSourceAuthorityFixture(
         case 'accounting':
         case 'handoff': {
           expected = { epoch: originEpoch, payload: body, senderDID: f.identity.id }
+          // Independent destinations retain receive keys before managed send reservation advances them.
           const observer =
             originKey.incarnation === 1 && originEpoch === initialEpoch
               ? hostSource
-              : preparedWelcome?.handle
-          if (observer !== undefined) {
-            expected.roundTrip = true
-            verify = async (value) =>
-              observer.decrypt({ message: (value as { ciphertext: Uint8Array }).ciphertext })
+              : (preparedWelcome?.handle ?? preparedRecovery?.candidate)
+          verify = async (value) => {
+            let handle = requiredFixtureValue(observer)
+            const receiver = createGroupCrypto({
+              access: testHandleAccess({
+                key: originKey,
+                handle: () => handle,
+                adopt: (next) => {
+                  handle = next
+                },
+              }),
+            })
+            return receiver.unwrap({
+              bytes: (value as { ciphertext: Uint8Array }).ciphertext,
+              expectedAAD:
+                alias === 'handoff'
+                  ? encodeAppAAD({ topicID: 'authority-maintenance', intent: 'log' })
+                  : new Uint8Array(),
+            })
           }
           break
         }
