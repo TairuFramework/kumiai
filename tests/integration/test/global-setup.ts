@@ -4,6 +4,21 @@ type PostgresServer = { url: string; stop: () => Promise<void> }
 
 let server: PostgresServer | null = null
 
+export function isRemovedContainerError(error: unknown, containerID: string): boolean {
+  // docker-modem preserves Docker's JSON response alongside the HTTP status.
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'statusCode' in error &&
+    error.statusCode === 404 &&
+    'json' in error &&
+    typeof error.json === 'object' &&
+    error.json !== null &&
+    'message' in error.json &&
+    error.json.message === `No such container: ${containerID}`
+  )
+}
+
 async function startPostgres(): Promise<PostgresServer | null> {
   const url = process.env.HOZON_POSTGRES_URL?.trim()
   if (url) return { url, stop: async () => {} }
@@ -13,7 +28,11 @@ async function startPostgres(): Promise<PostgresServer | null> {
     return {
       url: container.getConnectionUri(),
       stop: async () => {
-        await container.stop()
+        try {
+          await container.stop()
+        } catch (error) {
+          if (!isRemovedContainerError(error, container.getId())) throw error
+        }
       },
     }
   } catch (cause) {
