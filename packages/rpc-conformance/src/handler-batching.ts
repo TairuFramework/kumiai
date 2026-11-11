@@ -14,7 +14,101 @@ import type {
 export function testHandlerBatchingConformance<TTx extends ConformanceGroupTransaction>(
   params: HandlerConformanceParams<TTx>,
 ): void {
+  for (const ownershipContext of [
+    undefined,
+    ...(params.ownershipContext === undefined ? [] : [params.ownershipContext]),
+  ]) {
+    runHandlerBatchingConformance({
+      ...params,
+      label: `${params.label} -- ${ownershipContext === undefined ? 'without port' : 'with port'}`,
+      ownershipContext,
+      createFixture: (id, options) =>
+        params.createFixture(id, {
+          ...options,
+          ...(ownershipContext === undefined ? {} : { ownershipContext: ownershipContext() }),
+        }),
+    })
+  }
+}
+
+function runHandlerBatchingConformance<TTx extends ConformanceGroupTransaction>(
+  params: HandlerConformanceParams<TTx>,
+): void {
   describe(`${params.label} handler batching`, () => {
+    for (const timing of ['synchronous', 'after await'] as const) {
+      test(`completion batch work root ${timing} obeys ownership diagnostics`, async () => {
+        const key = { groupID: 'handler-work-root', incarnation: 1 }
+        const f = await params.createFixture(key.groupID)
+        let enter!: () => void
+        const entered = new Promise<void>((resolve) => {
+          enter = resolve
+        })
+        let release!: () => void
+        const released = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        let outcome: PromiseSettledResult<unknown> | undefined
+        let nested: Promise<void> | undefined
+        let completion: Promise<void> | undefined
+        try {
+          const records = Array.from({ length: 130 }, (_, i) => handlerRecord(key, `work-${i}`))
+          await saveHandlerRecords(f, key, records)
+          const before = await handlerPending(f, key)
+          f.onPhase('work', async () => {
+            if (timing === 'after await') await Promise.resolve()
+            nested = f.ports.device.groups.load(key.groupID).then(
+              (value) => {
+                outcome = { status: 'fulfilled', value }
+              },
+              (reason: unknown) => {
+                outcome = { status: 'rejected', reason }
+              },
+            )
+            enter()
+            await released
+          })
+          completion = f.ports.completion(key).complete(records.map((r) => r.frame.id))
+          await entered
+          await new Promise<void>((resolve) => setTimeout(resolve, 0))
+          if (timing === 'synchronous' || params.ownershipContext !== undefined) {
+            expect(
+              outcome,
+              `${params.ownershipContext === undefined ? 'absent' : 'supplied'} context rejects completion batch work root ${timing}`,
+            ).toMatchObject({
+              status: 'rejected',
+              reason: { name: 'ReentrantOwnershipError' },
+            })
+          } else {
+            expect(
+              outcome,
+              'absent context cannot diagnose a batch work root after await',
+            ).toBeUndefined()
+          }
+          release()
+          await completion
+          await nested
+          if (timing === 'after await' && params.ownershipContext === undefined) {
+            expect(
+              outcome,
+              'undetected batch work root completes after ownership release',
+            ).toMatchObject({
+              status: 'fulfilled',
+              value: { groupID: key.groupID },
+            })
+          }
+          expect(await handlerPending(f, key)).toEqual(
+            before.filter((r) => !r.frame.id.startsWith('work-')),
+          )
+          expect(await handlerCursor(f, key)).toBeNull()
+        } finally {
+          release()
+          await completion
+          await nested
+          await f.close()
+        }
+      })
+    }
+
     test('one oversized completion call commits bounded saved prefixes', async () => {
       const key = { groupID: 'handler-burst', incarnation: 1 }
       const f = await params.createFixture(key.groupID)

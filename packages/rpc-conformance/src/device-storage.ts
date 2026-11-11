@@ -21,6 +21,91 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
   params: StorageConformanceParams<TTx>,
 ): void {
   describe(`Device storage conformance -- ${params.label}`, () => {
+    for (const ownershipContext of [
+      undefined,
+      ...(params.ownershipContext === undefined ? [] : [params.ownershipContext]),
+    ]) {
+      describe(ownershipContext === undefined ? 'without port' : 'with port', () => {
+        for (const timing of ['synchronous', 'after await'] as const) {
+          test(`device callback root ${timing} obeys ownership diagnostics`, async () => {
+            const fixture = await params.createFixture(groupID, {
+              ...(ownershipContext === undefined ? {} : { ownershipContext: ownershipContext() }),
+            })
+            const { device } = fixture.ports
+            let enter!: () => void
+            const entered = new Promise<void>((resolve) => {
+              enter = resolve
+            })
+            let release!: () => void
+            const released = new Promise<void>((resolve) => {
+              release = resolve
+            })
+            let outcome: PromiseSettledResult<unknown> | undefined
+            let nested: Promise<void> | undefined
+            let transition: Promise<void> | undefined
+            try {
+              transition = device.transition(
+                {
+                  mutationID: `device-root-${timing}`,
+                  expectedRevision: (await device.load()).revision,
+                  group: null,
+                },
+                async (stores) => {
+                  if (timing === 'after await') await stores.restore.load()
+                  nested = device.load().then(
+                    (value) => {
+                      outcome = { status: 'fulfilled', value }
+                    },
+                    (reason: unknown) => {
+                      outcome = { status: 'rejected', reason }
+                    },
+                  )
+                  enter()
+                  await released
+                  await stores.restore.save(null)
+                },
+              )
+              await entered
+              // Observe prompt refusal outside the held callback, without awaiting its queued root.
+              await new Promise<void>((resolve) => setTimeout(resolve, 0))
+              if (timing === 'synchronous' || ownershipContext !== undefined) {
+                expect(
+                  outcome,
+                  `${ownershipContext === undefined ? 'absent' : 'supplied'} context rejects device root ${timing}`,
+                ).toMatchObject({
+                  status: 'rejected',
+                  reason: { name: 'ReentrantOwnershipError' },
+                })
+              } else {
+                expect(
+                  outcome,
+                  'absent context cannot diagnose a device root after await',
+                ).toBeUndefined()
+              }
+              release()
+              await transition
+              await nested
+              if (timing === 'after await' && ownershipContext === undefined) {
+                expect(
+                  outcome,
+                  'undetected device root completes after ownership release',
+                ).toMatchObject({
+                  status: 'fulfilled',
+                  value: { restoreWork: null },
+                })
+              }
+              expect((await device.load()).restoreWork).toBeNull()
+            } finally {
+              release()
+              await transition
+              await nested
+              await fixture.close()
+            }
+          })
+        }
+      })
+    }
+
     test('restore-shaped events grant no certified deletion authority', async () => {
       const fixture = await params.createFixture(groupID)
       try {
@@ -800,27 +885,6 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
         await scanSealed(fixture)
       } finally {
         await fixture.close()
-      }
-
-      const ownershipContext = params.ownershipContext?.()
-      if (ownershipContext !== undefined) {
-        const fixture = await params.createFixture(groupID, { ownershipContext })
-        try {
-          const { device } = fixture.ports
-          await device.transition(
-            {
-              mutationID: 'after-await-root-reentrancy',
-              expectedRevision: (await device.load()).revision,
-              group: null,
-            },
-            async (stores) => {
-              await stores.restore.save(null)
-              await expect(device.load()).rejects.toThrow()
-            },
-          )
-        } finally {
-          await fixture.close()
-        }
       }
     })
   })
