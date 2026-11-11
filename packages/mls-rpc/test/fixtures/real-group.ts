@@ -166,7 +166,7 @@ export async function createRealBoundRecovery(
     })
     return { access, control: testGroupMLSDependencies(access).control }
   },
-  options: { replaceStaleLeaf?: boolean } = {},
+  options: { replaceStaleLeaf?: boolean; mode?: 'real-mls' | 'double' } = {},
   bindingKind: 'root' | 'mbr' | 'membership' = 'root',
 ) {
   const fixture = await loadLifecyclePipelineFixture()
@@ -259,7 +259,12 @@ export async function createRealBoundRecovery(
     ratchet: async () => {
       const current = await access.read((handle) => handle)
       await access.replace(
-        (await renewLeaf({ group: await bareTestHandle(current), binding: cached })).newGroup,
+        (
+          await renewLeaf({
+            group: await bareTestHandle(options.mode === 'double' ? group : current),
+            binding: cached,
+          })
+        ).newGroup,
       )
     },
     replaceBinding: async () => {
@@ -270,7 +275,7 @@ export async function createRealBoundRecovery(
         // Preserve a root-bound peer leaf so recovery reaches candidate validation after removal.
         const current = await access.read((handle) => handle)
         const renewed = await renewLeaf({
-          group: await bareTestHandle(current),
+          group: await bareTestHandle(options.mode === 'double' ? group : current),
           binding: await fixture.timedBinding({
             identity: bob,
             iat: now - 10,

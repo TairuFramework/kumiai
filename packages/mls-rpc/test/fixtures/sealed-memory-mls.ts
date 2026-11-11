@@ -13,6 +13,7 @@ import {
   decodeGroupAnchor,
   defaultCommitPolicy,
   encodeClientState,
+  encodeControlEnvelope,
   foldEnvelope,
   GROUP_ANCHOR_EXTENSION_TYPE,
   GroupHandle,
@@ -116,6 +117,7 @@ const memoryModule = (await import(
 )) as {
   verifyMemoryCommitTag(bytes: Uint8Array, authenticator: Uint8Array): boolean
   decodeMemoryCommit(bytes: Uint8Array): {
+    epoch: number
     committerDID: string
     entryIDs: Array<string>
     external?: boolean
@@ -142,8 +144,7 @@ const memoryModule = (await import(
     validateLedgerEntries(tokens: Array<string>, previous: Array<string> | null): Promise<void>
   }): MemoryMLS
 }
-const { createMemoryGroupMLS, decodeMemoryCommit, memoryCheckpointFrame, verifyMemoryCommitTag } =
-  memoryModule
+const { createMemoryGroupMLS, memoryCheckpointFrame } = memoryModule
 const { verifyDeviceEntry } = (await import(
   new URL('../../../mls/src/device-proof.ts', import.meta.url).href
 )) as {
@@ -184,6 +185,52 @@ const { fakeEpochSecret } = (await import(
   fakeEpochSecret(epoch: number, label: string, length: number, secret: Uint8Array): Uint8Array
 }
 
+// The port's epoch/digest/envelope helpers consume MLS framing. The crypto body remains independent.
+export function frameMemoryCommit(commit: Uint8Array, groupID: string): Uint8Array {
+  const body = memoryModule.decodeMemoryCommit(commit)
+  if (body === null) throw new Error('Invalid memory commit body')
+  return encode(mlsMessageEncoder, {
+    version: protocolVersions.mls10,
+    wireformat: wireformats.mls_private_message,
+    privateMessage: {
+      groupId: new TextEncoder().encode(groupID),
+      epoch: BigInt(body.epoch),
+      contentType: contentTypes.commit,
+      authenticatedData: encodeControlEnvelope({ v: 1, entries: body.entryIDs }),
+      encryptedSenderData: new Uint8Array(),
+      ciphertext: commit.slice(),
+    },
+  })
+}
+
+function memoryCommitBody(commit: Uint8Array, groupID?: string): Uint8Array {
+  if (memoryModule.decodeMemoryCommit(commit) !== null) return commit
+  const message = decode(mlsMessageDecoder, commit)
+  if (message?.wireformat !== wireformats.mls_private_message)
+    throw new Error('Not a memory commit')
+  const id = new TextDecoder().decode(message.privateMessage.groupId)
+  if (groupID !== undefined && id !== groupID) throw new Error('Memory commit group mismatch')
+  const body = message.privateMessage.ciphertext
+  if (!sameBytes(commit, frameMemoryCommit(body, id)))
+    throw new Error('Invalid memory commit frame')
+  return body
+}
+
+function decodeMemoryCommit(commit: Uint8Array) {
+  try {
+    return memoryModule.decodeMemoryCommit(memoryCommitBody(commit))
+  } catch {
+    return null
+  }
+}
+function verifyMemoryCommitTag(commit: Uint8Array, authenticator: Uint8Array): boolean {
+  try {
+    return memoryModule.verifyMemoryCommitTag(memoryCommitBody(commit), authenticator)
+  } catch {
+    return false
+  }
+}
+
 const suspendedProjections = new WeakSet<MemoryMLS>()
 const verifiedLedgers = new WeakMap<MemoryMLS, Map<string, VerifiedLedgerEntry>>()
 
@@ -197,7 +244,7 @@ function model(
   entryLabel = ENTRY_SEAL_LABEL,
 ): MemoryMLS {
   const verified = new Map<string, VerifiedLedgerEntry>()
-  const mls = createMemoryGroupMLS({
+  const raw = createMemoryGroupMLS({
     openEntries: (blob) => {
       try {
         return openEntries({
@@ -270,6 +317,22 @@ function model(
       for (const entry of entries) verified.set(entry.token, entry.verified)
     },
   })
+  const mls: MemoryMLS = {
+    ...raw,
+    adopt: (commit) => raw.adopt(memoryCommitBody(commit, credential.groupID)),
+    readCommitHeader: (commit) => {
+      try {
+        return raw.readCommitHeader(memoryCommitBody(commit, credential.groupID))
+      } catch {
+        return Promise.resolve(null)
+      }
+    },
+    processCommit: ({ commit, ...params }) =>
+      raw.processCommit({
+        ...params,
+        commit: memoryCommitBody(commit, credential.groupID),
+      }),
+  }
   verifiedLedgers.set(mls, verified)
   if (restore) {
     try {
@@ -964,6 +1027,13 @@ export class MemoryControlHandle extends GroupHandle {
         throw new Error('Invalid memory commit')
       if (!verifyMemoryCommitTag(message, this.#mls.authenticator()))
         throw new Error('Invalid memory commit tag')
+      if (commit.missingProposal === true)
+        throw new CommitValidationUnavailableError(
+          'Delivered commit references an unavailable proposal',
+          {
+            reason: 'missing-proposal',
+          },
+        )
       // A closed wire subset cannot silently discard unsupported proposal or path evidence.
       if (
         this.anchor.controller != null ||

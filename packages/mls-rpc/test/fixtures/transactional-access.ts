@@ -29,6 +29,8 @@ import { decodeControlJournal } from '../../src/control-journal.js'
 import { sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
 import type { RealMember } from './real-group.js'
+import { registryHandle } from './registry-welcome.js'
+import { MemoryControlHandle, restoreMemoryControlHandle } from './sealed-memory-mls.js'
 
 export class RevisionConflictError extends Error {
   constructor(expected: number, actual: number) {
@@ -407,12 +409,13 @@ export async function createTransactionalAccess(
   member: RealMember,
   store: TransactionalStore,
   callbacks: Pick<GroupOptions, 'onLedgerEntries'> = {},
+  mode: 'real-mls' | 'double' = 'real-mls',
 ): Promise<TransactionalAccess> {
   const restore = async (row: StoredRow): Promise<GroupHandle> => {
     const state = decodeClientState(row.state)
     if (state == null) throw new Error('bad stored state')
     return restrictCommitAuthoring(
-      await restoreGroup({
+      await (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
         state,
         credential: member.handle.credential,
         ledgerEntries: row.ledger,
@@ -553,24 +556,35 @@ export async function createTransactionalAccess(
         }
         if (prepare != null && !(await prepare(current, source))) return
         retainsKnownEffects(next)(current)
+        const installed =
+          mode === 'double' && !(next instanceof MemoryControlHandle)
+            ? await registryHandle({
+                mode,
+                handle: next,
+                options: {
+                  resolveLedgerEntries: member.slot.resolve,
+                  keyRetention: member.handle.context.clientConfig?.keyRetentionConfig,
+                },
+              })
+            : next
         const write = adoption?.({
           incarnation: 1,
-          epochAfter: Number(next.epoch),
-          removed: !next
+          epochAfter: Number(installed.epoch),
+          removed: !installed
             .listMembers()
-            .some((entry) => entry.leafIndex === next.state.privatePath.leafIndex),
-          epochAuthenticator: next.state.keySchedule.epochAuthenticator.slice(),
+            .some((entry) => entry.leafIndex === installed.state.privatePath.leafIndex),
+          epochAuthenticator: installed.state.keySchedule.epochAuthenticator.slice(),
         })
         if (write?.expected?.journal !== undefined && write.expected.occurrence !== undefined)
-          await current.carryReceiveProgress(next)
+          await current.carryReceiveProgress(installed)
         await store.save(
           row.revision,
-          encodeClientState(next.state),
-          next.ledgerTokens,
+          encodeClientState(installed.state),
+          installed.ledgerTokens,
           undefined,
           write,
         )
-        publish(next, row.revision + 1)
+        publish(installed, row.revision + 1)
         next.confirmAdopted()
       }),
     open: ({ fn, persistOpened }) => {

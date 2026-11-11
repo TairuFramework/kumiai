@@ -4,6 +4,7 @@ import {
   encodeClientState,
   GroupRestoreError as InvalidCandidateError,
   restoreGroup,
+  withCommitPermit,
 } from '@kumiai/mls'
 import {
   type AdoptionWrite,
@@ -28,6 +29,11 @@ import { createOwnerQueues } from '../src/owner-queue.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
 import {
+  buildSealedMemoryOperation,
+  restoreMemoryControlHandle,
+  restoreMemoryControlSource,
+} from './fixtures/sealed-memory-mls.js'
+import {
   installSeed,
   makeStorageSeed,
   nextChange,
@@ -35,13 +41,18 @@ import {
 } from './fixtures/storage-seed.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
 
-async function safetyHost(mode: 'real' | 'transactional', id: string) {
+async function safetyHost(
+  mode: 'real' | 'transactional',
+  id: string,
+  mlsMode: 'real-mls' | 'double',
+) {
   const key = { groupID: id, incarnation: 1 }
-  const seed = await makeStorageSeed({ id, incarnation: 1, epoch: 0, mode: 'real-mls' })
+  const seed = await makeStorageSeed({ id, incarnation: 1, epoch: 0, mode: mlsMode })
   if (seed.state.state === null) throw new Error('Missing seed')
   const decoded = decodeClientState(seed.state.state)
   if (decoded === undefined) throw new Error('Invalid state')
-  let handle = await restoreGroup({
+  const restore = mlsMode === 'double' ? restoreMemoryControlHandle : restoreGroup
+  let handle = await restore({
     state: decoded,
     credential: seed.trust.credential,
     ledgerEntries: seed.state.ledger,
@@ -116,7 +127,29 @@ async function safetyHost(mode: 'real' | 'transactional', id: string) {
   }
   await control.apply({ putOperations: [intent] }, 'intent')
   const source = () => access.readControl(async (scope) => scope.source)
-  const rotation = await commitKeyRotation(handle)
+  const rotation =
+    mlsMode === 'real-mls'
+      ? await commitKeyRotation(handle)
+      : await withCommitPermit(
+          () =>
+            restoreMemoryControlSource({
+              state: handle.state,
+              credential: handle.credential,
+              ledgerEntries: handle.ledgerTokens,
+            }),
+          (supplied) => buildSealedMemoryOperation(intent, supplied),
+        ).then(async ({ value }) => {
+          const state = decodeClientState(value.journal)
+          if (state === undefined) throw new Error('Missing memory rotation candidate')
+          return {
+            commitMessage: value.commit,
+            newGroup: await restoreMemoryControlHandle({
+              state,
+              credential: handle.credential,
+              ledgerEntries: handle.ledgerTokens,
+            }),
+          }
+        })
   const original = await source()
   const candidate = encodeClientState(rotation.newGroup.state)
   const slot: ControlSlot = {
@@ -158,16 +191,26 @@ async function safetyHost(mode: 'real' | 'transactional', id: string) {
     restoreCandidate: async (bytes) => {
       const state = decodeClientState(bytes)
       if (state === undefined) throw new InvalidCandidateError('Invalid candidate')
-      return restoreGroup({
+      return restore({
         state,
         credential: handle.credential,
         ledgerEntries: handle.ledgerTokens,
       })
     },
+    ...(mlsMode === 'double'
+      ? {
+          restoreSource: async ({ state, ...source }) => {
+            const decoded = decodeClientState(state)
+            if (decoded === undefined) throw new InvalidCandidateError('Invalid memory source')
+            return restoreMemoryControlSource({ ...source, state: decoded })
+          },
+        }
+      : {}),
     now: Date.now,
     newID: () => crypto.randomUUID(),
     build: async (_op, supplied) => {
       cryptoCalls++
+      if (mlsMode === 'double') return buildSealedMemoryOperation(_op, supplied)
       const permitted = await commitKeyRotation(supplied)
       return {
         epoch: 0,
@@ -188,7 +231,7 @@ async function safetyHost(mode: 'real' | 'transactional', id: string) {
       cryptoCalls++
       const state = decodeClientState(bytes)
       if (state === undefined) throw new InvalidCandidateError('Invalid candidate')
-      return restoreGroup({
+      return restore({
         state,
         credential: handle.credential,
         ledgerEntries: handle.ledgerTokens,
@@ -289,36 +332,38 @@ async function safetyHost(mode: 'real' | 'transactional', id: string) {
   }
 }
 
-for (const mode of ['real', 'transactional'] as const) {
-  describe(`${mode} persistence, build and adoption safety`, () => {
-    let build: Awaited<ReturnType<typeof safetyHost>>
-    let adoption: Awaited<ReturnType<typeof safetyHost>>
-    let adopt: Awaited<ReturnType<typeof adoption.prepareAdoption>>
-    runControlSafetyContract({
-      prepareValid: async () => {
-        build = await safetyHost(mode, `safety-build-${mode}`)
-        adoption = await safetyHost(mode, `safety-adopt-${mode}`)
-        adopt = await adoption.prepareAdoption()
-      },
-      hold: async (reason) => {
-        await build.hold(reason)
-        await adoption.hold(reason)
-      },
-      prepareBuild: async () =>
-        (await build.prepareBuild()).kind === 'saved' ? 'changed' : 'refused',
-      saveBuilt: async () => ((await build.saveBuilt()) === 'saved' ? 'changed' : 'refused'),
-      adopt: async () => ((await adopt()) === 'installed' ? 'changed' : 'refused'),
-      // Include both actual stores so a refusal cannot hide changes in either boundary.
-      snapshot: async () => {
-        const left = await build.snapshot()
-        const right = await adoption.snapshot()
-        return {
-          control: left.control,
-          state: new TextEncoder().encode(JSON.stringify([left, right])),
-          version: left.version + right.version,
-        }
-      },
-      cryptoCalls: () => build.cryptoCalls() + adoption.cryptoCalls(),
+for (const mlsMode of ['real-mls', 'double'] as const) {
+  for (const mode of ['real', 'transactional'] as const) {
+    describe(`${mlsMode}, ${mode} persistence, build and adoption safety`, () => {
+      let build: Awaited<ReturnType<typeof safetyHost>>
+      let adoption: Awaited<ReturnType<typeof safetyHost>>
+      let adopt: Awaited<ReturnType<typeof adoption.prepareAdoption>>
+      runControlSafetyContract({
+        prepareValid: async () => {
+          build = await safetyHost(mode, `safety-build-${mlsMode}-${mode}`, mlsMode)
+          adoption = await safetyHost(mode, `safety-adopt-${mlsMode}-${mode}`, mlsMode)
+          adopt = await adoption.prepareAdoption()
+        },
+        hold: async (reason) => {
+          await build.hold(reason)
+          await adoption.hold(reason)
+        },
+        prepareBuild: async () =>
+          (await build.prepareBuild()).kind === 'saved' ? 'changed' : 'refused',
+        saveBuilt: async () => ((await build.saveBuilt()) === 'saved' ? 'changed' : 'refused'),
+        adopt: async () => ((await adopt()) === 'installed' ? 'changed' : 'refused'),
+        // Include both actual stores so a refusal cannot hide changes in either boundary.
+        snapshot: async () => {
+          const left = await build.snapshot()
+          const right = await adoption.snapshot()
+          return {
+            control: left.control,
+            state: new TextEncoder().encode(JSON.stringify([left, right])),
+            version: left.version + right.version,
+          }
+        },
+        cryptoCalls: () => build.cryptoCalls() + adoption.cryptoCalls(),
+      })
     })
-  })
+  }
 }

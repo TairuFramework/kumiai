@@ -3,7 +3,7 @@ import { testRosterAbsenceConformance } from '@kumiai/rpc-conformance'
 import { expect, test } from 'vitest'
 
 import { createGroupMLS } from '../src/mls.js'
-import { createRosterAbsenceRealFixture } from './fixtures/captured-recovery.js'
+import { createRosterAbsenceFixture } from './fixtures/captured-recovery.js'
 import {
   createRealGroup,
   testGroupMLSDependencies,
@@ -36,12 +36,14 @@ test('ordinary handle request preserves its signed comparison lower bound', asyn
   ).toBe(0)
 })
 
-for (const transactional of [false, true]) {
-  for (const ownership of ['supplied', 'absent'] as const) {
-    testRosterAbsenceConformance({
-      label: `real-mls, ${transactional ? 'transactional' : 'ordinary'}, ${ownership} ownership context`,
-      createFixture: (scenario) =>
-        createRosterAbsenceRealFixture(scenario, transactional, ownership),
-    })
+for (const mode of ['real-mls', 'double'] as const) {
+  for (const transactional of [false, true]) {
+    for (const ownership of ['supplied', 'absent'] as const) {
+      testRosterAbsenceConformance({
+        label: `${mode}, ${transactional ? 'transactional' : 'ordinary'}, ${ownership} ownership context`,
+        createFixture: (scenario) =>
+          createRosterAbsenceFixture(mode, scenario, transactional, ownership),
+      })
+    }
   }
 }

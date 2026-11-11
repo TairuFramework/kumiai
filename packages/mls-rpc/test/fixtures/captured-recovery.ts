@@ -52,6 +52,7 @@ import type { RegistryRecoverySource } from '../../src/registry/types.js'
 import { registryOptions } from '../../src/registry/validation.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import { createAsyncLocalOwnershipContext } from './ownership-context.js'
+import { portAccess } from './port-group.js'
 import {
   bareTestHandle,
   persistedTestAccess,
@@ -104,7 +105,10 @@ export function capturedRecord(
   }
 }
 
-export async function createCapturedRealRecovery(transactional = false) {
+export async function createCapturedRealRecovery(
+  transactional = false,
+  mode: 'real-mls' | 'double' = 'real-mls',
+) {
   const real = await boundCapturedGroup()
   const requester = real.members[0]
   const responder = real.members[1]
@@ -124,9 +128,17 @@ export async function createCapturedRealRecovery(transactional = false) {
     trustDigest: recoveryTrustDigest(trust),
   }
   let accepted = 0
-  const make = async (member: RealMember, store: TransactionalStore, recovery: boolean) => {
+  const make = async (member: RealMember, initialStore: TransactionalStore, recovery: boolean) => {
+    const handleMode = recovery ? mode : 'real-mls'
+    const converted = await registryHandle({
+      mode: handleMode,
+      handle: member.handle,
+      options: { resolveLedgerEntries: member.slot.resolve },
+    })
+    const store = converted === member.handle ? initialStore : createTransactionalStore(converted)
+    member.handle = converted
     const access = transactional
-      ? (await createTransactionalAccess(member, store)).access
+      ? (await createTransactionalAccess(member, store, {}, handleMode)).access
       : persistedTestAccess(
           {
             handle: () => member.handle,
@@ -137,7 +149,7 @@ export async function createCapturedRealRecovery(transactional = false) {
           store,
         )
     return createGroupMLS({
-      ...testGroupMLSDependencies(access, store.control),
+      ...testGroupMLSDependencies(portAccess(access, handleMode), store.control),
       identity: member.identity,
       entrySlot: member.slot,
       ...(recovery
@@ -353,7 +365,8 @@ export async function createCapturedFormerMember(present = false, identity?: Own
   }
 }
 
-export async function createRosterAbsenceRealFixture(
+export async function createRosterAbsenceFixture(
+  mode: 'real-mls' | 'double',
   scenario: RosterAbsenceScenario = 'absent',
   transactional = false,
   ownership: 'supplied' | 'absent' = 'absent',
@@ -361,7 +374,7 @@ export async function createRosterAbsenceRealFixture(
   const s = await createCapturedFormerMember(scenario === 'present')
   const groupID = s.responder.handle.groupID
   const fixture = await createRegistryFixture({
-    mode: 'real-mls',
+    mode,
     setup: 'empty',
     groupID,
     identity: s.responder.identity,
@@ -389,11 +402,24 @@ export async function createRosterAbsenceRealFixture(
       if (retained === undefined) throw new Error('Missing historical requester epoch')
       retained.ratchetTree = structuredClone(earlier.state.ratchetTree)
     }
-    const key = await fixture.registry.seed(await restore(s.genesis), { packageUse: null })
-    async function install(handle: typeof current) {
+    const key = await fixture.registry.seed(
+      await registryHandle({
+        mode,
+        handle: await restore(s.genesis),
+        options: fixture.environment.options,
+      }),
+      { packageUse: null },
+    )
+    async function install(candidate: typeof current) {
       const previous = await fixture.device.groups.loadState(key)
       if (previous === null || previous.deleted) throw new Error('Missing installed source')
-      await (await fixture.restoreHostSender(groupID)).carryReceiveProgress(handle)
+      const handle = await registryHandle({
+        mode,
+        handle: candidate,
+        options: fixture.environment.options,
+      })
+      if (mode === 'real-mls')
+        await (await fixture.restoreHostSender(groupID)).carryReceiveProgress(handle)
       const trust = await recoveryTrustFor(
         handle,
         key,
@@ -573,6 +599,14 @@ export async function createRosterAbsenceRealFixture(
     await fixture.close()
     throw error
   }
+}
+
+export function createRosterAbsenceRealFixture(
+  scenario: RosterAbsenceScenario = 'absent',
+  transactional = false,
+  ownership: 'supplied' | 'absent' = 'absent',
+): Promise<RosterAbsenceFixture> {
+  return createRosterAbsenceFixture('real-mls', scenario, transactional, ownership)
 }
 
 export async function createForkRecoveryRealFixture(

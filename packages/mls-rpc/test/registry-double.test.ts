@@ -869,6 +869,7 @@ async function receivedPublicCommit(
 describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mode) => {
   const proposalErrors: Record<string, RegExp> = {
     'invalid content': /^Invalid memory commit$/,
+    'missing proposal reference': /Delivered commit references an unavailable proposal/,
     'committer self-removal': /Cannot remove memory committer/,
     'duplicate removal targets': /Duplicate memory removal target/,
     'unknown removal target': /Unknown memory removal target/,
@@ -1217,11 +1218,17 @@ describe.each(['real-mls', 'double'] as const)('received commit gates (%s)', (mo
     const modelBefore = model?.serializeState()
     const process = model === undefined ? undefined : vi.spyOn(model, 'processCommit')
     const persist = vi.fn()
-    await expect(local.processMessage({ message: commit, persist })).rejects.toThrow(
+    const attempt = local.processMessage({ message: commit, persist })
+    await expect(attempt).rejects.toThrow(
       mode === 'real-mls'
         ? realError
         : (proposalErrors[scenario] ?? /Unsupported memory commit effects/),
     )
+    if (mode === 'double' && scenario === 'missing proposal reference')
+      await expect(attempt).rejects.toMatchObject({
+        name: 'CommitValidationUnavailableError',
+        reason: 'missing-proposal',
+      })
     expect(persist).not.toHaveBeenCalled()
     expect(encodeClientState(local.state)).toEqual(before)
     expect(local.epoch).toBe(epoch)
