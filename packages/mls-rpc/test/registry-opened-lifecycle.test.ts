@@ -32,6 +32,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import type * as AppLaneModule from '../../rpc/lib/app-lane.js'
 import type * as BufferedControlModule from '../../rpc/lib/buffered-control.js'
+import type * as CheckpointWorkerModule from '../../rpc/lib/checkpoint-worker.js'
 import type * as HostBoundaryModule from '../../rpc/lib/host-boundary.js'
 import type * as HubMuxModule from '../../rpc/lib/hub-mux.js'
 import { autoRotationRequest } from '../src/auto-rotation.js'
@@ -608,6 +609,17 @@ for (const mode of ['real-mls', 'double'] as const) {
             lane = params
             return createLane(params)
           })
+          const checkpointModule = (await import(
+            new URL('../../rpc/lib/checkpoint-worker.js', import.meta.url).href
+          )) as typeof CheckpointWorkerModule
+          const createWorker = checkpointModule.createCheckpointWorker
+          let checkpointWorker: ReturnType<typeof createWorker> | undefined
+          const captureCheckpoint = vi
+            .spyOn(checkpointModule, 'createCheckpointWorker')
+            .mockImplementation((params) => {
+              checkpointWorker = createWorker(params)
+              return checkpointWorker
+            })
           const stop = new AbortController()
           let work: Promise<void> | undefined
           try {
@@ -971,8 +983,11 @@ for (const mode of ['real-mls', 'double'] as const) {
               await waiting
             }
             if (running !== undefined && !separate) {
-              if (interrupted) vi.useFakeTimers()
               if (interrupted) {
+                vi.useFakeTimers({ shouldClearNativeTimers: true })
+                if (checkpointWorker === undefined) throw new Error('Missing checkpoint worker')
+                // Finish startup and replace its native idle timer before observing control retries.
+                await checkpointWorker.resume()
                 const schedule = globalThis.setTimeout
                 const clear = globalThis.clearTimeout
                 const cleared: Array<unknown> = []
@@ -1096,6 +1111,18 @@ for (const mode of ['real-mls', 'double'] as const) {
                 })
                 removalReplay = fetching.promise
               }
+              if (interruption === 'ahead')
+                await vi.waitFor(
+                  () => {
+                    expect(retryTimers.length).toBeGreaterThan(0)
+                    expect(vi.getTimerCount()).toBeGreaterThan(0)
+                  },
+                  {
+                    timeout: 25_000,
+                    interval: 0,
+                    message: 'ahead recovery arms its retry before removal',
+                  },
+                )
               await remotePublish?.({
                 topicID,
                 senderDID: group.committer.identity.id,
@@ -1572,6 +1599,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             captureHost.mockRestore()
             captureLane.mockRestore()
             captureMux.mockRestore()
+            captureCheckpoint.mockRestore()
             restoreTimers?.()
             restoreNetwork?.()
             vi.useRealTimers()

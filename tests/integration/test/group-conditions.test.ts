@@ -42,6 +42,7 @@ import {
   type RegistryFixture,
 } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
+import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 
@@ -246,7 +247,13 @@ test.each([
       return await publish(params)
     })
     const recovery = { timeoutMs: 1500, deadlineMs: 15_000, getDelayMs: () => 0 }
+    const rendezvous = rendezvousTopic(await f.mls().exportRecoverySecret())
+    controlRecoveryClock()
     const continuing = await start(await f.continuing(), hub, [], undefined, recovery)
+    await vi.waitFor(
+      () => expect(hub.subscriberCount(rendezvous), 'continuing responder subscription').toBe(1),
+      { timeout: 15_000, interval: 0, message: 'continuing recovery responder ready' },
+    )
     const events: Array<RecoveryEvent> = []
     const comparisons: Array<number | undefined> = []
     const local = await start(
@@ -278,23 +285,54 @@ test.each([
     await continuing.owner.drained()
     blockedTopic = undefined
     await start(f.remote, hub, [], undefined, recovery)
+    await vi.waitFor(
+      () => expect(hub.subscriberCount(rendezvous), 'absence responder subscription').toBe(2),
+      { timeout: 15_000, interval: 0, message: 'absence recovery responder ready' },
+    )
     expect(await f.service().forkNotices(f.key.groupID)).toEqual([])
     expect((await f.service().checkpointCoverage(f.key.groupID)).effectiveFloor).toBe(9)
     await local.owner.peer()?.recover()
     await vi.waitFor(
-      () => {
+      async () => {
+        expect(local.owner.status(), 'requester 20 responder 12 diagnosis').toMatchObject({
+          kind: 'not-member',
+          evidence: { epoch: 12 },
+          retrying: true,
+        })
+        expect(comparisons).toEqual(expect.arrayContaining([9]))
+        expect(comparisons.every((epoch) => epoch === 9)).toBe(true)
+        const after = await f.local().device.groups.ports(f.key).control.load()
+        expect(after.rejoin, 'saved rejoin survives absence').toEqual(saved.rejoin)
+        expect(after.recoveryEpochFloor, 'ordinary recovery floor').toBe(20)
+        expect(await f.service().forkNotices(f.key.groupID)).toEqual([])
+      },
+      { timeout: 15_000, interval: 0, message: 'absence diagnosis and preserved recovery state' },
+    )
+    expect(comparisons).toEqual(expect.arrayContaining([9]))
+    expect(comparisons.every((epoch) => epoch === 9)).toBe(true)
+    const count = comparisons.length
+    const failedRetries = events.filter((event) => event.phase === 'failed').length
+    // The failed publication and first absence arm the second, 2 s retry.
+    await vi.advanceTimersByTimeAsync(2000)
+    await vi.waitFor(
+      async () => {
+        expect(comparisons.length, 'automatic absence retry').toBeGreaterThan(count)
+        expect(events.filter((event) => event.phase === 'failed').length).toBeGreaterThan(
+          failedRetries,
+        )
+        expect(comparisons.every((epoch) => epoch === 9)).toBe(true)
         expect(local.owner.status()).toMatchObject({
           kind: 'not-member',
           evidence: { epoch: 12 },
           retrying: true,
         })
+        const after = await f.local().device.groups.ports(f.key).control.load()
+        expect(after.rejoin).toEqual(saved.rejoin)
+        expect(after.recoveryEpochFloor).toBe(20)
+        expect(await f.service().forkNotices(f.key.groupID)).toEqual([])
       },
-      { timeout: 15_000 },
+      { timeout: 15_000, interval: 0, message: 'automatic absence retry preserves saved work' },
     )
-    expect(comparisons).toEqual(expect.arrayContaining([9]))
-    expect(comparisons.every((epoch) => epoch === 9)).toBe(true)
-    const count = comparisons.length
-    await expect.poll(() => comparisons.length, { timeout: 15_000 }).toBeGreaterThan(count)
     const after = await f.local().device.groups.ports(f.key).control.load()
     expect(after.rejoin).toEqual(saved.rejoin)
     expect(after.recoveryEpochFloor).toBe(20)
@@ -322,15 +360,20 @@ test.each([
     const restartRequests = comparisons.length
     await restarted.owner.peer()?.recover()
     await vi.waitFor(
-      () => {
+      async () => {
         expect(comparisons.length).toBeGreaterThan(restartRequests)
         expect(restarted.owner.status()).toMatchObject({
           kind: 'not-member',
           evidence: { epoch: 12 },
           retrying: true,
         })
+        expect(comparisons.every((epoch) => epoch === 9)).toBe(true)
+        const reopened = await f.local().device.groups.ports(f.key).control.load()
+        expect(reopened.rejoin).toEqual(saved.rejoin)
+        expect(reopened.recoveryEpochFloor).toBe(20)
+        expect(await f.service().forkNotices(f.key.groupID)).toEqual([])
       },
-      { timeout: 15_000 },
+      { timeout: 15_000, interval: 0, message: 'reopened absence diagnosis preserves saved work' },
     )
     expect(comparisons.every((epoch) => epoch === 9)).toBe(true)
     expect(restarted.owner.status()).toMatchObject({
@@ -460,7 +503,13 @@ test.each([
   cleanup.push(() => f.close())
   const hub = new FakeHub()
   const continuing = await f.continuing()
+  const rendezvous = rendezvousTopic(await f.mls().exportRecoverySecret())
+  controlRecoveryClock()
   const survivor = await start(continuing, hub)
+  await vi.waitFor(
+    () => expect(hub.subscriberCount(rendezvous), 'continuing responder subscription').toBe(1),
+    { timeout: 15_000, interval: 0, message: 'continuing recovery responder ready' },
+  )
   const events: Array<RecoveryEvent> = []
   const local = await start(f.local(), hub, events)
   const publish = hub.publish.bind(hub)
@@ -484,19 +533,56 @@ test.each([
   survivor.owner.dispose()
   await survivor.owner.drained()
   const excluding = await start(f.remote, hub)
+  await vi.waitFor(
+    () => expect(hub.subscriberCount(rendezvous), 'absence responder subscription').toBe(2),
+    { timeout: 15_000, interval: 0, message: 'absence recovery responder ready' },
+  )
   await local.owner.peer()?.recover()
-  await expect
-    .poll(() => local.owner.status(), { timeout: 15_000 })
-    .toMatchObject({ kind: 'not-member', evidence: { epoch: 13 }, retrying: true })
+  await vi.waitFor(
+    async () => {
+      expect(local.owner.status(), 'retained-branch absence diagnosis').toMatchObject({
+        kind: 'not-member',
+        evidence: { epoch: 13 },
+        retrying: true,
+      })
+      const diagnosed = await f.local().device.groups.ports(f.key).control.load()
+      expect(diagnosed.rejoin).toEqual(saved.rejoin)
+      expect(diagnosed.recoveryEpochFloor).toBe(saved.recoveryEpochFloor)
+    },
+    { timeout: 15_000, interval: 0, message: 'absence diagnosis preserves the saved rejoin' },
+  )
   const diagnosed = await f.local().device.groups.ports(f.key).control.load()
   expect(diagnosed.rejoin).toEqual(saved.rejoin)
   expect(diagnosed.recoveryEpochFloor).toBe(saved.recoveryEpochFloor)
   const requests = events.length
-  // Recovery retries can already be at their 15-second backoff cap.
-  await expect.poll(() => events.length, { timeout: 20_000 }).toBeGreaterThan(requests)
+  const failedRetries = events.filter((event) => event.phase === 'failed').length
+  // The failed publication and first absence arm the second, 2 s retry.
+  await vi.advanceTimersByTimeAsync(2000)
+  await vi.waitFor(
+    async () => {
+      expect(events.length, 'automatic absence retry').toBeGreaterThan(requests)
+      expect(events.filter((event) => event.phase === 'failed').length).toBeGreaterThan(
+        failedRetries,
+      )
+      expect(local.owner.status()).toMatchObject({
+        kind: 'not-member',
+        evidence: { epoch: 13 },
+        retrying: true,
+      })
+      const retried = await f.local().device.groups.ports(f.key).control.load()
+      expect(retried.rejoin).toEqual(saved.rejoin)
+      expect(retried.recoveryEpochFloor).toBe(saved.recoveryEpochFloor)
+    },
+    { timeout: 20_000, interval: 0, message: 'automatic absence retry preserves the saved rejoin' },
+  )
   excluding.owner.dispose()
   await excluding.owner.drained()
   const resumed = await start(continuing, hub)
+  await vi.waitFor(
+    () =>
+      expect(hub.subscriberCount(rendezvous), 'resumed continuing responder subscription').toBe(2),
+    { timeout: 15_000, interval: 0, message: 'continuing recovery responder resumed' },
+  )
   if (outcome !== 'install') {
     const port = local.created[0]?.mls
     const responder = resumed.created[0]?.mls
@@ -537,8 +623,19 @@ test.each([
   }
   blockCommit = false
   await local.owner.peer()?.recover()
-  // Recapture can wait for the spec's 15-second backoff before confirmation.
-  await expect.poll(() => local.owner.installedKey().incarnation, { timeout: 20_000 }).toBe(2)
+  await vi.waitFor(
+    async () => {
+      expect(local.owner.installedKey().incarnation, 'continued recovery incarnation').toBe(2)
+      expect(await f.local().safety().status(f.key)).toMatchObject({
+        condition: null,
+        evidence: null,
+      })
+      expect(
+        (await f.local().safety().events(f.key)).some((event) => event.kind === 'not-member'),
+      ).toBe(true)
+    },
+    { timeout: 20_000, interval: 0, message: 'continued recovery installs and clears absence' },
+  )
   expect(await f.local().safety().status(f.key)).toMatchObject({ condition: null, evidence: null })
   expect(
     (await f.local().safety().events(f.key)).some((event) => event.kind === 'not-member'),

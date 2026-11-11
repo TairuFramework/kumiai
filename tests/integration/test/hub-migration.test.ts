@@ -48,6 +48,7 @@ import {
   registryFixtureSafetyParams,
 } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
+import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 
@@ -467,8 +468,17 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
         .recover(f.key, { mode: 'resync', target: moveTarget(destination, f.target.topicID) })
         .catch(() => {})
       const recovery = { timeoutMs: 3000, deadlineMs: 30_000, getDelayMs: () => 0 }
+      controlRecoveryClock()
       const requester = await liveOwner(local, { key: f.key, hub: old, target: f.target, recovery })
       owners.push(requester)
+      await vi.waitFor(
+        () =>
+          expect(destination.published.some((frame) => frame.topicID === topics.rendezvous)).toBe(
+            true,
+          ),
+        { timeout: 15000, interval: 0, message: 'initial destination recovery request' },
+      )
+      await vi.advanceTimersByTimeAsync(recovery.timeoutMs)
       await vi.waitFor(
         () =>
           expect(
@@ -476,7 +486,7 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
               (event) => event.phase === 'failed' && event.pendingReason === 'no-reply',
             ),
           ).toBe(true),
-        { timeout: 15000 },
+        { timeout: 15000, interval: 0, message: 'destination recovery has no responder yet' },
       )
       const knownBehindPublishBeforeRecovery = destination.published.filter(
         (frame) => frame.topicID !== topics.rendezvous && frame.topicID !== topics.checkpoint,
@@ -498,15 +508,33 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
       owners.push(remote)
       await remote.owner.ready
       await vi.waitFor(
+        () =>
+          expect(
+            destination.subscriberCount(topics.rendezvous),
+            'destination responder subscription',
+          ).toBe(2),
+        { timeout: 30_000, interval: 0, message: 'destination recovery responder ready' },
+      )
+      // Spend the peer's retry backoff after the responder has subscribed.
+      await vi.advanceTimersByTimeAsync(1000)
+      await vi.waitFor(
         async () => {
           const destinationKey = requester.owner.installedKey()
-          expect(destinationKey.incarnation).toBe(2)
+          expect(destinationKey.incarnation, 'rejoined destination incarnation').toBe(2)
           expect(await local.manualRecovery().readManualRecovery(choice?.id ?? '')).toMatchObject({
             stage: 'completed',
             destination: destinationKey,
           })
+          const sourceAfter = await f.snapshot()
+          expect(sourceAfter.forkHalt, 'preserved source halt').toEqual(sourceBefore.forkHalt)
+          expect(sourceAfter.strand, 'preserved source strand').toEqual(sourceBefore.strand)
+          expect(
+            (await local.safety().status(destinationKey)).hold,
+            'destination recovery hold',
+          ).toBeNull()
+          expect(old.published, 'source hub stays idle').toEqual([])
         },
-        { timeout: 30_000 },
+        { timeout: 30_000, interval: 0, message: 'destination rejoin and preserved source state' },
       )
       const destinationKey = requester.owner.installedKey()
       const sourceAfter = await f.snapshot()

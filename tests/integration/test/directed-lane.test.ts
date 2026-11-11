@@ -1,6 +1,7 @@
 import { commitInvite } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
-import { describe, expect, test } from 'vitest'
+import { protocolTopic } from '@kumiai/rpc'
+import { describe, expect, test, vi } from 'vitest'
 
 import {
   createEntryBodies,
@@ -241,11 +242,25 @@ describe('a member that reconnects while its old connection is still up', () => 
       entrySlot: bobSlot,
       handlers: { 'chat/posted': (ctx: { data: unknown }) => void first.push(ctx.data) },
     })
-    await flush()
+    await alice.peer.replay()
+    await bob.peer.replay()
+    const anchor = (await bob.anchorStore.load())?.anchor
+    if (anchor == null) throw new Error('Missing app anchor')
+    const topicID = protocolTopic({ secret: anchor.secret, epoch: anchor.epoch, protocol: 'chat' })
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'before' } })
-    await flush()
-    expect(first).toEqual([{ text: 'before' }])
+    await vi.waitFor(
+      async () => {
+        expect(first).toEqual([{ text: 'before' }])
+        expect(await bob.crypto.pending?.list(), 'completed pre-reconnect delivery').toEqual([])
+        expect(
+          await bob.appCursorStore.stored(topicID),
+          'saved pre-reconnect cursor',
+        ).not.toBeNull()
+        expect(await alice.appOutbox.list(), 'published pre-reconnect event').toEqual([])
+      },
+      { timeout: 90_000, message: 'pre-reconnect delivery and completion' },
+    )
 
     // The process dies. Its peer stops, its SOCKET DOES NOT — nothing calls `disconnect` — so the
     // hub still believes the old receive writer is good.
@@ -260,9 +275,21 @@ describe('a member that reconnects while its old connection is still up', () => 
       restartOf: bob,
       handlers: { 'chat/posted': (ctx: { data: unknown }) => void second.push(ctx.data) },
     })
-    await flush()
+    await reconnected.peer.replay()
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after' } })
+    await vi.waitFor(
+      async () => {
+        expect(second).toEqual([{ text: 'after' }])
+        expect(first).toEqual([{ text: 'before' }])
+        expect(await reconnected.crypto.pending?.list(), 'completed reconnected delivery').toEqual(
+          [],
+        )
+        expect(await alice.appOutbox.list(), 'published post-reconnect event').toEqual([])
+      },
+      { timeout: 90_000, message: 'reconnected push delivery and completion' },
+    )
+    // Keep observing the stale lane after the replacement has delivered.
     await flush()
 
     // The new connection has the lane, and the stale one is not holding anything back.

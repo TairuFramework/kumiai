@@ -460,14 +460,18 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
         }
         let control = fixture.device.groups.ports(f.key).control
         if (uncertain) {
-          await vi.waitFor(async () =>
-            expect((await control.load()).commitOnce?.skipped).toBe(true),
+          const saved = await vi.waitFor(
+            async () => {
+              const built = (await control.load()).commitOnce
+              expect(built?.skipped, 'saved rotation coverage uncertainty').toBe(true)
+              if (built === null) throw new Error('Missing saved rotation')
+              expect(built.acceptedAs).toBeUndefined()
+              expect(f.admission()).toMatchObject({ reason: 'rotation-required' })
+              expect(preparations).toEqual(['saved'])
+              return built
+            },
+            { timeout: 30_000, message: 'uncertain rotation saved before recovery' },
           )
-          const saved = (await control.load()).commitOnce
-          if (saved === null) throw new Error('Missing saved rotation')
-          expect(saved.acceptedAs).toBeUndefined()
-          expect(f.admission()).toMatchObject({ reason: 'rotation-required' })
-          expect(preparations).toEqual(['saved'])
           if (scenario === 'uncertain-restart') {
             owner.dispose()
             await owner.drained()
@@ -491,16 +495,20 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
             async () => {
               await owner.peer()?.replay()
               expect(f.access().epoch()).toBe(1)
+              expect(handoffs.length).toBeGreaterThan(0)
+              for (const handoff of handoffs) {
+                expect(handoff.payload).toEqual(saved.payload)
+                expect(handoff.publishID).toBe(saved.publishID)
+              }
+              expect(preparations).toEqual(['saved'])
+              expect((await control.load()).commitOnce).toBeNull()
+              expect(await owner.peer()?.outcomes()).toEqual([])
+              expect(onOutcome).not.toHaveBeenCalled()
+              expect(publicEnqueue).not.toHaveBeenCalled()
+              expect(hostBuild).not.toHaveBeenCalled()
             },
-            { timeout: 3000 },
+            { timeout: 30_000, message: 'uncertain rotation retries saved bytes and settles' },
           )
-          expect(handoffs.length).toBeGreaterThan(0)
-          for (const handoff of handoffs) {
-            expect(handoff.payload).toEqual(saved.payload)
-            expect(handoff.publishID).toBe(saved.publishID)
-          }
-          expect(preparations).toEqual(['saved'])
-          expect((await fixture.device.groups.ports(f.key).control.load()).commitOnce).toBeNull()
         }
         if (withheld) {
           await vi.waitFor(
@@ -613,7 +621,15 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
           expect((await control.load()).commitOnce).toBeNull()
         } else {
           if (scenario === 'proposals') {
-            await vi.waitFor(() => expect(preparations).toEqual(['rejected']))
+            await vi.waitFor(
+              async () => {
+                expect(preparations).toEqual(['rejected'])
+                expect(privateRequests).toHaveLength(1)
+                expect((await control.load()).commitOnce).toBeNull()
+                expect(f.access().epoch()).toBe(0)
+              },
+              { timeout: 30_000, message: 'rotation rejects pending proposals without a build' },
+            )
             vi.useFakeTimers()
             await producer?.onOutcome({
               id: 'rejected-report',
@@ -627,16 +643,31 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
             expect(preparations.every((kind) => kind === 'rejected')).toBe(true)
             await setStoredProposals(f.fixture(), f.key, {})
             await vi.advanceTimersByTimeAsync(1000)
-            await owner.peer()?.replay()
-            expect(f.access().epoch()).toBe(1)
+            // Rejection retries and batching must keep advancing while adoption settles.
+            await vi.waitFor(
+              async () => {
+                await owner.peer()?.replay()
+                expect(f.access().epoch(), 'rotation after clearing proposals').toBe(1)
+                expect((await control.load()).outcomes).toEqual([])
+                expect((await control.load()).commitOnce).toBeNull()
+                expect(registryLeaseSnapshot(f.access())).toMatchObject({ own: 0, limit: 16 })
+              },
+              { timeout: 30_000, message: 'rotation settles after pending proposals clear' },
+            )
             vi.useRealTimers()
           }
           await vi.waitFor(
             async () => {
               await owner.peer()?.replay()
-              expect(f.access().epoch()).toBe(1)
+              expect(f.access().epoch(), 'adopted private rotation epoch').toBe(1)
+              expect((await control.load()).outcomes).toEqual([])
+              expect(registryLeaseSnapshot(f.access())).toMatchObject({ own: 0, limit: 16 })
+              expect((await control.load()).commitOnce).toBeNull()
+              expect(onOutcome).not.toHaveBeenCalled()
+              expect(publicEnqueue).not.toHaveBeenCalled()
+              expect(hostBuild).not.toHaveBeenCalled()
             },
-            { timeout: 3000 },
+            { timeout: 30_000, message: 'private rotation adoption and lease reset' },
           )
           await vi.waitFor(async () => expect((await control.load()).outcomes).toEqual([]))
           expect(registryLeaseSnapshot(f.access())).toMatchObject({ own: 0, limit: 16 })
