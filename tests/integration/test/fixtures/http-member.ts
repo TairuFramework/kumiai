@@ -159,7 +159,7 @@ export async function createHttpMember(params: {
       },
     },
   })
-  const peers = new Map<string, RegistryPeer>()
+  const peers = new Map<string, Promise<RegistryPeer>>()
   const safetyServices = new Map<string, GroupSafety>()
   const messages = new Map<string, Array<Received>>()
   const invitations = new Map<string, { invite: Invite; mailbox: Mailbox }>()
@@ -215,9 +215,7 @@ export async function createHttpMember(params: {
     return { groupID, incarnation: lifetime.activeIncarnation }
   }
 
-  async function start(groupID: string): Promise<RegistryPeer> {
-    const existing = peers.get(groupID)
-    if (existing != null) return existing
+  async function initialize(groupID: string): Promise<RegistryPeer> {
     const key = await keyFor(groupID)
     const target = targetFor(groupID)
     const owner = await createRegistryPeer({
@@ -234,9 +232,11 @@ export async function createHttpMember(params: {
         if (access.key.incarnation !== current.incarnation)
           throw new Error('Peer incarnation changed')
         const ports = device.groups.ports(current)
+        const hub = peerOptions.hub ?? connection
+        const control = peerOptions.control ?? ports.control
         const build = createControlBuildPort({
           access,
-          control: ports.control,
+          control,
           now: Date.now,
           newID: () => crypto.randomUUID(),
           resolveBuild: async (operation) => {
@@ -255,7 +255,7 @@ export async function createHttpMember(params: {
         return createGroupPeer({
           ...peerOptions,
           openedDeliveryContext,
-          hub: connection,
+          hub,
           localDID: identity.id,
           protocols,
           handlers: {
@@ -276,10 +276,10 @@ export async function createHttpMember(params: {
           crypto: createGroupCrypto({ access }),
           checkpoints: createCheckpointService({ registry, key: current, identity }),
           completion: createHandlerCompletion({ persistence: device.groups, key: current }),
-          control: ports.control,
+          control,
           prepareBuild: build.prepareBuild,
           validation: createControlValidationPort({ access, identity, options }),
-          adopt: createControlAdoptionPort({ access, control: ports.control }).adopt,
+          adopt: createControlAdoptionPort({ access, control }).adopt,
           readEvidence: () => device.groups.readEvidence(current),
           anchorStore: ports.anchor,
           appCursorStore: ports.cursor,
@@ -299,12 +299,28 @@ export async function createHttpMember(params: {
         })
       },
     })
-    peers.set(groupID, owner)
-    await owner.ready
-    return owner
+    try {
+      await owner.ready
+      return owner
+    } catch (error) {
+      owner.dispose()
+      await owner.drained()
+      throw error
+    }
   }
 
   let disposal: Promise<void> | undefined
+  function start(groupID: string): Promise<RegistryPeer> {
+    if (disposal != null) return Promise.reject(new Error('HTTP member is disposed'))
+    const existing = peers.get(groupID)
+    if (existing != null) return existing
+    const initialization = Promise.resolve().then(() => initialize(groupID))
+    peers.set(groupID, initialization)
+    void initialization.catch(() => {
+      if (peers.get(groupID) === initialization) peers.delete(groupID)
+    })
+    return initialization
+  }
   const member: HttpMember = {
     identity,
     registry,
@@ -364,7 +380,7 @@ export async function createHttpMember(params: {
                       incarnation: heldKey.incarnation,
                       epoch: heldState == null || heldState.deleted ? null : heldState.epoch,
                       deleted: heldState?.deleted ?? false,
-                      forkHalted: status?.hold != null,
+                      forkHalted: status?.hold === 'fork-halted',
                     },
               spentEpochAuthenticators: trust?.spentEpochAuthenticators ?? [],
               welcome: {
@@ -372,6 +388,8 @@ export async function createHttpMember(params: {
                 epochAuthenticator: group.state.keySchedule.epochAuthenticator,
               },
             })
+            // A host hold may clear; retain both the mailbox frame and its invitation for retry.
+            if (admission === 'refused') continue
             if (admission === 'join' || admission === 'replace') {
               joined.push(
                 await registry.seed(group, {
@@ -413,8 +431,12 @@ export async function createHttpMember(params: {
     rows: () => db.snapshot(),
     dispose() {
       disposal ??= (async () => {
-        for (const peer of peers.values()) peer.dispose()
-        await Promise.all([...peers.values()].map((peer) => peer.drained()))
+        const initialized = await Promise.allSettled(peers.values())
+        const owners = initialized.flatMap((result) =>
+          result.status === 'fulfilled' ? [result.value] : [],
+        )
+        for (const peer of owners) peer.dispose()
+        await Promise.all(owners.map((peer) => peer.drained()))
         await registry.dispose()
         await connection.disconnect()
       })()

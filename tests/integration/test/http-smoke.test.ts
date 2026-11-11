@@ -1,14 +1,28 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { OwnIdentity } from '@kokuin/token'
+import * as mlsRPC from '@kumiai/mls-rpc'
 import {
   createMemoryDevicePersistence,
   createMemoryPackageStores,
   createMemoryTransaction,
 } from '@kumiai/mls-rpc/testing'
+import { type ControlStore, recoveryUnavailableEventID } from '@kumiai/rpc'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { createDeterministicAtRestCodec } from '../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import { startHttpHub } from './fixtures/http-hub.js'
 import { createHttpMember, type HttpMember } from './fixtures/http-member.js'
+
+vi.mock('@kumiai/mls-rpc', async (importOriginal) => {
+  const original = await importOriginal<typeof mlsRPC>()
+  return {
+    ...original,
+    createRegistryPeer: vi.fn(original.createRegistryPeer),
+    createRecoveryContinuationPort: vi.fn(original.createRecoveryContinuationPort),
+    createControlBuildPort: vi.fn(original.createControlBuildPort),
+    createControlAdoptionPort: vi.fn(original.createControlAdoptionPort),
+  }
+})
 
 const groupID = 'http-smoke'
 const atRest = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(13) })
@@ -142,4 +156,284 @@ test('certified publication is not republished after restart', async () => {
   const fetched = await connection.fetchTopic({ subscriberDID: restarted.identity.id, topicID })
   expect(fetched.messages, 'a certified occurrence is not published twice').toHaveLength(1)
   expect(joiner.received(groupID)).toHaveLength(1)
+})
+
+async function readmissionSetup() {
+  const { hub, inviter, joiner, member } = await setup()
+  const originalBuild = vi.mocked(mlsRPC.createControlBuildPort).getMockImplementation()
+  if (originalBuild == null) throw new Error('Missing public control builder')
+  let removedLeaf: number | undefined
+  const builder = vi.spyOn(mlsRPC, 'createControlBuildPort').mockImplementation((params) => {
+    if (!('resolveBuild' in params)) return originalBuild(params)
+    return originalBuild({
+      ...params,
+      resolveBuild: async (operation) => {
+        if (operation.kind !== 'remove') return params.resolveBuild(operation)
+        if (removedLeaf == null) throw new Error('Missing member removal target')
+        return { kind: 'remove', leafIndex: removedLeaf }
+      },
+    })
+  })
+  onTestFinished(() => builder.mockRestore())
+  await inviter.invite(groupID, joiner)
+  expect(await joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
+  await joiner.dispose()
+  const inviterAccess = await inviter.registry.access(groupID)
+  removedLeaf = (await inviterAccess.read()).roster.find(
+    (entry) => entry.did === joiner.identity.id,
+  )?.leafIndex
+  const inviterPeer = (await inviter.start(groupID)).peer()
+  if (inviterPeer == null) throw new Error('Missing inviter peer')
+  await inviterPeer.commit({
+    id: crypto.randomUUID(),
+    kind: 'remove',
+    revokes: true,
+    body: new Uint8Array(),
+  })
+  expect(
+    (await inviterAccess.read()).roster.some((entry) => entry.did === joiner.identity.id),
+  ).toBe(false)
+  const db = createMemoryTransaction({ rows: joiner.rows() })
+  const device = createMemoryDevicePersistence({
+    db,
+    atRest,
+    providerID: 'joiner',
+    ownerDID: joiner.identity.id,
+  })
+  await device.groups.ports({ groupID, incarnation: 1 }).control.apply(
+    {
+      recoveryUnavailable: {
+        groupID,
+        incarnation: 1,
+        id: recoveryUnavailableEventID({ groupID, incarnation: 1 }),
+        kind: 'group:recovery-unavailable',
+        reason: 'trust-unreadable',
+      },
+    },
+    crypto.randomUUID(),
+  )
+  const acknowledged = vi.fn()
+  const connect = hub.connect.bind(hub)
+  const connections = vi.spyOn(hub, 'connect').mockImplementation((identity, options) => {
+    const connection = connect(identity, options)
+    if (identity.id !== joiner.identity.id) return connection
+    return {
+      ...connection,
+      receive: (input) => {
+        const subscription = connection.receive(input)
+        return {
+          ...subscription,
+          ack: async (sequenceID) => {
+            if (subscription.ack == null) throw new Error('Missing HTTP acknowledgement')
+            await subscription.ack(sequenceID)
+            acknowledged(sequenceID)
+          },
+        }
+      },
+    }
+  })
+  onTestFinished(() => connections.mockRestore())
+  const restarted = await member('joiner', joiner.identity, db.snapshot())
+  connections.mockRestore()
+  const key = { groupID, incarnation: 1 }
+  const status = await restarted.safety.status(key)
+  expect(status.hold).toBe('recovery-unavailable')
+  expect(await inspect(restarted, 'joiner').groups.loadTrust(groupID)).not.toBeNull()
+  await inviter.invite(groupID, restarted)
+  return { inviter, restarted, status, acknowledged }
+}
+
+test('recovery-unavailable permits Welcome readmission with retained trust', async () => {
+  const { inviter, restarted, acknowledged } = await readmissionSetup()
+  expect(await restarted.acceptWelcomes(), 'recovery unavailability is not a fork halt').toEqual([
+    { groupID, incarnation: 2 },
+  ])
+  expect((await restarted.registry.access(groupID)).epoch()).toBe(
+    (await inviter.registry.access(groupID)).epoch(),
+  )
+  expect(acknowledged).toHaveBeenCalledOnce()
+})
+
+test('fork-refused Welcome remains unacknowledged for later admissible readmission', async () => {
+  const { restarted, status, acknowledged } = await readmissionSetup()
+  // A host-local fork hold must defer this otherwise admissible, real HTTP Welcome.
+  const fork = vi
+    .spyOn(restarted.safety, 'status')
+    .mockResolvedValue({ ...status, hold: 'fork-halted' })
+  onTestFinished(() => fork.mockRestore())
+  expect(await restarted.acceptWelcomes()).toEqual([])
+  expect(acknowledged, 'a non-final Welcome refusal is not acknowledged').not.toHaveBeenCalled()
+  fork.mockRestore()
+  expect(await restarted.acceptWelcomes(), 'the retained invitation can be admitted later').toEqual(
+    [{ groupID, incarnation: 2 }],
+  )
+  expect(acknowledged).toHaveBeenCalledOnce()
+})
+
+test('concurrent starts and sends share one initialization and wait for readiness', async () => {
+  const { inviter } = await setup()
+  const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+  if (original == null) throw new Error('Missing public registry peer implementation')
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let constructions = 0
+  const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementation(async (params) => {
+    constructions++
+    if (constructions > 1) throw new Error('Duplicate registry peer initialization')
+    return original({
+      ...params,
+      createPeer: async (key, options) => {
+        entered.resolve()
+        await release.promise
+        return params.createPeer(key, options)
+      },
+    })
+  })
+  onTestFinished(() => factory.mockRestore())
+  const starts = [inviter.start(groupID), inviter.start(groupID), inviter.start(groupID)]
+  const sends = [inviter.send(groupID, 'one', 'one'), inviter.send(groupID, 'two', 'two')]
+  const settled = Promise.allSettled([...starts, ...sends])
+  try {
+    expect(starts[1], 'concurrent callers share the initialization promise').toBe(starts[0])
+    await entered.promise
+    let ready = false
+    void starts[0]?.then(() => {
+      ready = true
+    })
+    await nextTurn()
+    expect(ready, 'the initialization promise remains pending before peer readiness').toBe(false)
+  } finally {
+    release.resolve()
+    await settled
+  }
+  const owners = await Promise.all(starts)
+  expect(constructions, 'one RegistryPeer is constructed').toBe(1)
+  expect(owners.every((owner) => owner === owners[0])).toBe(true)
+  expect(owners[0]?.status()).toEqual({ kind: 'running' })
+  expect(owners[0]?.peer()).not.toBeNull()
+  await Promise.all(sends)
+  await waitFor('both concurrent sends certified and finalised', async () => {
+    expect(await inviter.outboxEntries(groupID)).toEqual([])
+    const events = await inviter.outboxEvents(groupID)
+    expect(events.filter((event) => event.kind === 'accepted')).toHaveLength(2)
+    expect(events.filter((event) => event.kind === 'published')).toHaveLength(2)
+    expect(events.filter((event) => event.kind === 'failed')).toHaveLength(0)
+  })
+})
+
+test('coordinator-selected hub and control reach the peer and control adapters', async () => {
+  const { hub, inviter } = await setup()
+  const targetHub = await startHttpHub()
+  onTestFinished(async () => {
+    await inviter.dispose()
+    await targetHub.dispose()
+  })
+  const selectedHub = targetHub.connect(inviter.identity)
+  const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+  if (original == null) throw new Error('Missing public registry peer implementation')
+  let selectedControl: ControlStore | undefined
+  const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementationOnce((params) =>
+    original({
+      ...params,
+      createPeer: async (key, options) => {
+        const continuation = vi
+          .mocked(mlsRPC.createRecoveryContinuationPort)
+          .mock.calls.findLast(([input]) => input.registry === inviter.registry)?.[0]
+        if (continuation == null) throw new Error('Missing public continuation persistence')
+        const control = continuation.persistence.ports(key).control
+        selectedControl = { ...control, load: vi.fn(() => control.load()) }
+        return params.createPeer(key, { ...options, hub: selectedHub, control: selectedControl })
+      },
+    }),
+  )
+  onTestFinished(() => factory.mockRestore())
+  const owner = await inviter.start(groupID)
+  expect(owner.status()).toEqual({ kind: 'running' })
+  const builder = vi.mocked(mlsRPC.createControlBuildPort).mock.calls.at(-1)?.[0]
+  const adoption = vi.mocked(mlsRPC.createControlAdoptionPort).mock.calls.at(-1)?.[0]
+  expect(builder?.control, 'builder uses the coordinator-selected control').toBe(selectedControl)
+  expect(adoption?.control, 'adoption uses the coordinator-selected control').toBe(selectedControl)
+  expect(
+    selectedControl?.load,
+    'the peer reads the coordinator-selected control',
+  ).toHaveBeenCalled()
+  await inviter.send(groupID, 'selected hub', 'selected-hub')
+  await waitFor('publication on the coordinator-selected HTTP hub', async () => {
+    expect(await inviter.outboxEntries(groupID)).toEqual([])
+    expect(await inviter.outboxEvents(groupID)).toMatchObject([
+      { kind: 'accepted' },
+      { kind: 'published' },
+    ])
+  })
+  const topicID = (await inviter.outboxEvents(groupID)).find(
+    (event) => event.kind === 'published',
+  )?.topicID
+  if (topicID == null) throw new Error('Missing selected publication topic')
+  const source = hub.connect(inviter.identity)
+  await source.subscribe({ subscriberDID: inviter.identity.id, topicID })
+  await selectedHub.subscribe({ subscriberDID: inviter.identity.id, topicID })
+  expect(
+    (await source.fetchTopic({ subscriberDID: inviter.identity.id, topicID })).messages,
+    'the original hub receives no destination publication',
+  ).toHaveLength(0)
+  expect(
+    (await selectedHub.fetchTopic({ subscriberDID: inviter.identity.id, topicID })).messages,
+    'the selected hub receives the publication',
+  ).toHaveLength(1)
+})
+
+test('failed initialization is discarded before a new start', async () => {
+  const { inviter } = await setup()
+  const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+  if (original == null) throw new Error('Missing public registry peer implementation')
+  const failure = new Error('injected readiness failure')
+  const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementationOnce(async (params) => {
+    const owner = await original(params)
+    await owner.ready
+    return { ...owner, ready: Promise.reject(failure) }
+  })
+  onTestFinished(() => factory.mockRestore())
+  await expect(inviter.start(groupID)).rejects.toBe(failure)
+  const retried = await inviter.start(groupID)
+  expect(factory, 'a failed initialization is not reused').toHaveBeenCalledTimes(2)
+  expect(retried.status()).toEqual({ kind: 'running' })
+  expect(retried.peer()).not.toBeNull()
+})
+
+test('disposal joins initialization before disposing the registry', async () => {
+  const { inviter } = await setup()
+  const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+  if (original == null) throw new Error('Missing public registry peer implementation')
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const order: Array<string> = []
+  const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementationOnce(async (params) => {
+    const owner = await original(params)
+    await owner.ready
+    entered.resolve()
+    await release.promise
+    order.push('initialization')
+    return owner
+  })
+  onTestFinished(() => factory.mockRestore())
+  const originalDispose = inviter.registry.dispose.bind(inviter.registry)
+  const registryDisposal = vi.spyOn(inviter.registry, 'dispose').mockImplementation(async () => {
+    order.push('registry disposal')
+    await originalDispose()
+  })
+  onTestFinished(() => registryDisposal.mockRestore())
+  const starting = inviter.start(groupID)
+  await entered.promise
+  const disposing = inviter.dispose()
+  release.resolve()
+  await Promise.allSettled([starting, disposing])
+  expect(order, 'registry disposal waits for in-flight initialization').toEqual([
+    'initialization',
+    'registry disposal',
+  ])
+  await disposing
+  await expect(
+    inviter.start(groupID),
+    'a disposed member cannot start another owner',
+  ).rejects.toThrow()
 })
