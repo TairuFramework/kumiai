@@ -883,6 +883,9 @@ importers:
       '@kumiai/mls':
         specifier: workspace:^
         version: link:../../packages/mls
+      '@kumiai/mls-hub':
+        specifier: workspace:^
+        version: link:../../packages/mls-hub
       '@kumiai/mls-rpc':
         specifier: workspace:^
         version: link:../../packages/mls-rpc

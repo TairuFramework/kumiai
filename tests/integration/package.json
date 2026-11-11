@@ -26,6 +26,7 @@
     "@kumiai/hub-server": "workspace:^",
     "@kumiai/hub-tunnel": "workspace:^",
     "@kumiai/mls": "workspace:^",
+    "@kumiai/mls-hub": "workspace:^",
     "@kumiai/mls-rpc": "workspace:^",
     "@kumiai/rpc": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
