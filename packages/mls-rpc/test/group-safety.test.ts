@@ -23,6 +23,7 @@ import {
 } from '../src/persistence-errors.js'
 import type { GroupKey } from '../src/persistence-types.js'
 import { registryConsumers } from '../src/registry/consumers.js'
+import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { deferred } from '../src/runtime.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
@@ -692,6 +693,51 @@ for (const mode of ['real-mls', 'double'] as const) {
         await expect(call()).rejects.toBe(retained)
         expect(await fixture.inspectRows()).toEqual(rows)
         await call()
+        expect(await fixture.inspectRows()).toEqual(rows)
+      } finally {
+        await fixture.close()
+      }
+    })
+
+    test.each([
+      ['trust-unavailable', 'SafetyNoop'],
+      ['spent-set-corrupt', 'ConditionAlreadyStored'],
+    ] as const)('the %s writer recognises only its own no-op sentinel', async (writer, name) => {
+      const host = createRetainingOwnershipContext()
+      const fixture = await createRegistryFixture({
+        mode,
+        groupID,
+        setup: 'seeded',
+        ownershipContext: host.port,
+      })
+      try {
+        const capability = registrySafety(fixture.registry)
+        if (capability === null) throw new Error('Missing registry safety')
+        const write = (target: GroupKey) =>
+          writer === 'trust-unavailable'
+            ? capability.persistTrustUnavailable(target)
+            : capability.persistGroupCondition(target, 'spent-set-corrupt', null)
+        const conditionID = JSON.stringify(['spent-set-corrupt', groupID, 1])
+        const stored = async () =>
+          writer === 'trust-unavailable'
+            ? (await fixture.device.groups.ports(key).control.load()).recoveryUnavailable !== null
+            : (await entry(fixture).read(groupID, (reads) => reads.checkpoints())).some(
+                (row) => row.id === conditionID,
+              )
+        const other = { ...key, incarnation: 2 }
+        let rows = await fixture.inspectRows()
+        host.forget()
+        await write(other)
+        expect(await fixture.inspectRows()).toEqual(rows)
+        const retained = host.retained(name)
+        host.throwOnNextRun(retained)
+        await expect(write(key)).rejects.toBe(retained)
+        expect(await stored()).toBe(false)
+        expect(await fixture.inspectRows()).toEqual(rows)
+        await write(key)
+        expect(await stored()).toBe(true)
+        rows = await fixture.inspectRows()
+        await write(key)
         expect(await fixture.inspectRows()).toEqual(rows)
       } finally {
         await fixture.close()

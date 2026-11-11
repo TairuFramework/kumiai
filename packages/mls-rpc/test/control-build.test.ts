@@ -42,8 +42,10 @@ import {
   PersistencePhaseError,
   ReentrantOwnershipError,
 } from '../src/persistence-errors.js'
+import type { OwnershipContextPort } from '../src/persistence-types.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
 import { preparedTransition } from './fixtures/closing.js'
+import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import { createRealGroup, type RealMember } from './fixtures/real-group.js'
 import {
   installSeed,
@@ -64,7 +66,7 @@ const intent: Operation & { stage: 'intent' } = {
   stage: 'intent',
 }
 
-async function setup(member?: RealMember) {
+async function setup(member?: RealMember, ownershipContext?: OwnershipContextPort) {
   const key = { groupID: 'build', incarnation: 1 }
   const db = createMemoryTransaction({ rows: {} })
   let inTransaction = false
@@ -90,6 +92,7 @@ async function setup(member?: RealMember) {
     },
     atRest,
     providerID: 'build',
+    ownershipContext,
   })
   let seed = await makeStorageSeed({
     id: key.groupID,
@@ -1236,6 +1239,47 @@ test('build retry ignores an unreferenced source proposal', async () => {
   const slot = (await host.control.load()).commitOnce
   if (slot === null) throw new Error('Missing slot')
   expect(decodeControlJournal(slot.journal).referencedProposals).toEqual([])
+})
+
+test('a moved preparation sentinel retained from another save cannot settle a later save', async () => {
+  const retaining = createRetainingOwnershipContext()
+  const host = await setup(undefined, retaining.port)
+  const built = await host.slot()
+  const expected = await host.source()
+  const stale = { ...built, opID: 'not-queued' }
+  const before = host.db.snapshot()
+  retaining.forget()
+  expect(await host.saver({ ...intent, id: 'not-queued' }, stale, expected, 'stale')).toBe('moved')
+  expect(host.db.snapshot()).toEqual(before)
+  const retained = retaining.retained('PreparationMoved')
+  // Five runs precede the save transition (lifetime pre-read); the sixth is inside it.
+  retaining.throwOnNextRun(retained, 5)
+  await expect(host.saver(intent, built, expected, 'replayed')).rejects.toBe(retained)
+  expect(host.db.snapshot()).toEqual(before)
+  expect((await host.control.load()).commitOnce).toBeNull()
+  expect(await host.saver(intent, built, expected, 'genuine')).toBe('saved')
+  expect((await host.control.load()).commitOnce?.opID).toBe(intent.id)
+})
+
+test('an occupied slot sentinel retained from another save cannot settle a later save', async () => {
+  const retaining = createRetainingOwnershipContext()
+  const host = await setup(undefined, retaining.port)
+  expect((await host.make().prepareBuild(intent, host.frame)).kind).toBe('saved')
+  const queued: Operation = { ...intent, id: 'later', seq: 2 }
+  await host.control.apply({ putOperations: [queued] }, 'queue')
+  const built = { ...(await host.slot()), opID: queued.id }
+  const expected = await host.source()
+  const before = host.db.snapshot()
+  retaining.forget()
+  expect(await host.saver(queued, built, expected, 'occupied')).toBe('occupied')
+  expect(host.db.snapshot()).toEqual(before)
+  const retained = retaining.retained('SlotOccupied')
+  // Five runs precede the save transition (lifetime pre-read); the sixth is inside it.
+  retaining.throwOnNextRun(retained, 5)
+  await expect(host.saver(queued, built, expected, 'replayed')).rejects.toBe(retained)
+  expect(host.db.snapshot()).toEqual(before)
+  expect(await host.saver(queued, built, expected, 'genuine')).toBe('occupied')
+  expect(host.db.snapshot()).toEqual(before)
 })
 
 test('an existing live build blocks every queued intent without rebuilding', async () => {

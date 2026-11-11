@@ -168,14 +168,19 @@ export function orderedCoverage(
 
 export async function authenticatedCompletionFixture(
   mode: 'real-mls' | 'double',
-  supplied: boolean,
+  supplied: boolean | OwnershipContextPort,
 ) {
   const groupID = crypto.randomUUID()
   const fixture = await createGatedRegistryFixture({
     mode,
     groupID,
     setup: 'empty',
-    ownershipContext: supplied ? createAsyncLocalOwnershipContext() : undefined,
+    ownershipContext:
+      supplied === true
+        ? createAsyncLocalOwnershipContext()
+        : supplied === false
+          ? undefined
+          : supplied,
   })
   const remote = randomIdentity()
   const options = fixture.environment.options ?? {}

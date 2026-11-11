@@ -16,12 +16,14 @@ export const openedDeliveryContext = createAsyncLocalOwnershipContext()
 export function createRetainingOwnershipContext() {
   const inner = createAsyncLocalOwnershipContext()
   const rejections: Array<unknown> = []
-  let replay: { error: unknown } | null = null
+  let replay: { error: unknown; skip: number } | null = null
   const port: OwnershipContextPort = {
     run(token, fn) {
       const armed = replay
-      replay = null
-      if (armed !== null) throw armed.error
+      if (armed !== null && armed.skip-- === 0) {
+        replay = null
+        throw armed.error
+      }
       const result = inner.run(token, fn)
       if (result instanceof Promise)
         result.then(undefined, (error: unknown) => {
@@ -41,8 +43,12 @@ export function createRetainingOwnershipContext() {
       if (found === undefined) throw new Error(`No retained ${name}`)
       return found
     },
-    throwOnNextRun(error: unknown): void {
-      replay = { error }
+    /** Throws from the run after `skip` further runs have passed through. */
+    throwOnNextRun(error: unknown, skip = 0): void {
+      replay = { error, skip }
+    },
+    forget(): void {
+      rejections.length = 0
     },
   }
 }

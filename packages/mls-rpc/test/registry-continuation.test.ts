@@ -4,11 +4,13 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
 import * as MlsRPC from '../src/index.js'
+import type { OwnershipContextPort } from '../src/persistence-types.js'
 import * as Recovery from '../src/recovery.js'
 import * as RecoveryCodec from '../src/recovery-codec.js'
 import { controlCommands } from '../src/registry/source-control-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
+import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import { createRealGroup } from './fixtures/real-group.js'
 import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
@@ -39,8 +41,17 @@ function port(fixture: RegistryFixture) {
 
 for (const mode of ['real-mls', 'double'] as const) {
   describe(`retired recovery continuation -- ${mode}`, () => {
-    async function setup(format: 'legacy' | 'captured' = 'captured', withBuild = false) {
-      const fixture = await createRegistryFixture({ mode, setup: 'seeded', groupID })
+    async function setup(
+      format: 'legacy' | 'captured' = 'captured',
+      withBuild = false,
+      ownershipContext?: OwnershipContextPort,
+    ) {
+      const fixture = await createRegistryFixture({
+        mode,
+        setup: 'seeded',
+        groupID,
+        ownershipContext,
+      })
       const build = withBuild
         ? await fixture.acceptedOrdinary(await fixture.registry.access(groupID))
         : undefined
@@ -74,6 +85,56 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       return { fixture, recovery, buildOpID }
     }
+
+    test('a completion no-op retained from another call cannot settle a later completion', async () => {
+      const retaining = createRetainingOwnershipContext()
+      const finished = await setup('captured', false, retaining.port)
+      const replaying = createRetainingOwnershipContext()
+      const pending = await setup('captured', false, replaying.port)
+      try {
+        const done = await port(finished.fixture).loadRecoveryContinuation(destination)
+        if (done === null) throw new Error('Missing finished continuation')
+        await port(finished.fixture).finishRecoveryContinuation({
+          continuation: done,
+          ledger: [],
+          mutationID: 'finish',
+        })
+        retaining.forget()
+        const rows = await finished.fixture.inspectRows()
+        await port(finished.fixture).finishRecoveryContinuation({
+          continuation: done,
+          ledger: [],
+          mutationID: 'finish-retry',
+        })
+        expect(await finished.fixture.inspectRows()).toEqual(rows)
+        const retained = retaining.retained('CompletionNoop')
+        const continuationPort = port(pending.fixture)
+        const saved = await continuationPort.loadRecoveryContinuation(destination)
+        if (saved === null) throw new Error('Missing pending continuation')
+        const control = pending.fixture.device.groups.ports(source).control
+        const before = await pending.fixture.inspectRows()
+        expect((await control.load()).rejoin).not.toBeNull()
+        replaying.throwOnNextRun(retained)
+        await expect(
+          continuationPort.finishRecoveryContinuation({
+            continuation: saved,
+            ledger: [],
+            mutationID: 'replayed',
+          }),
+        ).rejects.toBe(retained)
+        expect(await pending.fixture.inspectRows()).toEqual(before)
+        expect((await control.load()).rejoin).not.toBeNull()
+        await continuationPort.finishRecoveryContinuation({
+          continuation: saved,
+          ledger: [],
+          mutationID: 'genuine',
+        })
+        expect((await control.load()).rejoin).toBeNull()
+      } finally {
+        await finished.fixture.close()
+        await pending.fixture.close()
+      }
+    })
 
     test.each(['captured', 'legacy'] as const)(
       'recovery completion survives source supersession without private decode (%s)',

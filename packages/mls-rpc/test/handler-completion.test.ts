@@ -1526,5 +1526,69 @@ for (const mode of ['real-mls', 'double'] as const)
           if (f !== source) await source.fixture.close()
         }
       })
+      test('a coverage-moved sentinel retained from another call cannot retry a failed transaction', async () => {
+        const host = createRetainingOwnershipContext()
+        const source = await completionFixture(mode, host.port)
+        const f = supplied ? source : await completionFixture(mode, false)
+        try {
+          const moved = source.record('moved', '10')
+          await source.plant([moved])
+          const coverage = orderedCoverage([moved])
+          bind(source.completion, coverage)
+          const genuine = source.completion.transact(['moved'], async () => {})
+          coverage.reset()
+          await genuine
+          expect(await source.pending()).toEqual([])
+          const retained = host.retained('CoverageMoved')
+          await f.plant([f.record('A')])
+          let calls = 0
+          await expect(
+            f.completion.transact(['A'], async (tx) => {
+              calls++
+              await writeSideRow(tx, 'retained', new Uint8Array([1]))
+              if (calls === 1) throw retained
+            }),
+          ).rejects.toBe(retained)
+          expect(calls).toBe(1)
+          expect((await f.pending()).map((row) => row.frame.id)).toEqual(['A'])
+          expect(await f.fixture.inspectSideRow('retained')).toBeNull()
+          await source.plant([source.record('B')])
+          host.throwOnNextRun(retained)
+          await expect(source.completion.complete(['B'])).rejects.toBe(retained)
+          expect((await source.pending()).map((row) => row.frame.id)).toContain('B')
+        } finally {
+          await f.fixture.close()
+          if (f !== source) await source.fixture.close()
+        }
+      })
+      test.runIf(supplied)(
+        'an unchanged-open sentinel retained from another batch cannot settle a later open',
+        async () => {
+          const host = createRetainingOwnershipContext()
+          const f = await authenticatedCompletionFixture(mode, host.port)
+          try {
+            const junk = await f.seal('10')
+            junk.ciphertext = new Uint8Array([1, 2, 3])
+            host.forget()
+            const refused = await f.access.openBatch([junk])
+            expect(refused).toMatchObject([{ kind: 'refused', reason: 'invalid-ciphertext' }])
+            const retained = host.retained('Noop')
+            const later = await f.seal('20')
+            const capability = entryCapability(f.fixture.device.groups)
+            if (capability === null) throw new Error('Missing capability')
+            const before = await f.fixture.inspectRows()
+            host.throwOnNextRun(retained)
+            await expect(f.access.openBatch([later])).rejects.toBe(retained)
+            expect(await f.fixture.inspectRows()).toEqual(before)
+            expect(
+              await capability.read(f.key.groupID, (reads) => reads.appFrame(1, later.frame.id)),
+            ).toEqual({ pending: null, poison: null })
+            expect(await f.access.openBatch([junk])).toEqual(refused)
+            expect(await f.fixture.inspectRows()).toEqual(before)
+          } finally {
+            await f.fixture.close()
+          }
+        },
+      )
     })
   }

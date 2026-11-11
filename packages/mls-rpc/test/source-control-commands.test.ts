@@ -35,6 +35,7 @@ import { deferred } from '../src/runtime.js'
 import { authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import {
   createAsyncLocalOwnershipContext,
+  createRetainingOwnershipContext,
   openedDeliveryContext,
 } from './fixtures/ownership-context.js'
 import { testHandleAccess } from './fixtures/real-group.js'
@@ -576,6 +577,58 @@ test.each(['real-mls', 'double'] as const)(
       })
       expect(result.kind, JSON.stringify(result)).toBe('saved')
       expect((await control.load()).commitOnce?.welcome?.recipients).toEqual([recipient.id])
+    } finally {
+      await f.close()
+    }
+  },
+)
+
+test.each(['real-mls', 'double'] as const)(
+  'a build refusal retained from another operation cannot settle a later build (%s)',
+  async (mode) => {
+    const groupID = crypto.randomUUID()
+    const host = createRetainingOwnershipContext()
+    const f = await createRegistryFixture({
+      mode,
+      groupID,
+      setup: 'seeded',
+      backgroundMaintenance: 'gated',
+      ownershipContext: host.port,
+    })
+    try {
+      const access = await f.registry.access(groupID)
+      const control = f.device.groups.ports(access.key).control
+      const absent = { ...rotationIntent, id: 'absent-rotation' }
+      const queued = { ...rotationIntent, id: 'queued-rotation' }
+      let fail: unknown
+      const builder = createControlBuildPort({
+        access,
+        control,
+        resolveBuild: async (op) => {
+          if (op.id === queued.id && fail !== undefined) throw fail
+          return { kind: 'rotation' }
+        },
+        now: () => 1,
+        newID: () => crypto.randomUUID(),
+      })
+      const framing = async (built: { commit: Uint8Array }, entries: { sealed: Uint8Array }) =>
+        frame(built.commit, entries.sealed)
+      host.forget()
+      const refused = await builder.prepareBuild(absent, framing)
+      expect(refused.kind).not.toBe('saved')
+      const retained = host.retained('BuildRefused')
+      await control.apply({ putOperations: [queued] }, 'enqueue-queued')
+      const before = await control.load()
+      const rows = await f.inspectRows()
+      fail = retained
+      await expect(builder.prepareBuild(queued, framing)).rejects.toBe(retained)
+      expect(await control.load()).toEqual(before)
+      expect(await f.inspectRows()).toEqual(rows)
+      expect((await control.load()).commitOnce).toBeNull()
+      expect(await builder.prepareBuild(absent, framing)).toEqual(refused)
+      fail = undefined
+      expect((await builder.prepareBuild(queued, framing)).kind).toBe('saved')
+      expect((await control.load()).commitOnce?.opID).toBe(queued.id)
     } finally {
       await f.close()
     }
