@@ -306,9 +306,20 @@ export async function createHttpMember(params: {
       await owner.ready
       return owner
     } catch (error) {
-      owner.dispose()
-      await owner.drained()
-      owners.delete(owner)
+      try {
+        owner.dispose()
+        await owner.drained()
+      } catch (cleanupError) {
+        if (cleanupError !== error)
+          // biome-ignore lint/style/useErrorCause: AggregateError forwards cause in its third argument.
+          throw new AggregateError(
+            [error, cleanupError],
+            'HTTP owner initialization cleanup failed',
+            { cause: error },
+          )
+      } finally {
+        owners.delete(owner)
+      }
       throw error
     }
   }
@@ -437,12 +448,29 @@ export async function createHttpMember(params: {
     dispose() {
       if (disposal != null) return disposal
       shuttingDown = true
-      for (const owner of owners) owner.dispose()
+      const failures = new Set<unknown>()
+      for (const owner of owners) {
+        try {
+          owner.dispose()
+        } catch (error) {
+          failures.add(error)
+        }
+      }
       disposal = (async () => {
-        await Promise.allSettled(peers.values())
-        await Promise.all([...owners].map((owner) => owner.drained()))
-        await registry.dispose()
-        await connection.disconnect()
+        const initialized = await Promise.allSettled(peers.values())
+        const drained = await Promise.allSettled([...owners].map(async (owner) => owner.drained()))
+        for (const result of [...initialized, ...drained]) {
+          if (result.status === 'rejected') failures.add(result.reason)
+        }
+        for (const cleanup of [() => registry.dispose(), () => connection.disconnect()]) {
+          try {
+            await cleanup()
+          } catch (error) {
+            failures.add(error)
+          }
+        }
+        if (failures.size === 1) throw [...failures][0]
+        if (failures.size > 1) throw new AggregateError(failures, 'HTTP member shutdown failed')
       })()
       return disposal
     },

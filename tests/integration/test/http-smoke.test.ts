@@ -513,3 +513,77 @@ for (const constructedDuringShutdown of [false, true]) {
     }
   })
 }
+
+for (const readinessFails of [true, false]) {
+  test(`failed owner drainage still cleans up the HTTP member / readiness fails: ${readinessFails}`, async () => {
+    const hub = await startHttpHub()
+    let member: HttpMember | undefined
+    onTestFinished(async () => {
+      // Each expected failure is asserted below; teardown must still release the hub.
+      await member?.dispose().catch(() => {})
+      await hub.dispose()
+    })
+    let disconnected = false
+    const connect = hub.connect.bind(hub)
+    const connections = vi.spyOn(hub, 'connect').mockImplementation((identity, options) => {
+      const connection = connect(identity, options)
+      return {
+        ...connection,
+        async disconnect() {
+          await connection.disconnect()
+          disconnected = true
+        },
+      }
+    })
+    onTestFinished(() => connections.mockRestore())
+    member = await createHttpMember({ hub, name: 'failed-owner', atRest })
+    connections.mockRestore()
+    const failedGroupID = 'failed-owner-cleanup'
+    await member.createGroup(failedGroupID)
+    let registryDisposed = false
+    const disposeRegistry = member.registry.dispose.bind(member.registry)
+    const registry = vi.spyOn(member.registry, 'dispose').mockImplementation(async () => {
+      await disposeRegistry()
+      registryDisposed = true
+    })
+    onTestFinished(() => registry.mockRestore())
+    const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+    if (original == null) throw new Error('Missing public registry peer implementation')
+    const failure = new Error('terminal owner failure')
+    const factory = vi
+      .spyOn(mlsRPC, 'createRegistryPeer')
+      .mockImplementationOnce(async (params) => {
+        const owner = await original(params)
+        await owner.ready
+        return {
+          ...owner,
+          ready: readinessFails ? Promise.reject(failure) : owner.ready,
+          async drained() {
+            await owner.drained()
+            throw failure
+          },
+        }
+      })
+    onTestFinished(() => factory.mockRestore())
+    const [initialized] = await Promise.allSettled([member.start(failedGroupID)])
+    if (readinessFails) {
+      expect(initialized).toEqual({ status: 'rejected', reason: failure })
+      if (initialized?.status === 'rejected') expect(initialized.reason).toBe(failure)
+    } else expect(initialized?.status).toBe('fulfilled')
+    const [shutdown] = await Promise.allSettled([member.dispose()])
+    expect(registryDisposed, 'registry disposal completes despite failed owner drainage').toBe(true)
+    expect(disconnected, 'HTTP disconnection completes despite failed owner drainage').toBe(true)
+    if (readinessFails) {
+      expect(
+        shutdown,
+        'an already reported failed owner is removed before member shutdown',
+      ).toEqual({ status: 'fulfilled', value: undefined })
+    } else {
+      expect(shutdown, 'shutdown surfaces the original drainage failure after cleanup').toEqual({
+        status: 'rejected',
+        reason: failure,
+      })
+      if (shutdown?.status === 'rejected') expect(shutdown.reason).toBe(failure)
+    }
+  })
+}
