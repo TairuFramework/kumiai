@@ -1074,6 +1074,13 @@ export function createGroupPeerWithControlWalk<
   }
   const retryAppPull = (): void => {
     if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
+    // A host retry fetches control now rather than waiting out a failed fetch's backoff; the
+    // pass then fetches once and a refusal re-arms the doubled backoff.
+    if (controlFetchTimer !== undefined) {
+      clearTimeout(controlFetchTimer)
+      controlFetchTimer = undefined
+      controlFetchNeeded = true
+    }
     appPullBackoff = 1000
     appPullNeeded = true
     if (appPullTimer != null) {
@@ -6397,7 +6404,15 @@ export function createGroupPeerWithControlWalk<
       if (stopped()) return
       if (controlBinding !== undefined) {
         controlPreparationReady = true
-        await reconcileBufferedControl()
+        try {
+          await reconcileBufferedControl()
+        } catch {
+          // A hub fault is non-delivery, never a failed startup: the control fetch has armed its
+          // own retry, and the app pull reconciles again before it fetches.
+          if (stopped()) return
+          appPullNeeded = true
+          armAppPull(appPullBackoff)
+        }
         if (stopped() || removalCommitted()) return
       }
       // Saved acceptances settle before the walker can meet our own unmerged commit.
