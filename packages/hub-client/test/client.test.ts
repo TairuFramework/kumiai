@@ -59,6 +59,44 @@ function createTestClient(testHub: ReturnType<typeof createTestHub>, identity = 
 }
 
 describe('HubClient', () => {
+  test('a receive reader rejects when the injected server DID is wrong', async () => {
+    const testHub = createTestHub()
+    const rpc = new Client<HubProtocol>({
+      transport: testHub.transports.client,
+      identity: randomIdentity(),
+      serverID: randomIdentity().id,
+    })
+    const channel = new HubClient({ client: rpc }).receive()
+    const reader = channel.readable.getReader()
+    const rejected = expect(channel).rejects.toThrow()
+    try {
+      await Promise.all([expect(reader.read()).rejects.toThrow(), rejected])
+    } finally {
+      reader.releaseLock()
+      await rpc.dispose()
+      await testHub.hub.dispose()
+      await testHub.transports.dispose()
+    }
+  })
+
+  test('closing receive ends a pending read cleanly', async () => {
+    const testHub = createTestHub()
+    const { client, transports } = createTestClient(testHub)
+    const channel = client.receive()
+    const reader = channel.readable.getReader()
+    const rejected = expect(channel).rejects.toBe('Close')
+    try {
+      const read = reader.read()
+      channel.close()
+      await Promise.all([expect(read).resolves.toEqual({ done: true, value: undefined }), rejected])
+    } finally {
+      reader.releaseLock()
+      await transports.dispose()
+      await testHub.hub.dispose()
+      await testHub.transports.dispose()
+    }
+  })
+
   test.each([undefined, 'false', 0, null])(
     'fetch refuses a wire result without boolean coverage (%s)',
     async (gap) => {

@@ -251,6 +251,9 @@ catalogs:
     '@sozai/schema':
       specifier: ^0.1.6
       version: 0.1.6
+    '@sozai/stream':
+      specifier: ^0.2.2
+      version: 0.2.2
     '@teikyo/access':
       specifier: ^0.5.0
       version: 0.5.0
@@ -344,6 +347,9 @@ importers:
       '@sozai/runtime':
         specifier: 'catalog:'
         version: 0.1.0
+      '@sozai/stream':
+        specifier: 'catalog:'
+        version: 0.2.2
     devDependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'

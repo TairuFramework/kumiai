@@ -93,6 +93,80 @@ function receiveOverWire(client: HubClient): HubReceiveSubscription {
  */
 export type WireConnection = LogHub & { disconnect: () => Promise<void> }
 
+export function hubOverClient(params: {
+  client: HubClient
+  disconnect: () => Promise<void>
+}): WireConnection {
+  const { client, disconnect } = params
+  const subscriptions: Array<HubReceiveSubscription> = []
+  async function request<T>(call: PromiseLike<T>): Promise<T> {
+    try {
+      return await call
+    } catch (error) {
+      if (error instanceof RequestError)
+        throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
+      throw error
+    }
+  }
+  return {
+    subscribe: async ({ subscriberDID: _subscriberDID, topicID, ...subscribeOptions }) => {
+      // The hub authenticates the subscriber from the connection, so the DID the caller
+      // passes is not sent — it is already the connection's.
+      await request(client.subscribe({ topicID, ...subscribeOptions }))
+    },
+    unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {
+      await request(client.unsubscribe({ topicID }))
+    },
+    publish: async (params) => {
+      try {
+        return await client.publish({
+          topicID: params.topicID,
+          payload: params.payload,
+          ...(params.retain != null && { retain: params.retain }),
+          ...('expectedHead' in params && { expectedHead: params.expectedHead }),
+          ...(params.publishID != null && { publishID: params.publishID }),
+        })
+      } catch (error) {
+        if (error instanceof RequestError)
+          throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
+        throw error
+      }
+    },
+    fetchTopic: async (params) => {
+      const result = await request(
+        client.fetchTopic({
+          topicID: params.topicID,
+          ...(params.after != null && { after: params.after }),
+          ...(params.limit != null && { limit: params.limit }),
+        }),
+      )
+      return {
+        messages: result.messages.map(
+          (message) =>
+            ({
+              sequenceID: message.sequenceID,
+              senderDID: message.senderDID,
+              topicID: message.topicID,
+              payload: fromBase64(message.payload),
+            }) as StoredMessage,
+        ),
+        head: result.head ?? null,
+        oldest: result.oldest ?? null,
+        gap: result.gap,
+      }
+    },
+    receive: () => {
+      const subscription = receiveOverWire(client)
+      subscriptions.push(subscription)
+      return subscription
+    },
+    disconnect: async () => {
+      for (const subscription of subscriptions.splice(0)) subscription.return?.()
+      await disconnect()
+    },
+  }
+}
+
 export type WireHub = {
   /** A LogHub for one member, over its own authenticated client connection. */
   connect: (identity: OwnIdentity) => WireConnection
@@ -100,15 +174,15 @@ export type WireHub = {
 }
 
 export function createWireHub(
-  options: { retentionSeconds?: number; authorize?: AuthorizeHook } = {},
+  options: { retentionSeconds?: number; maxDepth?: number; authorize?: AuthorizeHook } = {},
 ): WireHub {
   const crypto = createNapiCrypto()
   const store = createMemoryStore({
     retention: { max: options.retentionSeconds ?? 30 * 24 * 60 * 60 },
+    maxDepth: options.maxDepth,
   })
   const hubIdentity = randomIdentity({ crypto })
   const firstTransports: HubTransports = new DirectTransports()
-  const allTransports: Array<HubTransports> = [firstTransports]
   const hub = createHub({
     crypto,
     identity: hubIdentity,
@@ -119,13 +193,12 @@ export function createWireHub(
     receiveAuthCacheTTL: 0,
   })
   let firstUsed = false
-  const subscriptions: Array<HubReceiveSubscription> = []
+  const connections = new Set<WireConnection>()
 
   function connect(identity: OwnIdentity): WireConnection {
     let transports: HubTransports
     if (firstUsed) {
       transports = new DirectTransports()
-      allTransports.push(transports)
       hub.server.handle(transports.server)
     } else {
       transports = firstTransports
@@ -139,68 +212,21 @@ export function createWireHub(
       }),
     })
 
-    return {
-      subscribe: async ({ subscriberDID: _subscriberDID, topicID, ...subscribeOptions }) => {
-        // The hub authenticates the subscriber from the connection, so the DID the caller
-        // passes is not sent — it is already the connection's.
-        await client.subscribe({ topicID, ...subscribeOptions })
-      },
-      unsubscribe: async ({ subscriberDID: _subscriberDID, topicID }) => {
-        await client.unsubscribe({ topicID })
-      },
-      publish: async (params) => {
-        try {
-          return await client.publish({
-            topicID: params.topicID,
-            payload: params.payload,
-            ...(params.retain != null && { retain: params.retain }),
-            ...('expectedHead' in params && { expectedHead: params.expectedHead }),
-            ...(params.publishID != null && { publishID: params.publishID }),
-          })
-        } catch (error) {
-          if (error instanceof RequestError)
-            throw hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-          throw error
-        }
-      },
-      fetchTopic: async (params) => {
-        const result = await client.fetchTopic({
-          topicID: params.topicID,
-          ...(params.after != null && { after: params.after }),
-          ...(params.limit != null && { limit: params.limit }),
-        })
-        return {
-          messages: result.messages.map(
-            (message) =>
-              ({
-                sequenceID: message.sequenceID,
-                senderDID: message.senderDID,
-                topicID: message.topicID,
-                payload: fromBase64(message.payload),
-              }) as StoredMessage,
-          ),
-          head: result.head ?? null,
-          oldest: result.oldest ?? null,
-          gap: result.gap,
-        }
-      },
-      receive: () => {
-        const subscription = receiveOverWire(client)
-        subscriptions.push(subscription)
-        return subscription
-      },
+    const connection = hubOverClient({
+      client,
       disconnect: async () => {
-        const index = allTransports.indexOf(transports)
-        if (index >= 0) allTransports.splice(index, 1)
+        connections.delete(connection)
         await transports.dispose()
       },
-    }
+    })
+    connections.add(connection)
+    return connection
   }
 
   async function dispose(): Promise<void> {
-    for (const subscription of subscriptions) subscription.return?.()
-    await hub.server.dispose()
-    await Promise.all(allTransports.map((transports) => transports.dispose()))
+    await Promise.all([...connections].map((connection) => connection.disconnect()))
+    await hub.dispose()
+    await firstTransports.dispose()
   }
 
   return { connect, dispose }

@@ -1,6 +1,7 @@
 import type { ChannelCall, Client, RequestCall } from '@enkaku/client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
+import { transform } from '@sozai/stream'
 
 export type HubClientParams = {
   client: Client<HubProtocol>
@@ -142,11 +143,27 @@ export class HubClient {
   receive(
     options?: ReceiveOptions,
   ): ChannelCall<ReceiveMessage, ReceiveAck, Record<string, never>> {
-    return this.#client.createChannel('hub/v1/receive', {
+    const call = this.#client.createChannel('hub/v1/receive', {
       param: {
         after: options?.after,
       },
     })
+    const readable = call.readable.pipeThrough(
+      transform<ReceiveMessage, ReceiveMessage>(
+        (message: ReceiveMessage, controller: { enqueue(message: ReceiveMessage): void }) => {
+          controller.enqueue(message)
+        },
+        async () => {
+          // Enkaku closes the readable even when the channel result rejects.
+          try {
+            await call
+          } catch (error) {
+            if (error !== 'Close' && error !== 'Dispose') throw error
+          }
+        },
+      ),
+    )
+    return Object.assign(call, { readable })
   }
 
   /**
