@@ -243,6 +243,68 @@ test('rate-limited pulls degrade to non-delivery', async () => {
   }
 })
 
+async function joinedSetup() {
+  const context = await setup()
+  await context.inviter.invite(groupID, context.joiner)
+  expect(await context.joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
+  return context
+}
+
+async function epochs(members: Array<HttpMember>) {
+  return Promise.all(members.map(async (member) => (await member.registry.access(groupID)).epoch()))
+}
+
+test('rotation advances every member and keeps durable delivery', async () => {
+  const { inviter, joiner } = await joinedSetup()
+  const [epoch] = await epochs([inviter])
+  if (epoch == null) throw new Error('Missing inviter epoch')
+  expect(await epochs([joiner])).toEqual([epoch])
+  // The receiver stays offline so the pre-rotation frame arrives after the rotation commit.
+  await inviter.send(groupID, 'sealed before', 'sealed-before')
+  await waitFor('pre-rotation publication certified', async () => {
+    expect(await inviter.outboxEntries(groupID)).toEqual([])
+    expect(await inviter.outboxEvents(groupID)).toEqual([
+      { kind: 'accepted' },
+      { kind: 'published', topicID: expect.any(String) },
+    ])
+  })
+  expect(joiner.received(groupID)).toEqual([])
+  await inviter.rotate(groupID)
+  expect(await epochs([inviter])).toEqual([epoch + 1])
+  await joiner.start(groupID)
+  await waitFor('every member installed at the rotated epoch', async () => {
+    expect(await epochs([inviter, joiner])).toEqual([epoch + 1, epoch + 1])
+  })
+  await inviter.send(groupID, 'sealed after', 'sealed-after')
+  await waitFor('both durable sends delivered at their sealing epochs', async () => {
+    const received = joiner.received(groupID)
+    expect(received).toHaveLength(2)
+    expect(received).toEqual(
+      expect.arrayContaining([
+        {
+          id: 'sealed-before',
+          text: 'sealed before',
+          epoch,
+          incarnation: 1,
+          senderDID: inviter.identity.id,
+        },
+        {
+          id: 'sealed-after',
+          text: 'sealed after',
+          epoch: epoch + 1,
+          incarnation: 1,
+          senderDID: inviter.identity.id,
+        },
+      ]),
+    )
+    expect(await inviter.outboxEntries(groupID)).toEqual([])
+  })
+  expect(await epochs([inviter, joiner]), 'no further epoch change during delivery').toEqual([
+    epoch + 1,
+    epoch + 1,
+  ])
+})
+
 async function readmissionSetup() {
   const { hub, inviter, joiner, member } = await setup()
   const originalBuild = vi.mocked(mlsRPC.createControlBuildPort).getMockImplementation()

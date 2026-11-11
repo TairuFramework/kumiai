@@ -1,12 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import {
-  createGroup as createMLSGroup,
-  createNobleCryptoProvider,
-  decodeKeyPackage,
-  type Invite,
-} from '@kumiai/mls'
+import { createGroup as createMLSGroup, decodeKeyPackage, type Invite } from '@kumiai/mls'
 import {
   createKeyPackagePool,
   createLastResortProvisioner,
@@ -55,6 +50,7 @@ export type HttpMember = {
   acceptWelcomes(): Promise<Array<GroupKey>>
   start(groupID: string): Promise<RegistryPeer>
   send(groupID: string, text: string, id?: string): Promise<void>
+  rotate(groupID: string): Promise<void>
   received(groupID: string): Array<Received>
   outboxEvents(groupID: string): Promise<Array<OutboxEvent>>
   outboxEntries(groupID: string): Promise<Array<{ seq: number; status: string }>>
@@ -99,9 +95,7 @@ export async function createHttpMember(params: {
   const device = createMemoryDevicePersistence({ db, atRest, providerID, ownerDID: identity.id })
   const connection = params.hub.connect(identity)
   const entrySlot = createLedgerEntrySlot()
-  // Reuse a provider: retained handles must not capture a prior operation's guarded provider.
   const options = {
-    cryptoProvider: createNobleCryptoProvider(),
     keyRetention: { retainKeysForGenerations: 1000, maximumForwardRatchetSteps: 1000 },
     resolveLedgerEntries: entrySlot.resolve,
   }
@@ -241,6 +235,7 @@ export async function createHttpMember(params: {
           now: Date.now,
           newID: () => crypto.randomUUID(),
           resolveBuild: async (operation) => {
+            if (operation.kind === 'rotation') return { kind: 'rotation' }
             const invitation = invitations.get(operation.id)
             if (invitation == null) throw new Error(`Unknown invite ${operation.id}`)
             const fetched = await connection.client.fetchKeyPackages({
@@ -429,6 +424,16 @@ export async function createHttpMember(params: {
       const peer = (await start(groupID)).peer() as GroupPeer<typeof protocols> | null
       if (peer == null) throw new Error('Sender peer unavailable')
       await peer.protocol('chat').dispatch('posted', { data: { id, text } })
+    },
+    async rotate(groupID) {
+      const peer = (await start(groupID)).peer()
+      if (peer == null) throw new Error('Rotating peer unavailable')
+      await peer.commit({
+        id: crypto.randomUUID(),
+        kind: 'rotation',
+        revokes: false,
+        body: new Uint8Array(),
+      })
     },
     received: (groupID) => structuredClone(messages.get(groupID) ?? []),
     async outboxEvents(groupID) {
