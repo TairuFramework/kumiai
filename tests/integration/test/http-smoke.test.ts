@@ -258,8 +258,9 @@ test('rate-limited pulls degrade to non-delivery', async () => {
     expect(failedPeers, 'HTTP 429s never fail a registry peer').toEqual([])
     expect(failedEvents, 'HTTP 429s never create a failed outbox event').toEqual([])
   }
-  // Above the 90 s certification and 20 s delivery ceilings plus setup, so each fails by name.
-}, 150_000)
+  // Above the 90 s certification, 20 s rate-window and 20 s delivery ceilings plus setup, so each
+  // fails by name.
+}, 180_000)
 
 async function joinedSetup() {
   const context = await setup()
