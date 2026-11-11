@@ -663,7 +663,10 @@ export function scopedRecoveryEnvironment(
   scope: SourceCryptoScope,
 ): RecoveryEnvironment {
   const crypto = scope.authority(environment.options.crypto ?? nobleCrypto)
-  const provider = environment.options.cryptoProvider ?? createNobleCryptoProvider({ crypto })
+  // Retained suites must not capture this operation's expiring crypto authority.
+  const provider =
+    environment.options.cryptoProvider ??
+    createNobleCryptoProvider({ crypto: environment.options.crypto })
   return {
     ...environment,
     identity: scope.authority(environment.identity),
