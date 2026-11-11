@@ -55,21 +55,6 @@ export async function startHttpHub(
         rateLimit: params.rateLimit ?? false,
         store: params.store,
         authorize: params.authorize,
-        plugins: [
-          {
-            name: 'test:http-hub-connections',
-            dependsOn: [],
-            setup(ctx) {
-              ctx.middleware(async (context, next) => {
-                await next()
-                // Contains an upstream defect: @enkaku/http-fetch 0.23 errors its session on a
-                // stale pooled socket after a same-port restart (ECONNRESET, no recovery). Remove
-                // once http-fetch recovers; tracked in the 2.4 carry-forward.
-                context.header('Connection', 'close')
-              })
-            },
-          },
-        ],
       })
       await server.listen()
       port = Number(new URL(server.url).port)

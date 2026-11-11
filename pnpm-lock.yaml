@@ -168,8 +168,8 @@ catalogs:
       specifier: ^0.23.0
       version: 0.23.0
     '@enkaku/http-fetch':
-      specifier: ^0.23.0
-      version: 0.23.0
+      specifier: ^0.23.2
+      version: 0.23.2
     '@enkaku/http-serve':
       specifier: ^0.23.0
       version: 0.23.0
@@ -418,7 +418,7 @@ importers:
         version: 0.23.0(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
-        version: 0.23.0(@logtape/logtape@2.4.2)
+        version: 0.23.2(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
         version: 0.7.0(@logtape/logtape@2.4.2)
@@ -837,7 +837,7 @@ importers:
         version: 0.23.0(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
-        version: 0.23.0(@logtape/logtape@2.4.2)
+        version: 0.23.2(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
         version: 0.23.0(@logtape/logtape@2.4.2)
@@ -1343,8 +1343,8 @@ packages:
   '@enkaku/client@0.23.0':
     resolution: {integrity: sha512-Og3DljEWcUJf5oJLaHnAUcwm+ZVWlMttBrB/9mZuOWwWvjbEjZtGWmvExRosy5Wowxny5GEGZK3uTsZx7/oNWg==}
 
-  '@enkaku/http-fetch@0.23.0':
-    resolution: {integrity: sha512-WeleQthbblKbXAqvqGOIPMkdBtlr3rKjyj1W5u50mwE39BKp3LjFbxmdMhy/QNos0eSwKeL/W9r29IOY75DXiA==}
+  '@enkaku/http-fetch@0.23.2':
+    resolution: {integrity: sha512-0CMC3AE2vmPvEksf82N4rgoZ3xq6easTwI2wiq1KFImA/RTWJOLbRU8uEAfKEniUtdg6f49uV5ZymYedPkjFIQ==}
 
   '@enkaku/http-serve@0.23.0':
     resolution: {integrity: sha512-IRIAIqvTK7Yq3Y9xAARx8Gur2Z7Ye8YGJQQvtTzj4zo9ROLoUHwxx1CqCRRyPoFpj1XHdlloNVf1h9woGg+DIg==}
@@ -1352,14 +1352,23 @@ packages:
   '@enkaku/otel@0.23.0':
     resolution: {integrity: sha512-jH2Ff2TOKLNM7XpVYmUY33z7YQM5Z+63oSj3nyFvj6Y/ML6uuw3oJFM05GQKW1HJEzdvazh6o4txG3wMMX8YKA==}
 
+  '@enkaku/otel@0.23.2':
+    resolution: {integrity: sha512-lZcypL+hhFzIHxh81cv2vA90OUML6yJ/IqLKwhFtQGh0xqF7TMzPTCwIF5ujPzgfQ1hlEzpEyXNNLsTMnDJjcA==}
+
   '@enkaku/protocol@0.23.0':
     resolution: {integrity: sha512-QdrafQUNLlolqT42y5EtRdCDnkTt24t6oqgzZUVttWVzh4P9ESXfpcEQeWiLC2BwX1iQ9MV/RCZPPl9/Im38vA==}
+
+  '@enkaku/protocol@0.23.2':
+    resolution: {integrity: sha512-tXodOV3kQqLRlPJJuhwzj7nQqUE8nGidWTpMmr5rCcvYEwqjoYjSSL6I357fIOBR3QkKRueRi9Cn9ho49xSA8Q==}
 
   '@enkaku/server@0.23.0':
     resolution: {integrity: sha512-/w4B9FvxOlE4MYpktNpXn376536O9DC1EAaDr8QoZgF8C5wLuDlkE24vk7uABaXAanHoxH0/KLhfd7lqWWtIEw==}
 
   '@enkaku/transport@0.23.0':
     resolution: {integrity: sha512-qV9gZkPoIt4L8H03mDOdcEFFFf3r0mmnae4MBmP8Myl1baweV6U6wR2Quh8/RQ74m2wgNwoWBz3F8djDRwe4sQ==}
+
+  '@enkaku/transport@0.23.2':
+    resolution: {integrity: sha512-FGC6blgGn+YqnPID4+rrVFE+Mg8y8yuZulxToDWwOnYAcxuNFoMrMhSGBHtmwAB2wfNPKNtDouEvt6ARkkXvZQ==}
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -5567,11 +5576,11 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/http-fetch@0.23.0(@logtape/logtape@2.4.2)':
+  '@enkaku/http-fetch@0.23.2(@logtape/logtape@2.4.2)':
     dependencies:
-      '@enkaku/otel': 0.23.0(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.0(@logtape/logtape@2.4.2)
-      '@enkaku/transport': 0.23.0(@logtape/logtape@2.4.2)
+      '@enkaku/otel': 0.23.2(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.2(@logtape/logtape@2.4.2)
+      '@enkaku/transport': 0.23.2(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime': 0.1.0
       '@sozai/stream': 0.2.2
@@ -5598,8 +5607,23 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
+  '@enkaku/otel@0.23.2(@logtape/logtape@2.4.2)':
+    dependencies:
+      '@opentelemetry/api': 1.10.0
+      '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
+    transitivePeerDependencies:
+      - '@logtape/logtape'
+
   '@enkaku/protocol@0.23.0(@logtape/logtape@2.4.2)':
     dependencies:
+      '@kokuin/token': 0.7.0(@logtape/logtape@2.4.2)
+      '@sozai/schema': 0.1.6
+    transitivePeerDependencies:
+      - '@logtape/logtape'
+
+  '@enkaku/protocol@0.23.2(@logtape/logtape@2.4.2)':
+    dependencies:
+      '@enkaku/transport': 0.23.2(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.0(@logtape/logtape@2.4.2)
       '@sozai/schema': 0.1.6
     transitivePeerDependencies:
@@ -5623,6 +5647,14 @@ snapshots:
       - '@logtape/logtape'
 
   '@enkaku/transport@0.23.0(@logtape/logtape@2.4.2)':
+    dependencies:
+      '@sozai/async': 0.4.3
+      '@sozai/event': 0.1.6(@logtape/logtape@2.4.2)
+      '@sozai/stream': 0.2.2
+    transitivePeerDependencies:
+      - '@logtape/logtape'
+
+  '@enkaku/transport@0.23.2(@logtape/logtape@2.4.2)':
     dependencies:
       '@sozai/async': 0.4.3
       '@sozai/event': 0.1.6(@logtape/logtape@2.4.2)
