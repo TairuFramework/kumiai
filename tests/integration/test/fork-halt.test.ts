@@ -11,6 +11,7 @@ import {
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
+import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { operationRequest } from './app-lane-e2e.js'
 import {
   createCapturedRecoveryFixture,
@@ -370,6 +371,9 @@ test('ordinary losing replay remains non-fork with real competing commits', asyn
 })
 
 test('ordinary gap recovery still heals and confirms with real MLS', async () => {
+  // Operation, confirmation and recovery deadlines must not elapse during crypto work. The
+  // clock is frozen before the peers capture it; no step of this path waits on a timer.
+  controlRecoveryClock()
   const f = await createCapturedRecoveryFixture({ timeoutMs: 1500, deadlineMs: 15_000 })
   fixtures.push(f)
   await f.alice.peer.commit(operationRequest('rotation', {}))
@@ -385,15 +389,22 @@ test('ordinary gap recovery still heals and confirms with real MLS', async () =>
   await f.bob.restart()
   await vi.waitFor(
     async () => {
-      expect(f.bob.mls.sendAdmission().epoch).toBe(f.alice.mls.sendAdmission().epoch)
+      expect(f.bob.mls.sendAdmission().epoch, 'bob recovered epoch').toBe(
+        f.alice.mls.sendAdmission().epoch,
+      )
       expect(f.bob.mls.sendAdmission().epoch).toBe(recoveredEpoch)
       expect((await f.bob.control.load()).forkHalt).toBeNull()
       expect(f.bob.controlWalk.safetyHold()).toBeNull()
       expect(f.bob.recoveryEvents).toContainEqual(
         expect.objectContaining({ phase: 'bootstrapped' }),
       )
+      expect(f.bob.owner.installedKey().incarnation).toBe(2)
+      expect(await f.bob.fixture.device.groups.loadState(f.bob.key)).toMatchObject({
+        deleted: true,
+      })
+      expect((await f.bob.control.load()).rejoin).toBeNull()
     },
-    { timeout: 15_000 },
+    { timeout: 60_000, interval: 0, message: 'gap recovery heals, confirms and installs' },
   )
   expect(f.bob.owner.installedKey().incarnation).toBe(2)
   expect(await f.bob.fixture.device.groups.loadState(f.bob.key)).toMatchObject({ deleted: true })

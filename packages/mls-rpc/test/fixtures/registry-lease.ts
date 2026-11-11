@@ -717,16 +717,18 @@ export async function createRegistryLeaseFixture(
           const rotation = await startLeaseRotationPeer({ mode, fixture, key, outbox })
           try {
             await rotation.owner.ready
+            // Rotation, adoption and the held entries' delivery retry all settle on load-bound work.
+            // The ceiling stays under the 30 s test timeout so a stalled state fails by name.
             await vi.waitFor(
               async () => {
                 await rotation.owner.peer()?.replay()
-                expect(access.epoch()).toBe(1)
+                expect(access.epoch(), 'automatic rotation epoch').toBe(1)
+                expect(result.admission()).toMatchObject({ admissible: true, epoch: 1 })
+                expect(await store().list(), 'held entries settled').toHaveLength(0)
+                expect(rotation.frames(), 'held entries published').toHaveLength(count)
               },
-              { timeout: 3000 },
+              { timeout: 20_000, message: 'rotation adopts epoch 1 and settles held entries' },
             )
-            await vi.waitFor(async () => expect(await store().list()).toHaveLength(0), {
-              timeout: 3000,
-            })
             await rotation.owner.peer()?.replay()
             await rotation.owner.peer()?.replay()
             const payloads: Array<unknown> = []
