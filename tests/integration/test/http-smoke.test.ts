@@ -221,7 +221,7 @@ test('rate-limited pulls degrade to non-delivery', async () => {
           (await inviter.outboxEvents(groupID)).filter((event) => event.kind === 'published'),
         ).toHaveLength(10)
       },
-      // Rate-limit retries back off independently; use the file's liveness ceiling.
+      // Rate-limit retries back off independently; the test's timeout sits above this ceiling.
       90_000,
     )
     const receiver = (await joiner.start(groupID)).peer()
@@ -258,7 +258,8 @@ test('rate-limited pulls degrade to non-delivery', async () => {
     expect(failedPeers, 'HTTP 429s never fail a registry peer').toEqual([])
     expect(failedEvents, 'HTTP 429s never create a failed outbox event').toEqual([])
   }
-})
+  // Above the 90 s certification and 20 s delivery ceilings plus setup, so each fails by name.
+}, 150_000)
 
 async function joinedSetup() {
   const context = await setup()
