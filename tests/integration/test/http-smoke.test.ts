@@ -26,9 +26,9 @@ vi.mock('@kumiai/mls-rpc', async (importOriginal) => {
 const groupID = 'http-smoke'
 const atRest = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(13) })
 
-async function waitFor(name: string, check: () => void | Promise<void>) {
+async function waitFor(name: string, check: () => void | Promise<void>, timeout = 20_000) {
   try {
-    await vi.waitFor(check, { timeout: 20_000 })
+    await vi.waitFor(check, { timeout })
   } catch (cause) {
     throw new Error(`Timed out waiting for ${name}`, { cause })
   }
@@ -43,8 +43,8 @@ function inspect(member: HttpMember, name: string) {
   })
 }
 
-async function setup() {
-  const hub = await startHttpHub()
+async function setup(params: Parameters<typeof startHttpHub>[0] = {}) {
+  const hub = await startHttpHub(params)
   const members: Array<HttpMember> = []
   onTestFinished(async () => {
     await Promise.all(members.map((member) => member.dispose()))
@@ -155,6 +155,92 @@ test('certified publication is not republished after restart', async () => {
   const fetched = await connection.fetchTopic({ subscriberDID: restarted.identity.id, topicID })
   expect(fetched.messages, 'a certified occurrence is not published twice').toHaveLength(1)
   expect(joiner.received(groupID)).toHaveLength(1)
+})
+
+test('rate-limited pulls degrade to non-delivery', async () => {
+  const fetch = globalThis.fetch.bind(globalThis)
+  const limited: Array<string> = []
+  const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const response = await fetch(input, options)
+    if (response.status === 429 && typeof options?.body === 'string') {
+      const message: { payload: { prc?: string } } = JSON.parse(options.body)
+      if (message.payload.prc != null) limited.push(message.payload.prc)
+    }
+    return response
+  })
+  onTestFinished(() => requests.mockRestore())
+  const { inviter, joiner } = await setup({ rateLimit: { windowMs: 2000, limit: 20 } })
+  await inviter.invite(groupID, joiner)
+  expect(await joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
+  const members = await Promise.all(
+    [inviter, joiner].map(async (member) => ({ member, owner: await member.start(groupID) })),
+  )
+  const holds: Array<unknown> = []
+  const conditions: Array<unknown> = []
+  const failedPeers: Array<unknown> = []
+  const failedEvents: Array<unknown> = []
+  async function observeHealth() {
+    for (const { member, owner } of members) {
+      const { hold, condition } = await member.safety.status({ groupID, incarnation: 1 })
+      const status = owner.status()
+      const failed = (await member.outboxEvents(groupID)).filter((event) => event.kind === 'failed')
+      if (hold !== null) holds.push({ memberDID: member.identity.id, hold })
+      if (condition !== null) conditions.push({ memberDID: member.identity.id, condition })
+      if (status.kind === 'failed') failedPeers.push({ memberDID: member.identity.id, status })
+      failedEvents.push(...failed)
+    }
+    return (
+      holds.length === 0 &&
+      conditions.length === 0 &&
+      failedPeers.length === 0 &&
+      failedEvents.length === 0
+    )
+  }
+  const messages = Array.from({ length: 10 }, (_, index) => ({
+    id: `rate-limited-${index}`,
+    text: `burst message ${index}`,
+  }))
+  limited.length = 0
+  try {
+    await Promise.all(messages.map(({ id, text }) => inviter.send(groupID, text, id)))
+    await waitFor('a real HTTP 429 on a peer pull', async () => {
+      await observeHealth()
+      expect(limited).toContain('hub/v1/topic/fetch')
+    })
+    expect(limited.length, 'the real HTTP transport observed rate limiting').toBeGreaterThan(0)
+    await waitFor(
+      'all ten durable publications certified after rate limiting',
+      async () => {
+        if (!(await observeHealth())) return
+        expect(await inviter.outboxEntries(groupID)).toEqual([])
+        expect(
+          (await inviter.outboxEvents(groupID)).filter((event) => event.kind === 'published'),
+        ).toHaveLength(10)
+      },
+      // Rate-limit retries back off independently; use the file's liveness ceiling.
+      90_000,
+    )
+    const receiver = (await joiner.start(groupID)).peer()
+    if (receiver == null) throw new Error('Missing rate-limited receiver')
+    // Pull recovery also works when a rate-limited push channel needs host reconnection.
+    await receiver.retryAppDelivery()
+    await waitFor('all ten semantic messages delivered after the rate window', async () => {
+      if (!(await observeHealth())) return
+      const received = joiner.received(groupID)
+      for (const { id, text } of messages) {
+        const matching = received.filter((message) => message.id === id)
+        expect(matching, `semantic message ${id} is received exactly once`).toHaveLength(1)
+        expect(matching[0]).toMatchObject({ id, text })
+      }
+      expect(received).toHaveLength(10)
+    })
+  } finally {
+    await observeHealth()
+    expect(holds, 'HTTP 429s never create a safety hold').toEqual([])
+    expect(conditions, 'HTTP 429s never create a safety condition').toEqual([])
+    expect(failedPeers, 'HTTP 429s never fail a registry peer').toEqual([])
+    expect(failedEvents, 'HTTP 429s never create a failed outbox event').toEqual([])
+  }
 })
 
 async function readmissionSetup() {
