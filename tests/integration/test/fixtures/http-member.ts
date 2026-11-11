@@ -1,0 +1,430 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
+import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import {
+  createGroup as createMLSGroup,
+  createNobleCryptoProvider,
+  decodeKeyPackage,
+  type Invite,
+} from '@kumiai/mls'
+import {
+  createKeyPackagePool,
+  createLastResortProvisioner,
+  judgeWelcomeAdmission,
+  openWelcome,
+} from '@kumiai/mls-hub'
+import {
+  type AtRestCodec,
+  createCheckpointService,
+  createControlAdoptionPort,
+  createControlBuildPort,
+  createControlValidationPort,
+  createGroupCrypto,
+  createGroupHandleRegistry,
+  createGroupSafety,
+  createHandlerCompletion,
+  createLedgerEntrySlot,
+  createRecoveryContinuationPort,
+  createRegistryAppPublication,
+  createRegistryGroupMLS,
+  createRegistryPeer,
+  type GroupHandleRegistry,
+  type GroupKey,
+  type GroupSafety,
+  type MemoryStoreRows,
+  type RegistryPeer,
+} from '@kumiai/mls-rpc'
+import {
+  createMemoryDevicePersistence,
+  createMemoryPackageStores,
+  createMemoryTransaction,
+} from '@kumiai/mls-rpc/testing'
+import { createGroupPeer, type GroupPeer } from '@kumiai/rpc'
+
+import { createDeterministicAtRestCodec } from '../../../../packages/mls-rpc/test/fixtures/at-rest.js'
+import type { HttpHub } from './http-hub.js'
+
+type Received = { id: string; text: string; epoch: number; incarnation: number; senderDID: string }
+type OutboxEvent = { kind: 'accepted' | 'published' | 'failed'; topicID?: string }
+export type HttpMember = {
+  identity: OwnIdentity
+  registry: GroupHandleRegistry
+  safety: GroupSafety
+  createGroup(groupID: string): Promise<GroupKey>
+  invite(groupID: string, invitee: HttpMember): Promise<void>
+  acceptWelcomes(): Promise<Array<GroupKey>>
+  start(groupID: string): Promise<RegistryPeer>
+  send(groupID: string, text: string, id?: string): Promise<void>
+  received(groupID: string): Array<Received>
+  outboxEvents(groupID: string): Promise<Array<OutboxEvent>>
+  outboxEntries(groupID: string): Promise<Array<{ seq: number; status: string }>>
+  rows(): MemoryStoreRows
+  dispose(): Promise<void>
+}
+
+const protocols = {
+  chat: {
+    posted: {
+      type: 'event',
+      retain: 'log',
+      data: {
+        type: 'object',
+        properties: { id: { type: 'string' }, text: { type: 'string' } },
+        required: ['id', 'text'],
+        additionalProperties: false,
+      },
+    },
+  },
+} as const
+
+type Mailbox = { topicID: string; invites: Map<string, Invite> }
+// The app carries Invite objects out of band; the spec defines no Invite wire format.
+const mailboxes = new WeakMap<HttpMember, Mailbox>()
+function topic(label: string): string {
+  return createHash('sha256').update(label).digest('base64url')
+}
+
+export async function createHttpMember(params: {
+  hub: HttpHub
+  name: string
+  identity?: OwnIdentity
+  atRest?: AtRestCodec
+  rows?: MemoryStoreRows
+}): Promise<HttpMember> {
+  const identity = params.identity ?? randomIdentity()
+  const atRest =
+    params.atRest ?? createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(13) })
+  const db = createMemoryTransaction({ rows: params.rows ?? {} })
+  const providerID = params.name
+  const device = createMemoryDevicePersistence({ db, atRest, providerID, ownerDID: identity.id })
+  const connection = params.hub.connect(identity)
+  const entrySlot = createLedgerEntrySlot()
+  // Reuse a provider: retained handles must not capture a prior operation's guarded provider.
+  const options = {
+    cryptoProvider: createNobleCryptoProvider(),
+    keyRetention: { retainKeysForGenerations: 1000, maximumForwardRatchetSteps: 1000 },
+    resolveLedgerEntries: entrySlot.resolve,
+  }
+  const recovery = { identity, options }
+  const ordinary = createMemoryPackageStores({ device, sourceID: 'ordinary' }).ordinary
+  const lastResortStore = createMemoryPackageStores({ device, sourceID: 'fallback' }).lastResort
+  const pool = createKeyPackagePool({
+    sourceID: 'ordinary',
+    identity,
+    client: connection.client,
+    store: ordinary,
+    options,
+    target: 1,
+    lowWater: 1,
+  })
+  const lastResort = createLastResortProvisioner({
+    sourceID: 'fallback',
+    identity,
+    client: connection.client,
+    store: lastResortStore,
+    options,
+  })
+  const participant = { providerID, ownerDID: identity.id }
+  const deliveryStorage = new AsyncLocalStorage<object>()
+  const openedDeliveryContext = {
+    run: <T>(token: object, fn: () => T): T => deliveryStorage.run(token, fn),
+    get: () => deliveryStorage.getStore(),
+  }
+  const registry = createGroupHandleRegistry({
+    providerID,
+    persistence: device,
+    recovery,
+    openedDeliveryContext,
+    packages: {
+      ...participant,
+      sources: [
+        { ...pool, ...participant },
+        { ...lastResort, ...participant },
+      ],
+      stores: [
+        { ...participant, sourceID: pool.sourceID, kind: 'ordinary', store: ordinary },
+        {
+          ...participant,
+          sourceID: lastResort.sourceID,
+          kind: 'last-resort',
+          store: lastResortStore,
+        },
+      ],
+      async rotateAvailability() {
+        await pool.ensureStocked().value
+        await lastResort.ensureProvisioned().value
+      },
+      async cleanup() {
+        return 'unsupported'
+      },
+    },
+  })
+  const peers = new Map<string, RegistryPeer>()
+  const safetyServices = new Map<string, GroupSafety>()
+  const messages = new Map<string, Array<Received>>()
+  const invitations = new Map<string, { invite: Invite; mailbox: Mailbox }>()
+  const mailbox: Mailbox = { topicID: topic(`welcome:${identity.id}`), invites: new Map() }
+  const targetFor = (groupID: string) => ({
+    targetID: params.hub.serverDID,
+    topicID: topic(`commit:${groupID}`),
+  })
+
+  async function safetyFor(key: GroupKey): Promise<GroupSafety> {
+    let service = safetyServices.get(key.groupID)
+    if (service == null) {
+      const target = targetFor(key.groupID)
+      const mls = await createRegistryGroupMLS({
+        registry,
+        key,
+        recovery,
+        target,
+        identity,
+        entrySlot,
+      })
+      service = createGroupSafety({
+        registry,
+        persistence: device.groups,
+        mls,
+        resolveTarget: async () => ({
+          id: target.targetID,
+          commitTopicID: target.topicID,
+          hub: connection,
+        }),
+      })
+      safetyServices.set(key.groupID, service)
+    }
+    return service
+  }
+  const safety: GroupSafety = {
+    status: async (key) => (await safetyFor(key)).status(key),
+    epochAuthenticator: async (key) => (await safetyFor(key)).epochAuthenticator(key),
+    reportFork: async (key, evidence) => (await safetyFor(key)).reportFork(key, evidence),
+    clearHold: async (key) => (await safetyFor(key)).clearHold(key),
+    recover: async (key, choice) => (await safetyFor(key)).recover(key, choice),
+    events: async (key) => (await safetyFor(key)).events(key),
+    ackEvent: async (key, id) => (await safetyFor(key)).ackEvent(key, id),
+    clearTombstone: async (groupID) => {
+      const access = await registry.access(groupID)
+      await (await safetyFor(access.key)).clearTombstone(groupID)
+    },
+  }
+
+  async function keyFor(groupID: string): Promise<GroupKey> {
+    const lifetime = await device.groups.load(groupID)
+    if (lifetime?.activeIncarnation == null) throw new Error(`No active incarnation for ${groupID}`)
+    return { groupID, incarnation: lifetime.activeIncarnation }
+  }
+
+  async function start(groupID: string): Promise<RegistryPeer> {
+    const existing = peers.get(groupID)
+    if (existing != null) return existing
+    const key = await keyFor(groupID)
+    const target = targetFor(groupID)
+    const owner = await createRegistryPeer({
+      registry,
+      key,
+      recovery,
+      target,
+      openedDeliveryContext,
+      continuation: createRecoveryContinuationPort({ registry, persistence: device.groups }),
+      createMLS: (current) =>
+        createRegistryGroupMLS({ registry, key: current, recovery, target, identity, entrySlot }),
+      createPeer: async (current, peerOptions) => {
+        const access = await registry.access(current.groupID)
+        if (access.key.incarnation !== current.incarnation)
+          throw new Error('Peer incarnation changed')
+        const ports = device.groups.ports(current)
+        const build = createControlBuildPort({
+          access,
+          control: ports.control,
+          now: Date.now,
+          newID: () => crypto.randomUUID(),
+          resolveBuild: async (operation) => {
+            const invitation = invitations.get(operation.id)
+            if (invitation == null) throw new Error(`Unknown invite ${operation.id}`)
+            const fetched = await connection.client.fetchKeyPackages({
+              did: invitation.invite.recipientDID,
+              count: 1,
+            })
+            const encoded = fetched.keyPackages[0]
+            const keyPackage = encoded == null ? null : decodeKeyPackage(encoded)
+            if (keyPackage == null) throw new Error('No valid HTTP key package')
+            return { kind: 'invite', keyPackage, invite: invitation.invite }
+          },
+        })
+        return createGroupPeer({
+          ...peerOptions,
+          openedDeliveryContext,
+          hub: connection,
+          localDID: identity.id,
+          protocols,
+          handlers: {
+            chat: {
+              posted: ({ data, message, epoch, incarnation }) => {
+                if (!('iss' in message.payload) || typeof message.payload.iss !== 'string') {
+                  throw new Error('Missing authenticated sender')
+                }
+                const { id, text } = data
+                const received = messages.get(current.groupID) ?? []
+                if (!received.some((entry) => entry.id === id)) {
+                  received.push({ id, text, epoch, incarnation, senderDID: message.payload.iss })
+                  messages.set(current.groupID, received)
+                }
+              },
+            },
+          },
+          crypto: createGroupCrypto({ access }),
+          checkpoints: createCheckpointService({ registry, key: current, identity }),
+          completion: createHandlerCompletion({ persistence: device.groups, key: current }),
+          control: ports.control,
+          prepareBuild: build.prepareBuild,
+          validation: createControlValidationPort({ access, identity, options }),
+          adopt: createControlAdoptionPort({ access, control: ports.control }).adopt,
+          readEvidence: () => device.groups.readEvidence(current),
+          anchorStore: ports.anchor,
+          appCursorStore: ports.cursor,
+          appOutbox: ports.outbox,
+          appPublication: createRegistryAppPublication(access),
+          appOutboxLimit: 128,
+          deliverWelcome: async (obligation) => {
+            const invitation = invitations.get(obligation.opID)
+            if (invitation == null) throw new Error(`Missing invite for ${obligation.opID}`)
+            await connection.publish({
+              senderDID: identity.id,
+              topicID: invitation.mailbox.topicID,
+              payload: obligation.welcome,
+              retain: 'mailbox',
+            })
+          },
+        })
+      },
+    })
+    peers.set(groupID, owner)
+    await owner.ready
+    return owner
+  }
+
+  let disposal: Promise<void> | undefined
+  const member: HttpMember = {
+    identity,
+    registry,
+    safety,
+    async createGroup(groupID) {
+      const { group } = await createMLSGroup({ identity, groupID, ...options })
+      const key = await registry.seed(group, { packageUse: null })
+      return key
+    },
+    async invite(groupID, invitee) {
+      const destination = mailboxes.get(invitee)
+      if (destination == null) throw new Error('Unknown HTTP invitee')
+      const access = await registry.access(groupID)
+      const { invite } = await access.createInvite({
+        recipientDID: invitee.identity.id,
+        permission: 'member',
+      })
+      const id = crypto.randomUUID()
+      invitations.set(id, { invite, mailbox: destination })
+      destination.invites.set(id, invite)
+      const owner = await start(groupID)
+      const peer = owner.peer()
+      if (peer == null) throw new Error('Inviter peer unavailable')
+      await peer.commit({ id, kind: 'invite', revokes: false, body: new Uint8Array() })
+    },
+    async acceptWelcomes() {
+      const joined: Array<GroupKey> = []
+      if (mailbox.invites.size === 0) return joined
+      const incoming = connection.receive({ subscriberDID: identity.id })
+      const iterator = incoming[Symbol.asyncIterator]()
+      try {
+        for (const [id, invite] of mailbox.invites) {
+          const frame = await iterator.next()
+          if (frame.done || frame.value.topicID !== mailbox.topicID)
+            throw new Error('Missing HTTP Welcome')
+          const opened = await openWelcome([pool, lastResort], {
+            identity,
+            invite,
+            welcome: frame.value.payload,
+            options,
+          })
+          if ('joined' in opened) {
+            const group = opened.joined.group
+            const lifetime = await device.groups.load(group.groupID)
+            const heldKey =
+              lifetime?.activeIncarnation == null
+                ? null
+                : { groupID: group.groupID, incarnation: lifetime.activeIncarnation }
+            const heldState = heldKey == null ? null : await device.groups.loadState(heldKey)
+            const trust = await device.groups.loadTrust(group.groupID)
+            const status = heldKey == null ? null : await safety.status(heldKey)
+            const admission = judgeWelcomeAdmission({
+              held:
+                heldKey == null
+                  ? null
+                  : {
+                      incarnation: heldKey.incarnation,
+                      epoch: heldState == null || heldState.deleted ? null : heldState.epoch,
+                      deleted: heldState?.deleted ?? false,
+                      forkHalted: status?.hold != null,
+                    },
+              spentEpochAuthenticators: trust?.spentEpochAuthenticators ?? [],
+              welcome: {
+                epoch: Number(group.epoch),
+                epochAuthenticator: group.state.keySchedule.epochAuthenticator,
+              },
+            })
+            if (admission === 'join' || admission === 'replace') {
+              joined.push(
+                await registry.seed(group, {
+                  packageUse: opened.packageUse,
+                  replace: admission === 'replace',
+                }),
+              )
+            }
+          }
+          if (incoming.ack == null) throw new Error('HTTP mailbox has no acknowledgement')
+          await incoming.ack(frame.value.sequenceID)
+          mailbox.invites.delete(id)
+        }
+      } finally {
+        incoming.return?.()
+      }
+      return joined
+    },
+    start,
+    async send(groupID, text, id = crypto.randomUUID()) {
+      const peer = (await start(groupID)).peer() as GroupPeer<typeof protocols> | null
+      if (peer == null) throw new Error('Sender peer unavailable')
+      await peer.protocol('chat').dispatch('posted', { data: { id, text } })
+    },
+    received: (groupID) => structuredClone(messages.get(groupID) ?? []),
+    async outboxEvents(groupID) {
+      const events = await device.groups.ports(await keyFor(groupID)).outbox.events()
+      return events.map((event) =>
+        event.kind === 'published'
+          ? { kind: event.kind, topicID: event.occurrence.topicID }
+          : { kind: event.kind },
+      )
+    },
+    async outboxEntries(groupID) {
+      return (await device.groups.ports(await keyFor(groupID)).outbox.list()).map(
+        ({ seq, status }) => ({ seq, status }),
+      )
+    },
+    rows: () => db.snapshot(),
+    dispose() {
+      disposal ??= (async () => {
+        for (const peer of peers.values()) peer.dispose()
+        await Promise.all([...peers.values()].map((peer) => peer.drained()))
+        await registry.dispose()
+        await connection.disconnect()
+      })()
+      return disposal
+    },
+  }
+  mailboxes.set(member, mailbox)
+  await registry.start()
+  await pool.ensureStocked().value
+  await lastResort.ensureProvisioned().value
+  await connection.subscribe({ subscriberDID: identity.id, topicID: mailbox.topicID })
+  return member
+}
