@@ -6,8 +6,11 @@ import {
 } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
+import { entryCapability } from '../src/entry-capability.js'
 import { sourceResultBinding } from '../src/registry/source-crypto-commands.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
+import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
+import type { RegistryFixture } from './fixtures/registry.js'
 import * as registryFixtures from './fixtures/registry.js'
 import {
   createRegistryCryptoFixture,
@@ -55,11 +58,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         return fixture
       })
     try {
-      const fixture = await createRegistryPendingCryptoFixture(
-        mode,
-        'invalid-position-fault',
-        'gated',
-      )
+      const fixture = await createRegistryPendingCryptoFixture(mode, 'invalid-position-fault', {
+        backgroundMaintenance: 'gated',
+      })
       const payload = fixture.encode?.('retry')
       if (payload === undefined) throw new Error('Missing event encoder')
       const sealed = await fixture.sender.wrap({ bytes: payload })
@@ -98,32 +99,85 @@ for (const mode of ['real-mls', 'double'] as const) {
     }
   })
 
-  testRegistryCryptoConformance({
-    label: `registry / ${mode}`,
-    createFixture: (id) => createRegistryCryptoFixture(mode, id, 'gated'),
-  })
+  for (const context of ['supplied', 'absent'] as const) {
+    const options = () => ({
+      backgroundMaintenance: 'gated' as const,
+      ownershipContext: context === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
+    })
 
-  testGroupCryptoConformance({
-    label: `registry / ${mode}`,
-    createGroup: async ({ size, id }) => {
-      const group = await createRegistryCryptoGroup(mode, id, size, {
-        backgroundMaintenance: 'gated',
-      })
-      return {
-        members: group.members,
-        setEpochHintOffset: group.setEpochHintOffset,
-        advance: () => group.advance(),
-        removeMember: (index) => group.advance(index),
-        dispose: group.close,
-      }
-    },
-  })
+    test.each(['registry', 'pending', 'group'] as const)(
+      `%s crypto fixture preserves after-await ownership diagnostics (${mode} / ownership context ${context})`,
+      async (kind) => {
+        const original = registryFixtures.createRegistryFixture
+        let captured: { fixture: RegistryFixture; groupID: string } | undefined
+        const factory = vi
+          .spyOn(registryFixtures, 'createRegistryFixture')
+          .mockImplementation(async (params) => {
+            const fixture = await original(params)
+            captured = { fixture, groupID: params.groupID }
+            return fixture
+          })
+        try {
+          if (kind === 'registry') await createRegistryCryptoFixture(mode, 'ownership', options())
+          else if (kind === 'pending')
+            await createRegistryPendingCryptoFixture(mode, 'ownership', options())
+          else await createRegistryCryptoGroup(mode, 'ownership', 2, options())
+          factory.mockRestore()
+          if (captured === undefined) throw new Error('Missing registry fixture')
+          const { fixture, groupID } = captured
+          const entry = entryCapability(fixture.device.groups)
+          if (entry === null) throw new Error('Missing entry capability')
+          let nested: Promise<string> | undefined
+          await entry.read(groupID, async () => {
+            await Promise.resolve()
+            // D8 permits this unawaited root to escape diagnosis without the port.
+            nested = fixture.device.groups.load(groupID).then(
+              () => 'completed',
+              (error: unknown) => (error instanceof Error ? error.name : String(error)),
+            )
+          })
+          expect(await nested, 'crypto after-await root outcome').toBe(
+            context === 'supplied' ? 'ReentrantOwnershipError' : 'completed',
+          )
+        } finally {
+          factory.mockRestore()
+          await captured?.fixture.close()
+        }
+      },
+    )
 
-  testPendingGroupCryptoConformance({
-    label: `registry / ${mode}`,
-    isStorageError: isAppFrameStorageError,
-    createFixture: (id) => createRegistryPendingCryptoFixture(mode, id, 'gated'),
-  })
+    testRegistryCryptoConformance({
+      label: `registry / ${mode} / ownership context ${context}`,
+      createFixture: (id) => createRegistryCryptoFixture(mode, id, options()),
+    })
+
+    testGroupCryptoConformance({
+      label: `registry / ${mode} / ownership context ${context}`,
+      createGroup: async ({ size, id }) => {
+        const group = await createRegistryCryptoGroup(mode, id, size, options())
+        return {
+          members: group.members,
+          setEpochHintOffset: group.setEpochHintOffset,
+          advance: () => group.advance(),
+          removeMember: (index) => group.advance(index),
+          dispose: group.close,
+        }
+      },
+    })
+
+    testPendingGroupCryptoConformance({
+      label: `registry / ${mode} / ownership context ${context}`,
+      isStorageError: isAppFrameStorageError,
+      createFixture: async (id) => {
+        const fixture = await createRegistryPendingCryptoFixture(mode, id, options())
+        expect(
+          fixture.unnamedSender,
+          'registry pending crypto must exercise unnamed-sender refusal',
+        ).toBeTypeOf('function')
+        return fixture
+      },
+    })
+  }
 }
 
 testRegistryBackgroundWarmup('crypto-conformance')

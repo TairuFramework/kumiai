@@ -21,12 +21,16 @@ const { tagMemoryCommit } = (await import(
 
 for (const mode of ['double', 'real-mls'] as const) {
   testControlCrashBoundaries(mode)
-  testCommitOnceConformance({
-    label: `sealed provider: ${mode}`,
-    scenarios: ['ownership-conflict', 'slot-guards'],
-    run: (scenario) =>
-      scenario === 'slot-guards' ? runControlSlotGuards(mode) : runControlProofConflict(mode),
-  })
+  for (const ownership of ['supplied', 'absent'] as const) {
+    testCommitOnceConformance({
+      label: `sealed provider: ${mode} / ownership context ${ownership}`,
+      scenarios: ['ownership-conflict', 'slot-guards'],
+      run: (scenario) =>
+        scenario === 'slot-guards'
+          ? runControlSlotGuards(mode, ownership)
+          : runControlProofConflict(mode, 'built', ownership),
+    })
+  }
   test(`delivered missing proposal skips before own installation without Welcome (${mode})`, async () => {
     const real = mode === 'real-mls' ? await createRealGroup(3, 'control-crash') : undefined
     const seed =

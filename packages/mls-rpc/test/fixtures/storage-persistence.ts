@@ -91,7 +91,7 @@ import {
 } from '../../src/testing.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
 import { createDevicePackages } from './device-packages.js'
-import { openedDeliveryContext } from './ownership-context.js'
+import { createAsyncLocalOwnershipContext, openedDeliveryContext } from './ownership-context.js'
 import { createTestCompletion, testGroupMLSDependencies } from './real-group.js'
 import { createFixtureRegistry } from './registry-restoration.js'
 import { requireValue } from './require-value.js'
@@ -1679,11 +1679,35 @@ export async function createControlCrashHarness(
   ) as typeof attached & { fixture: typeof fixture; reopen(): ReturnType<typeof attach> }
 }
 
+async function assertControlOwnershipContext(
+  harness: Awaited<ReturnType<typeof createControlCrashHarness>>,
+  ownership: 'supplied' | 'absent',
+): Promise<void> {
+  let nested: Promise<string> | undefined
+  await harness.fixture.entry().read(harness.key.groupID, async () => {
+    await Promise.resolve()
+    // Without the port D8 cannot diagnose this root until the holder releases.
+    nested = harness.groups.load(harness.key.groupID).then(
+      () => 'completed',
+      (error: unknown) => (error instanceof Error ? error.name : String(error)),
+    )
+  })
+  expect(await nested, 'control after-await root outcome').toBe(
+    ownership === 'supplied' ? 'ReentrantOwnershipError' : 'completed',
+  )
+}
+
 export async function runControlSlotGuards(
   mode: 'real-mls' | 'double',
+  ownership: 'supplied' | 'absent' = 'absent',
 ): Promise<CommitOnceEvidence> {
-  const h = await createControlCrashHarness(mode)
+  const h = await createControlCrashHarness(
+    mode,
+    undefined,
+    ownership === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
+  )
   try {
+    await assertControlOwnershipContext(h, ownership)
     await h.peer.resync()
     const op = await h.intent()
     await h.controlWalk.stepOperation(op.id)
@@ -1789,8 +1813,14 @@ export async function runControlSlotGuards(
 export async function runControlProofConflict(
   mode: 'real-mls' | 'double',
   stage: 'built' | 'accepted' | 'adoption' = 'built',
+  ownership: 'supplied' | 'absent' = 'absent',
 ): Promise<CommitOnceEvidence> {
-  const h = await createControlCrashHarness(mode)
+  const h = await createControlCrashHarness(
+    mode,
+    undefined,
+    ownership === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
+  )
+  await assertControlOwnershipContext(h, ownership)
   await h.peer.resync()
   const intent = await h.intent()
   if (stage !== 'built') {

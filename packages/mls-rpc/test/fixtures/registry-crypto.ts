@@ -7,6 +7,7 @@ import {
 } from '@kumiai/mls'
 import { frameID, isAppLogPosition } from '@kumiai/rpc'
 import type { PendingCryptoFixture, RegistryCryptoFixture } from '@kumiai/rpc-conformance'
+import { nodeTypes } from 'ts-mls'
 import { onTestFinished } from 'vitest'
 
 import { createGroupCrypto } from '../../src/crypto.js'
@@ -18,13 +19,21 @@ import type {
 } from '../../src/persistence-types.js'
 import { applyManagedCommit } from './managed-commit.js'
 import { createRealGroup, type RealGroup, testHandleAccess } from './real-group.js'
-import { createRegistryFixture, registryFixtureObserveStagedDecrypts } from './registry.js'
+import {
+  createRegistryFixture,
+  registryFixtureObserveRestoredControl,
+  registryFixtureObserveStagedDecrypts,
+} from './registry.js'
 import { createFixtureRegistry } from './registry-restoration.js'
 import { registryHandle } from './registry-welcome.js'
 import { memoryModel, restoreMemoryControlHandle } from './sealed-memory-mls.js'
 import { createStorageFixture } from './storage-persistence.js'
 
 type Mode = 'real-mls' | 'double'
+type RegistryCryptoOptions = {
+  backgroundMaintenance?: 'gated'
+  ownershipContext?: OwnershipContextPort
+}
 
 export async function createRegistryCryptoGroup(
   mode: Mode,
@@ -169,9 +178,9 @@ export async function createRegistryCryptoGroup(
 export async function createRegistryCryptoFixture(
   mode: Mode,
   id: string,
-  backgroundMaintenance?: 'gated',
+  options: RegistryCryptoOptions = {},
 ): Promise<RegistryCryptoFixture> {
-  const group = await createRegistryCryptoGroup(mode, id, 2, { backgroundMaintenance })
+  const group = await createRegistryCryptoGroup(mode, id, 2, options)
   const topicID = 'app-topic'
   const result: RegistryCryptoFixture = {
     key: group.key,
@@ -205,9 +214,9 @@ export async function createRegistryCryptoFixture(
 export async function createRegistryPendingCryptoFixture(
   mode: Mode,
   id: string,
-  backgroundMaintenance?: 'gated',
+  options: RegistryCryptoOptions = {},
 ): Promise<PendingCryptoFixture> {
-  const group = await createRegistryCryptoGroup(mode, `pending-${id}`, 2, { backgroundMaintenance })
+  const group = await createRegistryCryptoGroup(mode, `pending-${id}`, 2, options)
   onTestFinished(group.close)
   const sender = group.members[1]
   if (sender === undefined) throw new Error('Missing pending crypto sender')
@@ -251,7 +260,9 @@ export async function createRegistryPendingCryptoFixture(
   return {
     senderDID: group.sender.identity.id,
     sender: sender.crypto,
-    receiver: receiver(),
+    get receiver() {
+      return receiver()
+    },
     encode: (text) =>
       new TextEncoder().encode(
         JSON.stringify({ payload: { typ: 'event', prc: 'posted', data: { text } }, v: 2 }),
@@ -267,6 +278,7 @@ export async function createRegistryPendingCryptoFixture(
         id: group.key.groupID,
         mode,
         identity: fixture.identity,
+        ownershipContext: options.ownershipContext,
         setup: 'empty',
         rows: structuredClone(await fixture.inspectRows()),
       })
@@ -303,6 +315,23 @@ export async function createRegistryPendingCryptoFixture(
     },
     failPersist: (yes) => {
       fail = yes
+    },
+    unnamedSender: () => {
+      let unnamed = true
+      registryFixtureObserveRestoredControl(group.fixture(), (handle) => {
+        if (!unnamed) return
+        const node = handle.state.ratchetTree[group.sender.handle.state.privatePath.leafIndex * 2]
+        if (
+          node === undefined ||
+          node.nodeType !== nodeTypes.leaf ||
+          !('identity' in node.leaf.credential)
+        )
+          throw new Error('Missing sender credential')
+        node.leaf.credential.identity = new TextEncoder().encode('not-json-garbage')
+      })
+      return () => {
+        unnamed = false
+      }
     },
     liveContextOwned: () => true,
     liveState: () => liveState.slice(),
