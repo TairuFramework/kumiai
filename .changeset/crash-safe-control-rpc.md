@@ -13,9 +13,10 @@ Recovery failures now distinguish `invalidated` source re-checks from `unconfirm
 Invalidations include `blockingPosition` and `anchorRecovery` so hosts can identify anchor-gated
 livelock. Retry behaviour is unchanged. Document authenticated Welcome re-admission as manual repair.
 
-A failed startup control fetch (for example a hub 429) no longer leaves the peer permanently unready
-while reporting `running`; startup arms a pull instead. `retryAppDelivery()` now fetches immediately
-even while a control-fetch backoff timer is armed, without resetting the backoff.
+A failed startup control reconcile (for example a hub 429) no longer leaves the peer permanently
+unready while reporting `running`; startup arms a pull instead. `retryAppDelivery()` now fetches
+control and the app topics immediately, cancelling an armed control-fetch backoff timer; a refused
+fetch re-arms the doubled backoff.
 
 Verify returned commit positions against the retained payload before adoption. Search absence requires
 coverage through the reported head. Concurrent replay preserves adopted rejoins through durable

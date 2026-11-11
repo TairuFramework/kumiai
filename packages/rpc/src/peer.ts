@@ -6406,10 +6406,10 @@ export function createGroupPeerWithControlWalk<
         controlPreparationReady = true
         try {
           await reconcileBufferedControl()
-        } catch {
-          // A hub fault is non-delivery, never a failed startup: the control fetch has armed its
-          // own retry, and the app pull reconciles again before it fetches.
-          if (stopped()) return
+        } catch (error) {
+          // Any reconcile failure is retried by the app pull, as it is after startup; a refused
+          // topic surfaces through onSubscribeFailed. A safety refusal ends startup, as before.
+          if (stopped() || safetyRefusal(error)) return
           appPullNeeded = true
           armAppPull(appPullBackoff)
         }
