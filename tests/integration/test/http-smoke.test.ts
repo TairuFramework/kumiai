@@ -6,7 +6,7 @@ import {
   createMemoryPackageStores,
   createMemoryTransaction,
 } from '@kumiai/mls-rpc/testing'
-import { type ControlStore, recoveryUnavailableEventID } from '@kumiai/rpc'
+import { type ControlStore, type Outcome, recoveryUnavailableEventID } from '@kumiai/rpc'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { createDeterministicAtRestCodec } from '../../../packages/mls-rpc/test/fixtures/at-rest.js'
@@ -18,7 +18,6 @@ vi.mock('@kumiai/mls-rpc', async (importOriginal) => {
   return {
     ...original,
     createRegistryPeer: vi.fn(original.createRegistryPeer),
-    createRecoveryContinuationPort: vi.fn(original.createRecoveryContinuationPort),
     createControlBuildPort: vi.fn(original.createControlBuildPort),
     createControlAdoptionPort: vi.fn(original.createControlAdoptionPort),
   }
@@ -256,7 +255,7 @@ test('recovery-unavailable permits Welcome readmission with retained trust', asy
 
 test('fork-refused Welcome remains unacknowledged for later admissible readmission', async () => {
   const { restarted, status, acknowledged } = await readmissionSetup()
-  // A host-local fork hold must defer this otherwise admissible, real HTTP Welcome.
+  // This fixture's host policy defers mailbox ACKs while a local fork hold blocks admission.
   const fork = vi
     .spyOn(restarted.safety, 'status')
     .mockResolvedValue({ ...status, hold: 'fork-halted' })
@@ -332,16 +331,20 @@ test('coordinator-selected hub and control reach the peer and control adapters',
   const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
   if (original == null) throw new Error('Missing public registry peer implementation')
   let selectedControl: ControlStore | undefined
+  const selectedOutcome: Outcome = {
+    id: 'selected-control-outcome',
+    opID: 'selected-control-operation',
+    at: 1,
+    kind: 'rejected',
+    reason: 'coordinator-selected control result',
+  }
   const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementationOnce((params) =>
     original({
       ...params,
       createPeer: async (key, options) => {
-        const continuation = vi
-          .mocked(mlsRPC.createRecoveryContinuationPort)
-          .mock.calls.findLast(([input]) => input.registry === inviter.registry)?.[0]
-        if (continuation == null) throw new Error('Missing public continuation persistence')
-        const control = continuation.persistence.ports(key).control
-        selectedControl = { ...control, load: vi.fn(() => control.load()) }
+        // A separate real control store makes the selected port's result distinguishable.
+        selectedControl = inspect(inviter, 'inviter').groups.ports(key).control
+        await selectedControl.apply({ putOutcomes: [selectedOutcome] }, crypto.randomUUID())
         return params.createPeer(key, { ...options, hub: selectedHub, control: selectedControl })
       },
     }),
@@ -349,14 +352,26 @@ test('coordinator-selected hub and control reach the peer and control adapters',
   onTestFinished(() => factory.mockRestore())
   const owner = await inviter.start(groupID)
   expect(owner.status()).toEqual({ kind: 'running' })
+  const active = owner.peer()
+  if (active == null || selectedControl == null)
+    throw new Error('Missing selected-control peer or store')
+  expect(
+    await active.outcomes(),
+    'public outcomes come from the coordinator-selected control',
+  ).toContainEqual(selectedOutcome)
+  await active.ack(selectedOutcome.id)
+  expect(
+    await active.outcomes(),
+    'public acknowledgement removes the selected outcome',
+  ).not.toContainEqual(selectedOutcome)
+  expect(
+    (await selectedControl.load()).outcomes,
+    'acknowledgement is committed in the selected control',
+  ).not.toContainEqual(selectedOutcome)
   const builder = vi.mocked(mlsRPC.createControlBuildPort).mock.calls.at(-1)?.[0]
   const adoption = vi.mocked(mlsRPC.createControlAdoptionPort).mock.calls.at(-1)?.[0]
   expect(builder?.control, 'builder uses the coordinator-selected control').toBe(selectedControl)
   expect(adoption?.control, 'adoption uses the coordinator-selected control').toBe(selectedControl)
-  expect(
-    selectedControl?.load,
-    'the peer reads the coordinator-selected control',
-  ).toHaveBeenCalled()
   await inviter.send(groupID, 'selected hub', 'selected-hub')
   await waitFor('publication on the coordinator-selected HTTP hub', async () => {
     expect(await inviter.outboxEntries(groupID)).toEqual([])
@@ -437,3 +452,64 @@ test('disposal joins initialization before disposing the registry', async () => 
     'a disposed member cannot start another owner',
   ).rejects.toThrow()
 })
+
+for (const constructedDuringShutdown of [false, true]) {
+  test(`disposal stops an owner with pending readiness / constructed during shutdown: ${constructedDuringShutdown}`, async () => {
+    const { inviter } = await setup()
+    const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+    if (original == null) throw new Error('Missing public registry peer implementation')
+    const constructed = Promise.withResolvers<void>()
+    const returnOwner = Promise.withResolvers<void>()
+    const pendingReady = Promise.withResolvers<void>()
+    let readinessSettled = false
+    let stopOwner: (() => void) | undefined
+    let ownerDisposed = false
+    const factory = vi
+      .spyOn(mlsRPC, 'createRegistryPeer')
+      .mockImplementationOnce(async (params) => {
+        const owner = await original(params)
+        await owner.ready
+        stopOwner = () => {
+          owner.dispose()
+          ownerDisposed = true
+          pendingReady.resolve()
+        }
+        constructed.resolve()
+        await returnOwner.promise
+        return { ...owner, ready: pendingReady.promise, dispose: stopOwner }
+      })
+    onTestFinished(() => factory.mockRestore())
+    const starting = inviter.start(groupID)
+    const readiness = starting.then(() => {
+      readinessSettled = true
+    })
+    await constructed.promise
+    if (!constructedDuringShutdown) {
+      returnOwner.resolve()
+      await nextTurn()
+    }
+    expect(readinessSettled, 'owner readiness remains pending until its disposal').toBe(false)
+    const disposing = inviter.dispose()
+    returnOwner.resolve()
+    try {
+      await vi.waitFor(
+        () => {
+          expect(
+            ownerDisposed,
+            'shutdown promptly disposes the owner without waiting for readiness',
+          ).toBe(true)
+        },
+        { timeout: 2_000 },
+      )
+      await readiness
+      await disposing
+      expect(readinessSettled, 'owner disposal settles pending readiness').toBe(true)
+      await expect(inviter.start(groupID)).rejects.toThrow('disposed')
+    } finally {
+      // Release a broken shutdown so a failed bounded assertion never hangs test teardown.
+      returnOwner.resolve()
+      stopOwner?.()
+      await Promise.allSettled([starting, readiness, disposing])
+    }
+  })
+}

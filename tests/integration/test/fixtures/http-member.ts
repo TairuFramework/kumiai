@@ -160,6 +160,7 @@ export async function createHttpMember(params: {
     },
   })
   const peers = new Map<string, Promise<RegistryPeer>>()
+  const owners = new Set<RegistryPeer>()
   const safetyServices = new Map<string, GroupSafety>()
   const messages = new Map<string, Array<Received>>()
   const invitations = new Map<string, { invite: Invite; mailbox: Mailbox }>()
@@ -299,19 +300,23 @@ export async function createHttpMember(params: {
         })
       },
     })
+    owners.add(owner)
     try {
+      if (shuttingDown) owner.dispose()
       await owner.ready
       return owner
     } catch (error) {
       owner.dispose()
       await owner.drained()
+      owners.delete(owner)
       throw error
     }
   }
 
+  let shuttingDown = false
   let disposal: Promise<void> | undefined
   function start(groupID: string): Promise<RegistryPeer> {
-    if (disposal != null) return Promise.reject(new Error('HTTP member is disposed'))
+    if (shuttingDown) return Promise.reject(new Error('HTTP member is disposed'))
     const existing = peers.get(groupID)
     if (existing != null) return existing
     const initialization = Promise.resolve().then(() => initialize(groupID))
@@ -388,7 +393,7 @@ export async function createHttpMember(params: {
                 epochAuthenticator: group.state.keySchedule.epochAuthenticator,
               },
             })
-            // A host hold may clear; retain both the mailbox frame and its invitation for retry.
+            // Host policy: defer mailbox ACKs on refusal, preserving the invitation for retry.
             if (admission === 'refused') continue
             if (admission === 'join' || admission === 'replace') {
               joined.push(
@@ -430,13 +435,12 @@ export async function createHttpMember(params: {
     },
     rows: () => db.snapshot(),
     dispose() {
-      disposal ??= (async () => {
-        const initialized = await Promise.allSettled(peers.values())
-        const owners = initialized.flatMap((result) =>
-          result.status === 'fulfilled' ? [result.value] : [],
-        )
-        for (const peer of owners) peer.dispose()
-        await Promise.all(owners.map((peer) => peer.drained()))
+      if (disposal != null) return disposal
+      shuttingDown = true
+      for (const owner of owners) owner.dispose()
+      disposal = (async () => {
+        await Promise.allSettled(peers.values())
+        await Promise.all([...owners].map((owner) => owner.drained()))
         await registry.dispose()
         await connection.disconnect()
       })()
