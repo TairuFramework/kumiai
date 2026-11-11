@@ -160,16 +160,20 @@ test('certified publication is not republished after restart', async () => {
 test('rate-limited pulls degrade to non-delivery', async () => {
   const fetch = globalThis.fetch.bind(globalThis)
   const limited: Array<string> = []
+  const pulls: Array<{ issuer?: string; status: number; at: number }> = []
   const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
     const response = await fetch(input, options)
-    if (response.status === 429 && typeof options?.body === 'string') {
-      const message: { payload: { prc?: string } } = JSON.parse(options.body)
-      if (message.payload.prc != null) limited.push(message.payload.prc)
+    if (typeof options?.body === 'string') {
+      const message: { payload: { prc?: string; iss?: string } } = JSON.parse(options.body)
+      if (response.status === 429 && message.payload.prc != null) limited.push(message.payload.prc)
+      if (message.payload.prc === 'hub/v1/topic/fetch')
+        pulls.push({ issuer: message.payload.iss, status: response.status, at: Date.now() })
     }
     return response
   })
   onTestFinished(() => requests.mockRestore())
-  const { inviter, joiner } = await setup({ rateLimit: { windowMs: 2000, limit: 20 } })
+  const windowMs = 2000
+  const { inviter, joiner } = await setup({ rateLimit: { windowMs, limit: 20 } })
   await inviter.invite(groupID, joiner)
   expect(await joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
   const members = await Promise.all(
@@ -223,10 +227,23 @@ test('rate-limited pulls degrade to non-delivery', async () => {
     const receiver = (await joiner.start(groupID)).peer()
     if (receiver == null) throw new Error('Missing rate-limited receiver')
     // Pull recovery also works when a rate-limited push channel needs host reconnection.
+    // Members share one per-IP window, so the host's retry can itself be limited; the host
+    // retries once the window that rejected the receiver's latest pull has elapsed.
+    const receiverPulls = () => pulls.filter((pull) => pull.issuer === joiner.identity.id)
+    let attemptStart = receiverPulls().length
     await receiver.retryAppDelivery()
     await waitFor('all ten semantic messages delivered after the rate window', async () => {
       if (!(await observeHealth())) return
       const received = joiner.received(groupID)
+      const latest = receiverPulls().slice(attemptStart).at(-1)
+      if (
+        received.length < messages.length &&
+        latest?.status === 429 &&
+        Date.now() - latest.at >= windowMs
+      ) {
+        attemptStart = receiverPulls().length
+        await receiver.retryAppDelivery()
+      }
       for (const { id, text } of messages) {
         const matching = received.filter((message) => message.id === id)
         expect(matching, `semantic message ${id} is received exactly once`).toHaveLength(1)
