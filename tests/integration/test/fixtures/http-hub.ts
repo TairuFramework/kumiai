@@ -62,7 +62,9 @@ export async function startHttpHub(
             setup(ctx) {
               ctx.middleware(async (context, next) => {
                 await next()
-                // A same-port restart must not reuse idle sockets from Node's shared fetch pool.
+                // Contains an upstream defect: @enkaku/http-fetch 0.23 errors its session on a
+                // stale pooled socket after a same-port restart (ECONNRESET, no recovery). Remove
+                // once http-fetch recovers; tracked in the 2.4 carry-forward.
                 context.header('Connection', 'close')
               })
             },
