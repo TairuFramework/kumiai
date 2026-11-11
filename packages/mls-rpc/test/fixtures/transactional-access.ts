@@ -414,18 +414,23 @@ export async function createTransactionalAccess(
   const restore = async (row: StoredRow): Promise<GroupHandle> => {
     const state = decodeClientState(row.state)
     if (state == null) throw new Error('bad stored state')
-    return restrictCommitAuthoring(
-      await (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
-        state,
-        credential: member.handle.credential,
-        ledgerEntries: row.ledger,
-        options: {
-          ...callbacks,
-          resolveLedgerEntries: member.slot.resolve,
-          keyRetention: member.handle.context.clientConfig?.keyRetentionConfig,
-        },
-      }),
-    )
+    const restored = await (mode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
+      state,
+      credential: member.handle.credential,
+      ledgerEntries: row.ledger,
+      options: {
+        ...callbacks,
+        resolveLedgerEntries: member.slot.resolve,
+        keyRetention: member.handle.context.clientConfig?.keyRetentionConfig,
+      },
+    })
+    const lifetime = member.handle.context.clientConfig?.lifetimeConfig
+    if (lifetime !== undefined) {
+      const config = restored.context.clientConfig
+      if (config === undefined) throw new Error('Missing restored client config')
+      config.lifetimeConfig = { ...lifetime }
+    }
+    return restrictCommitAuthoring(restored)
   }
 
   let live = await restore(store.snapshot())

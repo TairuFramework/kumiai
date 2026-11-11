@@ -7,6 +7,7 @@ import {
   type Decoder,
   decode,
   defaultExtensionTypes,
+  defaultLifetimeConfig,
   type Encoder,
   encode,
   isDefaultExtension,
@@ -18,6 +19,7 @@ import {
   type LeafNodeKeyPackage,
   leafNodeSources,
   type Signature,
+  ValidationError,
 } from 'ts-mls'
 
 import { encodeStoredValue } from '../../src/persistence-codec.js'
@@ -140,7 +142,30 @@ export function memoryExternalSignatureInput(
   })
 }
 
-export async function verifyMemoryLeafInputs(group: GroupHandle, commit: MemoryLeafCommit) {
+function validateLeafCapabilities(group: GroupHandle, value: LeafNode): void {
+  for (const extension of group.state.groupContext.extensions) {
+    if (
+      !isDefaultExtension(extension) ||
+      extension.extensionType !== defaultExtensionTypes.required_capabilities
+    )
+      continue
+    const required = extension.extensionData
+    if (
+      !required.credentialTypes.every((id) => value.capabilities.credentials.includes(id)) ||
+      !required.extensionTypes.every((id) => value.capabilities.extensions.includes(id)) ||
+      !required.proposalTypes.every((id) => value.capabilities.proposals.includes(id))
+    )
+      throw new ValidationError('LeafNode does not support required capabilities')
+  }
+  if (!extensionsSupportedByCapabilities(value.extensions, value.capabilities))
+    throw new ValidationError('LeafNode contains extension not listed in capabilities')
+}
+
+export async function verifyMemoryLeafInputs(
+  group: GroupHandle,
+  commit: MemoryLeafCommit,
+  phase: 'header' | 'receive' = 'receive',
+) {
   const inputs = memoryLeafInputs(commit)
   const signature = group.context.cipherSuite.signature
   const adds = commit.adds ?? []
@@ -183,35 +208,15 @@ export async function verifyMemoryLeafInputs(group: GroupHandle, commit: MemoryL
       )
         throw new Error('Unsupported memory leaf credential')
     }
-    for (const extension of group.state.groupContext.extensions) {
-      if (
-        !isDefaultExtension(extension) ||
-        extension.extensionType !== defaultExtensionTypes.required_capabilities
-      )
-        continue
-      const required = extension.extensionData
-      if (
-        !required.credentialTypes.every((id) =>
-          value.leafNode.capabilities.credentials.includes(id),
-        ) ||
-        !required.extensionTypes.every((id) =>
-          value.leafNode.capabilities.extensions.includes(id),
-        ) ||
-        !required.proposalTypes.every((id) => value.leafNode.capabilities.proposals.includes(id))
-      )
-        throw new Error('Missing required memory capabilities')
-    }
-    if (
-      !extensionsSupportedByCapabilities(value.leafNode.extensions, value.leafNode.capabilities) ||
-      toB64U(value.initKey) === key
-    )
-      throw new Error('Invalid memory key package extensions or init key')
+    validateLeafCapabilities(group, value.leafNode)
+    if (toB64U(value.initKey) === key) throw new Error('Invalid memory key package init key')
     const now = BigInt(Math.floor(Date.now() / 1000))
     if (
       value.version !== group.state.groupContext.version ||
       value.cipherSuite !== group.context.cipherSuite.id ||
-      value.leafNode.lifetime.notBefore > now ||
-      value.leafNode.lifetime.notAfter < now ||
+      ((group.context.clientConfig?.lifetimeConfig ?? defaultLifetimeConfig)
+        .validateLifetimeOnReceive &&
+        (value.leafNode.lifetime.notBefore > now || value.leafNode.lifetime.notAfter < now)) ||
       !(await verifyLeafNodeSignatureKeyPackage(value.leafNode, signature)) ||
       !(await verifyKeyPackage(value, signature))
     )
@@ -233,6 +238,7 @@ export async function verifyMemoryLeafInputs(group: GroupHandle, commit: MemoryL
       ))
     )
       throw new Error('Invalid signed memory path leaf')
+    if (phase === 'receive') validateLeafCapabilities(group, inputs.updated)
   }
   if (commit.external === true) {
     const value = inputs.external
@@ -263,6 +269,7 @@ export async function verifyMemoryLeafInputs(group: GroupHandle, commit: MemoryL
         ? await verifyLeafNodeSignatureKeyPackage(value as LeafNodeKeyPackage, signature)
         : await verifyLeafNodeSignature(value, group.state.groupContext.groupId, index, signature)
     if (existing === undefined || !valid) throw new Error('Invalid signed memory external leaf')
+    if (phase === 'receive') validateLeafCapabilities(group, value)
   } else if (inputs.external !== undefined || commit.externalSignature !== undefined) {
     throw new Error('Unexpected memory external proof')
   }

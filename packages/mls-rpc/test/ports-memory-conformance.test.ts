@@ -1,19 +1,30 @@
 import { randomIdentity } from '@kokuin/token'
-import { createKeyPackageBundle, encodeClientState, signLedgerEntry } from '@kumiai/mls'
+import {
+  commitInvite,
+  createInvite,
+  createKeyPackageBundle,
+  encodeClientState,
+  signLedgerEntry,
+} from '@kumiai/mls'
 import {
   decode,
+  defaultExtensionTypes,
+  defaultLifetimeConfig,
   type Encoder,
   encode,
   type KeyPackage,
+  type LeafNodeCommit,
   type LeafNodeKeyPackage,
   type LeafNodeUpdate,
   leafNodeSources,
+  makeCustomExtension,
   mlsMessageDecoder,
   mlsMessageEncoder,
   type Signature,
+  ValidationError,
   wireformats,
 } from 'ts-mls'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { createGroupMLS } from '../src/mls.js'
 import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
@@ -21,22 +32,47 @@ import {
   buildPortCommit,
   buildPortRotation,
   createPortGroup,
+  type PortMode,
   portAccess,
 } from './fixtures/port-group.js'
-import { persistedTestAccess, testGroupMLSDependencies } from './fixtures/real-group.js'
+import {
+  bareTestHandle,
+  persistedTestAccess,
+  testGroupMLSDependencies,
+} from './fixtures/real-group.js'
 import { buildMemoryCommit, memoryModel } from './fixtures/sealed-memory-mls.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
 } from './fixtures/transactional-access.js'
 
-async function fixture(transactional: boolean) {
-  const group = await createPortGroup('double', 1, crypto.randomUUID())
+async function fixture(
+  transactional: boolean,
+  options: {
+    mode?: PortMode
+    validateLifetimeOnReceive?: boolean
+    requireBasicCredential?: boolean
+  } = {},
+) {
+  const mode = options.mode ?? 'double'
+  const group = await createPortGroup(mode, 1, crypto.randomUUID())
+  for (const member of [group.committer, ...group.members]) {
+    if (options.requireBasicCredential)
+      member.handle.state.groupContext.extensions.push({
+        extensionType: defaultExtensionTypes.required_capabilities,
+        extensionData: { credentialTypes: [1], extensionTypes: [], proposalTypes: [] },
+      })
+    if (options.validateLifetimeOnReceive) {
+      const config = member.handle.context.clientConfig
+      if (config === undefined) throw new Error('Missing native client config')
+      config.lifetimeConfig = { ...defaultLifetimeConfig, validateLifetimeOnReceive: true }
+    }
+  }
   const member = group.members[0]
   if (member === undefined) throw new Error('Missing memory member')
   const store = createTransactionalStore(member.handle)
   const access = transactional
-    ? (await createTransactionalAccess(member, store, {}, 'double')).access
+    ? (await createTransactionalAccess(member, store, {}, mode)).access
     : portAccess(
         persistedTestAccess(
           {
@@ -47,7 +83,7 @@ async function fixture(transactional: boolean) {
           },
           store,
         ),
-        'double',
+        mode,
       )
   const mls = createGroupMLS({
     ...testGroupMLSDependencies(access, store.control),
@@ -128,9 +164,14 @@ test('transactional memory receive rollback preserves stored and live source sta
   expect(await f.mls.readEpoch()).toBe(source.identity.epoch + 1)
 })
 
-const { signLeafNodeKeyPackage, signLeafNodeUpdate } = (await import(
+const { signLeafNodeCommit, signLeafNodeKeyPackage, signLeafNodeUpdate } = (await import(
   new URL('./leafNode.js', import.meta.resolve('ts-mls')).href
 )) as {
+  signLeafNodeCommit(
+    value: LeafNodeCommit & { groupId: Uint8Array; leafIndex: number },
+    key: Uint8Array,
+    signature: Signature,
+  ): Promise<LeafNodeCommit>
   signLeafNodeUpdate(
     value: LeafNodeUpdate & { groupId: Uint8Array; leafIndex: number },
     key: Uint8Array,
@@ -169,7 +210,13 @@ for (const transactional of [false, true]) {
   ] as const)(
     `authenticated model Add refuses invalid %s before adoption, transactional=${transactional}`,
     async (fault) => {
-      const f = await fixture(transactional)
+      const f = await fixture(transactional, { validateLifetimeOnReceive: fault === 'expired' })
+      if (fault === 'expired')
+        expect(
+          await f.access.read(
+            (handle) => handle.context.clientConfig?.lifetimeConfig?.validateLifetimeOnReceive,
+          ),
+        ).toBe(true)
       const identity = randomIdentity()
       const valid = (await createKeyPackageBundle({ identity })).publicPackage
       const bad = structuredClone(valid)
@@ -258,4 +305,160 @@ for (const transactional of [false, true]) {
     expect(await f.mls.rosterEntries()).toEqual(before)
     expect(await f.mls.readEpoch()).toBe(epoch)
   })
+}
+
+for (const transactional of [false, true]) {
+  for (const kind of ['path', 'external'] as const) {
+    test.each(['unadvertised-extension', 'required-capability'] as const)(
+      `authenticated ${kind} leaf refuses %s before adoption, transactional=${transactional}`,
+      async (fault) => {
+        const f = await fixture(transactional, {
+          requireBasicCredential: fault === 'required-capability',
+        })
+        const { handle: source, identity } = f.group.committer
+        const node = source.state.ratchetTree[source.state.privatePath.leafIndex * 2]
+        if (node?.nodeType !== 1) throw new Error('Missing committer leaf')
+        const unsigned = {
+          ...structuredClone(node.leaf),
+          leafNodeSource: leafNodeSources.commit,
+          parentHash: new Uint8Array(),
+          groupId: source.state.groupContext.groupId,
+          leafIndex: source.state.privatePath.leafIndex,
+        }
+        if (fault === 'unadvertised-extension')
+          unsigned.extensions.push(
+            makeCustomExtension({ extensionType: 65000, extensionData: new Uint8Array([1]) }),
+          )
+        else unsigned.capabilities.credentials = []
+        const leaf = await signLeafNodeCommit(
+          unsigned,
+          identity.privateKey,
+          source.context.cipherSuite.signature,
+        )
+        const message =
+          fault === 'unadvertised-extension'
+            ? 'LeafNode contains extension not listed in capabilities'
+            : 'LeafNode does not support required capabilities'
+        const { commit } = await buildMemoryCommit(
+          source,
+          kind === 'path' ? { updatedLeaf: leaf } : { external: { leaf, identity } },
+        )
+        if (kind === 'external')
+          expect(await f.access.read((handle) => handle.readCommitHeader(commit))).toMatchObject({
+            committerDID: identity.id,
+            external: true,
+          })
+        const before = f.store.snapshot()
+        const live = await f.access.read((handle) => encodeClientState(handle.state))
+        const recovery = await f.mls.readRecoverySource()
+        let adoptions = 0
+        expect(
+          await f.mls.processCommit({
+            commit,
+            context: {
+              adoption: () => {
+                adoptions++
+                return { mutationID: crypto.randomUUID(), changes: {} }
+              },
+            },
+          }),
+        ).toMatchObject({ applied: false, advanced: false, refusal: 'invalid' })
+        expect(adoptions).toBe(0)
+        expect(f.store.snapshot()).toEqual(before)
+        expect(await f.access.read((handle) => encodeClientState(handle.state))).toEqual(live)
+        expect(await f.mls.readRecoverySource()).toEqual(recovery)
+        await f.access.read(async (handle) => {
+          await expect(handle.processMessage({ message: commit })).rejects.toBeInstanceOf(
+            ValidationError,
+          )
+          await expect(handle.processMessage({ message: commit })).rejects.toThrow(message)
+        })
+        if (fault === 'unadvertised-extension') unsigned.capabilities.extensions.push(65000)
+        else unsigned.capabilities.credentials.push(1)
+        const valid = await signLeafNodeCommit(
+          unsigned,
+          identity.privateKey,
+          source.context.cipherSuite.signature,
+        )
+        const good = await buildMemoryCommit(
+          source,
+          kind === 'path' ? { updatedLeaf: valid } : { external: { leaf: valid, identity } },
+        )
+        expect(await f.mls.processCommit({ commit: good.commit, context: {} })).toMatchObject({
+          applied: true,
+          advanced: true,
+        })
+      },
+    )
+  }
+  for (const mode of ['real-mls', 'double'] as const) {
+    test.each([false, true])(
+      `delayed Add receipt follows validateLifetimeOnReceive=%s in ${mode}, transactional=${transactional}`,
+      async (validateLifetimeOnReceive) => {
+        const f = await fixture(transactional, { mode, validateLifetimeOnReceive })
+        expect(
+          await f.access.read(
+            (handle) => handle.context.clientConfig?.lifetimeConfig?.validateLifetimeOnReceive,
+          ),
+        ).toBe(validateLifetimeOnReceive)
+        const now = Math.floor(Date.now() / 1000)
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now * 1000)
+        try {
+          const { handle: source, identity: author } = f.group.committer
+          const identity = randomIdentity()
+          const bundle = await createKeyPackageBundle({ identity })
+          bundle.publicPackage.leafNode = await signLeafNodeKeyPackage(
+            {
+              ...bundle.publicPackage.leafNode,
+              lifetime: { notBefore: BigInt(now - 1), notAfter: BigInt(now + 1) },
+            },
+            identity.privateKey,
+            source.context.cipherSuite.signature,
+          )
+          bundle.publicPackage.signature = await signWithLabel(
+            identity.privateKey,
+            'KeyPackageTBS',
+            encode(keyPackageTBSEncoder, bundle.publicPackage),
+            source.context.cipherSuite.signature,
+          )
+          const { invite } = await createInvite({
+            group: source,
+            identity: author,
+            recipientDID: identity.id,
+            permission: 'member',
+          })
+          const commit =
+            mode === 'double'
+              ? (
+                  await buildMemoryCommit(source, {
+                    entries: invite.ledgerEntries,
+                    adds: [bundle.publicPackage],
+                  })
+                ).commit
+              : (
+                  await commitInvite({
+                    group: await bareTestHandle(source),
+                    keyPackage: bundle.publicPackage,
+                    invite,
+                  })
+                ).commitMessage
+          const context = {
+            sealedEntries: await sealDeliveredEntries(source, invite.ledgerEntries),
+          }
+          const before = await f.mls.readEpoch()
+          clock.mockReturnValue((now + 2) * 1000)
+          expect(await f.mls.processCommit({ commit, context })).toMatchObject(
+            validateLifetimeOnReceive
+              ? { applied: false, advanced: false, refusal: 'invalid', epochAfter: before }
+              : { applied: true, advanced: true, epochAfter: before + 1 },
+          )
+          expect((await f.mls.rosterEntries()).some((member) => member.did === identity.id)).toBe(
+            !validateLifetimeOnReceive,
+          )
+        } finally {
+          clock.mockRestore()
+        }
+      },
+    )
+  }
 }

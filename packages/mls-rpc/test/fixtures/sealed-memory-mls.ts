@@ -1059,7 +1059,7 @@ export class MemoryControlHandle extends GroupHandle {
     const parsed = decodeMemoryCommit(commit)
     if (authenticated && parsed?.external === true && parsed.externalLeaf !== undefined) {
       try {
-        await verifyMemoryLeafInputs(this, parsed)
+        await verifyMemoryLeafInputs(this, parsed, 'header')
       } catch {
         authenticated = false
       }
