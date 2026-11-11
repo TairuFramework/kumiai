@@ -5,6 +5,7 @@ import {
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  rendezvousTopic,
 } from '@kumiai/rpc'
 import { expect, type MockInstance, test, vi } from 'vitest'
 
@@ -32,6 +33,7 @@ import { createForkRecoveryRealFixture } from '../../../packages/mls-rpc/test/fi
 import type { RegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { createGroupPeerWithControlWalk } from '../../../packages/rpc/src/peer.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
+import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 
@@ -137,6 +139,7 @@ async function startPeerOwner(
   hub: FakeHub,
   target: { targetID: string; topicID: string },
   groupID: string,
+  recovery = { timeoutMs: 3000, deadlineMs: 15000, getDelayMs: () => 0 },
 ) {
   const entrySlot = createLedgerEntrySlot()
   const initial = (await fixture.registry.recoverySource(groupID)).key
@@ -278,7 +281,7 @@ async function startPeerOwner(
         deliverWelcome: async () => {
           throw new Error('No Welcome is owed')
         },
-        recovery: { timeoutMs: 3000, deadlineMs: 15000, getDelayMs: () => 0 },
+        recovery,
       }).peer
     },
   })
@@ -300,28 +303,43 @@ test.each([
       if (saved) await f.saveX()
       if (offeredEpoch !== 12) await f.reply(offeredEpoch)
       const before = await f.snapshot()
-      remote = await startPeerOwner(f.remote(), hub, f.target, f.key.groupID)
+      const recovery = { timeoutMs: 3000, deadlineMs: 15000, getDelayMs: () => 0 }
+      controlRecoveryClock()
+      const rendezvous = rendezvousTopic(await f.requester().exportRecoverySecret())
+      remote = await startPeerOwner(f.remote(), hub, f.target, f.key.groupID, recovery)
       await remote.ready
       await remote.peer()?.replay()
-      local = await startPeerOwner(f.local(), hub, f.target, f.key.groupID)
+      await vi.waitFor(
+        () => expect(hub.subscriberCount(rendezvous), 'recovery responder subscription').toBe(1),
+        { timeout: 20000, interval: 0 },
+      )
+      local = await startPeerOwner(f.local(), hub, f.target, f.key.groupID, recovery)
       await local.ready
       await local.peer()?.recover()
-      await expect.poll(() => local?.installedKey().incarnation, { timeout: 20000 }).toBe(2)
-      const installed = await f.local().device.groups.loadState(local.installedKey())
-      expect(installed).toMatchObject({ epoch: offeredEpoch + 1, terminal: false })
-      expect(await f.local().device.groups.ports(local.installedKey()).anchor.load()).toMatchObject(
-        {
-          anchor: { epoch: offeredEpoch + 1, secret: expect.any(Uint8Array) },
+      await vi.waitFor(
+        async () => {
+          if (local === undefined) throw new Error('Missing recovery requester')
+          const installedKey = local.installedKey()
+          expect(installedKey.incarnation, 'healed incarnation').toBe(2)
+          expect(
+            await f.local().device.groups.loadState(installedKey),
+            'installed healed state',
+          ).toMatchObject({ epoch: offeredEpoch + 1, terminal: false })
+          const ports = f.local().device.groups.ports(installedKey)
+          expect(await ports.anchor.load(), 'healed anchor').toMatchObject({
+            anchor: { epoch: offeredEpoch + 1, secret: expect.any(Uint8Array) },
+          })
+          expect((await ports.control.load()).recoveryEpochFloor, 'ordinary recovery floor').toBe(
+            before.recoveryEpochFloor,
+          )
+          expect(
+            (await f.local().device.groups.ports(f.key).control.load()).forkRecoveryAttempt,
+            'completed fork recovery intent',
+          ).toBeNull()
+          expect(local.status().kind, 'healed owner status').not.toBe('failed')
         },
+        { timeout: 20000, interval: 0 },
       )
-      expect(
-        (await f.local().device.groups.ports(local.installedKey()).control.load())
-          .recoveryEpochFloor,
-      ).toBe(before.recoveryEpochFloor)
-      expect(
-        (await f.local().device.groups.ports(f.key).control.load()).forkRecoveryAttempt,
-      ).toBeNull()
-      expect(local.status().kind).not.toBe('failed')
     } finally {
       local?.dispose()
       remote?.dispose()
