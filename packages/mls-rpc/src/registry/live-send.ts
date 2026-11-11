@@ -758,7 +758,16 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
     }
   }
   class NoReservation extends Error {}
+  type MaintenanceAttempt = { skipped?: NoReservation }
+  // The scheduling iteration recognises only the sentinel its own maintain call threw.
+  let maintaining: MaintenanceAttempt | null = null
   async function maintain(signal: AbortSignal, binding: SourceBinding): Promise<void> {
+    const attempt = maintaining
+    const skip = (): NoReservation => {
+      const skipped = new NoReservation()
+      if (attempt !== null) attempt.skipped = skipped
+      return skipped
+    }
     await run(
       { groupID: owner.key.groupID, mutationID: crypto.randomUUID() },
       async (reads) => {
@@ -776,7 +785,7 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
               restrictCommitAuthoring(await scope.call(() => environment.restore(record))),
             ),
         }
-        if (!needsMaintenance() || signal.aborted) throw new NoReservation()
+        if (!needsMaintenance() || signal.aborted) throw skip()
         const lifetime = await reads.lifetime()
         const record = await reads.state(owner.key.incarnation)
         if (
@@ -785,7 +794,7 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
           record.deleted ||
           record.state === null
         )
-          throw new NoReservation()
+          throw skip()
         const reserved = await reserveFromBytes(
           ownedEnvironment,
           { ...record, state: record.state },
@@ -793,7 +802,7 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
         )
         if (reserved.reservation === null) {
           deferred = true
-          throw new NoReservation()
+          throw skip()
         }
         const saved: ReadableGroupState = {
           ...record,
@@ -812,7 +821,7 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
       },
       async (stores, prepared) => {
         params.assertAvailable()
-        if (signal.aborted) throw new NoReservation()
+        if (signal.aborted) throw skip()
         await params.assertWorkSafety(stores)
         const target = stores.incarnation(owner.key.incarnation)
         const current = await target.state.load()
@@ -852,7 +861,9 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
           ])
         }
         if (abort.signal.aborted || !needsMaintenance()) return
+        const attempt: MaintenanceAttempt = {}
         try {
+          maintaining = attempt
           await params.executeMaintain()
           if (sendCopy() === null && needsMaintenance()) {
             await delay(backoff, abort.signal)
@@ -861,11 +872,17 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
           }
           return
         } catch (error) {
-          if (error instanceof NoReservation || abort.signal.aborted || !available()) return
+          if (
+            (attempt.skipped !== undefined && error === attempt.skipped) ||
+            abort.signal.aborted ||
+            !available()
+          )
+            return
           await params.diagnoseFailure(error)
           await delay(backoff, abort.signal)
           backoff = Math.min(backoff * 2, 15_000)
         } finally {
+          if (maintaining === attempt) maintaining = null
           params.publish()
         }
       }

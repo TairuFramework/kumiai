@@ -1087,6 +1087,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         await afterDrain?.()
         const activity = capability.activity(key.groupID)
         const generation = slot.generation
+        const drainChanged = new DeleteDrainChanged()
         let mutationID: string | undefined
         try {
           // Project displacement first; listeners dispatch only after owner release.
@@ -1112,13 +1113,13 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
                 current.generation !== activity.generation ||
                 current.pending !== 0
               )
-                throw new DeleteDrainChanged()
+                throw drainChanged
               stores.tx.onRollback(() => settle('rolled-back'))
               return await work(stores, prepared)
             },
           )
         } catch (error) {
-          if (error instanceof DeleteDrainChanged || error instanceof RetirementWorkChangedError) {
+          if (error === drainChanged || error instanceof RetirementWorkChangedError) {
             stopObservation()
             continue
           }

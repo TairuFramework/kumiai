@@ -26,6 +26,7 @@ import { registryConsumers } from '../src/registry/consumers.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { deferred } from '../src/runtime.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
+import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import {
   createRegistryFixture,
   type RegistryFixture,
@@ -628,6 +629,70 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(await fixture.inspectRows()).toEqual(rows)
         const appEvents = await entry(fixture).read(groupID, (reads) => reads.events(1))
         expect(appEvents.map((event) => event.id)).toEqual(['app'])
+      } finally {
+        await fixture.close()
+      }
+    })
+
+    test('a no-op sentinel retained from another call cannot settle a failed report', async () => {
+      const host = createRetainingOwnershipContext()
+      const fixture = await createRegistryFixture({
+        mode,
+        groupID,
+        setup: 'seeded',
+        ownershipContext: host.port,
+      })
+      try {
+        const api = await safety(fixture)
+        await api.ackEvent(key, 'absent')
+        const retained = host.retained('Noop')
+        const evidence = await authenticatorEvidence(fixture, key)
+        const rows = await fixture.inspectRows()
+        host.throwOnNextRun(retained)
+        await expect(api.reportFork(key, evidence)).rejects.toBe(retained)
+        expect(await fixture.inspectRows()).toEqual(rows)
+        expect((await fixture.device.groups.ports(key).control.load()).forkHalt).toBeNull()
+        await api.ackEvent(key, 'absent')
+        expect(await fixture.inspectRows()).toEqual(rows)
+        await api.reportFork(key, evidence)
+        expect((await fixture.device.groups.ports(key).control.load()).forkHalt).toMatchObject({
+          eventID: forkEventID(key),
+          producer: 'app-report',
+        })
+      } finally {
+        await fixture.close()
+      }
+    })
+
+    test.each([
+      ['ackEvent', 'Noop'],
+      ['clearHold', 'ClearNoop'],
+      ['clearTombstone', 'Noop'],
+      ['events', 'ConditionNoop'],
+    ] as const)('%s recognises only its own no-op sentinel', async (method, name) => {
+      const host = createRetainingOwnershipContext()
+      const fixture = await createRegistryFixture({
+        mode,
+        groupID,
+        setup: 'seeded',
+        ownershipContext: host.port,
+      })
+      try {
+        const api = await safety(fixture)
+        const call = async () => {
+          if (method === 'ackEvent') await api.ackEvent(key, 'absent')
+          else if (method === 'clearHold') await api.clearHold(key)
+          else if (method === 'clearTombstone') await api.clearTombstone(groupID)
+          else await api.events(key)
+        }
+        await call()
+        const retained = host.retained(name)
+        const rows = await fixture.inspectRows()
+        host.throwOnNextRun(retained)
+        await expect(call()).rejects.toBe(retained)
+        expect(await fixture.inspectRows()).toEqual(rows)
+        await call()
+        expect(await fixture.inspectRows()).toEqual(rows)
       } finally {
         await fixture.close()
       }

@@ -83,6 +83,7 @@ export type GroupSafety = {
   clearTombstone(groupID: string): Promise<void>
 }
 
+/** Each call recognises only its own instance; a retained one from another call propagates. */
 class Noop extends Error {}
 
 function validKey(key: GroupKey): boolean {
@@ -232,6 +233,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
         producer: 'app-report' as const,
       }
       const mutationID = crypto.randomUUID()
+      const noop = new Noop()
       try {
         await entry.run(
           { groupID: key.groupID, mutationID },
@@ -239,7 +241,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
             const control = await readReportControl(() => reads.control(key.incarnation))
             if (control.forkHalt !== null) {
               capability.observeHold(key, control)
-              throw new Noop()
+              throw noop
             }
             const lifetime = await reads.lifetime()
             if (lifetime?.groupID !== key.groupID || lifetime.activeIncarnation !== key.incarnation)
@@ -252,7 +254,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
           async (stores, identity) => {
             const target = stores.incarnation(key.incarnation)
             const control = await readReportControl(() => target.control.load())
-            if (control.forkHalt !== null) throw new Noop()
+            if (control.forkHalt !== null) throw noop
             const lifetime = await stores.lifetime.load()
             if (lifetime?.groupID !== key.groupID || lifetime.activeIncarnation !== key.incarnation)
               throw new ForkReportRefusedError({ reason: 'key' })
@@ -273,7 +275,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
           // biome-ignore lint/style/useErrorCause: The persisted diagnosis supplies the refusal reason.
           throw new GroupSafetyHeldError('recovery-unavailable')
         }
-        if (!(error instanceof Noop)) throw error
+        if (error !== noop) throw error
       }
     },
     async recover(requested, choice) {
@@ -364,6 +366,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
     },
     async ackEvent(requested, id) {
       const key = { ...requested }
+      const noop = new Noop()
       try {
         await entry.run(
           { groupID: key.groupID, mutationID: crypto.randomUUID() },
@@ -379,7 +382,7 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
               report?.kind === 'branch-abandonment'
                 ? report.event
                 : (await reads.events(key.incarnation)).find((value) => value.id === id)
-            if (event === undefined) throw new Noop()
+            if (event === undefined) throw noop
             if (!safetyEvent(event))
               throw new TypeError('GroupSafety only acknowledges safety events')
             return { expected: await reads.lifetime(), value: null }
@@ -388,14 +391,14 @@ export function createGroupSafety<TTx extends GroupTransaction>(params: {
             if (await acknowledgeBranchAbandonment(stores.checkpoints, key, id)) return
             const target = stores.incarnation(key.incarnation)
             const event = (await target.meta.events()).find((value) => value.id === id)
-            if (event === undefined) throw new Noop()
+            if (event === undefined) throw noop
             if (!safetyEvent(event))
               throw new TypeError('GroupSafety only acknowledges safety events')
             await target.meta.ackEvent(id)
           },
         )
       } catch (error) {
-        if (!(error instanceof Noop)) throw error
+        if (error !== noop) throw error
       }
     },
   }

@@ -146,6 +146,7 @@ export function createNotMemberHandler(params: {
     const sourceExecutor = registrySourceExecutor(params.registry)
     let releaseBinding: SourceBinding | undefined
     let borrowed: Uint8Array | undefined
+    const noop = new ConditionNoop()
     try {
       let binding: SourceBinding
       try {
@@ -158,9 +159,9 @@ export function createNotMemberHandler(params: {
       await entry.run(
         { groupID: key.groupID, mutationID: crypto.randomUUID() },
         async (reads: EntryReads) => {
-          if (!params.current()) throw new ConditionNoop()
+          if (!params.current()) throw noop
           const lifetime = await reads.lifetime()
-          if (lifetime?.activeIncarnation !== key.incarnation) throw new ConditionNoop()
+          if (lifetime?.activeIncarnation !== key.incarnation) throw noop
           const scope = await ownedRecoveryScope(sourceExecutor.executor, binding, reads)
           const environment = scopedRecoveryEnvironment(params.recovery, scope)
           borrowed = await borrowRecoveryRequest(
@@ -186,14 +187,14 @@ export function createNotMemberHandler(params: {
             verified.groupID !== key.groupID ||
             normalizeDID(verified.requesterDID) !== normalizeDID(source.trust.credential.id)
           )
-            throw new ConditionNoop()
+            throw noop
           const records = await reads.checkpoints()
           const facts = retainedComparisonFacts(records, key)
           if (
             source.identity === null ||
             absenceFreshness(verified, source.identity.epoch, facts) !== 'fresh'
           )
-            throw new ConditionNoop()
+            throw noop
           const old = records.filter(
             (row): row is ConditionRecord =>
               row.kind === 'condition' &&
@@ -207,7 +208,7 @@ export function createNotMemberHandler(params: {
             ]),
           ].sort()
           const authHash = verified.lineage.find((row) => row.epoch === verified.epoch)?.authHash
-          if (authHash === undefined) throw new ConditionNoop()
+          if (authHash === undefined) throw noop
           const novelDID = !old.some((row) =>
             row.event.evidence?.responderDIDs.includes(normalizeDID(verified.responderDID)),
           )
@@ -220,7 +221,7 @@ export function createNotMemberHandler(params: {
                 row.event.evidence.authHash === authHash,
             )
           )
-            throw new ConditionNoop()
+            throw noop
           const now = Date.now()
           const evidence: NotMemberEvidence = {
             responderKeyHash: verified.responderKeyHash,
@@ -253,7 +254,7 @@ export function createNotMemberHandler(params: {
           )
           const installationID =
             currentFact?.kind === 'coverage' ? currentFact.installations.at(-1)?.id : undefined
-          if (installationID === undefined) throw new ConditionNoop()
+          if (installationID === undefined) throw noop
           const row = prepare({
             kind: 'condition',
             id,
@@ -267,7 +268,7 @@ export function createNotMemberHandler(params: {
           return { expected: lifetime, value: { row, source } }
         },
         async (stores, { row, source }) => {
-          if (!params.current()) throw new ConditionNoop()
+          if (!params.current()) throw noop
           const lifetime = await stores.lifetime.load()
           const trust = await stores.trust.load()
           if (
@@ -312,7 +313,7 @@ export function createNotMemberHandler(params: {
         },
       )
     } catch (error) {
-      if (!(error instanceof ConditionNoop)) throw error
+      if (error !== noop) throw error
     } finally {
       if (releaseBinding !== undefined && borrowed !== undefined)
         releaseRecoveryRequest(sourceExecutor.executor, releaseBinding, borrowed)
@@ -328,11 +329,12 @@ export async function flushConditionEvents(
 ): Promise<void> {
   const capability = registrySafety<GroupTransaction>(registry)
   if (capability === null) throw new TypeError('Registered condition coordinator required')
+  const noop = new ConditionNoop()
   try {
     await capability.entry.run(
       { groupID: key.groupID, mutationID: crypto.randomUUID() },
       async (reads) => {
-        if (!current()) throw new ConditionNoop()
+        if (!current()) throw noop
         const rows = (await reads.checkpoints()).filter(
           (row): row is ConditionRecord =>
             row.kind === 'condition' &&
@@ -340,11 +342,11 @@ export async function flushConditionEvents(
             row.notification?.emitted === false &&
             row.notification.emitAt <= Date.now(),
         )
-        if (rows.length === 0) throw new ConditionNoop()
+        if (rows.length === 0) throw noop
         return { expected: await reads.lifetime(), value: rows }
       },
       async (stores, rows) => {
-        if (!current()) throw new ConditionNoop()
+        if (!current()) throw noop
         for (const row of rows) {
           if (row.notification === undefined) continue
           await stores.checkpoints.put(
@@ -355,7 +357,7 @@ export async function flushConditionEvents(
       },
     )
   } catch (error) {
-    if (!(error instanceof ConditionNoop)) throw error
+    if (error !== noop) throw error
   }
 }
 
@@ -372,19 +374,19 @@ export function groupConditionWriter<TTx extends GroupTransaction>(params: {
   ): Promise<void> => {
     const key = { ...requested }
     const id = JSON.stringify([condition, key.groupID, key.incarnation])
+    const stored = new ConditionAlreadyStored()
     try {
       await params.entry.run(
         { groupID: key.groupID, mutationID: crypto.randomUUID() },
         async (reads) => {
           const lifetime = await reads.lifetime()
-          if (lifetime?.latestIncarnation !== key.incarnation) throw new ConditionAlreadyStored()
+          if (lifetime?.latestIncarnation !== key.incarnation) throw stored
           params.latch(key, condition)
-          if ((await reads.checkpoints()).some((row) => row.id === id))
-            throw new ConditionAlreadyStored()
+          if ((await reads.checkpoints()).some((row) => row.id === id)) throw stored
           return { expected: lifetime, value: Date.now() }
         },
         async (stores, detectedAt) => {
-          if ((await stores.checkpoints.load(id)) !== null) throw new ConditionAlreadyStored()
+          if ((await stores.checkpoints.load(id)) !== null) throw stored
           const event = { ...key, id, kind: condition, detectedAt, evidence }
           await stores.checkpoints.put(
             prepare({ kind: 'condition', id, key, event, active: true, sealedProof: null }),
@@ -393,7 +395,7 @@ export function groupConditionWriter<TTx extends GroupTransaction>(params: {
         },
       )
     } catch (error) {
-      if (!(error instanceof ConditionAlreadyStored)) throw error
+      if (error !== stored) throw error
     }
   }
 }

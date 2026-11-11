@@ -217,6 +217,8 @@ type BuildConfiguration = {
   enteredAt?: number
   runtime?: Runtime
   mutationID?: string
+  /** The caller's slot: it recognises only the refusal this build threw. */
+  refusal?: { error?: BuildRefused }
 }
 const configurations = new WeakMap<object, BuildConfiguration>()
 export const sourceControlConfiguration = (request: object) => configurations.get(request)
@@ -722,8 +724,11 @@ async function runOwned<TName extends keyof ControlCommands>(
         expectedHead: null,
       }
     })
-    if (outcome.kind !== 'saved' || prepared === undefined || framed === undefined)
-      throw new BuildRefused(outcome)
+    if (outcome.kind !== 'saved' || prepared === undefined || framed === undefined) {
+      const refused = new BuildRefused(outcome)
+      if (configuration?.refusal !== undefined) configuration.refusal.error = refused
+      throw refused
+    }
     const id = crypto.randomUUID()
     registration.builds.set(id, prepared)
     created?.add(id)
@@ -915,6 +920,7 @@ export function managedControlBuild(params: ManagedControlBuildParams): ControlB
     async prepareBuild(operation, frame) {
       const op = copyStoredValue(operation)
       let built: ManagedBuiltFrame | undefined
+      const refusal: { error?: BuildRefused } = {}
       try {
         // Both callbacks receive public data and run after the preceding owner has released.
         let framed: ControlFrameResult
@@ -925,18 +931,28 @@ export function managedControlBuild(params: ManagedControlBuildParams): ControlB
               ? await adapter.execute(
                   'control.revoke',
                   { op, input: input.input },
-                  { now: params.now(), entryLabel: params.entryLabel, runtime: params.runtime },
+                  {
+                    now: params.now(),
+                    entryLabel: params.entryLabel,
+                    runtime: params.runtime,
+                    refusal,
+                  },
                 )
               : await adapter.execute(
                   'control.build',
                   { op, input },
-                  { now: params.now(), entryLabel: params.entryLabel, runtime: params.runtime },
+                  {
+                    now: params.now(),
+                    entryLabel: params.entryLabel,
+                    runtime: params.runtime,
+                    refusal,
+                  },
                 )
           framed = copyStoredValue(
             await frame(copyStoredValue(built.built), copyStoredValue(built.entries)),
           )
         } catch (error) {
-          if (error instanceof BuildRefused) return error.result
+          if (refusal.error !== undefined && error === refusal.error) return refusal.error.result
           if (isControlBuildRejection(error))
             return { kind: 'rejected', operation: op, reason: error.message }
           throw error

@@ -296,6 +296,14 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
       const bound = environmentBindings.get(rawEnvironment)
       let borrowed: Uint8Array | undefined
       const mutationID = crypto.randomUUID()
+      let refused: ForkRecoveryRefused | undefined
+      const refuse = (options?: ErrorOptions): ForkRecoveryRefused => {
+        refused = new ForkRecoveryRefused(
+          options === undefined ? undefined : 'Recovery request refused',
+          options,
+        )
+        return refused
+      }
       try {
         const saved = await entry.read(key.groupID, async (reads) => {
           const current = (await reads.control(key.incarnation)).rejoin
@@ -342,17 +350,16 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
               )
             } catch (error) {
               if (error instanceof RecoveryCandidateError && !isStoredOpenFailure(error))
-                throw new ForkRecoveryRefused('Recovery request refused', { cause: error })
+                throw refuse({ cause: error })
               throw error
             }
             reply.requestKey = borrowed
             const lifetime = await reads.lifetime()
-            if (lifetime?.activeIncarnation !== key.incarnation) throw new ForkRecoveryRefused()
+            if (lifetime?.activeIncarnation !== key.incarnation) throw refuse()
             const control = await reads.control(key.incarnation)
-            if (hasActiveManualRecovery(await reads.checkpoints(), key))
-              throw new ForkRecoveryRefused()
+            if (hasActiveManualRecovery(await reads.checkpoints(), key)) throw refuse()
             if (controlSafetyHeld(control) !== null || isHardControlHold(control.controlHold))
-              throw new ForkRecoveryRefused()
+              throw refuse()
             if (control.forkRecoveryAttempt != null) {
               if (
                 !(await checkForkRecoveryCaptureInReads(
@@ -362,7 +369,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
                   environment,
                 ))
               )
-                throw new ForkRecoveryRefused()
+                throw refuse()
               return {
                 expected: lifetime,
                 value: {
@@ -386,15 +393,14 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
               verified.responderKeyHash === undefined ||
               verified.lineage === undefined
             )
-              throw new ForkRecoveryRefused()
+              throw refuse()
             const records = await reads.checkpoints()
             const notice = records.find((row) => row.kind === 'notice' && row.id === noticeID)
-            if (notice?.kind !== 'notice' || notice.notice.closedAt !== null)
-              throw new ForkRecoveryRefused()
+            if (notice?.kind !== 'notice' || notice.notice.closedAt !== null) throw refuse()
             const frame = verified.lineage
               .map(decodeEpochCheckpoint)
               .find(({ body }) => body.epoch === notice.notice.splitEpoch)
-            if (frame === undefined) throw new ForkRecoveryRefused()
+            if (frame === undefined) throw refuse()
             const id = crypto.randomUUID()
             const authorisation: ForkRecoveryAuthorisation = {
               attemptID: id,
@@ -411,7 +417,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
             }
             const attempt = { id, source: { ...key }, forkRecovery: authorisation }
             if (!(await checkForkRecoveryCaptureInReads(reads, attempt, reply, environment)))
-              throw new ForkRecoveryRefused()
+              throw refuse()
             let record = control.rejoin
             let sourceSnapshot = control
             if (record === null && key.incarnation > 1) {
@@ -431,7 +437,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
                 record.forkRecovery !== undefined ||
                 record.trigger !== 'automatic')
             )
-              throw new ForkRecoveryRefused()
+              throw refuse()
             if (record !== null && 'format' in record && record.stage === 'adopted') {
               const destination = record.destinationKey
               const metadata =
@@ -450,7 +456,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
                   sameStoredValue(value, record.candidateIdentity.authenticator),
                 )
               )
-                throw new ForkRecoveryRefused()
+                throw refuse()
             }
             return {
               expected: lifetime,
@@ -539,7 +545,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
           },
         )
       } catch (error) {
-        if (error instanceof ForkRecoveryRefused) return null
+        if (refused !== undefined && error === refused) return null
         throw error
       } finally {
         if (borrowed !== undefined && bound !== undefined)

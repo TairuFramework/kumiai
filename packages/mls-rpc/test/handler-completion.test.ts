@@ -21,6 +21,7 @@ import {
   completionFixture,
   orderedCoverage,
 } from './fixtures/handler-completion.js'
+import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
 import { makeStorageSeed, writeInstallationCheckpoint } from './fixtures/storage-seed.js'
 
@@ -1500,6 +1501,29 @@ for (const mode of ['real-mls', 'double'] as const)
           expect(handle).not.toHaveBeenCalled()
         } finally {
           await f.fixture.close()
+        }
+      })
+      test('a no-completion sentinel retained from another call cannot settle a failed transaction', async () => {
+        const host = createRetainingOwnershipContext()
+        const source = await completionFixture(mode, host.port)
+        const f = supplied ? source : await completionFixture(mode, false)
+        try {
+          await source.completion.complete(['absent'])
+          const retained = host.retained('NoCompletion')
+          await f.plant([f.record('A')])
+          await expect(
+            f.completion.transact(['A'], async (tx) => {
+              await writeSideRow(tx, 'retained', new Uint8Array([1]))
+              throw retained
+            }),
+          ).rejects.toBe(retained)
+          expect((await f.pending()).map((row) => row.frame.id)).toEqual(['A'])
+          expect(await f.fixture.inspectSideRow('retained')).toBeNull()
+          await f.completion.complete(['absent'])
+          expect((await f.pending()).map((row) => row.frame.id)).toEqual(['A'])
+        } finally {
+          await f.fixture.close()
+          if (f !== source) await source.fixture.close()
         }
       })
     })

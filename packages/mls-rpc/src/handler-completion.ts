@@ -43,6 +43,8 @@ class NoCompletion extends Error {
   }
 }
 class CoverageMoved extends Error {}
+/** One turn's sentinels: catches recognise only these instances, never a retained one. */
+type Sentinels = { none?: NoCompletion; moved?: CoverageMoved }
 const services = new WeakMap<object, Map<string, unknown>>()
 function occurrence(frame: PreOpenAppFrameRef): string {
   return JSON.stringify([
@@ -108,14 +110,22 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
   function current(captured: Capture): boolean {
     return captured.registration.active && captured.registration.source.current(captured.coverage)
   }
-  function requireCurrent(captures: Array<Capture>): void {
-    for (const captured of captures) if (!current(captured)) throw new CoverageMoved()
+  function requireCurrent(captures: Array<Capture>, sentinels: Sentinels): void {
+    for (const captured of captures)
+      if (!current(captured)) {
+        sentinels.moved = new CoverageMoved()
+        throw sentinels.moved
+      }
   }
-  async function validate(reads: EntryReads, captures: Array<Capture>): Promise<void> {
+  async function validate(
+    reads: EntryReads,
+    captures: Array<Capture>,
+    sentinels: Sentinels,
+  ): Promise<void> {
     for (const captured of captures) {
-      requireCurrent(captures)
+      requireCurrent(captures, sentinels)
       const previous = await reads.appCursor(key.incarnation, captured.coverage.topicID)
-      requireCurrent(captures)
+      requireCurrent(captures, sentinels)
       if (previous !== captured.coverage.previous)
         throw new GroupStateConflictError('Completion cursor moved')
     }
@@ -127,8 +137,13 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     budget: BatchBudget,
     atomic: boolean,
     advance: boolean,
+    sentinels: Sentinels,
   ): Promise<Staged> {
-    requireCurrent(captures)
+    const none = (remaining: Array<string>): NoCompletion => {
+      sentinels.none = new NoCompletion({ remaining })
+      return sentinels.none
+    }
+    requireCurrent(captures, sentinels)
     const saved = new Map<string, Saved>()
     const read = new Map<string, Saved>()
     const charged = new Set<string>()
@@ -141,7 +156,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         break
       }
       const value = await reads.appFrame(key.incarnation, id)
-      requireCurrent(captures)
+      requireCurrent(captures, sentinels)
       next++
       read.set(id, value)
       const frame = frameOf(value)
@@ -153,8 +168,8 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
       } else missing.add(id)
     }
     const remaining = ids.slice(next)
-    if (saved.size === 0 && !advance) throw new NoCompletion({ remaining })
-    await validate(reads, captures)
+    if (saved.size === 0 && !advance) throw none(remaining)
+    await validate(reads, captures, sentinels)
     const take = (frame: PreOpenAppFrameRef) => {
       const id = occurrence(frame)
       if (charged.has(id)) return true
@@ -175,7 +190,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         let value = read.get(frame.id)
         if (value === undefined) {
           value = await reads.appFrame(key.incarnation, frame.id)
-          requireCurrent(captures)
+          requireCurrent(captures, sentinels)
           read.set(frame.id, value)
         }
         const storedFrame = frameOf(value)
@@ -196,7 +211,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
           },
         })
     }
-    if (saved.size === 0 && consumed.length === 0) throw new NoCompletion({ remaining })
+    if (saved.size === 0 && consumed.length === 0) throw none(remaining)
     const records = sortPendingAppFrames(
       [...saved.values()].flatMap((value) =>
         value.pending === null ? [] : [copyStoredValue(value.pending)],
@@ -213,19 +228,20 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     stores: GroupStores<TTx>,
     staged: Staged,
     captures: Array<Capture>,
+    sentinels: Sentinels,
   ): Promise<void> {
     const rows = stores.incarnation(key.incarnation)
     for (const captured of captures) {
-      requireCurrent(captures)
+      requireCurrent(captures, sentinels)
       const previous = await rows.cursor.load(captured.coverage.topicID)
-      requireCurrent(captures)
+      requireCurrent(captures, sentinels)
       if (previous !== captured.coverage.previous)
         throw new GroupStateConflictError('Completion cursor moved')
     }
     const pending = await rows.pending.list()
-    requireCurrent(captures)
+    requireCurrent(captures, sentinels)
     const poison = await rows.pending.listPoison()
-    requireCurrent(captures)
+    requireCurrent(captures, sentinels)
     for (const [id, value] of staged.saved) {
       if (
         !sameStoredValue(pending.find((row) => row.frame.id === id) ?? null, value.pending) ||
@@ -238,10 +254,11 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     stores: GroupStores<TTx>,
     staged: Staged,
     captures: Array<Capture>,
+    sentinels: Sentinels,
     handle?: (tx: TTx, records: Array<PendingAppFrame>) => Promise<void>,
   ): Promise<void> {
     // Keep host invocation in the synchronous entry.callback scope, even without async context.
-    requireCurrent(captures)
+    requireCurrent(captures, sentinels)
     const rows = stores.incarnation(key.incarnation)
     if (handle !== undefined && staged.records.length > 0)
       await handle(stores.tx, copyStoredValue(staged.records))
@@ -273,20 +290,29 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     budget: BatchBudget,
     handle: ((tx: TTx, records: Array<PendingAppFrame>) => Promise<void>) | undefined,
     advance: boolean,
+    sentinels: Sentinels,
   ): Promise<Staged | undefined> {
     try {
       const staged = await capability.run(
         { groupID: key.groupID, mutationID: crypto.randomUUID() },
         async (reads) => {
           const expected = await reads.lifetime()
-          const value = await stage(reads, ids, captures, budget, handle !== undefined, advance)
+          const value = await stage(
+            reads,
+            ids,
+            captures,
+            budget,
+            handle !== undefined,
+            advance,
+            sentinels,
+          )
           return { expected, value }
         },
         async (stores, staged) => {
-          await recheck(stores, staged, captures)
+          await recheck(stores, staged, captures, sentinels)
           return staged
         },
-        async (stores, staged) => apply(stores, staged, captures, handle),
+        async (stores, staged) => apply(stores, staged, captures, sentinels, handle),
       )
       for (const registration of new Set(captures.map((item) => item.registration))) {
         if (registration.active)
@@ -299,11 +325,11 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
       }
       return staged
     } catch (error) {
-      if (error instanceof NoCompletion)
-        return error.remaining.length === 0
-          ? undefined
-          : { saved: new Map(), records: [], consumed: [], remaining: error.remaining }
-      throw error
+      const none = sentinels.none
+      if (none === undefined || error !== none) throw error
+      return none.remaining.length === 0
+        ? undefined
+        : { saved: new Map(), records: [], consumed: [], remaining: none.remaining }
     }
   }
   async function run(
@@ -359,15 +385,16 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     let advancing = advance
     for (;;) {
       let staged: Staged | undefined
+      const sentinels: Sentinels = {}
       try {
         staged = await scheduler.schedule({
           source: scheduledSource,
           kind: 'completion',
           signal: capability.failureSignal,
-          run: (budget) => turn(remaining, captures, budget, callback, advancing),
+          run: (budget) => turn(remaining, captures, budget, callback, advancing, sentinels),
         })
       } catch (error) {
-        if (!(error instanceof CoverageMoved)) throw error
+        if (sentinels.moved === undefined || error !== sentinels.moved) throw error
         captures = capture(remaining, only)
         continue
       }
@@ -393,6 +420,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     if (collecting || waiting.length === 0) return
     collecting = true
     let selected: Array<CompletionRequest> = []
+    const sentinels: Sentinels = {}
     void scheduler
       .schedule({
         source: sourceID,
@@ -401,7 +429,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         run: (budget) => {
           selected = waiting.splice(0)
           const ids = [...new Set(selected.flatMap((request) => request.ids))]
-          return turn(ids, capture(ids), budget, undefined, false)
+          return turn(ids, capture(ids), budget, undefined, false, sentinels)
         },
       })
       .then(async (staged) => {
@@ -423,7 +451,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         for (const request of completed) request.resolve()
       })
       .catch((error: unknown) => {
-        if (error instanceof CoverageMoved) waiting.unshift(...selected)
+        if (sentinels.moved !== undefined && error === sentinels.moved) waiting.unshift(...selected)
         else
           for (const request of selected.length === 0 ? waiting.splice(0) : selected)
             request.reject(error)

@@ -107,6 +107,7 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
       for (let attempt = 0; ; attempt++) {
         const mutationID = crypto.randomUUID()
         let receiveConflict: GroupStateConflictError | undefined
+        let unchanged: Noop | undefined
         try {
           return await params.run(
             { groupID: owner.key.groupID, mutationID },
@@ -233,7 +234,10 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
                   seen.set(input.frame.id, { frame: input.frame, result })
                 results.push(result)
               }
-              if (puts.length === 0 && poisons.length === 0) throw new Noop({ results })
+              if (puts.length === 0 && poisons.length === 0) {
+                unchanged = new Noop({ results })
+                throw unchanged
+              }
               const { record, reservation, eligibility } = await params.recordFor(
                 await relinquishSend(handle),
                 value,
@@ -279,7 +283,7 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
             },
           )
         } catch (error) {
-          if (error instanceof Noop) return error.results
+          if (unchanged !== undefined && error === unchanged) return unchanged.results
           if (
             budget !== undefined ||
             error !== receiveConflict ||
@@ -335,7 +339,6 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
             key: owner.key,
           }).complete([id])
         } catch (error) {
-          if (error instanceof Noop) return
           await params.diagnoseFailure(error)
           throw error
         } finally {

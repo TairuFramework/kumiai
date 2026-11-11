@@ -147,13 +147,14 @@ export function trustUnavailableWriter<TTx extends GroupTransaction>(params: {
       kind: 'group:recovery-unavailable' as const,
       reason: 'trust-unreadable' as const,
     }
+    const noop = new SafetyNoop()
     try {
       await params.entry.run(
         { groupID: key.groupID, mutationID },
         async (reads) => {
           const lifetime = await reads.lifetime()
           if (lifetime?.groupID !== key.groupID || lifetime.activeIncarnation !== key.incarnation)
-            throw new SafetyNoop()
+            throw noop
           let control: ControlSnapshot
           try {
             control = await reads.control(key.incarnation)
@@ -165,13 +166,13 @@ export function trustUnavailableWriter<TTx extends GroupTransaction>(params: {
           }
           params.observeHold(key, control)
           params.latch(key, 'recovery-unavailable')
-          if (control.recoveryUnavailable !== null) throw new SafetyNoop()
+          if (control.recoveryUnavailable !== null) throw noop
           return { expected: lifetime, value: null }
         },
         async (stores) => {
           const lifetime = await stores.lifetime.load()
           if (lifetime?.groupID !== key.groupID || lifetime.activeIncarnation !== key.incarnation)
-            throw new SafetyNoop()
+            throw noop
           const target = stores.incarnation(key.incarnation)
           let control: ControlSnapshot
           try {
@@ -182,12 +183,12 @@ export function trustUnavailableWriter<TTx extends GroupTransaction>(params: {
             // biome-ignore lint/style/useErrorCause: The constructor forwards cause.
             throw new GroupUnavailableError({ reason: 'invalid', cause })
           }
-          if (control.recoveryUnavailable !== null) throw new SafetyNoop()
+          if (control.recoveryUnavailable !== null) throw noop
           await target.control.apply({ recoveryUnavailable: event }, mutationID)
         },
       )
     } catch (error) {
-      if (!(error instanceof SafetyNoop)) throw error
+      if (error !== noop) throw error
     }
   }
 }

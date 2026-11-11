@@ -115,6 +115,7 @@ export function createRecoveryContinuationPort<TTx extends GroupTransaction>(par
         !boundRecord(record, destination)
       )
         throw new GroupStateConflictError('Invalid recovery continuation')
+      const noop = new CompletionNoop()
       try {
         await capability.run(
           { groupID: source.groupID, mutationID },
@@ -126,7 +127,7 @@ export function createRecoveryContinuationPort<TTx extends GroupTransaction>(par
               destination,
               snapshot.rejoin,
             )
-            if (saved === null) throw new CompletionNoop()
+            if (saved === null) throw noop
             if (!sameStoredValue(saved, record))
               throw new GroupStateConflictError('Recovery continuation moved')
             const lifetime = await reads.lifetime()
@@ -196,7 +197,7 @@ export function createRecoveryContinuationPort<TTx extends GroupTransaction>(par
           },
         )
       } catch (error) {
-        if (!(error instanceof CompletionNoop)) throw error
+        if (error !== noop) throw error
       }
     },
   }

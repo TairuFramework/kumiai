@@ -188,12 +188,13 @@ export async function clearSuccessorTombstone<TTx extends GroupTransaction>(para
         ? [row.value]
         : [],
     )
+  const noop = new Noop()
   try {
     await capability.entry.run(
       { groupID, mutationID: crypto.randomUUID() },
       async (reads) => {
         const values = open(await reads.checkpoints())
-        if (values.length === 0) throw new Noop()
+        if (values.length === 0) throw noop
         return { expected: await reads.lifetime(), value: values }
       },
       async (stores, values) => {
@@ -205,6 +206,6 @@ export async function clearSuccessorTombstone<TTx extends GroupTransaction>(para
       },
     )
   } catch (error) {
-    if (!(error instanceof Noop)) throw error
+    if (error !== noop) throw error
   }
 }

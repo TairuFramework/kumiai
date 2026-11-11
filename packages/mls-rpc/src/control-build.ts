@@ -105,6 +105,8 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
     if (lifetime?.activeIncarnation !== key.incarnation) return 'moved'
     let entered = false
     let outcome: 'committed' | 'rolled-back' | undefined
+    const moved = new PreparationMoved()
+    const occupied = new SlotOccupied()
     try {
       return await persistence.transition(
         {
@@ -159,10 +161,10 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
             executableOperations(snapshot)[0]?.id !== intent.id ||
             !sameStoredValue(executableOperations(snapshot)[0], intent)
           )
-            throw new PreparationMoved()
+            throw moved
           if (snapshot.cursor === null) {
             const initialIdentity = await rows.state.loadInitialIdentity()
-            if (!sameStoredValue(initialIdentity, identity)) throw new PreparationMoved()
+            if (!sameStoredValue(initialIdentity, identity)) throw moved
           }
           if (
             snapshot.spentSource?.epoch === identity.epoch ||
@@ -170,7 +172,7 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
               snapshot.commitOnce.incarnation === key.incarnation &&
               snapshot.commitOnce.epoch >= identity.epoch)
           )
-            throw new SlotOccupied()
+            throw occupied
           controlBuildContexts.set(stores.tx, {
             kind: 'build',
             source: expected,
@@ -189,8 +191,8 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
         },
       )
     } catch (error) {
-      if (error instanceof PreparationMoved) return 'moved'
-      if (error instanceof SlotOccupied) return 'occupied'
+      if (error === moved) return 'moved'
+      if (error === occupied) return 'occupied'
       if (fatalPersistenceFailure(error)) throw error
       if (!entered) throw error
       if (

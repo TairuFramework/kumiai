@@ -102,16 +102,17 @@ export function createClearReportedHold<TTx extends GroupTransaction>(params: {
   return async function clearReportedHold(requested) {
     const key = { ...requested }
     const mutationID = crypto.randomUUID()
+    const noop = new ClearNoop()
     let release: (() => void) | undefined
     try {
       await capability.entry.run(
         { groupID: key.groupID, mutationID },
         async (reads) => {
           const lifetime = await reads.lifetime()
-          if (lifetime?.activeIncarnation !== key.incarnation) throw new ClearNoop()
+          if (lifetime?.activeIncarnation !== key.incarnation) throw noop
           const halt = (await reads.control(key.incarnation)).forkHalt
           // Legacy and internal halts never acquire app ownership from their event ID.
-          if (halt?.producer !== 'app-report') throw new ClearNoop()
+          if (halt?.producer !== 'app-report') throw noop
           const provenance = (await reads.checkpoints()).find(
             (row): row is AppHold =>
               row.kind === 'app-hold' &&
@@ -120,7 +121,7 @@ export function createClearReportedHold<TTx extends GroupTransaction>(params: {
               row.eventID === halt.eventID &&
               row.clearedAt === null,
           )
-          if (provenance === undefined) throw new ClearNoop()
+          if (provenance === undefined) throw noop
           capability.observeHold(key, await reads.control(key.incarnation))
           release = capability.prepareReportedHoldRelease(key, halt)
           return { expected: lifetime, value: { halt, provenance } }
@@ -167,7 +168,7 @@ export function createClearReportedHold<TTx extends GroupTransaction>(params: {
       )
       release?.()
     } catch (error) {
-      if (error instanceof ClearNoop) return
+      if (error === noop) return
       if (release !== undefined) {
         const lifetime = await capability.entry
           .read(key.groupID, (reads) => reads.lifetime())

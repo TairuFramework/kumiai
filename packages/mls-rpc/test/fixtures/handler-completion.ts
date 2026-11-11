@@ -18,7 +18,11 @@ import {
 import { coordinatorBinding } from '../../src/entry-capability.js'
 import { bindGroupBatchOptions } from '../../src/group-batch-binding.js'
 import { createHandlerCompletion } from '../../src/handler-completion.js'
-import type { OpenAppInput, PendingAppFrame } from '../../src/persistence-types.js'
+import type {
+  OpenAppInput,
+  OwnershipContextPort,
+  PendingAppFrame,
+} from '../../src/persistence-types.js'
 import { createAsyncLocalOwnershipContext } from './ownership-context.js'
 import { createGatedRegistryFixture } from './registry.js'
 import { registryHandle } from './registry-welcome.js'
@@ -26,7 +30,7 @@ import { createStorageFixture } from './storage-persistence.js'
 
 export async function completionFixture(
   mode: 'real-mls' | 'double',
-  supplied: boolean,
+  supplied: boolean | OwnershipContextPort,
   cap = 64,
   maxBatchWorkMs = 8,
 ) {
@@ -35,7 +39,12 @@ export async function completionFixture(
     id: crypto.randomUUID(),
     identity,
     mode,
-    ownershipContext: supplied ? createAsyncLocalOwnershipContext() : undefined,
+    ownershipContext:
+      supplied === true
+        ? createAsyncLocalOwnershipContext()
+        : supplied === false
+          ? undefined
+          : supplied,
   })
   const groups = fixture.ports.device.groups
   const life = (await groups.list()).find((value) => value.groupID !== 'group-B')
