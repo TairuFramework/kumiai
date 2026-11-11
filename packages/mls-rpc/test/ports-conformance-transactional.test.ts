@@ -18,6 +18,7 @@ import {
   testPendingGroupCryptoConformance,
 } from '@kumiai/rpc-conformance'
 import { nodeTypes } from 'ts-mls'
+import { expect } from 'vitest'
 
 import type { UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
@@ -44,6 +45,7 @@ import {
   testHandleAccess,
 } from './fixtures/real-group.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
+import { MemoryControlHandle } from './fixtures/sealed-memory-mls.js'
 import {
   createTransactionalAccess,
   createTransactionalStore,
@@ -208,9 +210,10 @@ testPendingGroupCryptoConformance({
 for (const mode of ['real-mls', 'double'] as const) {
   testGroupMLSConformance({
     createCapturedRecovery: () => createCapturedRealRecovery(true, mode),
-    createBoundRecovery: (binding, artifact) => {
-      const boundMode = artifact === 'native-commit' ? 'real-mls' : mode
-      return createRealBoundRecovery(
+    createBoundRecovery: async (binding, subject) => {
+      const boundMode = mode
+      const configured = new Set<UnmanagedHandleAccess>()
+      const fixture = await createRealBoundRecovery(
         async (member) => {
           member.handle = await registryHandle({
             mode: boundMode,
@@ -219,11 +222,18 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
           const store = createTransactionalStore(member.handle)
           const host = await createTransactionalAccess(member, store, {}, boundMode)
+          configured.add(host.access)
           return { access: host.access, control: store.control }
         },
-        { mode: boundMode },
+        { mode: boundMode, responderMode: subject === 'responder' ? boundMode : undefined },
         binding,
       )
+      if (subject === 'responder') {
+        expect(configured.has(fixture.responderAccess)).toBe(true)
+        if (boundMode === 'double')
+          expect(await fixture.responderHandle()).toBeInstanceOf(MemoryControlHandle)
+      }
+      return fixture
     },
     label: `createGroupMLS over ${mode} / transactional`,
     createGroup: async ({ size, id }) => {
@@ -268,7 +278,13 @@ for (const mode of ['real-mls', 'double'] as const) {
           const joined = other.members[0]
           if (joined == null) throw new Error('missing other member')
           const store = createTransactionalStore(joined.handle)
-          const host = await createTransactionalAccess(joined, store)
+          const host = await createTransactionalAccess(joined, store, {}, groupMode)
+          if (groupMode === 'double') {
+            expect(host.live()).toBeInstanceOf(MemoryControlHandle)
+            await host.access.readControl(async ({ handle }) => {
+              expect(handle).toBeInstanceOf(MemoryControlHandle)
+            })
+          }
           return {
             did: joined.identity.id,
             mls: createGroupMLS({

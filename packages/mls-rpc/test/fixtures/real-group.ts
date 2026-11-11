@@ -30,10 +30,12 @@ import type {
 import { createMemoryControlStore } from '@kumiai/rpc-conformance'
 import {
   bytesToBase64,
+  contentTypes,
   createCommit,
   decode,
   defaultProposalTypes,
   encode,
+  type KeyPackage,
   mlsMessageDecoder,
   mlsMessageEncoder,
   wireformats,
@@ -52,6 +54,8 @@ import {
   type LedgerEntrySlot,
 } from '../../src/mls.js'
 import { sealDeliveredEntries } from './delivered-entries.js'
+import { registryHandle } from './registry-welcome.js'
+import { buildMemoryCommit } from './sealed-memory-mls.js'
 import { createTransactionalStore, type TransactionalStore } from './transactional-access.js'
 
 const controls = new WeakMap<UnmanagedControlHandleAccess, ControlStore>()
@@ -136,7 +140,7 @@ export async function loadLifecyclePipelineFixture() {
       group: GroupHandle,
       identity: OwnIdentity,
       binding: ControllerBinding,
-    ) => Promise<{ message: Uint8Array }>
+    ) => Promise<{ message: Uint8Array; bundle: { publicPackage: KeyPackage } }>
     agent(byte: number): OwnIdentity
     pipelineGroup(): Promise<{ group: GroupHandle; identity: OwnIdentity }>
     timedBinding(params: {
@@ -166,7 +170,11 @@ export async function createRealBoundRecovery(
     })
     return { access, control: testGroupMLSDependencies(access).control }
   },
-  options: { replaceStaleLeaf?: boolean; mode?: 'real-mls' | 'double' } = {},
+  options: {
+    replaceStaleLeaf?: boolean
+    mode?: 'real-mls' | 'double'
+    responderMode?: 'real-mls' | 'double'
+  } = {},
   bindingKind: 'root' | 'mbr' | 'membership' = 'root',
 ) {
   const fixture = await loadLifecyclePipelineFixture()
@@ -230,30 +238,63 @@ export async function createRealBoundRecovery(
     entrySlot: member.slot,
     recoveryBinding: async () => offered,
   })
+  let modelSource =
+    options.mode === 'double'
+      ? await registryHandle({ mode: 'double', handle: source, options: {} })
+      : source
+  const responderSlot = createLedgerEntrySlot()
+  const responderMember: RealMember = {
+    identity: alice,
+    slot: responderSlot,
+    get handle() {
+      return options.responderMode === 'double' ? modelSource : source
+    },
+    set handle(next) {
+      if (options.responderMode === 'double') modelSource = next
+      else source = next
+    },
+  }
+  const responderBackend =
+    options.responderMode === undefined ? undefined : await makeAccess(responderMember)
+  const responderAccess =
+    responderBackend?.access ??
+    testHandleAccess({
+      handle: () => (options.responderMode === 'double' ? modelSource : source),
+      adopt: (next) => {
+        if (options.responderMode === 'double') modelSource = next
+        else source = next
+      },
+    })
   const responder = createGroupMLS({
     identity: alice,
-    ...testGroupMLSDependencies(
-      testHandleAccess({
-        handle: () => source,
-        adopt: (next) => {
-          source = next
-        },
-      }),
-    ),
-    entrySlot: createLedgerEntrySlot(),
+    ...testGroupMLSDependencies(responderAccess, responderBackend?.control),
+    entrySlot: responderSlot,
   })
   return {
     requesterDID: bob.id,
     denialAliases: management.denialAliases,
-    buildRecoveryCommit: async () => ({
-      commit: await fixture.lowLevelExternal({
+    responderAccess,
+    responderHandle: () => responderAccess.read((handle) => handle),
+    buildRecoveryCommit: async () => {
+      const native = await fixture.lowLevelExternal({
         group: source,
         identity: bob,
         binding: cached,
         resync: source.findMemberLeafIndex(bob.id) != null,
-      }),
-      context: {},
-    }),
+      })
+      if (options.responderMode !== 'double') return { commit: native, context: {} }
+      const decoded = decode(mlsMessageDecoder, native)
+      if (
+        decoded?.wireformat !== wireformats.mls_public_message ||
+        decoded.publicMessage.content.contentType !== contentTypes.commit ||
+        decoded.publicMessage.content.commit.path === undefined
+      )
+        throw new Error('Missing external path')
+      const { commit } = await buildMemoryCommit(modelSource, {
+        external: { leaf: decoded.publicMessage.content.commit.path.leafNode, identity: bob },
+      })
+      return { commit, context: {} }
+    },
     requester,
     responder,
     ratchet: async () => {
@@ -283,14 +324,38 @@ export async function createRealBoundRecovery(
           }),
         })
         const entries = renewed.newGroup.ledgerTokens.slice(current.ledgerTokens.length)
+        let commit = renewed.commitMessage
+        let sealSource = current
+        if (options.mode === 'double') {
+          const modelAuthor = await registryHandle({ mode: 'double', handle: group, options: {} })
+          const leaf =
+            renewed.newGroup.state.ratchetTree[renewed.newGroup.state.privatePath.leafIndex * 2]
+          if (leaf?.nodeType !== 1) throw new Error('Missing renewed root leaf')
+          commit = (await buildMemoryCommit(modelAuthor, { entries, updatedLeaf: leaf.leaf }))
+            .commit
+          sealSource = modelAuthor
+        }
+        if (options.responderMode === 'double') {
+          await source.processMessage({ message: renewed.commitMessage })
+        }
         const applied = await responder.processCommit({
-          commit: renewed.commitMessage,
+          commit: options.responderMode === 'double' ? commit : renewed.commitMessage,
           context: {
             senderDID: bob.id,
-            sealedEntries: await sealDeliveredEntries(current, entries),
+            sealedEntries: await sealDeliveredEntries(
+              options.responderMode === 'double' ? sealSource : group,
+              entries,
+            ),
           },
         })
+        if (options.mode === 'double' && options.responderMode !== 'double') {
+          await modelSource.processMessage({ message: commit })
+        }
         if (!applied.advanced) throw new Error('Root-bound requester leaf was not installed')
+        if (options.responderMode === 'double')
+          modelSource = await responderAccess.read((handle) => handle)
+        else if (options.responderMode !== undefined)
+          source = await responderAccess.read((handle) => handle)
       }
       const log = await management.nextLog(op)
       const author = await bareTestHandle(source)
@@ -309,26 +374,50 @@ export async function createRealBoundRecovery(
             })
       if (result == null) throw new Error('Missing log commit')
       const entries = result.newGroup.ledgerTokens.slice(source.ledgerTokens.length)
+      let commit = result.commitMessage
+      let sealSource = author
+      let authored = result.newGroup
+      if (options.mode === 'double') {
+        const after = new Set(result.newGroup.listMembers().map(({ id }) => id))
+        const removes = source
+          .listMembers()
+          .filter(({ id }) => !after.has(id))
+          .map(({ id }) => id)
+        const built = await buildMemoryCommit(modelSource, { entries, removes, adopt: true })
+        commit = built.commit
+        sealSource = modelSource
+        authored = built.next
+        if (options.responderMode === undefined) modelSource = built.next
+      }
+      if (responderBackend !== undefined) {
+        // This is the responder's own authored transition, installed through its configured backend.
+        await responderAccess.replace(authored)
+        if (options.responderMode === 'double')
+          modelSource = await responderAccess.read((handle) => handle)
+      }
       source = result.newGroup
       return {
-        commit: result.commitMessage,
+        commit,
         entries,
         context: {
           senderDID: alice.id,
-          sealedEntries: await sealDeliveredEntries(author, entries),
+          sealedEntries: await sealDeliveredEntries(sealSource, entries),
         },
       }
     },
-    buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => ({
-      commit: (
-        await fixture.rawAdd(
-          source,
-          management.newcomer,
-          await management.admissionBinding(authority),
-        )
-      ).message,
-      context: { senderDID: alice.id },
-    }),
+    buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => {
+      const added = await fixture.rawAdd(
+        source,
+        management.newcomer,
+        await management.admissionBinding(authority),
+      )
+      if (options.mode !== 'double')
+        return { commit: added.message, context: { senderDID: alice.id } }
+      const { commit } = await buildMemoryCommit(modelSource, {
+        adds: [added.bundle.publicPackage],
+      })
+      return { commit, context: { senderDID: alice.id } }
+    },
   }
 }
 

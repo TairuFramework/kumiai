@@ -1,13 +1,14 @@
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import {
-  decodeClientState,
-  encodeClientState,
+  createKeyPackageBundle,
   type GroupHandle,
   ledgerEntryDigest,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 
 import type { UnmanagedHandleAccess } from '../../src/access.js'
+import type { MemoryLeafCommit } from './memory-leaves.js'
 import {
   buildRealCommit,
   buildRealExternalCommit,
@@ -18,21 +19,15 @@ import {
 } from './real-group.js'
 import { registryHandle } from './registry-welcome.js'
 import {
+  buildMemoryCommit,
   frameMemoryCommit,
   MemoryControlHandle,
   memoryModel,
-  restoreMemoryControlHandle,
 } from './sealed-memory-mls.js'
 
-const { encodeMemoryCommit, tagMemoryCommit } = (await import(
+const { tagMemoryCommit } = (await import(
   new URL('../../../rpc/test/fixtures/memory-group-mls.ts', import.meta.url).href
 )) as {
-  encodeMemoryCommit(
-    epoch: number,
-    did: string,
-    entries: Array<string>,
-    options: Record<string, unknown>,
-  ): Uint8Array
   tagMemoryCommit(commit: Uint8Array, authenticator: Uint8Array): Uint8Array
 }
 
@@ -64,18 +59,7 @@ export async function buildPortCommit(
   options: { removes?: number; adds?: boolean } = {},
 ) {
   if (mode === 'real-mls') return buildRealCommit(group, options)
-  const state = decodeClientState(encodeClientState(group.committer.handle.state))
-  if (state === undefined) throw new Error('Missing memory author state')
-  const next = await restoreMemoryControlHandle({
-    state,
-    credential: group.committer.handle.credential,
-    ledgerEntries: group.committer.handle.ledgerTokens,
-    options: {
-      resolveLedgerEntries: group.resolveLedgerEntries,
-      keyRetention: { retainKeysForEpochs: 4 },
-    },
-  })
-  const model = memoryModel(next)
+  const newcomer = options.adds === true ? randomIdentity() : undefined
   const bodies =
     options.removes === undefined
       ? [
@@ -83,9 +67,9 @@ export async function buildPortCommit(
             identity: group.committer.identity,
             entry: {
               groupID: group.committer.handle.groupID,
-              type: 'note',
-              subject: group.committer.identity.id,
-              value: crypto.randomUUID(),
+              type: newcomer === undefined ? 'note' : 'kumiai.role',
+              subject: newcomer?.id ?? group.committer.identity.id,
+              value: newcomer === undefined ? crypto.randomUUID() : 'member',
             },
           }),
         ]
@@ -94,14 +78,15 @@ export async function buildPortCommit(
   const removed = options.removes === undefined ? undefined : group.members[options.removes]
   if (options.removes !== undefined && removed === undefined)
     throw new Error('Missing removal member')
-  const commit = frameMemoryCommit(
-    model.buildCommit(bodies, {
-      ...(removed === undefined ? {} : { removes: [removed.identity.id] }),
-      ...(options.adds === true ? { adds: [randomIdentity().id] } : {}),
-    }),
-    group.committer.handle.groupID,
-  )
-  await model.adopt(commit)
+  const { commit, next } = await buildMemoryCommit(group.committer.handle, {
+    entries: bodies,
+    adds:
+      newcomer === undefined
+        ? undefined
+        : [(await createKeyPackageBundle({ identity: newcomer })).publicPackage],
+    removes: removed === undefined ? undefined : [removed.identity.id],
+    adopt: true,
+  })
   group.committer.handle = next
   return commit
 }
@@ -140,21 +125,27 @@ export async function buildPortExternalCommit(
   if (mode === 'real-mls') return buildRealExternalCommit(group, params)
   const member = group.members[params.rejoining]
   if (member === undefined) throw new Error('Missing external member')
-  const model = memoryModel(group.committer.handle)
-  const options = { external: true, authenticator: model.authenticator() }
-  return {
-    genuine: frameMemoryCommit(
-      encodeMemoryCommit(model.epoch(), member.identity.id, [], options),
-      group.committer.handle.groupID,
+  const bundle = await createKeyPackageBundle({ identity: member.identity })
+  const genuine = (
+    await buildMemoryCommit(group.committer.handle, {
+      external: { leaf: bundle.publicPackage.leafNode, identity: member.identity },
+    })
+  ).commit
+  const frame = decode(mlsMessageDecoder, genuine)
+  if (frame?.wireformat !== wireformats.mls_private_message)
+    throw new Error('Missing model external frame')
+  const decoded = JSON.parse(
+    new TextDecoder().decode(frame.privateMessage.ciphertext),
+  ) as MemoryLeafCommit
+  decoded.committerDID = params.forgeAs
+  const forged = frameMemoryCommit(
+    tagMemoryCommit(
+      new TextEncoder().encode(JSON.stringify(decoded)),
+      memoryModel(group.committer.handle).authenticator(),
     ),
-    forged: frameMemoryCommit(
-      encodeMemoryCommit(model.epoch(), params.forgeAs, [], {
-        ...options,
-        signerDID: member.identity.id,
-      }),
-      group.committer.handle.groupID,
-    ),
-  }
+    group.committer.handle.groupID,
+  )
+  return { genuine, forged }
 }
 
 export function portAccess(access: UnmanagedHandleAccess, mode: PortMode): UnmanagedHandleAccess {
@@ -179,12 +170,7 @@ export function portAccess(access: UnmanagedHandleAccess, mode: PortMode): Unman
 }
 
 // These witnesses require native signed proposal/path artifacts outside the model's closed wire subset.
-const nativeArtifactGroups = new Set([
-  'recovery-dry-run',
-  'confirmation-exporter',
-  'roster-leaf-reuse',
-  'roster-admission',
-])
+const nativeArtifactGroups = new Set(['recovery-dry-run', 'confirmation-exporter'])
 export function portMode(mode: PortMode, id: string): PortMode {
   return mode === 'double' && nativeArtifactGroups.has(id) ? 'real-mls' : mode
 }

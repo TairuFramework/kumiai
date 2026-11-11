@@ -1,9 +1,11 @@
+import type { OwnIdentity } from '@kokuin/token'
 import { createFullIdentity, getSignatureInfo, normalizeDID } from '@kokuin/token'
 import {
   buildGroupAnchorExtension,
   buildLedgerHeadExtension,
   type ClientState,
   type CommitPolicyContext,
+  CommitRejectedError,
   CommitValidationUnavailableError,
   computeHead,
   controllerOf,
@@ -67,6 +69,8 @@ import {
   type EpochReceiverData,
   encode,
   type GenerationSecret,
+  type KeyPackage,
+  type LeafNode,
   mlsMessageDecoder,
   mlsMessageEncoder,
   type PrivateMessage,
@@ -89,6 +93,14 @@ import {
   bindSourceControlPrimitives,
   type ManagedBuildInput,
 } from '../../src/registry/source-control-commands.js'
+import {
+  encodeMemoryKeyPackage,
+  encodeMemoryLeaf,
+  type MemoryLeafCommit,
+  memoryExternalSignatureInput,
+  memoryLeafProjection,
+  verifyMemoryLeafInputs,
+} from './memory-leaves.js'
 import { requireValue } from './require-value.js'
 
 type MemoryMLS = GroupMLS & {
@@ -116,17 +128,8 @@ const memoryModule = (await import(
   new URL('../../../rpc/test/fixtures/memory-group-mls.ts', import.meta.url).href
 )) as {
   verifyMemoryCommitTag(bytes: Uint8Array, authenticator: Uint8Array): boolean
-  decodeMemoryCommit(bytes: Uint8Array): {
-    epoch: number
-    committerDID: string
-    entryIDs: Array<string>
-    external?: boolean
-    adds?: Array<string>
-    removes?: Array<string>
-    head?: string
-    invalidContent?: true
-    missingProposal?: true
-  } | null
+  decodeMemoryCommit(bytes: Uint8Array): MemoryLeafCommit | null
+  tagMemoryCommit(bytes: Uint8Array, authenticator: Uint8Array): Uint8Array
   memoryCheckpointFrame(body: Record<string, unknown>, secret: Uint8Array): Uint8Array
   createMemoryGroupMLS(params: {
     openEntries?: (blob: Uint8Array) => Uint8Array | Promise<Uint8Array>
@@ -157,7 +160,7 @@ const { verifyDeviceEntry } = (await import(
   ): Promise<boolean>
 }
 const { assertSenderNotLapsed } = (await import(
-  new URL('../../../mls/src/lifecycle.ts', import.meta.url).href
+  new URL('../../../mls/lib/lifecycle.js', import.meta.url).href
 )) as {
   assertSenderNotLapsed(params: {
     group: GroupHandle
@@ -175,7 +178,7 @@ const { buildCommitPolicyContext } = (await import(
       baseRoster: GroupHandle['roster']
       candidateRoster: GroupHandle['roster']
       entryIDs: Array<string>
-      enactedDeviceEntries: []
+      enactedDeviceEntries: Array<{ subject: string; op: DeviceValue['op'] }>
     },
   ): CommitPolicyContext
 }
@@ -230,6 +233,54 @@ function verifyMemoryCommitTag(commit: Uint8Array, authenticator: Uint8Array): b
     return false
   }
 }
+
+const { prepareLifecycleGate, rejectionReason } = (await import(
+  new URL('../../../mls/lib/lifecycle.js', import.meta.url).href
+)) as {
+  prepareLifecycleGate(params: {
+    group: GroupHandle
+    entries: Array<VerifiedLedgerEntry>
+    candidateRegistry: GroupHandle['registry']
+    context: CommitPolicyContext
+    externalLeaf?: LeafNode
+  }): Promise<{
+    check(incoming: {
+      kind: 'commit'
+      senderLeafIndex?: number
+      proposals: Array<ProposalWithSender>
+    }): Promise<void>
+    postApply(state: ClientState): Promise<void>
+  }>
+  rejectionReason(error: unknown): 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
+}
+const { verifyLeafCredential } = (await import(
+  new URL('../../../mls/lib/authentication.js', import.meta.url).href
+)) as {
+  verifyLeafCredential(
+    credential: LeafNode['credential'],
+    key: Uint8Array,
+    deps: {
+      crypto: GroupHandle['crypto']
+      judging(): { registry: GroupHandle['registry']; stage: 'full'; mode: 'admit' }
+      deviceDenySet(): ReadonlySet<string>
+    },
+  ): Promise<void>
+}
+function memoryRejection(
+  error: unknown,
+  proposals: Array<ProposalWithSender>,
+  senderLeafIndex?: number,
+) {
+  const rejected = new CommitRejectedError({
+    proposals,
+    senderLeafIndex,
+    reason: rejectionReason(error),
+  })
+  rejected.cause = error
+  return rejected
+}
+
+const projectedLeaves = new WeakMap<MemoryMLS, Map<string, LeafNode>>()
 
 const suspendedProjections = new WeakSet<MemoryMLS>()
 const verifiedLedgers = new WeakMap<MemoryMLS, Map<string, VerifiedLedgerEntry>>()
@@ -319,7 +370,14 @@ function model(
   })
   const mls: MemoryMLS = {
     ...raw,
-    adopt: (commit) => raw.adopt(memoryCommitBody(commit, credential.groupID)),
+    adopt: async (commit) => {
+      const body = memoryCommitBody(commit, credential.groupID)
+      const parsed = memoryModule.decodeMemoryCommit(body)
+      if (parsed === null) throw new Error('Invalid model commit')
+      const leaves = memoryLeafProjection(parsed)
+      await raw.adopt(body)
+      for (const [did, leaf] of leaves) projectedLeaves.get(mls)?.set(did, leaf)
+    },
     readCommitHeader: (commit) => {
       try {
         return raw.readCommitHeader(memoryCommitBody(commit, credential.groupID))
@@ -327,12 +385,17 @@ function model(
         return Promise.resolve(null)
       }
     },
-    processCommit: ({ commit, ...params }) =>
-      raw.processCommit({
-        ...params,
-        commit: memoryCommitBody(commit, credential.groupID),
-      }),
+    processCommit: async ({ commit, ...params }) => {
+      const body = memoryCommitBody(commit, credential.groupID)
+      const parsed = memoryModule.decodeMemoryCommit(body)
+      if (parsed === null) throw new Error('Invalid model commit')
+      const leaves = memoryLeafProjection(parsed)
+      const result = await raw.processCommit({ ...params, commit: body })
+      if (result.applied) for (const [did, leaf] of leaves) projectedLeaves.get(mls)?.set(did, leaf)
+      return result
+    },
   }
+  projectedLeaves.set(mls, new Map())
   verifiedLedgers.set(mls, verified)
   if (restore) {
     try {
@@ -422,7 +485,11 @@ function envelope(state: ClientState, mls: MemoryMLS): ClientState {
       !changingEpoch && index % 2 === 1 ? structuredClone(state.ratchetTree[index]) : undefined,
   )
   for (const [index, did] of slots) {
-    const held = leaves.get(normalizeDID(did))
+    const projected = projectedLeaves.get(mls)?.get(normalizeDID(did))
+    const held =
+      projected === undefined
+        ? leaves.get(normalizeDID(did))
+        : { nodeType: 1 as const, leaf: projected }
     if (held !== undefined) tree[index * 2] = structuredClone(held)
     else {
       // Only floating did:key leaves are synthesised in this independent wire model.
@@ -988,7 +1055,15 @@ export class MemoryControlHandle extends GroupHandle {
     if (decodeMemoryCommit(commit) === null) return this.#projection().readCommitHeader(commit)
     const header = await this.#mls.readCommitHeader(commit)
     if (header === null) return null
-    const authenticated = verifyMemoryCommitTag(commit, this.#mls.authenticator())
+    let authenticated = verifyMemoryCommitTag(commit, this.#mls.authenticator())
+    const parsed = decodeMemoryCommit(commit)
+    if (authenticated && parsed?.external === true && parsed.externalLeaf !== undefined) {
+      try {
+        await verifyMemoryLeafInputs(this, parsed)
+      } catch {
+        authenticated = false
+      }
+    }
     return {
       epoch: BigInt(header.epoch),
       ...(authenticated && header.committerDID !== undefined
@@ -1036,9 +1111,8 @@ export class MemoryControlHandle extends GroupHandle {
         )
       // A closed wire subset cannot silently discard unsupported proposal or path evidence.
       if (
-        this.anchor.controller != null ||
-        commit.external ||
-        commit.adds?.length ||
+        (commit.external === true && commit.externalLeaf === undefined) ||
+        (Boolean(commit.adds?.length) && commit.keyPackages === undefined) ||
         (commit.entryIDs.length === 0 &&
           commit.head !== undefined &&
           commit.head !== this.#mls.authenticatedLedgerHead()) ||
@@ -1059,6 +1133,10 @@ export class MemoryControlHandle extends GroupHandle {
               'tag',
               'invalidContent',
               'missingProposal',
+              'keyPackages',
+              'updatedLeaf',
+              'externalLeaf',
+              'externalSignature',
             ].includes(field),
         )
       )
@@ -1067,7 +1145,7 @@ export class MemoryControlHandle extends GroupHandle {
       const leaf = sender === undefined ? undefined : this.state.ratchetTree[sender.leafIndex * 2]
       if (
         sender === undefined ||
-        !this.roster.roles.has(normalizeDID(sender.id)) ||
+        (this.anchor.controller == null && !this.roster.roles.has(normalizeDID(sender.id))) ||
         leaf?.nodeType !== 1 ||
         !(await this.context.authService.validateCredential(
           leaf.leaf.credential,
@@ -1083,16 +1161,38 @@ export class MemoryControlHandle extends GroupHandle {
         const id = ledgerEntryDigest(token)
         if (!missing.includes(id)) continue
         const verified = await verifyLedgerEntry({ token })
-        if (
-          verified === null ||
-          verified.entry.type !== 'note' ||
-          verified.entry.groupID !== this.groupID
-        )
+        if (verified === null || verified.entry.groupID !== this.groupID)
           throw new Error('Unsupported memory ledger effect')
         resolved.set(id, token)
       }
       if (commit.entryIDs.some((id) => !resolved.has(id)))
         throw new MissingLedgerEntriesError(commit.entryIDs)
+      const incomingEntries = entries.map((token) => {
+        const verified = verifiedLedgers.get(this.#mls)?.get(token)
+        return { token, entryID: ledgerEntryDigest(token), verified }
+      })
+      const verifiedEntries = await Promise.all(
+        incomingEntries.map(async ({ token, entryID }) => {
+          const verified = await verifyLedgerEntry({ token })
+          if (verified === null) throw new Error('Invalid memory ledger signature')
+          return { token, entryID, verified }
+        }),
+      )
+      const folded = await foldEnvelope({
+        entries: verifiedEntries,
+        baseRoster: this.roster,
+        baseRegistry: this.registry,
+        groupID: this.groupID,
+        context:
+          this.anchor.controller == null
+            ? undefined
+            : {
+                controllerID: this.anchor.controller,
+                memberController: (did) => this.bindingOfDID(did)?.controller,
+              },
+      })
+      if (!folded.ok) throw memoryRejection(folded.error, [])
+      const leafInputs = await verifyMemoryLeafInputs(this, commit)
       const removedLeaves = new Set<number>()
       const proposals: Array<ProposalWithSender> = (commit.removes ?? []).map((did) => {
         const removed = this.findMemberLeafIndex(did)
@@ -1106,6 +1206,34 @@ export class MemoryControlHandle extends GroupHandle {
           proposal: { proposalType: defaultProposalTypes.remove, remove: { removed } },
         }
       })
+      for (const value of leafInputs.packages.values())
+        proposals.push({
+          senderLeafIndex: sender.leafIndex,
+          proposal: { proposalType: defaultProposalTypes.add, add: { keyPackage: value } },
+        })
+      if (commit.external === true) {
+        if (
+          commit.entryIDs.length !== 0 ||
+          commit.adds?.length ||
+          commit.removes?.length ||
+          leafInputs.updated !== undefined
+        )
+          throw new Error('Unsupported memory external effects')
+        proposals.push({
+          senderLeafIndex: undefined,
+          proposal: {
+            proposalType: defaultProposalTypes.external_init,
+            externalInit: { kemOutput: fromB64U(requireValue(commit.externalSignature)) },
+          },
+        })
+        proposals.push({
+          senderLeafIndex: undefined,
+          proposal: {
+            proposalType: defaultProposalTypes.remove,
+            remove: { removed: sender.leafIndex },
+          },
+        })
+      }
       if (commit.entryIDs.length !== 0) {
         if (commit.head === undefined) throw new Error('Missing memory ledger head')
         proposals.push({
@@ -1122,20 +1250,56 @@ export class MemoryControlHandle extends GroupHandle {
           },
         })
       }
-      if (
-        defaultCommitPolicy({
-          incoming: { kind: 'commit', senderLeafIndex: sender.leafIndex, proposals },
-          context: buildCommitPolicyContext(this, {
-            baseRoster: this.roster,
-            candidateRoster: this.roster,
-            entryIDs: commit.entryIDs,
-            enactedDeviceEntries: [],
-          }),
-        }) !== 'accept'
-      )
-        throw new Error('Memory commit refused by default policy')
+      const context = buildCommitPolicyContext(this, {
+        baseRoster: this.roster,
+        candidateRoster: folded.roster,
+        entryIDs: commit.entryIDs,
+        enactedDeviceEntries: verifiedEntries
+          .filter(({ verified }) => verified.entry.type === DEVICE_ENTRY_TYPE)
+          .map(({ verified }) => ({
+            subject: normalizeDID(verified.entry.subject),
+            op: (verified.entry.value as DeviceValue).op,
+          })),
+      })
+      if (commit.external === true) context.externalCommitDID = commit.committerDID
+      const incoming = {
+        kind: 'commit' as const,
+        senderLeafIndex: commit.external === true ? undefined : sender.leafIndex,
+        proposals,
+      }
+      let lifecycle: Awaited<ReturnType<typeof prepareLifecycleGate>>
+      try {
+        for (const value of leafInputs.packages.values())
+          await verifyLeafCredential(value.leafNode.credential, value.leafNode.signaturePublicKey, {
+            crypto: this.crypto,
+            judging: () => ({ registry: folded.registry, stage: 'full', mode: 'admit' }),
+            deviceDenySet: () =>
+              new Set(
+                [...folded.registry.devices]
+                  .filter(([, record]) => record.status === 'revoked')
+                  .map(([did]) => did),
+              ),
+          })
+        lifecycle = await prepareLifecycleGate({
+          group: this,
+          entries: verifiedEntries.map(({ verified }) => verified),
+          candidateRegistry: folded.registry,
+          context,
+          externalLeaf: leafInputs.external,
+        })
+        await lifecycle.check(incoming)
+      } catch (error) {
+        throw memoryRejection(error, proposals, incoming.senderLeafIndex)
+      }
+      if (this.anchor.controller == null && defaultCommitPolicy({ incoming, context }) !== 'accept')
+        throw new CommitRejectedError({
+          proposals,
+          senderLeafIndex: incoming.senderLeafIndex,
+          reason: 'policy',
+        })
       const previous = this.#mls.serializeState()
       const view = structuredClone(this.state)
+      const priorLeaves = new Map(projectedLeaves.get(this.#mls))
       try {
         const result = await this.#mls.processCommit({
           commit: message,
@@ -1151,10 +1315,16 @@ export class MemoryControlHandle extends GroupHandle {
         Object.assign(this.#view, envelope(this.#view, this.#mls))
         if (removedLeaves.has(this.#view.privatePath.leafIndex))
           this.#view.groupActiveState = { kind: 'removedFromGroup' }
+        try {
+          await lifecycle.postApply(this.#view)
+        } catch (error) {
+          throw memoryRejection(error, proposals, incoming.senderLeafIndex)
+        }
         await this.#refreshProjection()
         await opts?.persist?.(this, { holding })
       } catch (error) {
         this.#mls.restoreState(previous)
+        projectedLeaves.set(this.#mls, priorLeaves)
         Object.assign(this.#view, view)
         await this.#refreshProjection()
         throw error
@@ -1530,3 +1700,63 @@ export function sealedMemoryValidation(entryLabel = ENTRY_SEAL_LABEL): ControlVa
 }
 
 export const independentCheckpointFrame = memoryCheckpointFrame
+
+export async function buildMemoryCommit(
+  source: GroupHandle,
+  params: {
+    entries?: Array<string>
+    adds?: Array<KeyPackage>
+    removes?: Array<string>
+    updatedLeaf?: LeafNode
+    external?: { leaf: LeafNode; identity: OwnIdentity }
+    adopt?: boolean
+  } = {},
+) {
+  const state = decodeClientState(encodeClientState(source.state))
+  if (state === undefined) throw new Error('Missing model source state')
+  const next = await restoreMemoryControlHandle({
+    state,
+    credential: source.credential,
+    ledgerEntries: source.ledgerTokens,
+    options: {
+      resolveLedgerEntries: source.resolveLedgerEntries,
+      keyRetention: source.context.clientConfig?.keyRetentionConfig,
+    },
+  })
+  const model = memoryModel(next)
+  const adds = params.adds?.map((value) => {
+    if (!('identity' in value.leafNode.credential)) throw new Error('Missing Add credential')
+    return parseMLSCredentialIdentity(value.leafNode.credential.identity).id
+  })
+  const raw = model.buildCommit(params.entries, { adds, removes: params.removes })
+  const body = JSON.parse(new TextDecoder().decode(raw)) as MemoryLeafCommit
+  if (params.adds !== undefined)
+    body.keyPackages = Object.fromEntries(
+      params.adds.map((value, index) => [
+        requireValue(adds?.[index]),
+        encodeMemoryKeyPackage(value),
+      ]),
+    )
+  if (params.updatedLeaf !== undefined) body.updatedLeaf = encodeMemoryLeaf(params.updatedLeaf)
+  if (params.external !== undefined) {
+    body.external = true
+    body.committerDID = params.external.identity.id
+    body.signerDID = params.external.identity.id
+    body.externalLeaf = encodeMemoryLeaf(params.external.leaf)
+    body.externalSignature = toB64U(
+      await source.context.cipherSuite.signature.sign(
+        params.external.identity.privateKey,
+        memoryExternalSignatureInput(source, body),
+      ),
+    )
+  }
+  const commit = frameMemoryCommit(
+    memoryModule.tagMemoryCommit(
+      new TextEncoder().encode(JSON.stringify(body)),
+      model.authenticator(),
+    ),
+    source.groupID,
+  )
+  if (params.adopt) await model.adopt(commit)
+  return { commit, next }
+}

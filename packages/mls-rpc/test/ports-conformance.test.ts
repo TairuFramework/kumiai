@@ -29,6 +29,7 @@ import {
 import { nodeTypes } from 'ts-mls'
 import { expect, test } from 'vitest'
 
+import type { UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
@@ -55,7 +56,7 @@ import {
   testHandleAccess,
 } from './fixtures/real-group.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
-import { restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
+import { MemoryControlHandle, restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
 
 /**
@@ -251,9 +252,10 @@ for (const mode of ['real-mls', 'double'] as const) {
   testGroupMLSConformance({
     createCapturedRecovery: () => createCapturedRealRecovery(false, mode),
     label: `createGroupMLS over ${mode} / direct`,
-    createBoundRecovery: (binding, artifact) => {
-      const boundMode = artifact === 'native-commit' ? 'real-mls' : mode
-      return createRealBoundRecovery(
+    createBoundRecovery: async (binding, subject) => {
+      const boundMode = mode
+      const configured = new Set<UnmanagedHandleAccess>()
+      const fixture = await createRealBoundRecovery(
         async (member) => {
           member.handle = await registryHandle({
             mode: boundMode,
@@ -273,11 +275,18 @@ for (const mode of ['real-mls', 'double'] as const) {
             ),
             boundMode,
           )
+          configured.add(access)
           return { access, control: store.control }
         },
-        { mode: boundMode },
+        { mode: boundMode, responderMode: subject === 'responder' ? boundMode : undefined },
         binding,
       )
+      if (subject === 'responder') {
+        expect(configured.has(fixture.responderAccess)).toBe(true)
+        if (boundMode === 'double')
+          expect(await fixture.responderHandle()).toBeInstanceOf(MemoryControlHandle)
+      }
+      return fixture
     },
     createGroup: async ({ size, id }) => {
       const groupMode = portMode(mode, id)
