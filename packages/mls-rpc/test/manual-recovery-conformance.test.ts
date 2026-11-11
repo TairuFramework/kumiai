@@ -743,7 +743,10 @@ const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
 )) as {
   FakeHub: new () => LogHub &
-    MailboxHub & { published: Array<{ senderDID: string; topicID: string; payload: Uint8Array }> }
+    MailboxHub & {
+      published: Array<{ senderDID: string; topicID: string; payload: Uint8Array }>
+      subscriberCount(topicID: string): number
+    }
 }
 
 const { controlRecoveryClock } = (await import(
@@ -865,6 +868,27 @@ for (const producer of ['app-report', 'internal', 'legacy'] as const) {
         allowOpenFork: false,
       })
       const recovery = { timeoutMs: 3000, deadlineMs: 30_000, getDelayMs: () => 0 }
+      controlRecoveryClock()
+      // Subscribe the responder before the first request, whose deadline stays frozen.
+      let responder: GroupMLS | undefined
+      const remote = await liveManualPeer(
+        fixture.remote(),
+        { ...key, incarnation: 1 },
+        hub,
+        fixture.target,
+        recovery,
+        (mls) => {
+          responder = mls
+        },
+      )
+      owners.push(remote.owner)
+      await remote.owner.ready
+      if (responder === undefined) throw new Error('Missing recovery responder')
+      const rendezvous = rendezvousTopic(await responder.exportRecoverySecret())
+      await vi.waitFor(
+        () => expect(hub.subscriberCount(rendezvous), 'recovery responder subscription').toBe(1),
+        { timeout: 30_000, interval: 0 },
+      )
       const requester = await liveManualPeer(local, key, hub, fixture.target, recovery)
       owners.push(requester.owner)
       await requester.owner.ready
@@ -888,15 +912,6 @@ for (const producer of ['app-report', 'internal', 'legacy'] as const) {
       )
       const result = requester.owner.runManualRecovery(saved)
       void result.catch(() => {})
-      const remote = await liveManualPeer(
-        fixture.remote(),
-        { ...key, incarnation: 1 },
-        hub,
-        fixture.target,
-        recovery,
-      )
-      owners.push(remote.owner)
-      await remote.owner.ready
       await vi.waitFor(
         async () => {
           const diagnostics = {
@@ -916,18 +931,27 @@ for (const producer of ['app-report', 'internal', 'legacy'] as const) {
             })),
           }
           expect(requester.owner.installedKey().incarnation, JSON.stringify(diagnostics)).toBe(2)
+          const retired = await fixture.snapshot()
+          expect(retired.forkHalt, 'retired source fork halt').toEqual(before.forkHalt)
+          expect(retired.rejoin, 'retired source rejoin').toEqual(before.rejoin)
+          expect(retired.settledRejoins, 'retired source settlements').toEqual(
+            before.settledRejoins,
+          )
+          expect(
+            (await local.safety().status({ ...key, incarnation: 2 })).hold,
+            'destination hold',
+          ).toBeNull()
+          expect(
+            await storage.readManualRecovery(saved.id),
+            'manual recovery completion',
+          ).toMatchObject({
+            stage: 'completed',
+            destination: { ...key, incarnation: 2 },
+          })
         },
-        { timeout: 30_000 },
+        { timeout: 30_000, interval: 0 },
       )
       expect(await result).toEqual({ ...key, incarnation: 2 })
-      expect((await fixture.snapshot()).forkHalt).toEqual(before.forkHalt)
-      expect((await fixture.snapshot()).rejoin).toEqual(before.rejoin)
-      expect((await fixture.snapshot()).settledRejoins).toEqual(before.settledRejoins)
-      expect((await local.safety().status({ ...key, incarnation: 2 })).hold).toBeNull()
-      expect(await storage.readManualRecovery(saved.id)).toMatchObject({
-        stage: 'completed',
-        destination: { ...key, incarnation: 2 },
-      })
     } finally {
       for (const owner of owners) owner.dispose()
       await Promise.all(owners.map((owner) => owner.drained()))
@@ -944,6 +968,7 @@ test('manual confirmation rechecks durable authority after signing', async () =>
   const signing = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const owners: Array<api.RegistryPeer> = []
+  let signingSpy: { mockRestore(): void } | undefined
   try {
     await fixture.saveX('confirmed')
     await local.safety().reportFork(key, {
@@ -968,12 +993,14 @@ test('manual confirmation rechecks durable authority after signing', async () =>
       { timeoutMs: 1000, deadlineMs: 8000, getDelayMs: () => 0 },
       (mls) => {
         const sign = mls.signRecoveryConfirmation.bind(mls)
-        vi.spyOn(mls, 'signRecoveryConfirmation').mockImplementation(async (request) => {
-          const signature = await sign(request)
-          signing.resolve()
-          await release.promise
-          return signature
-        })
+        signingSpy = vi
+          .spyOn(mls, 'signRecoveryConfirmation')
+          .mockImplementation(async (request) => {
+            const signature = await sign(request)
+            signing.resolve()
+            await release.promise
+            return signature
+          })
       },
     )
     owners.push(requester.owner)
@@ -1023,7 +1050,8 @@ test('manual confirmation rechecks durable authority after signing', async () =>
     for (const owner of owners) owner.dispose()
     await Promise.all(owners.map((owner) => owner.drained()))
     await fixture.close()
-    vi.restoreAllMocks()
+    // Global restoration would reattach earlier fake-clock timer descriptors.
+    signingSpy?.mockRestore()
   }
 })
 
@@ -1192,14 +1220,25 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
             : undefined
         // Keep recovery deadlines independent of host load while crypto and storage settle.
         controlRecoveryClock()
+        let responder: GroupMLS | undefined
         const remote = await liveManualPeer(
           fixture.remote(),
           { ...key, incarnation: 1 },
           hub,
           fixture.target,
+          undefined,
+          (mls) => {
+            responder = mls
+          },
         )
         owners.push(remote.owner)
         await remote.owner.ready
+        if (responder === undefined) throw new Error('Missing recovery responder')
+        const rendezvous = rendezvousTopic(await responder.exportRecoverySecret())
+        await vi.waitFor(
+          () => expect(hub.subscriberCount(rendezvous), 'recovery responder subscription').toBe(1),
+          { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
+        )
         const requester = await liveManualPeer(local, key, hub, fixture.target, timing)
         owners.push(requester.owner)
         await requester.owner.ready
@@ -1217,19 +1256,21 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
               kind: 'pending',
               reason: 'target-behind',
             }),
-          { timeout: expiry === 'count' ? 90000 : 12000 },
+          { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
         )
         expect(await fixture.snapshot()).toEqual(before)
         const requestsBefore = requester.events.filter(
           (event) => (event as { phase?: string }).phase === 'started',
         ).length
+        // Spend the retry backoff without spending deadlines during asynchronous work.
+        await vi.advanceTimersByTimeAsync(1000)
         await vi.waitFor(
           () =>
             expect(
               requester.events.filter((event) => (event as { phase?: string }).phase === 'started')
                 .length,
             ).toBeGreaterThan(requestsBefore),
-          { timeout: expiry === 'count' ? 90000 : 6000 },
+          { timeout: expiry === 'count' ? 90000 : 6000, interval: 0 },
         )
         expect(await fixture.snapshot()).toEqual(before)
         const safety = api.createGroupSafety({
@@ -1261,7 +1302,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
             expect(retired.settledRejoins).toEqual(before.settledRejoins)
             expect((await local.safety().status(key)).manualRecovery?.kind).toBe('completed')
           },
-          { timeout: expiry === 'count' ? 90000 : 12000 },
+          { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
         )
         expect(await installing).not.toEqual(key)
         if (withheldCheckpoint !== null)
