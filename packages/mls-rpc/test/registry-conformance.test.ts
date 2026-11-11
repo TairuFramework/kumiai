@@ -3,6 +3,7 @@ import type { ConformanceRegistryFixture } from '@kumiai/rpc-conformance'
 import { testRegistryConformance } from '@kumiai/rpc-conformance'
 import { expect, expectTypeOf, test } from 'vitest'
 
+import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import {
   createGatedRegistryFixture as createRegistryFixture,
   type RegistryFixture,
@@ -10,10 +11,17 @@ import {
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
 
 for (const mode of ['real-mls', 'double'] as const) {
-  testRegistryConformance({
-    name: `memory persistence / ${mode}`,
-    createFixture: (options) => createRegistryFixture({ ...options, mode }),
-  })
+  for (const context of ['supplied', 'absent'] as const) {
+    testRegistryConformance({
+      name: `memory persistence / ${mode} / ownership context ${context}`,
+      createFixture: (options) =>
+        createRegistryFixture({
+          ...options,
+          mode,
+          ownershipContext: context === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
+        }),
+    })
+  }
 }
 
 expectTypeOf<RegistryFixture>().toExtend<ConformanceRegistryFixture<GroupHandle>>()
