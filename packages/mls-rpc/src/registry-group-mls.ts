@@ -92,7 +92,7 @@ import type {
   RegistryRecoverySource,
 } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
-import { validateRegistryHandle } from './registry/validation.js'
+import { registryOptions, validateRegistryHandle } from './registry/validation.js'
 import { clearGroupCondition } from './safety-conditions.js'
 
 export type RegistryGroupMLSParams = Omit<
@@ -507,7 +507,10 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
   }
   registryRosterSealers.set(lazy, (request, head) =>
     capability.entry.read(key.groupID, (reads) =>
-      sealRosterInReads(reads, request, head, params.recovery),
+      sealRosterInReads(reads, request, head, {
+        ...params.recovery,
+        options: registryOptions(params.recovery.options),
+      }),
     ),
   )
   const baseParams: Omit<GroupMLSParams, 'access'> = {

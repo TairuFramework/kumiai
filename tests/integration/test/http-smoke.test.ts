@@ -465,8 +465,12 @@ test('manual resync moves both members to a second HTTP hub', async () => {
   const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
     const response = await fetch(input, options)
     if (response.ok && typeof options?.body === 'string') {
-      const message: { payload: { prc?: string; iss: string; prm?: { topicID?: string } } } =
-        JSON.parse(options.body)
+      let message: { payload: { prc?: string; iss: string; prm?: { topicID?: string } } }
+      try {
+        message = JSON.parse(options.body)
+      } catch {
+        return response
+      }
       if (message.payload.prc === 'hub/v1/publish' && message.payload.prm?.topicID != null)
         publications.push({
           url: String(input),
@@ -477,6 +481,13 @@ test('manual resync moves both members to a second HTTP hub', async () => {
     return response
   })
   onTestFinished(() => requests.mockRestore())
+  await expect(
+    globalThis
+      .fetch('data:text/plain,fetch-spy-probe', { method: 'POST', body: 'not JSON' })
+      .then((response) => response.text()),
+    'the publication spy passes through non-JSON request bodies',
+  ).resolves.toBe('fetch-spy-probe')
+  expect(publications, 'non-JSON request bodies do not match a publication').toEqual([])
   const { hub, inviter, joiner } = await setup()
   const hubB = await startHttpHub()
   onTestFinished(async () => {

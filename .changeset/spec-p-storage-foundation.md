@@ -85,7 +85,7 @@ Phase 2.3b adds committed application leases, byte-level registry `seal`/`receiv
 Control settlement is epoch-scoped: walker consumption closes the saved build, `acceptedAs` is acknowledgement evidence only, and deadlines report provisional unknown without freeing the slot. Final outcomes use fresh IDs. Abandonment deletes executable material and leaves a durable spent-source marker. Welcome obligations survive separately. Internal rotation outcomes stay hidden from public outcome readers and callbacks, and public reserved-prefix operation IDs throw `TypeError`. Candidate adapters must accept the library rotation envelope through `decodeAutoRotationCandidate`. Before legacy activation, importing hosts supply a transaction-bound main-journal adapter or explicit null. An omitted decision for unmarked control state throws `LegacyJournalDecisionRequiredError`. Activation migrates every incarnation before callbacks or workers. Both memory models now authenticate commits against the saved source identity.
 
 Export candidate-free `inspectRecoveryGroupInfo`; captured recovery authenticates public advancement before preparing recovery while failed delivered copies preserve live control work and retry eligibility.
-Normalise scoped registry recovery options through the registry defaults so partial key retention options permit sealed recovery replies and manual resync.
+Normalise scoped registry recovery options through the registry defaults so partial or omitted key retention options permit sealed recovery replies and manual resync.
 
 Phase 2.3c adds durable application publication and retirement drainage:
 
