@@ -1,13 +1,13 @@
 # Plan 2.4 carry-forward (decisions, rulings, deferred minors, obligations)
 
-Plan 2.4 implements phase-2 integration on `feat/spec-p-phase-2`, through `16a28dc0`. Task 19 documents the result without committing.
+Plan 2.4 implements phase-2 integration on `feat/spec-p-phase-2`, through `16a28dc0`. Task 19 documents the result.
 Execution began at `96eb7eea`, after 2.3e. Tasks 1-18 and controller-added 4b-4e, 14b, 17b, 18b and D1-fix are reviewed.
-Task 16 includes r1/r2. Task 19's final controller gate remains outstanding. This file does not claim phase-end verification.
+Task 16 includes r1/r2. The phase-end controller gate is green at `60eccccd` (see Gates).
 Ephemeral: delete with the other phase-2 plans.
 
 ## Obligations for later sub-plans
 
-1. Merge stays held through the final controller gate. The merge message must identify `8bdfb683..10ad333e` as red intermediate commits.
+1. Merge to main needs the user's approval. The merge message must identify `8bdfb683..10ad333e` as red intermediate commits.
 2. Phase 3 owns real persistence providers and provider faults. Phase 4 owns package invalidation/rotation and restored-group resynchronisation.
    Phase 6 owns child-process SIGKILL evidence. Memory reconstruction, HTTP smoke and hub SQL tests do not close those gates.
 3. Q1=A remains binding: retain `RestoreWork.stage='invalidate'` and its full group list, refusing startup after declared restore.
@@ -39,6 +39,7 @@ Ephemeral: delete with the other phase-2 plans.
   A status or hook change remains undecided.
 - **Task 16:** the recovery responder catches exceptions silently (`packages/rpc/src/peer.ts`, captured responder path near line 2035).
   Joiners see `no-responder` / `no-reply`. Logging versus a host callback remains undecided. No logging change is included.
+  Controller leaning: a warn-level log through the peer logger.
 
 ## Rulings worth re-checking
 
@@ -78,13 +79,15 @@ Ephemeral: delete with the other phase-2 plans.
 - Task 16 repaired scoped recovery key-retention normalisation (`a95d8627`, `8cd41ee8`), including omitted/partial options and roster sealing.
   The storage-foundation changeset covers this repair. Lazy roster normalisation is not publicly reachable on the already-normalised owned path.
 - Task 17 uses injected fetch faults and SSE reconnection, public Welcome admission and a recovery-only peer binding.
-  The outage row forces a lost response after restart because the sender probes before sealing.
+  The outage row gates the first sealed publish, stops the hub and releases it, so the real fetch fails with `ECONNREFUSED`.
+  Response loss is confined to the reseal row.
   Task 17's unrelated loaded integration failures were assigned to 17b, rather than accepted as proof of a green full gate.
 - Task 17b classifies cross-sender ordering as independent outboxes, duplicate pre-completion delivery as at-least-once, and halt resumption as asynchronous.
   Tests now await sender settlement and durable completion. Completed messages retain their once-only assertion.
   Named waits and processCommit failure propagation were added in r1. The controller reviewed that timeout/bounding diff without another review round.
 - Task 18b classifies 128/130 pending rows as an incomplete default one-second wait, not lost entries.
   Recovery rows await target-behind events and manual completion. App-topic rows await subscription, anchor, pending completion and sender settlement.
+  The rpc `peer-app-topic.test.ts:130` row (`kloop @kumiai/rpc test/peer-app-topic.test.ts 10`) was a 50 ms flush plus a settlement race.
   These classifications do not classify the additional load rows listed below.
 - Accepted 2.3e seam rulings remain: no pristine precreated warm command, seed uses a drain witness without AbortSignal,
   `committedSender` is removed, and private accounting helpers have transitive coverage. A custom adapter wrapping transient failure in `GroupRestoreError` still rejects.
@@ -154,12 +157,21 @@ The b2 gate found none persisting, so the controller declined a Task 4f. That in
 
 ## Gates
 
-### Outstanding controller gate
+### Phase-end controller gate (GREEN at `60eccccd`, quiet machine, `CI=true`)
 
-Task 19 must not run Step 2. The controller must run `kbuild`, forced `ktypes` (**Cached: 0**) and `kcontracts`.
-It must also run `kunit` for rpc, mls-rpc, mls, mls-hub, broadcast and every hub-* implementation package.
-Run full `CI=true kintegration` with Postgres actually enabled. No new skips are accepted.
-Contract packages have no standalone unit files; their consumer wrappers provide executable coverage.
+| Gate | Result |
+| --- | --- |
+| build | exit 0 |
+| forced types | 30/30, **Cached: 0** |
+| mls-rpc | 10787 passed, 2 existing skips (168 files) |
+| rpc | 2934 (181 files) |
+| mls / mls-hub / broadcast | 1835 / 193 / 94 |
+| hub-server / hub-store / hub-tunnel / hub-wake | 284 / 199 / 109 / 45 |
+| hub-client / hub-http / hub-protocol | 54 / 20 / 51 |
+| integration (`CI=true`, Postgres container) | 599/599 (47 files), 0 skips |
+
+Contract packages have no standalone unit files; their consumer wrappers above provide executable coverage.
+`CI=true` fails setup when Postgres is unavailable, so the SQL rows ran rather than skipped.
 
 Integration setup uses `HOZON_POSTGRES_URL` when configured, otherwise starts `postgres:18-alpine` through Testcontainers.
 With `CI=true`, unavailable Postgres fails setup. Without it, Postgres rows can skip, which is incomplete evidence.
@@ -302,4 +314,4 @@ These four files sit outside the 48 contract wrappers and are included by full `
 | `http-smoke` | Real MLS × A × sealed memory registry/device persistence, real HTTP/node-sqlite hubs with injected server DID |
 
 The assembled files have earlier execution evidence in Tasks 6, 11-18, including both Task 18 stability loops.
-Their current post-18b full-suite execution remains part of the controller gate.
+All four ran in the phase-end `CI=true` integration gate (599/599).

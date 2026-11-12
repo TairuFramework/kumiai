@@ -87,6 +87,8 @@ Control settlement is epoch-scoped: walker consumption closes the saved build, `
 Export candidate-free `inspectRecoveryGroupInfo`; captured recovery authenticates public advancement before preparing recovery while failed delivered copies preserve live control work and retry eligibility.
 Normalise scoped registry recovery options through the registry defaults so partial or omitted key retention options permit sealed recovery replies and manual resync.
 Build the default registry crypto provider from unscoped crypto so genesis and later owner entries never reuse a released operation proxy.
+SQLite hub-store purge retries a snapshot conflict in a fresh topic transaction, up to three times, recomputing retention each attempt, so concurrent retained publications survive purge.
+`HubClient` receive readers now see a rejected receive channel result as an error, while a clean channel closure still ends the stream.
 
 Phase 2.3c adds durable application publication and retirement drainage:
 
