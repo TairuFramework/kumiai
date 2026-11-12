@@ -1,7 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
-import { createGroup as createMLSGroup, decodeKeyPackage, type Invite } from '@kumiai/mls'
+import {
+  createGroup as createMLSGroup,
+  decodeKeyPackage,
+  type Invite,
+  readMessageAAD,
+  readMessageEpoch,
+} from '@kumiai/mls'
 import {
   createKeyPackagePool,
   createLastResortProvisioner,
@@ -26,15 +32,18 @@ import {
   type GroupHandleRegistry,
   type GroupKey,
   type GroupSafety,
+  GroupUnavailableError,
   type MemoryStoreRows,
   type RegistryPeer,
 } from '@kumiai/mls-rpc'
 import {
+  createIncarnationStores,
   createMemoryDevicePersistence,
   createMemoryPackageStores,
   createMemoryTransaction,
+  memoryFaults,
 } from '@kumiai/mls-rpc/testing'
-import { createGroupPeer, type GroupPeer } from '@kumiai/rpc'
+import { createGroupPeer, type GroupCrypto, type GroupPeer } from '@kumiai/rpc'
 
 import { createDeterministicAtRestCodec } from '../../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { HttpHub } from './http-hub.js'
@@ -56,6 +65,8 @@ export type HttpMember = {
   outboxEvents(groupID: string): Promise<Array<OutboxEvent>>
   outboxEntries(groupID: string): Promise<Array<{ seq: number; status: string }>>
   rows(): MemoryStoreRows
+  dropPublishResponses(): void
+  loseState(groupID: string): void
   dispose(): Promise<void>
 }
 
@@ -97,7 +108,21 @@ export async function createHttpMember(params: {
   const db = createMemoryTransaction({ rows: params.rows ?? {} })
   const providerID = params.name
   const device = createMemoryDevicePersistence({ db, atRest, providerID, ownerDID: identity.id })
-  const connection = params.hub.connect(identity)
+  let losePublishResponses = false
+  const connection = params.hub.connect(identity, {
+    fetch: async (input, options) => {
+      const response = await globalThis.fetch(input, options)
+      if (losePublishResponses && response.ok && typeof options?.body === 'string') {
+        const message = JSON.parse(options.body)
+        if (message.payload.prc === 'hub/v1/publish') {
+          // Consume the real response only after the hub has stored the request.
+          await response.arrayBuffer()
+          throw new Error('HTTP publication response lost')
+        }
+      }
+      return response
+    },
+  })
   const entrySlot = createLedgerEntrySlot()
   const options = {
     keyRetention: { retainKeysForGenerations: 1000, maximumForwardRatchetSteps: 1000 },
@@ -235,31 +260,60 @@ export async function createHttpMember(params: {
           entrySlot,
         }),
       createPeer: async (current, peerOptions) => {
-        const access = await registry.access(current.groupID)
-        if (access.key.incarnation !== current.incarnation)
+        const access = peerOptions.recoveryOnly ? null : await registry.access(current.groupID)
+        if (access != null && access.key.incarnation !== current.incarnation)
           throw new Error('Peer incarnation changed')
         const ports = device.groups.ports(current)
         const hub = peerOptions.hub ?? connection
         const control = peerOptions.control ?? ports.control
-        const build = createControlBuildPort({
-          access,
-          control,
-          now: Date.now,
-          newID: () => crypto.randomUUID(),
-          resolveBuild: async (operation) => {
-            if (operation.kind === 'rotation') return { kind: 'rotation' }
-            const invitation = invitations.get(operation.id)
-            if (invitation == null) throw new Error(`Unknown invite ${operation.id}`)
-            const fetched = await connection.client.fetchKeyPackages({
-              did: invitation.invite.recipientDID,
-              count: 1,
-            })
-            const encoded = fetched.keyPackages[0]
-            const keyPackage = encoded == null ? null : decodeKeyPackage(encoded)
-            if (keyPackage == null) throw new Error('No valid HTTP key package')
-            return { kind: 'invite', keyPackage, invite: invitation.invite }
-          },
-        })
+        const build =
+          access == null
+            ? null
+            : createControlBuildPort({
+                access,
+                control,
+                now: Date.now,
+                newID: () => crypto.randomUUID(),
+                resolveBuild: async (operation) => {
+                  if (operation.kind === 'rotation') return { kind: 'rotation' }
+                  const invitation = invitations.get(operation.id)
+                  if (invitation == null) throw new Error(`Unknown invite ${operation.id}`)
+                  const fetched = await connection.client.fetchKeyPackages({
+                    did: invitation.invite.recipientDID,
+                    count: 1,
+                  })
+                  const encoded = fetched.keyPackages[0]
+                  const keyPackage = encoded == null ? null : decodeKeyPackage(encoded)
+                  if (keyPackage == null) throw new Error('No valid HTTP key package')
+                  return { kind: 'invite', keyPackage, invite: invitation.invite }
+                },
+              })
+        const unavailable = async (): Promise<never> => {
+          throw new GroupUnavailableError({ reason: 'state-unreadable' })
+        }
+        const groupCrypto: GroupCrypto =
+          access == null
+            ? {
+                epoch: () => peerOptions.mls.sendAdmission().epoch,
+                exportSecret: unavailable,
+                wrap: unavailable,
+                unwrap: unavailable,
+                sealEntries: unavailable,
+                openEntries: unavailable,
+                frameAAD: readMessageAAD,
+                frameEpoch: (bytes) => {
+                  const epoch = readMessageEpoch(bytes)
+                  return epoch == null ? null : Number(epoch)
+                },
+                pending: {
+                  list: () =>
+                    db.transact({ groupID: current.groupID, devicePackages: false }, async (tx) =>
+                      createIncarnationStores({ tx, key: current, atRest }).pending.list(),
+                    ),
+                  complete: (id) => peerOptions.completion.complete([id]),
+                },
+              }
+            : createGroupCrypto({ access })
         return createGroupPeer({
           ...peerOptions,
           openedDeliveryContext,
@@ -293,18 +347,34 @@ export async function createHttpMember(params: {
               },
             },
           },
-          crypto: createGroupCrypto({ access }),
-          checkpoints: createCheckpointService({ registry, key: current, identity }),
+          crypto: groupCrypto,
+          checkpoints:
+            access == null
+              ? peerOptions.checkpoints
+              : createCheckpointService({ registry, key: current, identity }),
           completion: createHandlerCompletion({ persistence: device.groups, key: current }),
           control,
-          prepareBuild: build.prepareBuild,
-          validation: createControlValidationPort({ access, identity, options }),
-          adopt: createControlAdoptionPort({ access, control }).adopt,
+          prepareBuild: build?.prepareBuild ?? unavailable,
+          validation:
+            access == null
+              ? { restoreValidation: unavailable }
+              : createControlValidationPort({ access, identity, options }),
+          adopt:
+            access == null ? unavailable : createControlAdoptionPort({ access, control }).adopt,
           readEvidence: () => device.groups.readEvidence(current),
           anchorStore: ports.anchor,
           appCursorStore: ports.cursor,
           appOutbox: ports.outbox,
-          appPublication: createRegistryAppPublication(access),
+          appPublication:
+            access == null
+              ? {
+                  assertRoot() {
+                    throw new GroupUnavailableError({ reason: 'state-unreadable' })
+                  },
+                  prepare: unavailable,
+                  snapshot: unavailable,
+                }
+              : createRegistryAppPublication(access),
           appOutboxLimit: 128,
           deliverWelcome: async (obligation) => {
             const invitation = invitations.get(obligation.opID)
@@ -479,6 +549,18 @@ export async function createHttpMember(params: {
       )
     },
     rows: () => db.snapshot(),
+    dropPublishResponses() {
+      losePublishResponses = true
+    },
+    loseState(groupID) {
+      if (!shuttingDown) throw new Error('Dispose the HTTP member before losing its state')
+      const keys = [...(db.snapshot().state?.keys() ?? [])]
+        .filter((key) => JSON.parse(key)[0] === groupID)
+        .sort((left, right) => JSON.parse(right)[1] - JSON.parse(left)[1])
+      const key = keys[0]
+      if (key == null) throw new Error(`No sealed state for ${groupID}`)
+      memoryFaults(db).forceCommittedRow('state', key, undefined)
+    },
     dispose() {
       if (disposal != null) return disposal
       shuttingDown = true

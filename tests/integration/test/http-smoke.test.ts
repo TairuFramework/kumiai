@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { OwnIdentity } from '@kokuin/token'
+import { decodeClientState } from '@kumiai/mls'
+import { judgeWelcomeAdmission } from '@kumiai/mls-hub'
 import * as mlsRPC from '@kumiai/mls-rpc'
 import {
   createMemoryDevicePersistence,
@@ -1067,3 +1069,383 @@ for (const readinessFails of [true, false]) {
     }
   })
 }
+
+type PublicationAttempt = { senderDID: string; topicID: string; publishID: string; payload: string }
+
+function observePublications(
+  params: { dropResponse?: (attempt: PublicationAttempt) => boolean } = {},
+) {
+  const fetch = globalThis.fetch.bind(globalThis)
+  const attempts: Array<PublicationAttempt> = []
+  const failures: Array<string> = []
+  const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    let procedure: string | undefined
+    let attempt: PublicationAttempt | undefined
+    if (typeof options?.body === 'string') {
+      try {
+        const message: {
+          payload: {
+            prc?: string
+            iss: string
+            prm?: { topicID: string; publishID?: string; payload: string }
+          }
+        } = JSON.parse(options.body)
+        const { prc, iss, prm } = message.payload
+        procedure = prc
+        if (prc === 'hub/v1/publish' && typeof prm?.publishID === 'string') {
+          attempt = {
+            senderDID: iss,
+            topicID: prm.topicID,
+            publishID: prm.publishID,
+            payload: prm.payload,
+          }
+          attempts.push(attempt)
+        }
+      } catch {
+        // Unrelated non-JSON fetch bodies pass through unchanged.
+      }
+    }
+    let response: Response
+    try {
+      response = await fetch(input, options)
+    } catch (error) {
+      if (procedure != null) failures.push(procedure)
+      throw error
+    }
+    if (response.ok && attempt != null && params.dropResponse?.(attempt)) {
+      await response.arrayBuffer()
+      throw new Error('HTTP publication response lost once')
+    }
+    return response
+  })
+  onTestFinished(() => requests.mockRestore())
+  return { attempts, failures }
+}
+
+async function ownLeaf(member: HttpMember, name: string, key: mlsRPC.GroupKey) {
+  const row = await inspect(member, name).groups.loadState(key)
+  if (row == null || row.deleted || row.state == null) throw new Error('Missing sealed MLS state')
+  const state = decodeClientState(row.state)
+  if (state == null) throw new Error('Invalid sealed MLS state')
+  const node = state.ratchetTree[state.privatePath.leafIndex * 2]
+  if (node == null || !('leaf' in node)) throw new Error('Missing own leaf')
+  return node.leaf
+}
+
+test('lost local state resyncs automatically from retained trust over HTTP', async () => {
+  const { inviter, joiner, member } = await joinedSetup()
+  const source = { groupID, incarnation: 1 }
+  const trust = await inspect(joiner, 'joiner').groups.loadTrust(groupID)
+  if (trust == null) throw new Error('Missing retained recovery trust')
+  const oldLeaf = await ownLeaf(joiner, 'joiner', source)
+  await joiner.dispose()
+  joiner.loseState(groupID)
+  expect(
+    await inspect(joiner, 'joiner').groups.loadState(source),
+    'the host lost its sealed state',
+  ).toBeNull()
+  expect(
+    await inspect(joiner, 'joiner').groups.loadTrust(groupID),
+    'state loss keeps recovery trust',
+  ).toEqual(trust)
+  const restarted = await member('joiner', joiner.identity, joiner.rows())
+  expect(
+    await inspect(restarted, 'joiner').groups.loadTrust(groupID),
+    'reconstructed host keeps recovery trust for automatic resync',
+  ).toEqual(trust)
+  const owner = await restarted.start(groupID)
+  await waitFor(
+    'automatic HTTP resync to a fresh incarnation at the inviter epoch',
+    async () => {
+      expect(owner.status()).toEqual({ kind: 'running' })
+      expect(owner.installedKey()).toEqual({ groupID, incarnation: 2 })
+      expect(await epochs([restarted])).toEqual(await epochs([inviter]))
+      expect(
+        (await inspect(restarted, 'joiner').groups.ports(source).control.load()).rejoin,
+      ).toBeNull()
+    },
+    30_000,
+  )
+  const destination = owner.installedKey()
+  expect(
+    await ownLeaf(restarted, 'joiner', destination),
+    'automatic resync installs a fresh leaf',
+  ).not.toEqual(oldLeaf)
+  const roster = (await (await restarted.registry.access(groupID)).read()).roster
+  expect(roster.filter(({ did }) => did === joiner.identity.id)).toHaveLength(1)
+  const recoveredTrust = await inspect(restarted, 'joiner').groups.loadTrust(groupID)
+  expect(
+    recoveredTrust?.spentEpochAuthenticators,
+    'the old Welcome authenticator remains spent',
+  ).toContainEqual(trust.installed.authenticator)
+  expect(
+    judgeWelcomeAdmission({
+      held: null,
+      spentEpochAuthenticators: recoveredTrust?.spentEpochAuthenticators ?? [],
+      welcome: { epoch: trust.installed.epoch, epochAuthenticator: trust.installed.authenticator },
+    }),
+    'the old Welcome refuses even without a held group',
+  ).toBe('refused')
+  await inviter.send(groupID, 'after automatic resync', 'resynced-inbound')
+  await restarted.send(groupID, 'from fresh leaf', 'resynced-outbound')
+  await waitFor('bidirectional delivery after automatic HTTP resync', async () => {
+    expect(restarted.received(groupID)).toContainEqual(
+      expect.objectContaining({ id: 'resynced-inbound', incarnation: 2 }),
+    )
+    expect(inviter.received(groupID)).toContainEqual(
+      expect.objectContaining({ id: 'resynced-outbound' }),
+    )
+    expect(await inviter.outboxEntries(groupID)).toEqual([])
+    expect(await restarted.outboxEntries(groupID)).toEqual([])
+  })
+}, 90_000)
+
+test('hub outage retries identical bytes in process', async () => {
+  let loseResponseFor: string | undefined
+  let responseLost = false
+  const { attempts, failures } = observePublications({
+    dropResponse: ({ senderDID }) => {
+      if (senderDID !== loseResponseFor || responseLost) return false
+      responseLost = true
+      return true
+    },
+  })
+  const { hub, inviter, joiner } = await joinedSetup()
+  const topicID = await sendHello(inviter, joiner)
+  const observer = hub.connect(inviter.identity)
+  await observer.subscribe({ subscriberDID: inviter.identity.id, topicID })
+  const baseline = await observer.fetchTopic({ subscriberDID: inviter.identity.id, topicID })
+  attempts.length = 0
+  loseResponseFor = inviter.identity.id
+  await hub.stop()
+  await inviter.send(groupID, 'during outage', 'outage-1')
+  await waitFor('a real HTTP preflight failure during the outage', () => {
+    expect(failures).toContain('hub/v1/topic/fetch')
+  })
+  expect(await inviter.outboxEntries(groupID), 'outage retains accepted work').toEqual([
+    { seq: 1, status: 'accepted' },
+  ])
+  for (const member of [inviter, joiner]) {
+    const status = await member.safety.status({ groupID, incarnation: 1 })
+    expect(status.hold, 'an HTTP outage never creates a hold').toBeNull()
+    expect(status.condition, 'an HTTP outage never creates a condition').toBeNull()
+    expect(
+      (await member.outboxEvents(groupID)).filter(({ kind }) => kind === 'failed'),
+      'an HTTP outage never fails an entry',
+    ).toEqual([])
+  }
+  // The offline preflight cannot seal. Losing the first recovered response forces a sealed retry.
+  await hub.restart()
+  await waitFor(
+    'the original HTTP attempt certified after restart',
+    async () => {
+      expect(await inviter.outboxEntries(groupID)).toEqual([])
+      expect(
+        (await inviter.outboxEvents(groupID)).filter(({ kind }) => kind === 'published'),
+      ).toHaveLength(2)
+    },
+    20_000,
+  )
+  const receiver = (await joiner.start(groupID)).peer()
+  if (receiver == null) throw new Error('Missing outage receiver')
+  await receiver.retryAppDelivery()
+  await waitFor(
+    'the outage message delivered once after host pull recovery',
+    () => {
+      expect(joiner.received(groupID).filter(({ id }) => id === 'outage-1')).toHaveLength(1)
+    },
+    10_000,
+  )
+  const first = attempts.find(({ senderDID }) => senderDID === inviter.identity.id)
+  if (first == null) throw new Error('Missing outage publication attempt')
+  expect(responseLost, 'one lost recovered response forces an in-process retry').toBe(true)
+  const retries = attempts.filter(({ senderDID }) => senderDID === inviter.identity.id)
+  expect(retries.length, 'the same process retried its publication').toBeGreaterThan(1)
+  expect(retries, 'in-process retries keep the original sealed bytes and publishID').toEqual(
+    retries.map(() => first),
+  )
+  const stored = (
+    await observer.fetchTopic({ subscriberDID: inviter.identity.id, topicID })
+  ).messages.filter(
+    ({ sequenceID }) => !baseline.messages.some((message) => message.sequenceID === sequenceID),
+  )
+  expect(stored, 'the hub stores one outage occurrence').toHaveLength(1)
+  expect(stored[0]?.payload, 'the stored occurrence has the first attempted ciphertext').toEqual(
+    new Uint8Array(Buffer.from(first.payload, 'base64')),
+  )
+  const repeated = await observer.publish({
+    senderDID: inviter.identity.id,
+    topicID,
+    payload: new Uint8Array(Buffer.from(first.payload, 'base64')),
+    publishID: first.publishID,
+    retain: 'log',
+  })
+  expect(repeated.sequenceID, 'the hub retained the first attempted publishID').toBe(
+    stored[0]?.sequenceID,
+  )
+  for (const member of [inviter, joiner]) {
+    expect(await member.safety.status({ groupID, incarnation: 1 })).toMatchObject({
+      hold: null,
+      condition: null,
+    })
+    expect((await member.outboxEvents(groupID)).filter(({ kind }) => kind === 'failed')).toEqual([])
+  }
+}, 90_000)
+
+test('restart reseals an unproven send and the receiver keeps one message', async () => {
+  const { attempts } = observePublications()
+  const handled: Array<string> = []
+  const { hub, inviter, joiner, member } = await setup(
+    {},
+    {
+      beforePosted: async ({ id }) => {
+        handled.push(id)
+      },
+    },
+  )
+  const groupID = 'm'
+  await inviter.createGroup(groupID)
+  await inviter.invite(groupID, joiner)
+  expect(await joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
+  await joiner.start(groupID)
+  attempts.length = 0
+  inviter.dropPublishResponses()
+  await inviter.send(groupID, 'x', 'id-1')
+  await waitFor('the unproven HTTP send stored and handled once', async () => {
+    expect(handled).toEqual(['id-1'])
+    expect(await inviter.outboxEntries(groupID)).toEqual([{ seq: 0, status: 'accepted' }])
+    expect(await inviter.outboxEvents(groupID)).toEqual([{ kind: 'accepted' }])
+  })
+  const first = attempts.find(({ senderDID }) => senderDID === inviter.identity.id)
+  if (first == null) throw new Error('Missing unproven publication attempt')
+  const observer = hub.connect(joiner.identity)
+  await observer.subscribe({ subscriberDID: joiner.identity.id, topicID: first.topicID })
+  const storedBefore = await observer.fetchTopic({
+    subscriberDID: joiner.identity.id,
+    topicID: first.topicID,
+  })
+  expect(
+    storedBefore.messages,
+    'lost responses still leave one real HTTP hub occurrence',
+  ).toHaveLength(1)
+  const before = inspect(inviter, 'inviter').groups.ports({ groupID, incarnation: 1 }).outbox
+  expect(await before.loadSettlement(0), 'no response proof is certified').toBeNull()
+  await inviter.dispose()
+  const restarted = await member('inviter', inviter.identity, inviter.rows())
+  await restarted.start(groupID)
+  await waitFor('the resealed HTTP send handled twice and certified', async () => {
+    expect(handled).toEqual(['id-1', 'id-1'])
+    expect(await restarted.outboxEntries(groupID)).toEqual([])
+    expect(await restarted.outboxEvents(groupID)).toEqual([
+      { kind: 'accepted' },
+      { kind: 'published', topicID: first.topicID },
+    ])
+  })
+  const resealed = attempts.find(
+    ({ senderDID, publishID }) =>
+      senderDID === inviter.identity.id && publishID !== first.publishID,
+  )
+  expect(resealed?.publishID, 'restart uses a new publishID').toEqual(expect.any(String))
+  expect(resealed?.payload, 'restart reseals rather than retrying old ciphertext').not.toBe(
+    first.payload,
+  )
+  const storedAfter = await observer.fetchTopic({
+    subscriberDID: joiner.identity.id,
+    topicID: first.topicID,
+  })
+  expect(storedAfter.messages, 'two distinct publishIDs produce two hub occurrences').toHaveLength(
+    2,
+  )
+  expect(
+    joiner.received(groupID),
+    'the host deduplicates both handler calls by semantic ID',
+  ).toEqual([
+    {
+      id: 'id-1',
+      text: 'x',
+      epoch: (await restarted.registry.access(groupID)).epoch(),
+      incarnation: 1,
+      senderDID: inviter.identity.id,
+    },
+  ])
+}, 90_000)
+
+test('full reconstruction resumes from committed rows', async () => {
+  const { hub, inviter, joiner, member } = await joinedSetup()
+  const topicID = await sendHello(inviter, joiner)
+  const key = { groupID, incarnation: 1 }
+  await joiner.send(groupID, 'reverse cursor control', 'reverse-cursor')
+  await waitFor('both HTTP members committed their application cursors', async () => {
+    for (const [member, name] of [
+      [inviter, 'inviter'],
+      [joiner, 'joiner'],
+    ] as const) {
+      expect(await inspect(member, name).groups.ports(key).cursor.load(topicID)).not.toBeNull()
+      expect(await member.outboxEntries(groupID)).toEqual([])
+    }
+    expect(inviter.received(groupID)).toContainEqual(
+      expect.objectContaining({ id: 'reverse-cursor' }),
+    )
+  })
+  const safetyBefore = await Promise.all([inviter.safety.status(key), joiner.safety.status(key)])
+  await Promise.all([inviter.dispose(), joiner.dispose()])
+  const saved = await Promise.all(
+    (
+      [
+        [inviter, 'inviter'],
+        [joiner, 'joiner'],
+      ] as const
+    ).map(async ([member, name], index) => {
+      const device = inspect(member, name)
+      const state = await device.groups.loadState(key)
+      if (state == null || state.deleted) throw new Error('Missing committed state')
+      return {
+        member,
+        name,
+        rows: member.rows(),
+        epoch: state.epoch,
+        outbox: await device.groups.ports(key).outbox.list(),
+        cursor: await device.groups.ports(key).cursor.load(topicID),
+        safety: safetyBefore[index],
+      }
+    }),
+  )
+  await hub.restart()
+  const reconstructed: Array<HttpMember> = []
+  for (const savedMember of saved) {
+    const restarted = await member(savedMember.name, savedMember.member.identity, savedMember.rows)
+    reconstructed.push(restarted)
+    expect(
+      await inspect(restarted, savedMember.name).groups.ports(key).cursor.load(topicID),
+      'reconstruction restores the cursor before network delivery',
+    ).toBe(savedMember.cursor)
+    const owner = await restarted.start(groupID)
+    expect(owner.installedKey(), 'reconstruction keeps the committed incarnation').toEqual(key)
+    expect(
+      (await restarted.registry.access(groupID)).epoch(),
+      'reconstruction keeps the committed epoch',
+    ).toBe(savedMember.epoch)
+    const device = inspect(restarted, savedMember.name)
+    expect(
+      await device.groups.ports(key).outbox.list(),
+      'reconstruction keeps committed outbox entries',
+    ).toEqual(savedMember.outbox)
+    expect(
+      await device.groups.ports(key).cursor.load(topicID),
+      'reconstruction keeps the committed cursor',
+    ).toBe(savedMember.cursor)
+    expect(
+      await restarted.safety.status(key),
+      'reconstruction keeps committed safety status',
+    ).toEqual(savedMember.safety)
+  }
+  const [sender, receiver] = reconstructed
+  if (sender == null || receiver == null) throw new Error('Missing reconstructed members')
+  await sender.send(groupID, 'after full reconstruction', 'reconstructed-1')
+  await waitFor('the next send delivered after full HTTP reconstruction', async () => {
+    expect(receiver.received(groupID)).toEqual([
+      expect.objectContaining({ id: 'reconstructed-1', text: 'after full reconstruction' }),
+    ])
+    expect(await sender.outboxEntries(groupID)).toEqual([])
+  })
+}, 90_000)

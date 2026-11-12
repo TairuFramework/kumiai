@@ -20,7 +20,7 @@ export type HttpHub = {
   serverDID: string
   connect(
     identity: OwnIdentity,
-    options?: { serverID?: string },
+    options?: { serverID?: string; fetch?: typeof globalThis.fetch },
   ): WireConnection & { client: HubClient }
   stop(): Promise<void>
   restart(): Promise<void>
@@ -84,11 +84,21 @@ export async function startHttpHub(
     serverDID: identity.id,
     connect(member, options) {
       if (disposed || server == null) throw new Error('HTTP hub is not running')
-      const transport = new ClientTransport<HubProtocol>({ url: `${url}/hub` })
+      const transports = new Set<ClientTransport<HubProtocol>>()
+      const createTransport = (): ClientTransport<HubProtocol> => {
+        const transport = new ClientTransport<HubProtocol>({
+          url: `${url}/hub`,
+          fetch: options?.fetch,
+        })
+        transports.add(transport)
+        return transport
+      }
       const rpc = new Client<HubProtocol>({
-        transport,
+        transport: createTransport(),
         identity: member,
         serverID: options?.serverID ?? identity.id,
+        // An ended SSE session must not permanently abort this host's request client.
+        handleTransportError: createTransport,
       })
       const client = new HubClient({ client: rpc })
       const connection = hubOverClient({
@@ -98,7 +108,7 @@ export async function startHttpHub(
           try {
             await rpc.dispose()
           } finally {
-            await transport.dispose()
+            for (const transport of transports) await transport.dispose()
           }
         },
       })
