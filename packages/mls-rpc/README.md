@@ -525,6 +525,7 @@ Its `role` is `dialer` or `listener`. Only outstanding dialer replies may use re
 
 For a buffered encrypted tunnel, construct the hub-client view before the encryptor and transport, then register the removal watcher.
 `createBufferedEpochInspection` adapts committed runtime epochs for unauthenticated buffering. Unknown or malformed ciphertext passes through to MLS admission.
+With one hub receive channel per DID, a tunnel buffered view sharing a `GroupPeer`'s DID evicts its push lane -- use a separate DID.
 
 ```ts
 const sourceWire = await registry.sourceWire(access.key)

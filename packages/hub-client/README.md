@@ -8,6 +8,7 @@ procedure is a method with named parameters instead of a `request` call and a pa
 `createBufferedPeerHubView` wraps a `MailboxHub` from `@kumiai/hub-tunnel` for one peer and group.
 Install the view before the encrypting transport, so sender filtering happens before decryption consumes MLS ratchet state.
 The view is an unauthenticated prefilter only. MLS still authorises every frame.
+With one hub receive channel per DID, a tunnel buffered view sharing a `GroupPeer`'s DID evicts its push lane -- use a separate DID.
 
 Supply `epochs: BufferedEpochInspection` with `inspectEpoch(ciphertext)`, `currentEpoch()` and `onEpochChanged(listener)`.
 Future-epoch frames wait for an epoch notification or expire after `reconnectTimeoutMs` (default 30,000 ms).

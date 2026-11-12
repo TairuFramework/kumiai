@@ -158,7 +158,10 @@ export class HubClient {
           try {
             await call
           } catch (error) {
-            if (error !== 'Close' && error !== 'Dispose') throw error
+            const benignTeardown =
+              error instanceof Error &&
+              (error.name === 'DisposeInterruption' || error.name === 'AbortError')
+            if (error !== 'Close' && error !== 'Dispose' && !benignTeardown) throw error
           }
         },
       ),

@@ -55,7 +55,7 @@ function createTestClient(testHub: ReturnType<typeof createTestHub>, identity = 
     serverID: testHub.hubID,
   })
   const client = new HubClient({ client: rawClient })
-  return { client, identity, transports }
+  return { client, identity, rawClient, transports }
 }
 
 describe('HubClient', () => {
@@ -96,6 +96,44 @@ describe('HubClient', () => {
       await testHub.transports.dispose()
     }
   })
+
+  test.each(['client disposal', 'channel abort'])(
+    '%s ends a pending receive read cleanly',
+    async (teardown) => {
+      const testHub = createTestHub()
+      const { client, rawClient, transports } = createTestClient(testHub)
+      const publisher = createTestClient(testHub)
+      await client.subscribe({ topicID: TOPIC })
+      const channel = client.receive()
+      const reader = channel.readable.getReader()
+      const rejected = expect(channel).rejects.toMatchObject({
+        name: teardown === 'client disposal' ? 'DisposeInterruption' : 'AbortError',
+      })
+      try {
+        await publisher.client.publish({ topicID: TOPIC, payload: fromUTF('ready') })
+        await expect(reader.read()).resolves.toMatchObject({
+          done: false,
+          value: { topicID: TOPIC, payload: encodePayload('ready') },
+        })
+
+        const read = reader.read()
+        const disposed = teardown === 'client disposal' ? rawClient.dispose() : channel.abort()
+        await Promise.all([
+          expect(read).resolves.toEqual({ done: true, value: undefined }),
+          rejected,
+          disposed,
+        ])
+      } finally {
+        reader.releaseLock()
+        await rawClient.dispose()
+        await transports.dispose()
+        await publisher.rawClient.dispose()
+        await publisher.transports.dispose()
+        await testHub.hub.dispose()
+        await testHub.transports.dispose()
+      }
+    },
+  )
 
   test.each([undefined, 'false', 0, null])(
     'fetch refuses a wire result without boolean coverage (%s)',
