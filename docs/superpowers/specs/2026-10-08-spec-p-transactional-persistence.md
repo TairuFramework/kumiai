@@ -1,7 +1,7 @@
 # Spec P: transactional persistence — design
 
 Date: 2026-10-08
-Status: draft r29 (2026-11-04)
+Status: draft r30 (2026-11-12)
 Parent: [client host, messaging protocol and multi-device e2e](2026-10-08-client-messaging-e2e-design.md)
 Control baseline: [Spec P2a](2026-10-08-spec-p2a-crash-safe-control-design.md), superseded where amended here.
 
@@ -945,6 +945,9 @@ Sequential epoch advance with unchanged incarnation/surviving membership keeps a
 close it once. Keep sender checks, stale-reply retirement and disposal unsubscribe.
 Hub-client buffer injects inspectEpoch/currentEpoch/onEpochChanged: unauthenticated prefilter, malformed/unknown frames pass through,
 notifications wake work, disposal unsubscribes and reconnect/retry preserves retention.
+Subscriptions run serially per topic. Suppress only identical retention proven by a successful subscribe, including absent default retention.
+Failed subscribes forget that topic's retention. Reconnect notifications and ended or failed receive streams clear all cached retention.
+Results started before invalidation cannot repopulate the cache.
 Automatic origin `/info` integration remains blocked; phase-2 HTTP smoke injects server DID.
 
 ### D8. Ownership queue and phases (r17 decision)
@@ -2666,7 +2669,8 @@ export function createBufferedPeerHubView(params: {
   logger?: { warn(message: string, context?: Record<string, unknown>): void }
 }): MailboxHub & { dispose(): void }
 export type MLSEncryptorParams = {
-  access: Pick<RegistryHandleAccess, 'seal' | 'receive' | 'runtime'>
+  access: Pick<RegistryHandleAccess, 'seal' | 'receive' | 'runtime' | 'key'>
+  sourceWire: SourceWireGate
   peerDID: string
   role: 'dialer' | 'listener'
 }
@@ -3017,3 +3021,4 @@ ambiguity/external seams and automatic non-fork stranded resync remain.
   Shared primitive-boundary pause points/counters cover real MLS and doubles, including device inversion and retained-reference/containment witnesses with positive controls.
   Revision 2 retains `GroupCrypto.exportSecret`: new exports require current-binding admission and refuse after terminal, supersession or during restore quarantine.
   Returned epoch-scoped bytes remain host-owned under the trusted-code exception. Containment witnesses require admitted export success and refusal of new exports, without revoking returned bytes.
+- r30 (2026-11-12, plan 2.4, U1): align `MLSEncryptorParams` with r29 source authority (`sourceWire` and access `key`). Define buffered-view retention-cache safety across failed subscribes, reconnects and ended drains. Documentation only.

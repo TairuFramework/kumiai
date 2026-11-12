@@ -15,6 +15,11 @@ hub-wake), and rpc. One version band while pre-1.0 (young, tightly coupled).
 with the Teikyo database, access and rate-limit plugins, and the Sozai HTTP server. The hub stack
 therefore depends downward on hozon for persistence and teikyo for HTTP hosting integrations.
 
+`hub-client` owns `createBufferedPeerHubView`, the bounded, unauthenticated peer prefilter before tunnel decryption.
+`mls-rpc` supplies `createBufferedEpochInspection(access.runtime)` from committed runtime snapshots.
+Subscriptions preserve retention and forget cached successes after failures, reconnects or ended receive streams.
+The [hub-client surface](../../packages/hub-client/README.md) and [tunnel wiring](../../packages/mls-rpc/README.md) describe construction and disposal.
+
 Alongside them: **mls-rpc**, the real implementation of rpc's two consumer ports over a live MLS
 handle — until it existed nothing had ever run the ports outside fixtures — **mls-hub**, which owns
 when a peer's last-resort key package is generated, uploaded, retained, and pruned (the mechanism
