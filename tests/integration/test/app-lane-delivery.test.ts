@@ -37,6 +37,8 @@ import {
 } from './app-lane-e2e.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
+const APP_DELIVERY_TIMEOUT_MS = 60_000
+
 test('a restarted member preserves newly adopted ledger bodies when opening durable app data', async () => {
   const group = await createRealGroup(1, 'restarted-member-ledger')
   const local = group.members[0]
@@ -472,181 +474,189 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
    *   port opens it from inside the apply of the very commit that carries it, where an open that
    *   spends a ratchet generation or touches handle state is unsound however it is scheduled.
    */
-  test('an absent member returns and receives every message it missed, in order, exactly once', async () => {
-    const hub = createWireHub()
-    const bodies = createEntryBodies()
+  test(
+    'an absent member returns and receives every message it missed, in order, exactly once',
+    async () => {
+      const hub = createWireHub()
+      const bodies = createEntryBodies()
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
-    const carolID = newIdentity()
-    const daveID = newIdentity()
+      const aliceID = newIdentity()
+      const bobID = newIdentity()
+      const carolID = newIdentity()
+      const daveID = newIdentity()
 
-    // --- The founding group, built out of band: three members at epoch 2. -----------------
-    // These commits predate the peers, so the hub's commit log starts empty and every frame
-    // on it below is one a peer actually published.
-    const aliceSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
-    const bobSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
-    const carolSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
-    const daveSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
-    for (const slot of [aliceSlot, bobSlot, carolSlot, daveSlot]) {
-      slot.install(async (ids) =>
-        ids.map((id) => {
-          const token = bodies.get(id)
-          if (token == null) throw new Error(`unknown ledger entry ${id}`)
-          return token
+      // --- The founding group, built out of band: three members at epoch 2. -----------------
+      // These commits predate the peers, so the hub's commit log starts empty and every frame
+      // on it below is one a peer actually published.
+      const aliceSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
+      const bobSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
+      const carolSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
+      const daveSlot = (await import('@kumiai/mls-rpc')).createLedgerEntrySlot()
+      for (const slot of [aliceSlot, bobSlot, carolSlot, daveSlot]) {
+        slot.install(async (ids) =>
+          ids.map((id) => {
+            const token = bodies.get(id)
+            if (token == null) throw new Error(`unknown ledger entry ${id}`)
+            return token
+          }),
+        )
+      }
+
+      let aliceHandle = await createFoundingGroup(aliceID, 'app-lane-e2e', aliceSlot)
+
+      const bobMaterial = await mintInvite({
+        admin: aliceHandle,
+        adminIdentity: aliceID,
+        invitee: bobID,
+        bodies,
+      })
+      const { commitInvite } = await import('@kumiai/mls')
+      const addBob = await commitInvite({
+        group: aliceHandle,
+        keyPackage: bobMaterial.bundle.publicPackage,
+        invite: bobMaterial.invite,
+      })
+      aliceHandle = addBob.newGroup
+      const bobHandle = await joinFromWelcome({
+        identity: bobID,
+        invite: bobMaterial.invite,
+        welcome: addBob.welcomeMessage,
+        bundle: bobMaterial.bundle,
+        ratchetTree: aliceHandle.state.ratchetTree,
+        entrySlot: bobSlot,
+      })
+
+      const carolMaterial = await mintInvite({
+        admin: aliceHandle,
+        adminIdentity: aliceID,
+        invitee: carolID,
+        bodies,
+      })
+      const addCarol = await commitInvite({
+        group: aliceHandle,
+        keyPackage: carolMaterial.bundle.publicPackage,
+        invite: carolMaterial.invite,
+      })
+      aliceHandle = addCarol.newGroup
+      const carolHandle = await joinFromWelcome({
+        identity: carolID,
+        invite: carolMaterial.invite,
+        welcome: addCarol.welcomeMessage,
+        bundle: carolMaterial.bundle,
+        ratchetTree: aliceHandle.state.ratchetTree,
+        entrySlot: carolSlot,
+      })
+      await bobHandle.processMessage({ message: addCarol.commitMessage })
+
+      expect(aliceHandle.epoch).toBe(2n)
+      expect(bobHandle.epoch).toBe(2n)
+      expect(carolHandle.epoch).toBe(2n)
+
+      // --- Peers. Carol's is NOT started: she is the member who is away. ---------------------
+      const alicePosted: Array<unknown> = []
+      const bobPosted: Array<unknown> = []
+      const alice = makeMember({
+        hub,
+        identity: aliceID,
+        group: aliceHandle,
+        entrySlot: aliceSlot,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void alicePosted.push(ctx.data) },
+      })
+      const bob = makeMember({
+        hub,
+        identity: bobID,
+        group: bobHandle,
+        entrySlot: bobSlot,
+        handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobPosted.push(ctx.data) },
+      })
+      await flush()
+
+      // --- Messages on the first segment. ----------------------------------------------------
+      await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'one' } })
+      // Dispatch accepts locally. The other sender must observe publication before sending.
+      await vi.waitFor(() => expect(bobPosted).toEqual([{ text: 'one' }]), {
+        timeout: APP_DELIVERY_TIMEOUT_MS,
+      })
+      await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'two' } })
+      await vi.waitFor(() => expect(alicePosted).toEqual([{ text: 'two' }]), {
+        timeout: APP_DELIVERY_TIMEOUT_MS,
+      })
+
+      const anchorBefore = alice.peer.anchorEpoch()
+
+      // --- The roster changes twice: an ADD and a REMOVE. Both rotate the anchor, for
+      //     different reasons — the add because the member set grew, the remove because a leaf
+      //     was dropped and the evicted member must not follow the group onto its next topic.
+      const daveMaterial = await mintInvite({
+        admin: alice.handle(),
+        adminIdentity: aliceID,
+        invitee: daveID,
+        bodies,
+      })
+      let daveWelcome: Uint8Array | undefined
+      const addResult = await alice.peer.commit(
+        buildInviteCommit(alice, daveMaterial, (welcome) => {
+          daveWelcome = welcome
         }),
       )
-    }
+      // `lost` is how the lane reports a commit that did not land. Absent means accepted.
+      expect(addResult.position).toBeTypeOf('string')
+      await flush()
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'app-lane-e2e', aliceSlot)
+      const removeResult = await alice.peer.commit(buildRemoveCommit(alice, bobID.id))
+      expect(removeResult.position).toBeTypeOf('string')
+      await flush()
 
-    const bobMaterial = await mintInvite({
-      admin: aliceHandle,
-      adminIdentity: aliceID,
-      invitee: bobID,
-      bodies,
-    })
-    const { commitInvite } = await import('@kumiai/mls')
-    const addBob = await commitInvite({
-      group: aliceHandle,
-      keyPackage: bobMaterial.bundle.publicPackage,
-      invite: bobMaterial.invite,
-    })
-    aliceHandle = addBob.newGroup
-    const bobHandle = await joinFromWelcome({
-      identity: bobID,
-      invite: bobMaterial.invite,
-      welcome: addBob.welcomeMessage,
-      bundle: bobMaterial.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
-      entrySlot: bobSlot,
-    })
+      expect(alice.handle().epoch).toBe(4n)
+      expect(daveWelcome).toBeDefined()
 
-    const carolMaterial = await mintInvite({
-      admin: aliceHandle,
-      adminIdentity: aliceID,
-      invitee: carolID,
-      bodies,
-    })
-    const addCarol = await commitInvite({
-      group: aliceHandle,
-      keyPackage: carolMaterial.bundle.publicPackage,
-      invite: carolMaterial.invite,
-    })
-    aliceHandle = addCarol.newGroup
-    const carolHandle = await joinFromWelcome({
-      identity: carolID,
-      invite: carolMaterial.invite,
-      welcome: addCarol.welcomeMessage,
-      bundle: carolMaterial.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
-      entrySlot: carolSlot,
-    })
-    await bobHandle.processMessage({ message: addCarol.commitMessage })
+      // The anchor moved: the group is on a different topic than it was.
+      const anchorAfter = alice.peer.anchorEpoch()
+      expect(anchorAfter).not.toBe(anchorBefore)
 
-    expect(aliceHandle.epoch).toBe(2n)
-    expect(bobHandle.epoch).toBe(2n)
-    expect(carolHandle.epoch).toBe(2n)
+      // --- Messages on the new segment. ------------------------------------------------------
+      await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'three' } })
+      await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'four' } })
+      await flush()
 
-    // --- Peers. Carol's is NOT started: she is the member who is away. ---------------------
-    const alicePosted: Array<unknown> = []
-    const bobPosted: Array<unknown> = []
-    const alice = makeMember({
-      hub,
-      identity: aliceID,
-      group: aliceHandle,
-      entrySlot: aliceSlot,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void alicePosted.push(ctx.data) },
-    })
-    const bob = makeMember({
-      hub,
-      identity: bobID,
-      group: bobHandle,
-      entrySlot: bobSlot,
-      handlers: { 'chat/posted': (ctx: { data: unknown }) => void bobPosted.push(ctx.data) },
-    })
-    await flush()
+      // Nothing reached Carol: she was never online, and a subscription back-fills nothing.
+      const carolPosted: Array<unknown> = []
+      const delivered = Promise.withResolvers<void>()
 
-    // --- Messages on the first segment. ----------------------------------------------------
-    await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'one' } })
-    // Dispatch accepts locally. The other sender must observe publication before sending.
-    await vi.waitFor(() => expect(bobPosted).toEqual([{ text: 'one' }]), { timeout: 90_000 })
-    await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'two' } })
-    await vi.waitFor(() => expect(alicePosted).toEqual([{ text: 'two' }]), { timeout: 90_000 })
-
-    const anchorBefore = alice.peer.anchorEpoch()
-
-    // --- The roster changes twice: an ADD and a REMOVE. Both rotate the anchor, for
-    //     different reasons — the add because the member set grew, the remove because a leaf
-    //     was dropped and the evicted member must not follow the group onto its next topic.
-    const daveMaterial = await mintInvite({
-      admin: alice.handle(),
-      adminIdentity: aliceID,
-      invitee: daveID,
-      bodies,
-    })
-    let daveWelcome: Uint8Array | undefined
-    const addResult = await alice.peer.commit(
-      buildInviteCommit(alice, daveMaterial, (welcome) => {
-        daveWelcome = welcome
-      }),
-    )
-    // `lost` is how the lane reports a commit that did not land. Absent means accepted.
-    expect(addResult.position).toBeTypeOf('string')
-    await flush()
-
-    const removeResult = await alice.peer.commit(buildRemoveCommit(alice, bobID.id))
-    expect(removeResult.position).toBeTypeOf('string')
-    await flush()
-
-    expect(alice.handle().epoch).toBe(4n)
-    expect(daveWelcome).toBeDefined()
-
-    // The anchor moved: the group is on a different topic than it was.
-    const anchorAfter = alice.peer.anchorEpoch()
-    expect(anchorAfter).not.toBe(anchorBefore)
-
-    // --- Messages on the new segment. ------------------------------------------------------
-    await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'three' } })
-    await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'four' } })
-    await flush()
-
-    // Nothing reached Carol: she was never online, and a subscription back-fills nothing.
-    const carolPosted: Array<unknown> = []
-    const delivered = Promise.withResolvers<void>()
-
-    // --- Carol comes back. Her handle is still at epoch 2. ---------------------------------
-    expect(carolHandle.epoch).toBe(2n)
-    const carol = makeMember({
-      hub,
-      identity: carolID,
-      group: carolHandle,
-      entrySlot: carolSlot,
-      handlers: {
-        'chat/posted': (ctx: { data: unknown }) => {
-          carolPosted.push(ctx.data)
-          if (carolPosted.length === 4) delivered.resolve()
+      // --- Carol comes back. Her handle is still at epoch 2. ---------------------------------
+      expect(carolHandle.epoch).toBe(2n)
+      const carol = makeMember({
+        hub,
+        identity: carolID,
+        group: carolHandle,
+        entrySlot: carolSlot,
+        handlers: {
+          'chat/posted': (ctx: { data: unknown }) => {
+            carolPosted.push(ctx.data)
+            if (carolPosted.length === 4) delivered.resolve()
+          },
         },
-      },
-    })
-    await delivered.promise
+      })
+      await delivered.promise
 
-    // She walked the commit log to the head...
-    expect(carol.handle().epoch).toBe(4n)
-    // ...and every message she missed arrived, in order, exactly once — across the rotation,
-    // each opened at the epoch it was sealed at.
-    expect(carolPosted).toEqual([
-      { text: 'one' },
-      { text: 'two' },
-      { text: 'three' },
-      { text: 'four' },
-    ])
+      // She walked the commit log to the head...
+      expect(carol.handle().epoch).toBe(4n)
+      // ...and every message she missed arrived, in order, exactly once — across the rotation,
+      // each opened at the epoch it was sealed at.
+      expect(carolPosted).toEqual([
+        { text: 'one' },
+        { text: 'two' },
+        { text: 'three' },
+        { text: 'four' },
+      ])
 
-    await alice.peer.dispose()
-    await bob.peer.dispose()
-    await carol.peer.dispose()
-    await hub.dispose()
-  })
+      await alice.peer.dispose()
+      await bob.peer.dispose()
+      await carol.peer.dispose()
+      await hub.dispose()
+    },
+    3 * APP_DELIVERY_TIMEOUT_MS,
+  )
 
   /**
    * The claim the XOR fake structurally could not carry. Bob was removed at epoch 4. He keeps,
@@ -763,129 +773,135 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
    * and the two deliverers that write it — the pull that hands over the backlog and the live
    * push that resumes behind it — agreeing about where the member had got to.
    */
-  test('a peer restarted mid-history loses nothing and duplicates nothing', async () => {
-    const hub = createWireHub()
-    const bodies = createEntryBodies()
-    const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
-    const { commitInvite } = await import('@kumiai/mls')
+  test(
+    'a peer restarted mid-history loses nothing and duplicates nothing',
+    async () => {
+      const hub = createWireHub()
+      const bodies = createEntryBodies()
+      const { createLedgerEntrySlot } = await import('@kumiai/mls-rpc')
+      const { commitInvite } = await import('@kumiai/mls')
 
-    const aliceID = newIdentity()
-    const bobID = newIdentity()
-    const aliceSlot = createLedgerEntrySlot()
-    const bobSlot = createLedgerEntrySlot()
-    for (const slot of [aliceSlot, bobSlot]) {
-      slot.install(async (ids) =>
-        ids.map((id) => {
-          const token = bodies.get(id)
-          if (token == null) throw new Error(`unknown ledger entry ${id}`)
-          return token
-        }),
-      )
-    }
+      const aliceID = newIdentity()
+      const bobID = newIdentity()
+      const aliceSlot = createLedgerEntrySlot()
+      const bobSlot = createLedgerEntrySlot()
+      for (const slot of [aliceSlot, bobSlot]) {
+        slot.install(async (ids) =>
+          ids.map((id) => {
+            const token = bodies.get(id)
+            if (token == null) throw new Error(`unknown ledger entry ${id}`)
+            return token
+          }),
+        )
+      }
 
-    let aliceHandle = await createFoundingGroup(aliceID, 'restart-e2e', aliceSlot)
-    const material = await mintInvite({
-      admin: aliceHandle,
-      adminIdentity: aliceID,
-      invitee: bobID,
-      bodies,
-    })
-    const added = await commitInvite({
-      group: aliceHandle,
-      keyPackage: material.bundle.publicPackage,
-      invite: material.invite,
-    })
-    aliceHandle = added.newGroup
-    const bobHandle = await joinFromWelcome({
-      identity: bobID,
-      invite: material.invite,
-      welcome: added.welcomeMessage,
-      bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
-      entrySlot: bobSlot,
-    })
+      let aliceHandle = await createFoundingGroup(aliceID, 'restart-e2e', aliceSlot)
+      const material = await mintInvite({
+        admin: aliceHandle,
+        adminIdentity: aliceID,
+        invitee: bobID,
+        bodies,
+      })
+      const added = await commitInvite({
+        group: aliceHandle,
+        keyPackage: material.bundle.publicPackage,
+        invite: material.invite,
+      })
+      aliceHandle = added.newGroup
+      const bobHandle = await joinFromWelcome({
+        identity: bobID,
+        invite: material.invite,
+        welcome: added.welcomeMessage,
+        bundle: material.bundle,
+        ratchetTree: aliceHandle.state.ratchetTree,
+        entrySlot: bobSlot,
+      })
 
-    const seen: Array<unknown> = []
-    let delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
-    const handlers = {
-      'chat/posted': (ctx: { data: unknown } & GroupHandlerMetadata) => {
-        if (ctx.frame === undefined) throw new Error('Missing durable frame')
-        seen.push(ctx.data)
-        delivered.resolve(ctx.frame)
-      },
-    }
-
-    const alice = makeMember({ hub, identity: aliceID, group: aliceHandle, entrySlot: aliceSlot })
-    let bob: Member = makeMember({
-      hub,
-      identity: bobID,
-      group: bobHandle,
-      entrySlot: bobSlot,
-      handlers,
-    })
-    await flush()
-
-    await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'before restart' } })
-    const waitForDelivery = async (expected: Array<unknown>) => {
-      const frame = await delivered.promise
-      expect(seen).toEqual(expected)
-      await vi.waitFor(
-        async () => {
-          expect(seen).toEqual(expected)
-          expect(await bob.crypto.pending?.list()).toEqual([])
-          expect(await bob.appCursorStore.stored(frame.topicID)).toBe(frame.position)
+      const seen: Array<unknown> = []
+      let delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+      const handlers = {
+        'chat/posted': (ctx: { data: unknown } & GroupHandlerMetadata) => {
+          if (ctx.frame === undefined) throw new Error('Missing durable frame')
+          seen.push(ctx.data)
+          delivered.resolve(ctx.frame)
         },
-        { timeout: 90_000 },
-      )
-    }
-    // A callback can precede its completion transaction. Restart only after durable proof.
-    await waitForDelivery([{ text: 'before restart' }])
+      }
 
-    // Bob's process dies and comes back over everything it persisted — its handle, its
-    // anchor store, its cursor store, its journal. The connection goes with the process: the
-    // hub holds one receive writer per member, so a restart onto a socket that never closed is
-    // refused its push channel and reads by pull alone.
-    await bob.peer.dispose()
-    await bob.disconnect()
-    await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'while away' } })
-    await flush()
+      const alice = makeMember({ hub, identity: aliceID, group: aliceHandle, entrySlot: aliceSlot })
+      let bob: Member = makeMember({
+        hub,
+        identity: bobID,
+        group: bobHandle,
+        entrySlot: bobSlot,
+        handlers,
+      })
+      await flush()
 
-    const restoredHandle = await restoreMemberHandle(bob, bobSlot)
-    delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
-    bob = makeMember({
-      hub,
-      identity: bobID,
-      group: restoredHandle,
-      entrySlot: bobSlot,
-      handlers,
-      restartOf: bob,
-    })
-    await waitForDelivery([{ text: 'before restart' }, { text: 'while away' }])
-    await flush() // Keep a bounded window for a late duplicate after proven completion.
+      await alice.peer
+        .protocol('chat')
+        .dispatch('chat/posted', { data: { text: 'before restart' } })
+      const waitForDelivery = async (expected: Array<unknown>) => {
+        const frame = await delivered.promise
+        expect(seen).toEqual(expected)
+        await vi.waitFor(
+          async () => {
+            expect(seen).toEqual(expected)
+            expect(await bob.crypto.pending?.list()).toEqual([])
+            expect(await bob.appCursorStore.stored(frame.topicID)).toBe(frame.position)
+          },
+          { timeout: APP_DELIVERY_TIMEOUT_MS },
+        )
+      }
+      // A callback can precede its completion transaction. Restart only after durable proof.
+      await waitForDelivery([{ text: 'before restart' }])
 
-    // The message sent while he was gone arrived; the one he had already read did not
-    // arrive twice. That second half is the durable cursor, and nothing else.
-    expect(seen).toEqual([{ text: 'before restart' }, { text: 'while away' }])
+      // Bob's process dies and comes back over everything it persisted — its handle, its
+      // anchor store, its cursor store, its journal. The connection goes with the process: the
+      // hub holds one receive writer per member, so a restart onto a socket that never closed is
+      // refused its push channel and reads by pull alone.
+      await bob.peer.dispose()
+      await bob.disconnect()
+      await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'while away' } })
+      await flush()
 
-    // And a frame published after he is back is delivered live.
-    delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
-    await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after restart' } })
-    await waitForDelivery([
-      { text: 'before restart' },
-      { text: 'while away' },
-      { text: 'after restart' },
-    ])
-    await flush()
-    expect(seen).toEqual([
-      { text: 'before restart' },
-      { text: 'while away' },
-      { text: 'after restart' },
-    ])
+      const restoredHandle = await restoreMemberHandle(bob, bobSlot)
+      delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+      bob = makeMember({
+        hub,
+        identity: bobID,
+        group: restoredHandle,
+        entrySlot: bobSlot,
+        handlers,
+        restartOf: bob,
+      })
+      await waitForDelivery([{ text: 'before restart' }, { text: 'while away' }])
+      await flush(300) // Keep a bounded window for a late duplicate after proven completion.
 
-    await alice.peer.dispose()
-    await bob.peer.dispose()
-    await hub.dispose()
-  })
+      // The message sent while he was gone arrived; the one he had already read did not
+      // arrive twice. That second half is the durable cursor, and nothing else.
+      expect(seen).toEqual([{ text: 'before restart' }, { text: 'while away' }])
+
+      // And a frame published after he is back is delivered live.
+      delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+      await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after restart' } })
+      await waitForDelivery([
+        { text: 'before restart' },
+        { text: 'while away' },
+        { text: 'after restart' },
+      ])
+      await flush()
+      expect(seen).toEqual([
+        { text: 'before restart' },
+        { text: 'while away' },
+        { text: 'after restart' },
+      ])
+
+      await alice.peer.dispose()
+      await bob.peer.dispose()
+      await hub.dispose()
+    },
+    4 * APP_DELIVERY_TIMEOUT_MS,
+  )
 
   /**
    * A frame published while a returning peer is INSIDE its commit walk, over real MLS and a real

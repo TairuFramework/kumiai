@@ -1205,39 +1205,59 @@ async function reportAppHold(f: Awaited<ReturnType<typeof createCapturedRecovery
   })
 }
 
-test('clear app halt resumes ordinary walk', async () => {
-  const f = await createCapturedRecoveryFixture()
-  cleanup.push(() => f.close())
-  const nextProcessedCommit = (mls: typeof f.alice.mls) => {
-    const processed = Promise.withResolvers<void>()
-    const process = mls.processCommit.bind(mls)
-    vi.spyOn(mls, 'processCommit').mockImplementationOnce(async (...args) => {
-      const result = await process(...args)
-      processed.resolve()
-      return result
+const COMMIT_PROCESSING_TIMEOUT_MS = 60_000
+
+test(
+  'clear app halt resumes ordinary walk',
+  async () => {
+    const f = await createCapturedRecoveryFixture()
+    cleanup.push(() => f.close())
+    const nextProcessedCommit = (mls: typeof f.alice.mls, description: string) => {
+      let processed = false
+      let failure: { cause: unknown } | undefined
+      const process = mls.processCommit.bind(mls)
+      vi.spyOn(mls, 'processCommit').mockImplementationOnce(async (...args) => {
+        try {
+          return await process(...args)
+        } catch (cause) {
+          failure = { cause }
+          throw cause
+        } finally {
+          processed = true
+        }
+      })
+      return async () => {
+        await vi.waitFor(
+          () => expect(processed, `Timed out waiting for ${description}`).toBe(true),
+          { timeout: COMMIT_PROCESSING_TIMEOUT_MS },
+        )
+        if (failure !== undefined) throw failure.cause
+      }
+    }
+    const original = f.alice.peer
+    const before = f.alice.mls.sendAdmission().epoch
+    await reportAppHold(f)
+    const aliceProcessed = nextProcessedCommit(f.alice.mls, 'Alice to process the resumed commit')
+    await f.bob.peer.commit(rotation())
+    expect(f.alice.mls.sendAdmission().epoch).toBe(before)
+    await f.alice.fixture.safety().clearHold(f.alice.key)
+    await aliceProcessed()
+    expect(f.alice.mls.sendAdmission()).toMatchObject({
+      epoch: before + 1,
+      admissible: true,
     })
-    return processed.promise
-  }
-  const original = f.alice.peer
-  const before = f.alice.mls.sendAdmission().epoch
-  await reportAppHold(f)
-  const aliceProcessed = nextProcessedCommit(f.alice.mls)
-  await f.bob.peer.commit(rotation())
-  expect(f.alice.mls.sendAdmission().epoch).toBe(before)
-  await f.alice.fixture.safety().clearHold(f.alice.key)
-  await aliceProcessed
-  expect(f.alice.mls.sendAdmission()).toMatchObject({
-    epoch: before + 1,
-    admissible: true,
-  })
-  expect(f.alice.peer).toBe(original)
-  expect(f.alice.created).toHaveLength(1)
-  expect((await f.alice.fixture.device.groups.load(f.alice.key.groupID))?.activeIncarnation).toBe(1)
-  const bobProcessed = nextProcessedCommit(f.bob.mls)
-  await f.alice.peer.commit(rotation())
-  await bobProcessed
-  expect(f.bob.mls.sendAdmission().epoch).toBe(before + 2)
-})
+    expect(f.alice.peer).toBe(original)
+    expect(f.alice.created).toHaveLength(1)
+    expect((await f.alice.fixture.device.groups.load(f.alice.key.groupID))?.activeIncarnation).toBe(
+      1,
+    )
+    const bobProcessed = nextProcessedCommit(f.bob.mls, 'Bob to process the return commit')
+    await f.alice.peer.commit(rotation())
+    await bobProcessed()
+    expect(f.bob.mls.sendAdmission().epoch).toBe(before + 2)
+  },
+  3 * COMMIT_PROCESSING_TIMEOUT_MS,
+)
 
 test('clear before proof leaves every live lane closed', async () => {
   const f = await createCapturedRecoveryFixture()
