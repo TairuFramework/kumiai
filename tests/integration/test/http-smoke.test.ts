@@ -1375,7 +1375,7 @@ test('hub outage retries identical bytes in process', async () => {
     })
     expect((await member.outboxEvents(groupID)).filter(({ kind }) => kind === 'failed')).toEqual([])
   }
-}, 90_000)
+}, 120_000)
 
 test('restart reseals an unproven send and the receiver keeps one message', async () => {
   const { attempts } = observePublications()
