@@ -569,8 +569,10 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
 
     // --- Messages on the first segment. ----------------------------------------------------
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'one' } })
+    // Dispatch accepts locally. The other sender must observe publication before sending.
+    await vi.waitFor(() => expect(bobPosted).toEqual([{ text: 'one' }]), { timeout: 90_000 })
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'two' } })
-    await flush()
+    await vi.waitFor(() => expect(alicePosted).toEqual([{ text: 'two' }]), { timeout: 90_000 })
 
     const anchorBefore = alice.peer.anchorEpoch()
 
@@ -804,7 +806,14 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     })
 
     const seen: Array<unknown> = []
-    const handlers = { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) }
+    let delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+    const handlers = {
+      'chat/posted': (ctx: { data: unknown } & GroupHandlerMetadata) => {
+        if (ctx.frame === undefined) throw new Error('Missing durable frame')
+        seen.push(ctx.data)
+        delivered.resolve(ctx.frame)
+      },
+    }
 
     const alice = makeMember({ hub, identity: aliceID, group: aliceHandle, entrySlot: aliceSlot })
     let bob: Member = makeMember({
@@ -817,8 +826,20 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'before restart' } })
-    await flush()
-    expect(seen).toEqual([{ text: 'before restart' }])
+    const waitForDelivery = async (expected: Array<unknown>) => {
+      const frame = await delivered.promise
+      expect(seen).toEqual(expected)
+      await vi.waitFor(
+        async () => {
+          expect(seen).toEqual(expected)
+          expect(await bob.crypto.pending?.list()).toEqual([])
+          expect(await bob.appCursorStore.stored(frame.topicID)).toBe(frame.position)
+        },
+        { timeout: 90_000 },
+      )
+    }
+    // A callback can precede its completion transaction. Restart only after durable proof.
+    await waitForDelivery([{ text: 'before restart' }])
 
     // Bob's process dies and comes back over everything it persisted — its handle, its
     // anchor store, its cursor store, its journal. The connection goes with the process: the
@@ -830,6 +851,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
     await flush()
 
     const restoredHandle = await restoreMemberHandle(bob, bobSlot)
+    delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
     bob = makeMember({
       hub,
       identity: bobID,
@@ -838,14 +860,21 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       handlers,
       restartOf: bob,
     })
-    await flush(300)
+    await waitForDelivery([{ text: 'before restart' }, { text: 'while away' }])
+    await flush() // Keep a bounded window for a late duplicate after proven completion.
 
     // The message sent while he was gone arrived; the one he had already read did not
     // arrive twice. That second half is the durable cursor, and nothing else.
     expect(seen).toEqual([{ text: 'before restart' }, { text: 'while away' }])
 
     // And a frame published after he is back is delivered live.
+    delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after restart' } })
+    await waitForDelivery([
+      { text: 'before restart' },
+      { text: 'while away' },
+      { text: 'after restart' },
+    ])
     await flush()
     expect(seen).toEqual([
       { text: 'before restart' },
