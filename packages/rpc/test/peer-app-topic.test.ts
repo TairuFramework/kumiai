@@ -1,6 +1,6 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
@@ -20,6 +20,7 @@ import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { memoryOperationHost } from './fixtures/peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 50))
+const APP_TOPIC_SETTLE_TIMEOUT_MS = 10_000
 
 /**
  * The app topic is derived from the ANCHOR, not the live epoch: it is stable within a
@@ -86,11 +87,12 @@ function makeRoomPeer(
   }
   const anchorStore = createMemoryAnchorStore({ backing: mls.anchorStore() })
   const appCursorStore = createMemoryAppCursorStore()
+  const application = memoryApplicationPorts(mls, crypto)
   const peer = createGroupPeer<Protocols>({
     sourceWire: createMemorySourceWire(),
     openedDeliveryContext,
     completion: createTestCompletion(mls.control().key, crypto.pending),
-    ...memoryApplicationPorts(mls, crypto),
+    ...application,
     appOutboxLimit: 128,
     hub,
     crypto,
@@ -103,7 +105,7 @@ function makeRoomPeer(
     handlers: { room: handlers } as never,
     ...(options.recovery != null ? { recovery: options.recovery } : {}),
   })
-  return { peer, crypto, mls, anchorStore, appCursorStore }
+  return { peer, crypto, mls, anchorStore, appCursorStore, appOutbox: application.appOutbox }
 }
 
 describe('the app topic is stable within a roster-change-bounded segment', () => {
@@ -119,15 +121,33 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
     const bob = makeRoomPeer(hub, 'bob', recoverySecret, {
       'room/posted': (ctx: { data: unknown }) => void bobSaw.push(ctx.data),
     })
-    await flush()
-
     const genesisTopic = roomTopic(1)
+    await vi.waitFor(
+      () => {
+        expect(hub.subscriberCount(genesisTopic)).toBe(2)
+        expect(alice.peer.anchorEpoch()).toBe(1)
+        expect(bob.peer.anchorEpoch()).toBe(1)
+      },
+      {
+        timeout: APP_TOPIC_SETTLE_TIMEOUT_MS,
+        message: 'both peers subscribe to the genesis app topic',
+      },
+    )
     expect(alice.peer.anchorEpoch()).toBe(1)
     expect(roomTopic(alice.peer.anchorEpoch())).toBe(genesisTopic)
 
     await alice.peer.protocol('room').dispatch('room/posted', { data: { n: 1 } })
-    await flush()
-    expect(bobSaw).toEqual([{ n: 1 }])
+    await vi.waitFor(
+      async () => {
+        expect(bobSaw).toEqual([{ n: 1 }])
+        expect(await bob.crypto.pending?.list()).toEqual([])
+        expect(await alice.appOutbox.list()).toEqual([])
+      },
+      {
+        timeout: APP_TOPIC_SETTLE_TIMEOUT_MS,
+        message: 'logged delivery, completion and publication settle on the genesis topic',
+      },
+    )
 
     // An update / no-op commit: the epoch advances, the roster does not move.
     await publishCommit({
@@ -137,13 +157,32 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
       recoverySecret,
       epoch: 1,
     })
-    await flush()
-    expect(alice.mls.epoch()).toBe(2)
-    expect(bob.mls.epoch()).toBe(2)
+    await vi.waitFor(
+      () => {
+        expect(alice.mls.epoch()).toBe(2)
+        expect(bob.mls.epoch()).toBe(2)
+        expect(alice.peer.anchorEpoch()).toBe(1)
+        expect(bob.peer.anchorEpoch()).toBe(1)
+        expect(hub.subscriberCount(genesisTopic)).toBe(2)
+      },
+      {
+        timeout: APP_TOPIC_SETTLE_TIMEOUT_MS,
+        message: 'both peers apply epoch 2 without rotating the app topic',
+      },
+    )
 
     await bob.peer.protocol('room').dispatch('room/posted', { data: { n: 2 } })
-    await flush()
-    expect(aliceSaw).toEqual([{ n: 2 }])
+    await vi.waitFor(
+      async () => {
+        expect(aliceSaw).toEqual([{ n: 2 }])
+        expect(await alice.crypto.pending?.list()).toEqual([])
+        expect(await bob.appOutbox.list()).toEqual([])
+      },
+      {
+        timeout: APP_TOPIC_SETTLE_TIMEOUT_MS,
+        message: 'logged delivery, completion and publication settle on the genesis topic',
+      },
+    )
 
     // A ledger-only commit: it enacts an entry and touches no leaf.
     await publishCommit({
@@ -154,13 +193,32 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
       epoch: 2,
       entries: ['role:dave=member'],
     })
-    await flush()
-    expect(alice.mls.epoch()).toBe(3)
-    expect(bob.mls.epoch()).toBe(3)
+    await vi.waitFor(
+      () => {
+        expect(alice.mls.epoch()).toBe(3)
+        expect(bob.mls.epoch()).toBe(3)
+        expect(alice.peer.anchorEpoch()).toBe(1)
+        expect(bob.peer.anchorEpoch()).toBe(1)
+        expect(hub.subscriberCount(genesisTopic)).toBe(2)
+      },
+      {
+        timeout: APP_TOPIC_SETTLE_TIMEOUT_MS,
+        message: 'both peers apply epoch 3 without rotating the app topic',
+      },
+    )
 
     await alice.peer.protocol('room').dispatch('room/posted', { data: { n: 3 } })
-    await flush()
-    expect(bobSaw).toEqual([{ n: 1 }, { n: 3 }])
+    await vi.waitFor(
+      async () => {
+        expect(bobSaw).toEqual([{ n: 1 }, { n: 3 }])
+        expect(await bob.crypto.pending?.list()).toEqual([])
+        expect(await alice.appOutbox.list()).toEqual([])
+      },
+      {
+        timeout: APP_TOPIC_SETTLE_TIMEOUT_MS,
+        message: 'logged delivery, completion and publication settle on the genesis topic',
+      },
+    )
 
     // Two epochs passed under both members, neither touching the roster — so the anchor never
     // moved, and the topic every frame above was published to is still the genesis one.
@@ -174,6 +232,7 @@ describe('the app topic is stable within a roster-change-bounded segment', () =>
     expect(drained.messages).toHaveLength(3)
     // The per-epoch topics the group would otherwise have moved onto were never even reached
     // for: nobody subscribed to them, so there is nothing on them to fetch.
+    await flush()
     for (const staleEpoch of [2, 3]) {
       expect(hub.subscriberCount(roomTopic(staleEpoch))).toBe(0)
     }
