@@ -49,6 +49,7 @@ import type {
   RegistrySwitchParams,
 } from './types.js'
 import type { RecoveryEnvironment } from './validation.js'
+import { registryOptions } from './validation.js'
 
 type CommandFor<F extends (...args: never) => unknown> = SourceCommand<
   Parameters<F>,
@@ -671,7 +672,7 @@ export function scopedRecoveryEnvironment(
     ...environment,
     identity: scope.authority(environment.identity),
     options: {
-      ...environment.options,
+      ...registryOptions(environment.options),
       crypto,
       cryptoProvider: {
         async getCiphersuiteImpl(id) {
