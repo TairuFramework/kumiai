@@ -25,6 +25,7 @@ import {
   type ManualRecoveryRecord,
   type ManualRecoveryStatus,
   type PersistedManualRecovery,
+  type RecoveryEvent,
   rendezvousTopic,
   type SuccessorTombstone,
 } from '@kumiai/rpc'
@@ -760,6 +761,7 @@ async function liveManualPeer(
   target: { targetID: string; topicID: string },
   recovery = { timeoutMs: 1000, deadlineMs: 8000, getDelayMs: () => 0 },
   onMLS: (mls: GroupMLS) => void = () => {},
+  onRecovery: (event: RecoveryEvent) => void = () => {},
 ) {
   const cryptos: Array<GroupCrypto> = []
   const events: Array<unknown> = []
@@ -776,6 +778,7 @@ async function liveManualPeer(
           ? { reason: event.reason, error: String(event.error), pendingReason: event.pendingReason }
           : {}),
       })
+      onRecovery(event)
     },
     resolveTarget: async (id) => ({ id, hub, commitTopicID: target.topicID }),
     continuation: api.createRecoveryContinuationPort({
@@ -1148,6 +1151,8 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
       const fixture = await createForkRecoveryRealFixture(true, {
         backgroundMaintenance: expiry === 'count' ? 'gated' : undefined,
       })
+      const recoveryPostStateTimeoutMs = expiry === 'count' ? 90_000 : 12_000
+      const recoveryRetryPostStateTimeoutMs = expiry === 'count' ? 90_000 : 6_000
       const hub = new FakeHub()
       const owners: Array<api.RegistryPeer> = []
       try {
@@ -1239,11 +1244,24 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
           () => expect(hub.subscriberCount(rendezvous), 'recovery responder subscription').toBe(1),
           { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
         )
-        const requester = await liveManualPeer(local, key, hub, fixture.target, timing)
+        let behind = Promise.withResolvers<void>()
+        const requester = await liveManualPeer(
+          local,
+          key,
+          hub,
+          fixture.target,
+          timing,
+          undefined,
+          (event) => {
+            if (event.phase === 'failed' && event.pendingReason === 'target-behind')
+              behind.resolve()
+          },
+        )
         owners.push(requester.owner)
         await requester.owner.ready
+        await behind.promise
         await vi.waitFor(
-          () =>
+          async () => {
             expect(
               requester.owner.status(),
               JSON.stringify({
@@ -1255,22 +1273,42 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
             ).toMatchObject({
               kind: 'pending',
               reason: 'target-behind',
-            }),
-          { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
+            })
+            expect(requester.owner.installedKey()).toEqual(key)
+            expect(await fixture.snapshot()).toEqual(before)
+          },
+          {
+            timeout: recoveryPostStateTimeoutMs,
+            interval: 0,
+            message: 'authenticated behind-target reply leaves the complete source unchanged',
+          },
         )
         expect(await fixture.snapshot()).toEqual(before)
         const requestsBefore = requester.events.filter(
           (event) => (event as { phase?: string }).phase === 'started',
         ).length
-        // Spend the retry backoff without spending deadlines during asynchronous work.
+        behind = Promise.withResolvers<void>()
+        // Wait for the retry's reply before manual recovery retires its source peer.
         await vi.advanceTimersByTimeAsync(1000)
+        await behind.promise
         await vi.waitFor(
-          () =>
+          async () => {
             expect(
               requester.events.filter((event) => (event as { phase?: string }).phase === 'started')
                 .length,
-            ).toBeGreaterThan(requestsBefore),
-          { timeout: expiry === 'count' ? 90000 : 6000, interval: 0 },
+            ).toBeGreaterThan(requestsBefore)
+            expect(requester.owner.status()).toMatchObject({
+              kind: 'pending',
+              reason: 'target-behind',
+            })
+            expect(requester.owner.installedKey()).toEqual(key)
+            expect(await fixture.snapshot()).toEqual(before)
+          },
+          {
+            timeout: recoveryRetryPostStateTimeoutMs,
+            interval: 0,
+            message: 'automatic retry settles target-behind before manual resync',
+          },
         )
         expect(await fixture.snapshot()).toEqual(before)
         const safety = api.createGroupSafety({
@@ -1283,7 +1321,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
           mode: 'resync',
           targetID: fixture.target.targetID,
         })
-        void installing.catch(() => {})
+        const installed = await installing
         await vi.waitFor(
           async () => {
             expect(
@@ -1304,7 +1342,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
           },
           { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
         )
-        expect(await installing).not.toEqual(key)
+        expect(installed).not.toEqual(key)
         if (withheldCheckpoint !== null)
           expect(hub.published.some((row) => row.topicID === withheldCheckpoint)).toBe(false)
       } finally {
@@ -1313,7 +1351,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
         await fixture.close()
       }
     },
-    expiry === 'count' ? 360000 : 30000,
+    expiry === 'count' ? 360000 : 90000,
   )
 }
 

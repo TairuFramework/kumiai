@@ -1429,12 +1429,19 @@ for (const mode of ['real-mls', 'double'] as const)
         const release = Promise.withResolvers<void>()
         const s = await setup(mode, async () => release.promise, ['chat'], group)
         try {
-          const messages = []
+          const messages: Array<{ sequenceID: string; payload: Uint8Array }> = []
           for (let i = 1; i <= 130; i++) messages.push(await s.seal(String(i).padStart(4, '0')))
           s.messages.set(s.topicID, messages)
           s.peer.retryAppDelivery()
-          await vi.waitFor(async () =>
-            expect(await group.access().pending.list()).toHaveLength(130),
+          await vi.waitFor(
+            async () => {
+              const pending = await group.access().pending.list()
+              expect(pending).toHaveLength(130)
+              expect(pending.map((record) => record.frame.id)).toEqual(
+                messages.map((message) => frameID(s.topicID, message.payload)),
+              )
+            },
+            { timeout: 25_000, message: 'all exact retained frames persist before completion' },
           )
           const records = await group.access().pending.list()
           const first = records[0]
