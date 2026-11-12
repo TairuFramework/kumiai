@@ -50,6 +50,7 @@ export type HttpMember = {
   acceptWelcomes(): Promise<Array<GroupKey>>
   start(groupID: string): Promise<RegistryPeer>
   send(groupID: string, text: string, id?: string): Promise<void>
+  sendEphemeral(groupID: string, text: string, id?: string): Promise<void>
   rotate(groupID: string): Promise<void>
   received(groupID: string): Array<Received>
   outboxEvents(groupID: string): Promise<Array<OutboxEvent>>
@@ -58,18 +59,20 @@ export type HttpMember = {
   dispose(): Promise<void>
 }
 
+const messageData = {
+  type: 'object',
+  properties: { id: { type: 'string' }, text: { type: 'string' } },
+  required: ['id', 'text'],
+  additionalProperties: false,
+} as const
 const protocols = {
   chat: {
     posted: {
       type: 'event',
       retain: 'log',
-      data: {
-        type: 'object',
-        properties: { id: { type: 'string' }, text: { type: 'string' } },
-        required: ['id', 'text'],
-        additionalProperties: false,
-      },
+      data: messageData,
     },
+    typing: { type: 'event', retain: 'ephemeral', data: messageData },
   },
 } as const
 
@@ -86,6 +89,7 @@ export async function createHttpMember(params: {
   identity?: OwnIdentity
   atRest?: AtRestCodec
   rows?: MemoryStoreRows
+  beforePosted?: (message: Received) => Promise<void>
 }): Promise<HttpMember> {
   const identity = params.identity ?? randomIdentity()
   const atRest =
@@ -220,8 +224,16 @@ export async function createHttpMember(params: {
       target,
       openedDeliveryContext,
       continuation: createRecoveryContinuationPort({ registry, persistence: device.groups }),
-      createMLS: (current) =>
-        createRegistryGroupMLS({ registry, key: current, recovery, target, identity, entrySlot }),
+      createMLS: (current, _onConfirmedRecovery, context) =>
+        createRegistryGroupMLS({
+          registry,
+          key: current,
+          recovery,
+          target: context.target,
+          manualRecovery: context.manualRecovery,
+          identity,
+          entrySlot,
+        }),
       createPeer: async (current, peerOptions) => {
         const access = await registry.access(current.groupID)
         if (access.key.incarnation !== current.incarnation)
@@ -256,14 +268,26 @@ export async function createHttpMember(params: {
           protocols,
           handlers: {
             chat: {
-              posted: ({ data, message, epoch, incarnation }) => {
+              posted: async ({ data, message, epoch, incarnation }) => {
                 if (!('iss' in message.payload) || typeof message.payload.iss !== 'string') {
                   throw new Error('Missing authenticated sender')
                 }
                 const { id, text } = data
+                const entry = { id, text, epoch, incarnation, senderDID: message.payload.iss }
+                await params.beforePosted?.(entry)
                 const received = messages.get(current.groupID) ?? []
                 if (!received.some((entry) => entry.id === id)) {
-                  received.push({ id, text, epoch, incarnation, senderDID: message.payload.iss })
+                  received.push(entry)
+                  messages.set(current.groupID, received)
+                }
+              },
+              typing: ({ data, message, epoch, incarnation }) => {
+                if (!('iss' in message.payload) || typeof message.payload.iss !== 'string') {
+                  throw new Error('Missing authenticated sender')
+                }
+                const received = messages.get(current.groupID) ?? []
+                if (!received.some((entry) => entry.id === data.id)) {
+                  received.push({ ...data, epoch, incarnation, senderDID: message.payload.iss })
                   messages.set(current.groupID, received)
                 }
               },
@@ -424,6 +448,11 @@ export async function createHttpMember(params: {
       const peer = (await start(groupID)).peer() as GroupPeer<typeof protocols> | null
       if (peer == null) throw new Error('Sender peer unavailable')
       await peer.protocol('chat').dispatch('posted', { data: { id, text } })
+    },
+    async sendEphemeral(groupID, text, id = crypto.randomUUID()) {
+      const peer = (await start(groupID)).peer() as GroupPeer<typeof protocols> | null
+      if (peer == null) throw new Error('Sender peer unavailable')
+      await peer.protocol('chat').dispatch('typing', { data: { id, text } })
     },
     async rotate(groupID) {
       const peer = (await start(groupID)).peer()

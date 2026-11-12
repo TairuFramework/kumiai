@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { OwnIdentity } from '@kokuin/token'
 import * as mlsRPC from '@kumiai/mls-rpc'
@@ -6,7 +7,12 @@ import {
   createMemoryPackageStores,
   createMemoryTransaction,
 } from '@kumiai/mls-rpc/testing'
-import { type ControlStore, type Outcome, recoveryUnavailableEventID } from '@kumiai/rpc'
+import {
+  type ControlStore,
+  type Outcome,
+  recoveryUnavailableEventID,
+  SendNotAdmissibleError,
+} from '@kumiai/rpc'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { createDeterministicAtRestCodec } from '../../../packages/mls-rpc/test/fixtures/at-rest.js'
@@ -43,7 +49,10 @@ function inspect(member: HttpMember, name: string) {
   })
 }
 
-async function setup(params: Parameters<typeof startHttpHub>[0] = {}) {
+async function setup(
+  params: Parameters<typeof startHttpHub>[0] = {},
+  joinerOptions: Pick<Parameters<typeof createHttpMember>[0], 'beforePosted'> = {},
+) {
   const hub = await startHttpHub(params)
   const members: Array<HttpMember> = []
   onTestFinished(async () => {
@@ -54,13 +63,14 @@ async function setup(params: Parameters<typeof startHttpHub>[0] = {}) {
     name: string,
     identity?: OwnIdentity,
     rows?: ReturnType<HttpMember['rows']>,
+    options: Pick<Parameters<typeof createHttpMember>[0], 'beforePosted'> = {},
   ) {
-    const created = await createHttpMember({ hub, name, identity, atRest, rows })
+    const created = await createHttpMember({ hub, name, identity, atRest, rows, ...options })
     members.push(created)
     return created
   }
   const inviter = await member('inviter')
-  const joiner = await member('joiner')
+  const joiner = await member('joiner', undefined, undefined, joinerOptions)
   await inviter.createGroup(groupID)
   return { hub, inviter, joiner, member }
 }
@@ -323,6 +333,298 @@ test('rotation advances every member and keeps durable delivery', async () => {
     epoch + 1,
   ])
 })
+
+test('host fork report halts sends over HTTP', async () => {
+  const opened = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  onTestFinished(() => release.resolve())
+  const { inviter, joiner, member } = await setup(
+    {},
+    {
+      beforePosted: async ({ id }) => {
+        if (id === 'opened-before-halt') {
+          opened.resolve()
+          await release.promise
+        }
+      },
+    },
+  )
+  await inviter.invite(groupID, joiner)
+  const key = { groupID, incarnation: 1 }
+  expect(await joiner.acceptWelcomes()).toEqual([key])
+  await joiner.start(groupID)
+  await joiner.sendEphemeral(groupID, 'before halt', 'ephemeral-before-halt')
+  await waitFor('ephemeral positive control before the host halt', () => {
+    expect(inviter.received(groupID)).toContainEqual(
+      expect.objectContaining({
+        id: 'ephemeral-before-halt',
+        senderDID: joiner.identity.id,
+      }),
+    )
+  })
+  let handlerOpened = false
+  void opened.promise.then(() => {
+    handlerOpened = true
+  })
+  try {
+    await inviter.send(groupID, 'already open', 'opened-before-halt')
+    await waitFor('opened handler and certified pre-halt publication', async () => {
+      expect(handlerOpened).toBe(true)
+      expect(await inviter.outboxEntries(groupID)).toEqual([])
+      expect(await inviter.outboxEvents(groupID)).toMatchObject([
+        { kind: 'accepted' },
+        { kind: 'published' },
+      ])
+    })
+    const local = await joiner.safety.epochAuthenticator(key)
+    if (local == null) throw new Error('Missing installed HTTP epoch authenticator')
+    const remote = local.authenticator.slice()
+    remote[0] = (remote[0] ?? 0) ^ 1
+    const evidence = {
+      kind: 'epoch-authenticator' as const,
+      epoch: local.epoch,
+      local: local.authenticator,
+      remote,
+    }
+    await joiner.safety.reportFork(key, evidence)
+    expect((await joiner.safety.status(key)).hold, 'host report latches the fork halt').toBe(
+      'fork-halted',
+    )
+    const halt = (await inspect(joiner, 'joiner').groups.ports(key).control.load()).forkHalt
+    expect(
+      halt,
+      'the durable halt records app-report provenance and authenticator evidence',
+    ).toEqual({
+      eventID: expect.any(String),
+      detectedAt: expect.any(Number),
+      producer: 'app-report',
+      evidence,
+    })
+    const eventsBefore = await joiner.outboxEvents(groupID)
+    await expect(
+      joiner.send(groupID, 'refused', 'durable-after-halt'),
+      'durable send refuses the host fork halt',
+    ).rejects.toEqual(new SendNotAdmissibleError('fork-halted'))
+    await expect(
+      joiner.sendEphemeral(groupID, 'refused', 'ephemeral-after-halt'),
+      'ephemeral send refuses the host fork halt',
+    ).rejects.toEqual(new SendNotAdmissibleError('fork-halted'))
+    expect(await joiner.outboxEntries(groupID), 'refused sends write no outbox entry').toEqual([])
+    expect(await joiner.outboxEvents(groupID), 'refused sends write no acceptance event').toEqual(
+      eventsBefore,
+    )
+    expect(joiner.received(groupID), 'the opened handler is still gated').toEqual([])
+    release.resolve()
+    const outbox = inspect(inviter, 'inviter').groups.ports(key).outbox
+    const published = (await outbox.events()).find((event) => event.kind === 'published')
+    if (published?.kind !== 'published') throw new Error('Missing pre-halt publication')
+    await waitFor('opened handler and durable cursor completion under the fork halt', async () => {
+      expect(joiner.received(groupID)).toEqual([
+        {
+          id: 'opened-before-halt',
+          text: 'already open',
+          epoch: local.epoch,
+          incarnation: 1,
+          senderDID: inviter.identity.id,
+        },
+      ])
+      expect(
+        await inspect(joiner, 'joiner').groups.ports(key).cursor.load(published.occurrence.topicID),
+      ).toBe(published.occurrence.position)
+      expect((await joiner.safety.status(key)).hold).toBe('fork-halted')
+    })
+    await joiner.dispose()
+    const restarted = await member('joiner', joiner.identity, joiner.rows())
+    expect(
+      (await restarted.safety.status(key)).hold,
+      'reconstruction retains the host fork halt',
+    ).toBe('fork-halted')
+    expect((await inspect(restarted, 'joiner').groups.ports(key).control.load()).forkHalt).toEqual(
+      halt,
+    )
+    expect(await restarted.safety.events(key)).toContainEqual({
+      ...key,
+      id: halt?.eventID,
+      kind: 'group:fork',
+      halt,
+    })
+    await expect(
+      restarted.start(groupID),
+      'a reconstructed halted source refuses peer startup',
+    ).rejects.toBeInstanceOf(mlsRPC.GroupStateConflictError)
+    expect(await restarted.outboxEntries(groupID)).toEqual([])
+    expect(await restarted.outboxEvents(groupID)).toEqual(eventsBefore)
+  } finally {
+    release.resolve()
+  }
+}, 120_000)
+
+test('manual resync moves both members to a second HTTP hub', async () => {
+  const fetch = globalThis.fetch.bind(globalThis)
+  const publications: Array<{ url: string; topicID: string; senderDID: string }> = []
+  const requests = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const response = await fetch(input, options)
+    if (response.ok && typeof options?.body === 'string') {
+      const message: { payload: { prc?: string; iss: string; prm?: { topicID?: string } } } =
+        JSON.parse(options.body)
+      if (message.payload.prc === 'hub/v1/publish' && message.payload.prm?.topicID != null)
+        publications.push({
+          url: String(input),
+          topicID: message.payload.prm.topicID,
+          senderDID: message.payload.iss,
+        })
+    }
+    return response
+  })
+  onTestFinished(() => requests.mockRestore())
+  const { hub, inviter, joiner } = await setup()
+  const hubB = await startHttpHub()
+  onTestFinished(async () => {
+    await Promise.all([inviter.dispose(), joiner.dispose()])
+    await hubB.dispose()
+  })
+  await inviter.invite(groupID, joiner)
+  const source = { groupID, incarnation: 1 }
+  expect(await joiner.acceptWelcomes()).toEqual([source])
+  await sendHello(inviter, joiner)
+  await joiner.sendEphemeral(groupID, 'before migration', 'pre-migration-ephemeral')
+  await waitFor('ephemeral positive control before hub migration', () => {
+    expect(inviter.received(groupID)).toContainEqual(
+      expect.objectContaining({ id: 'pre-migration-ephemeral' }),
+    )
+  })
+  const inviterOwner = await inviter.start(groupID)
+  const joinerOwner = await joiner.start(groupID)
+  const local = await joiner.safety.epochAuthenticator(source)
+  if (local == null) throw new Error('Missing installed HTTP epoch authenticator')
+  const remote = local.authenticator.slice()
+  remote[0] = (remote[0] ?? 0) ^ 1
+  const evidence = {
+    kind: 'epoch-authenticator' as const,
+    epoch: local.epoch,
+    local: local.authenticator,
+    remote,
+  }
+  await joiner.safety.reportFork(source, evidence)
+  const halt = (await inspect(joiner, 'joiner').groups.ports(source).control.load()).forkHalt
+  expect(halt).toMatchObject({ producer: 'app-report', evidence })
+  expect(
+    (await inviter.safety.status(source)).hold,
+    'the inviter is free to move current',
+  ).toBeNull()
+  const commitTopicID = createHash('sha256').update('http-smoke:hub-b:commits').digest('base64url')
+  const targetFor = (member: HttpMember) => ({
+    targetID: hubB.serverDID,
+    commitTopicID,
+    hub: hubB.connect(member.identity),
+  })
+  expect(
+    await inviter.safety.recover(source, { mode: 'resync', target: targetFor(inviter) }),
+    'an unheld inviter moves current without changing incarnation',
+  ).toEqual(source)
+  await waitFor('inviter running on the second HTTP hub', () => {
+    expect(inviterOwner.status()).toEqual({ kind: 'running' })
+    expect(inviterOwner.installedKey()).toEqual(source)
+  })
+  const destination = { groupID, incarnation: 2 }
+  let resyncResult: PromiseSettledResult<mlsRPC.GroupKey> | undefined
+  void Promise.allSettled([
+    joiner.safety.recover(source, { mode: 'resync', target: targetFor(joiner) }),
+  ]).then(([result]) => {
+    resyncResult = result
+  })
+  await waitFor(
+    'halted joiner manual resync completion on HTTP hub B',
+    () => {
+      expect(resyncResult).toBeDefined()
+    },
+    40_000,
+  )
+  expect(resyncResult, 'a halted joiner resync installs incarnation 2').toEqual({
+    status: 'fulfilled',
+    value: destination,
+  })
+  await waitFor('both migrated HTTP members and completed manual recovery', async () => {
+    expect(inviterOwner.status()).toEqual({ kind: 'running' })
+    expect(joinerOwner.status()).toEqual({ kind: 'running' })
+    expect(joinerOwner.installedKey()).toEqual(destination)
+    expect((await inviter.registry.access(groupID)).epoch()).toBe(
+      (await joiner.registry.access(groupID)).epoch(),
+    )
+    expect(await joiner.safety.status(destination)).toMatchObject({ hold: null, condition: null })
+    expect((await joiner.safety.status(source)).manualRecovery?.kind).toBe('completed')
+  })
+  expect((await joiner.safety.status(source)).hold, 'the source halt remains in history').toBe(
+    'fork-halted',
+  )
+  expect(
+    (await inspect(joiner, 'joiner').groups.ports(source).control.load()).forkHalt,
+    'source evidence survives resync',
+  ).toEqual(halt)
+  expect(await joiner.safety.events(source)).toContainEqual({
+    ...source,
+    id: halt?.eventID,
+    kind: 'group:fork',
+    halt,
+  })
+  const epoch = (await joiner.registry.access(groupID)).epoch()
+  await inviter.send(groupID, 'from inviter on B', 'hub-b-inviter')
+  await joiner.send(groupID, 'from joiner on B', 'hub-b-joiner')
+  await waitFor('bidirectional applied delivery and certified publications on hub B', async () => {
+    expect(joiner.received(groupID)).toContainEqual({
+      id: 'hub-b-inviter',
+      text: 'from inviter on B',
+      epoch,
+      incarnation: 2,
+      senderDID: inviter.identity.id,
+    })
+    expect(inviter.received(groupID)).toContainEqual({
+      id: 'hub-b-joiner',
+      text: 'from joiner on B',
+      epoch,
+      incarnation: 1,
+      senderDID: joiner.identity.id,
+    })
+    expect(await inviter.outboxEntries(groupID)).toEqual([])
+    expect(await joiner.outboxEntries(groupID)).toEqual([])
+    expect(
+      (await inviter.outboxEvents(groupID)).filter((event) => event.kind === 'published'),
+    ).toHaveLength(2)
+    expect(
+      (await joiner.outboxEvents(groupID)).filter((event) => event.kind === 'published'),
+    ).toHaveLength(1)
+    expect(
+      (await inviter.outboxEvents(groupID)).filter((event) => event.kind === 'failed'),
+    ).toEqual([])
+    expect((await joiner.outboxEvents(groupID)).filter((event) => event.kind === 'failed')).toEqual(
+      [],
+    )
+  })
+  const destinationTopics = new Set([
+    commitTopicID,
+    ...(await inviter.outboxEvents(groupID))
+      .filter((event) => event.kind === 'published')
+      .slice(-1)
+      .map((event) => event.topicID),
+    ...(await joiner.outboxEvents(groupID))
+      .filter((event) => event.kind === 'published')
+      .map((event) => event.topicID),
+  ])
+  expect(
+    publications.some(
+      (entry) => entry.url === `${hubB.url}/hub` && entry.topicID === commitTopicID,
+    ),
+    'hub B records the destination commit publication',
+  ).toBe(true)
+  // Drain both owners before the negative observation so their submitted publications have settled.
+  await Promise.all([inviter.dispose(), joiner.dispose()])
+  expect(
+    publications.filter(
+      (entry) => entry.url === `${hub.url}/hub` && destinationTopics.has(entry.topicID),
+    ),
+    'hub A receives no destination publication',
+  ).toEqual([])
+}, 180_000)
 
 async function readmissionSetup() {
   const { hub, inviter, joiner, member } = await setup()
