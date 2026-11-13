@@ -192,9 +192,9 @@ export type HubMux = {
    *
    * Not paired with a release, deliberately: an app topic is subscribed for the member's whole
    * life (a rotation tears down listeners, never subscriptions), so there is no later moment
-   * this could correctly be undone at. Idempotent over a topic that is HELD or being asked for —
-   * that one is not re-subscribed, so `options` are the FIRST caller's. A topic the hub REFUSED
-   * is not held, so a later retain asks again, carrying its own `options`.
+   * this could correctly be undone at. Explicit retention upgrades a held default or lower window,
+   * waiting for any in-flight admission first. A topic the hub REFUSED is not held, so a later
+   * retain asks again, carrying its own `options`.
    */
   retainTopic: (topicID: string, options?: HubSubscribeOptions) => void
   /**
@@ -535,20 +535,39 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
     peerTopics.add(topicID)
-    retainReference(topicID, options)
+    retainReference(topicID, options, true)
   }
 
-  const retainReference = (topicID: string, options?: HubSubscribeOptions): void => {
+  const retainReference = (
+    topicID: string,
+    options?: HubSubscribeOptions,
+    explicit = false,
+  ): void => {
     if (disposed) return
     if ((refcount.get(topicID) ?? 0) === 0) demands.set(topicID, { options })
     refcount.set(topicID, (refcount.get(topicID) ?? 0) + 1)
-    // Gated on the SUBSCRIPTION, never on the refcount. A topic held, or currently being asked
-    // for, is not asked for again. A refused one may be: the hub said no, so this peer does not
-    // hold it, and the data structure must not pretend otherwise.
+    // Gate on the subscription, never on the refcount: a refused topic is not held.
     const state = subscriptions.get(topicID)
     if (state == null) {
       startSubscribe(topicID, options)
       return
+    }
+    if (explicit && options?.retention != null) {
+      const requested = options.retention
+      const upgrade = (): void => {
+        if (disposed) return
+        const current = subscriptions.get(topicID)
+        if (current?.kind === 'asking') {
+          void current.ready.then(upgrade)
+          return
+        }
+        const held = heldRetention.get(topicID)
+        // Internal holds must send the peer's window even when a public hold chose the default.
+        if (current?.kind === 'held' && (typeof held !== 'number' || held < requested)) {
+          startSubscribe(topicID, { retention: requested }, true)
+        }
+      }
+      upgrade()
     }
     if (state.kind !== 'refused') return
     // A PERMANENT refusal is an answer to a specific request, and is re-asked only under a

@@ -11,9 +11,14 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { PeerDisposedError } from '../src/errors.js'
 import type { HubMux } from '../src/hub-mux.js'
 import * as muxModule from '../src/hub-mux.js'
-import { commitTopic } from '../src/topic.js'
+import {
+  DEFAULT_APP_LOG_RETENTION_SECONDS,
+  DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
+} from '../src/peer.js'
+import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
+import { fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { hubWithAckOverride } from './fixtures/hub-with-ack-override.js'
 import { memoryAuthenticator } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
@@ -179,6 +184,104 @@ describe('peer mailbox', () => {
       subscribe.mock.calls.filter(([request]) => request.topicID === topicID),
       'an unknown hub default must not be replaced by explicit retention',
     ).toEqual([[{ subscriberDID: 'bob', topicID }]])
+    await advance(hub, member)
+  })
+
+  test.each([
+    {
+      topic: 'commit',
+      peerTopic: commitTopic(secret),
+      retention: DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
+    },
+    {
+      topic: 'app-log',
+      peerTopic: protocolTopic({
+        secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+        epoch: 1,
+        protocol: 'chat',
+      }),
+      retention: DEFAULT_APP_LOG_RETENTION_SECONDS,
+    },
+  ])(
+    'internal $topic retention overrides a public default requested before startup',
+    async (row) => {
+      const hub = new DurableFakeHub()
+      const subscribe = vi.spyOn(hub, 'subscribe')
+      let admission: Promise<void> | undefined
+      const { mailbox, member } = await setup(hub, 'bob', (mailbox) => {
+        admission = Promise.resolve(
+          mailbox.subscribe({ subscriberDID: 'bob', topicID: row.peerTopic }),
+        )
+      })
+      await admission
+      const requests = () =>
+        subscribe.mock.calls.filter(([request]) => request.topicID === row.peerTopic)
+      await expect
+        .poll(requests, { message: 'the peer must send its own explicit retention to the hub' })
+        .toEqual([
+          [{ subscriberDID: 'bob', topicID: row.peerTopic }],
+          [{ subscriberDID: 'bob', topicID: row.peerTopic, retention: row.retention }],
+        ])
+      const before = requests()
+      await mailbox.subscribe({ subscriberDID: 'bob', topicID: row.peerTopic, retention: 60 })
+      expect(requests(), 'a later public request must not lower the peer retention').toEqual(before)
+      await advance(hub, member)
+    },
+  )
+
+  test.each(
+    (['held', 'asking'] as const).flatMap((state) => [
+      { state, initial: 'default', retention: undefined, expected: 120 },
+      { state, initial: 'lower', retention: 60, expected: 120 },
+      { state, initial: 'higher', retention: 240, expected: 240 },
+    ]),
+  )('internal retention respects a $state public $initial admission', async (row) => {
+    const inner = new DurableFakeHub()
+    const entered = Promise.withResolvers<void>()
+    const admission = Promise.withResolvers<void>()
+    const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
+      if (request.topicID === topicID && request.retention === row.retention) {
+        entered.resolve()
+        if (row.state === 'asking') await admission.promise
+      }
+      inner.subscribe(request)
+    })
+    const hub: LogHub = {
+      ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+      subscribe,
+    }
+    const { mailbox, mux, member } = await setup(hub)
+    const subscribed = mailbox.subscribe({
+      subscriberDID: 'bob',
+      topicID,
+      retention: row.retention,
+    })
+    await entered.promise
+    if (row.state === 'held') await subscribed
+    const requests = () => subscribe.mock.calls.filter(([request]) => request.topicID === topicID)
+    try {
+      mux.retainTopic(topicID, { retention: 120 })
+      if (row.state === 'asking') {
+        expect(
+          requests(),
+          'the internal upgrade must wait for the in-flight admission',
+        ).toHaveLength(1)
+      }
+    } finally {
+      admission.resolve()
+    }
+    await subscribed
+    const initial = { subscriberDID: 'bob', topicID, retention: row.retention }
+    await expect
+      .poll(requests, { message: 'internal retention must upgrade default or lower admissions' })
+      .toEqual(
+        row.expected === 240
+          ? [[initial]]
+          : [[initial], [{ subscriberDID: 'bob', topicID, retention: 120 }]],
+      )
+    const before = requests()
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 60 })
+    expect(requests()).toEqual(before)
     await advance(hub, member)
   })
 
