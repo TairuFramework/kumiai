@@ -384,7 +384,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const sinks = new Set<Sink>()
   const laneEnd = new AbortController()
   const events: MailboxHubEvents = hub.events ?? new EventEmitter()
-  const heldRetention = new Map<string, number>()
+  const heldRetention = new Map<string, number | 'default'>()
   const peerTopics = new Set<string>()
   let disposed = false
   let started = false
@@ -456,6 +456,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
       return
     }
     if (!networkAllowed()) {
+      if (refuseUpgrade != null) {
+        // Keep the admitted subscription and this request's refusal handler across the pause.
+        await new Promise<void>((resolve) => resumeWaiters.add(resolve))
+        await attemptSubscribe(topicID, options, attempt, demand, refuseUpgrade)
+        return
+      }
       subscriptions.set(topicID, { kind: 'deferred', options })
       return
     }
@@ -464,15 +470,12 @@ export function createHubMux(params: HubMuxParams): HubMux {
       // allows `void`), and the old code's `Promise.resolve(...).catch()` caught only the first.
       const retention = heldRetention.get(topicID)
       const requestedOptions =
-        retention == null ? options : { retention: Math.max(retention, options?.retention ?? 0) }
+        typeof retention === 'number'
+          ? { retention: Math.max(retention, options?.retention ?? 0) }
+          : options
       await invokeSubscribe({ subscriberDID: localDID, topicID, ...requestedOptions })
       if (disposed) return
-      if (requestedOptions?.retention != null) {
-        heldRetention.set(
-          topicID,
-          Math.max(heldRetention.get(topicID) ?? 0, requestedOptions.retention),
-        )
-      }
+      heldRetention.set(topicID, requestedOptions?.retention ?? 'default')
       subscriptions.set(topicID, { kind: 'held' })
       return
     } catch (error) {
@@ -655,7 +658,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
         }
         assertSubscribable(topicID)
         const requested = options?.retention
-        if (requested != null && requested > (heldRetention.get(topicID) ?? -1)) {
+        const held = heldRetention.get(topicID)
+        // The hub default is unknown. An explicit request could lower it.
+        if (requested != null && held !== 'default' && requested > (held ?? -1)) {
           const upgrade = startSubscribe(topicID, { retention: requested }, true)
           await upgrade.ready
           if (upgrade.failure != null) throw upgrade.failure.error
@@ -691,6 +696,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
           sourceWire.assertInvocation()
           await Reflect.apply(unsubscribe, hub, [{ subscriberDID: localDID, topicID }])
         } finally {
+          // A failed unsubscribe leaves retention uncached, so the next subscribe asks again.
           if (!disposed && (refcount.get(topicID) ?? 0) > 0) {
             // Keep the closing barrier until any replacement subscription has been answered.
             await attemptSubscribe(topicID, demands.get(topicID)?.options, 0)
@@ -996,6 +1002,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       close: () => {
         closed = true
         if (policy != null) {
+          // Lane end abandons these claims, so public sinks must not deliver queued messages.
           queue.length = 0
           laneEnd.signal.removeEventListener('abort', remove)
         }

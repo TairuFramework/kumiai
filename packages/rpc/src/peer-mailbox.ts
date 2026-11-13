@@ -13,14 +13,17 @@ export function createPeerMailbox(params: { mux: HubMux; localDID: string }): Pe
   const { mux } = params
   const localDID = normalizeDID(params.localDID)
   const holds = new Map<string, Array<() => Promise<void>>>()
-  const assertIdentity = (subscriberDID: string): void => {
-    if (normalizeDID(subscriberDID) !== localDID) {
-      throw new TypeError('peer mailbox subscriberDID must match the peer identity')
+  const assertIdentity = (did: string): void => {
+    if (normalizeDID(did) !== localDID) {
+      throw new TypeError('peer mailbox DID must match the peer identity')
     }
   }
   return {
     events: mux.events,
-    publish: (request) => mux.mailbox.publish(request),
+    publish: async (request) => {
+      assertIdentity(request.senderDID)
+      return await mux.mailbox.publish(request)
+    },
     subscribe: async ({ subscriberDID, topicID, ...options }) => {
       assertIdentity(subscriberDID)
       const hold = mux.subscribeMailbox(topicID, options)

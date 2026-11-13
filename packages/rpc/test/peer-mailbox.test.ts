@@ -28,6 +28,7 @@ async function setup(
   hub: LogHub = new DurableFakeHub(),
   localDID = 'bob',
   beforeStartup?: (mailbox: PeerMailbox) => void,
+  networkAllowed?: () => boolean,
 ) {
   const path = '../src/peer-mailbox.js'
   const module = await import(path).catch(() => ({}))
@@ -35,7 +36,13 @@ async function setup(
   const createPeerMailbox = module.createPeerMailbox as CreatePeerMailbox
   // Capture the real peer's mux until the public peer accessor is installed.
   const receive = vi.spyOn(hub, 'receive')
-  const createMux = vi.spyOn(muxModule, 'createHubMux')
+  const originalCreateMux = muxModule.createHubMux
+  const createMux = vi.spyOn(muxModule, 'createHubMux').mockImplementation((params) => {
+    return originalCreateMux({
+      ...params,
+      networkAllowed: () => (params.networkAllowed?.() ?? true) && (networkAllowed?.() ?? true),
+    })
+  })
   const member = makeMLSPeer(hub, localDID, secret, {
     members: ['alice', localDID],
     onSubscribeFailed: () => {},
@@ -159,6 +166,22 @@ describe('peer mailbox', () => {
     await advance(hub, member)
   })
 
+  test('an explicit retention request preserves a subscription held at the hub default', async () => {
+    const hub = new DurableFakeHub()
+    const subscribe = vi.spyOn(hub, 'subscribe')
+    const { mailbox, member } = await setup(hub)
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toEqual([
+      [{ subscriberDID: 'bob', topicID }],
+    ])
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 60 })
+    expect(
+      subscribe.mock.calls.filter(([request]) => request.topicID === topicID),
+      'an unknown hub default must not be replaced by explicit retention',
+    ).toEqual([[{ subscriberDID: 'bob', topicID }]])
+    await advance(hub, member)
+  })
+
   test('unsubscribe releases only the caller holds', async () => {
     const hub = new DurableFakeHub()
     const unsubscribe = vi.spyOn(hub, 'unsubscribe')
@@ -224,6 +247,39 @@ describe('peer mailbox', () => {
         retention: 2_592_001,
       }),
     ).rejects.toBeInstanceOf(RetentionExceededError)
+    await advance(hub, member)
+  })
+
+  test('a deferred refused upgrade leaves the peer subscription usable', async () => {
+    const hub = new DurableFakeHub()
+    const subscribe = vi.spyOn(hub, 'subscribe')
+    let allowed = true
+    const { mailbox, member, mux } = await setup(hub, 'bob', undefined, () => allowed)
+    const groupTopic = commitTopic(secret)
+    const before = subscribe.mock.calls.filter(([request]) => request.topicID === groupTopic)
+    expect(before).toHaveLength(1)
+    allowed = false
+    const refused = expect(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID: groupTopic, retention: 2_592_001 }),
+    ).rejects.toBeInstanceOf(RetentionExceededError)
+    expect(subscribe.mock.calls.filter(([request]) => request.topicID === groupTopic)).toEqual(
+      before,
+    )
+    allowed = true
+    mux.resume()
+    await refused
+    expect(subscribe.mock.calls.filter(([request]) => request.topicID === groupTopic)).toEqual([
+      ...before,
+      [{ subscriberDID: 'bob', topicID: groupTopic, retention: 2_592_001 }],
+    ])
+    await expect(
+      mux.publish({ topicID: groupTopic, payload: new Uint8Array([9]), retain: 'log' }),
+      'the admitted topic must remain publishable after a deferred upgrade refusal',
+    ).resolves.toHaveProperty('sequenceID')
+    await expect(
+      mux.fetchTopic({ topicID: groupTopic }),
+      'the admitted topic must remain fetchable after a deferred upgrade refusal',
+    ).resolves.toHaveProperty('messages')
     await advance(hub, member)
   })
 
@@ -367,6 +423,38 @@ describe('peer mailbox', () => {
       new Uint8Array([4]),
     )
     await mailbox.unsubscribe?.({ subscriberDID: short, topicID })
+  })
+
+  test('publish refuses a sender DID outside the peer identity', async () => {
+    const hub = new DurableFakeHub()
+    const publish = vi.spyOn(hub, 'publish')
+    const { mailbox } = await setup(hub)
+    const before = publish.mock.calls.length
+    await expect(
+      Promise.resolve().then(() => {
+        return mailbox.publish({ senderDID: 'alice', topicID, payload: new Uint8Array([1]) })
+      }),
+      'publish must validate the sender before invoking the hub',
+    ).rejects.toBeInstanceOf(TypeError)
+    expect(publish).toHaveBeenCalledTimes(before)
+  })
+
+  test('sender DID aliases normalize to the peer identity', async () => {
+    const hub = new DurableFakeHub()
+    const publish = vi.spyOn(hub, 'publish')
+    const short = 'did:peer:4zBobShort'
+    const long = 'did:peer:4zBobShort:eyLongFormSuffix'
+    const { mailbox } = await setup(hub, long)
+    for (const senderDID of [short, long]) {
+      await expect(
+        mailbox.publish({ senderDID, topicID, payload: new Uint8Array([4]) }),
+      ).resolves.toHaveProperty('sequenceID')
+      expect(publish).toHaveBeenLastCalledWith({
+        senderDID,
+        topicID,
+        payload: new Uint8Array([4]),
+      })
+    }
   })
 
   test('sink overflow abandons without stalling the group', async () => {
