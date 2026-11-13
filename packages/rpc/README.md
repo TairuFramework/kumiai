@@ -12,6 +12,24 @@ the collected replies. `onReply` runs once per accepted reply as it arrives, wit
 throwing callback is ignored. Aborting `signal` resolves with replies collected so far. A signal
 already aborted resolves `[]` without sending, including while the peer waits for initial readiness.
 
+## Shared peer mailbox
+
+`peer.mailbox` is a read-only `PeerMailbox`, with the same object for the peer's whole lifetime.
+Build `createBufferedPeerHubView` from `@kumiai/hub-client` with `hub: peer.mailbox` so directed tunnels share the peer's receive lane.
+Registry hosts use `registryPeer.peer()?.mailbox`. This shares one peer's lane, not a device-wide multiplexer across several `GroupPeer`s.
+
+Mailbox requests use the peer's own DID, and `receive` requires `topicID`.
+Subscriptions await hub admission. Unsubscribe releases only mailbox-owned holds, preserving the peer's subscriptions.
+Each public receive sink queues at most 1000 messages. Upstream acknowledgement waits for all delivery holders, including the peer.
+Closing a sink abandons its unacknowledged deliveries for possible redelivery.
+Overflow abandons the shared delivery claim. On a peer topic, this can cause duplicate redelivery to the peer.
+Lane end or peer disposal ends mailbox receives.
+
+A tunnel lives no longer than its peer.
+After a switch, incarnation change or hub move, dispose the transport, stop the removal watcher, clear the encryptor, then dispose the view.
+Rebuild on the new `registryPeer.peer()` with fresh registry access and source authority.
+A stable facade would mix an old tunnel's state with a new incarnation's authority.
+
 ## The two consumer ports
 
 group-rpc never imports MLS. It owns transport and orchestration; the consumer supplies the crypto

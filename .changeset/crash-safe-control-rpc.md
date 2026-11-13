@@ -20,6 +20,8 @@ fetch re-arms the doubled backoff.
 
 Unexpected recovery responder failures are reported once per error kind.
 
+`GroupPeer.mailbox` lets directed tunnels share the peer's receive lane.
+
 Verify returned commit positions against the retained payload before adoption. Search absence requires
 coverage through the reported head. Concurrent replay preserves adopted rejoins through durable
 reenact settlement. Refresh re-emits durable outcomes once per peer instance, including after anchor

@@ -84,7 +84,19 @@ function peerDouble(onDrain: () => Promise<void> = async () => {}): Peer {
   const unavailable = () => {
     throw new Error('No application work expected')
   }
+  const mailbox: Peer['mailbox'] = {
+    get events() {
+      return unavailable()
+    },
+    publish: unavailable,
+    subscribe: unavailable,
+    unsubscribe: unavailable,
+    receive: unavailable,
+  }
   return {
+    get mailbox() {
+      return mailbox
+    },
     protocol: unavailable,
     retryAppDelivery: unavailable,
     dropAppFrame: unavailable,

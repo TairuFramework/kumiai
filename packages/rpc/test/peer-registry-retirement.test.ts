@@ -257,6 +257,7 @@ const ordinaryMLSMethods = [
 ] as const satisfies Array<keyof GroupMLS>
 
 const recoveryOnlyMethods = {
+  mailbox: (member) => member.peer.mailbox,
   protocol: (member) => member.peer.protocol('chat'),
   retryAppDelivery: (member) => member.peer.retryAppDelivery('unopened-app-topic'),
   dropAppFrame: (member) =>

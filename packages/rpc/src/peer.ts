@@ -129,6 +129,7 @@ import {
   requireOpenedDeliveryContext,
 } from './opened-delivery.js'
 import { createEpochRuntime } from './peer-epoch.js'
+import { createPeerMailbox } from './peer-mailbox.js'
 import {
   type CurrentMoveInputs,
   DEFAULT_APP_LOG_RETENTION_SECONDS,
@@ -674,6 +675,7 @@ export function createGroupPeerWithControlWalk<
     ...(params.onSubscribeFailed != null ? { onSubscribeFailed: params.onSubscribeFailed } : {}),
     ...(params.onReceiveEnded != null ? { onReceiveEnded: params.onReceiveEnded } : {}),
   })
+  const mailbox = createPeerMailbox({ mux, localDID })
 
   /**
    * The host's app event handlers, per protocol, as the drain calls them — the same adaptation
@@ -6639,6 +6641,9 @@ export function createGroupPeerWithControlWalk<
   }
 
   const peer: GroupPeer<Protocols> = {
+    get mailbox() {
+      return mailbox
+    },
     protocol: protocolMethod,
     retryAppDelivery: rootEntry(async (topicID?: string) => {
       if (disposed) return

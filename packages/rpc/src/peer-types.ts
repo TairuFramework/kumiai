@@ -45,6 +45,7 @@ import type { GroupProcedureHandlers } from './handlers.js'
 import type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
 import type { AppOutboxCleared } from './log-delivery.js'
 import type { OpenedDeliveryContext } from './opened-delivery.js'
+import type { PeerMailbox } from './peer-mailbox.js'
 import type { GroupProtocolDefinition } from './protocol.js'
 import type {
   CapturedRecapture,
@@ -420,6 +421,8 @@ export type GroupPeerDropAppFrameParams = {
 }
 
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> = {
+  /** Fixed-identity mailbox sharing this peer's receive lane for its lifetime. */
+  readonly mailbox: PeerMailbox
   protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>
   /** Accept loss of one buffered sealed app frame, then resume the control-first walk. */
   dropAppFrame: (params: GroupPeerDropAppFrameParams) => Promise<void>

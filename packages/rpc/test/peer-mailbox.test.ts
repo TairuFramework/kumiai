@@ -1,20 +1,17 @@
 import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
-import type {
-  HubReceiveSubscription,
-  LogHub,
-  MailboxHub,
-  MailboxHubEvents,
-} from '@kumiai/hub-tunnel'
+import type { HubReceiveSubscription, LogHub, MailboxHubEvents } from '@kumiai/hub-tunnel'
 import { EventEmitter } from '@sozai/event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import type { HubMux, SubscribeFailure } from '../src/hub-mux.js'
 import * as muxModule from '../src/hub-mux.js'
+import type { PeerMailbox } from '../src/index.js'
 import {
   DEFAULT_APP_LOG_RETENTION_SECONDS,
   DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
 } from '../src/peer.js'
+import { createPeerMailbox } from '../src/peer-mailbox.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -23,8 +20,6 @@ import { hubWithAckOverride } from './fixtures/hub-with-ack-override.js'
 import { memoryAuthenticator } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 
-type PeerMailbox = MailboxHub & { readonly events: MailboxHubEvents }
-type CreatePeerMailbox = (params: { mux: HubMux; localDID: string }) => PeerMailbox
 const secret = new Uint8Array(32).fill(0x73)
 const topicID = 'topic:peer-mailbox'
 const members: Array<TestPeer> = []
@@ -35,11 +30,7 @@ async function setup(
   beforeStartup?: (mailbox: PeerMailbox) => void,
   networkAllowed?: () => boolean,
 ) {
-  const path = '../src/peer-mailbox.js'
-  const module = await import(path).catch(() => ({}))
-  expect(typeof module.createPeerMailbox).toBe('function')
-  const createPeerMailbox = module.createPeerMailbox as CreatePeerMailbox
-  // Capture the real peer's mux until the public peer accessor is installed.
+  // Capture the real peer's mux for internal/public ownership interaction tests.
   const receive = vi.spyOn(hub, 'receive')
   const originalCreateMux = muxModule.createHubMux
   const createMux = vi.spyOn(muxModule, 'createHubMux').mockImplementation((params) => {
@@ -56,7 +47,7 @@ async function setup(
   members.push(member)
   const mux = createMux.mock.results.at(-1)?.value as HubMux
   createMux.mockRestore()
-  const mailbox = createPeerMailbox({ mux, localDID })
+  const mailbox = member.peer.mailbox
   beforeStartup?.(mailbox)
   await expect.poll(() => receive.mock.calls.length).toBe(1)
   await expect.poll(() => member.peer.anchorEpoch()).toBe(1)
@@ -91,6 +82,34 @@ afterEach(async () => {
 })
 
 describe('peer mailbox', () => {
+  test("GroupPeer.mailbox is the peer's PeerMailbox for its lifetime", async () => {
+    const hub = new DurableFakeHub()
+    const receive = vi.spyOn(hub, 'receive')
+    const member = makeMLSPeer(hub, 'bob', secret, { members: ['alice', 'bob'] })
+    members.push(member)
+    const { peer } = member
+    expect(peer.mailbox).toBeDefined()
+    const mailbox = peer.mailbox
+    expect(peer.mailbox).toBe(mailbox)
+    expect(Reflect.set(peer, 'mailbox', { ...mailbox })).toBe(false)
+
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    const received = mailbox.receive({ subscriberDID: 'bob', topicID })
+    const iterator = received[Symbol.asyncIterator]()
+    await hub.publish({ senderDID: 'alice', topicID, payload: new Uint8Array([7]) })
+    expect((await iterator.next()).value.payload).toEqual(new Uint8Array([7]))
+    expect(receive).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob' })
+    await advance(hub, member)
+    expect(peer.mailbox).toBe(mailbox)
+
+    await peer.dispose()
+    expect(peer.mailbox).toBe(mailbox)
+    await expectDone(iterator.next())
+    await expect(
+      mailbox.publish({ senderDID: 'bob', topicID, payload: new Uint8Array([1]) }),
+    ).rejects.toBeInstanceOf(PeerDisposedError)
+  })
+
   test('subscribe settles after admission and propagates refusal', async () => {
     const inner = new DurableFakeHub()
     const admission = Promise.withResolvers<void>()

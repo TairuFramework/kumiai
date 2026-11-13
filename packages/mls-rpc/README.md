@@ -525,12 +525,18 @@ Its `role` is `dialer` or `listener`. Only outstanding dialer replies may use re
 
 For a buffered encrypted tunnel, construct the hub-client view before the encryptor and transport, then register the removal watcher.
 `createBufferedEpochInspection` adapts committed runtime epochs for unauthenticated buffering. Unknown or malformed ciphertext passes through to MLS admission.
-With one hub receive channel per DID, a tunnel buffered view sharing a `GroupPeer`'s DID evicts its push lane -- use a separate DID.
+Build `createBufferedPeerHubView` on `peer.mailbox` to share the peer's receive lane without opening another hub receive channel.
+Registry hosts obtain it from `registryPeer.peer()?.mailbox`. This shares one peer's lane, not a device-wide multiplexer across several `GroupPeer`s.
+A tunnel lives no longer than its peer.
+After a switch, incarnation change or hub move, dispose the transport, stop the watcher, clear the encryptor, then dispose the view.
+Rebuild on the new `registryPeer.peer()` with fresh registry access and source authority.
 
 ```ts
+const peer = registryPeer.peer()
+if (peer == null) throw new Error('Registry peer is not running')
 const sourceWire = await registry.sourceWire(access.key)
 const view = createBufferedPeerHubView({
-  hub,
+  hub: peer.mailbox,
   peerDID,
   groupID,
   epochs: createBufferedEpochInspection(access.runtime),
@@ -548,10 +554,10 @@ const transport = createEncryptedHubTunnelTransport({
 const unwatch = encryptor.watchPeerRemoval(() => transport.dispose())
 
 // Dispose in this order so teardown can finish using the view and encryptor.
-unwatch()
 await transport.dispose()
-view.dispose()
+unwatch()
 encryptor.clear()
+view.dispose()
 ```
 
 Import `createBufferedPeerHubView` from `@kumiai/hub-client` and `createEncryptedHubTunnelTransport` from `@kumiai/hub-tunnel`.

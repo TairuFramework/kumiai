@@ -341,6 +341,7 @@ export {
   type StrandKind,
   type StrandObservation,
 } from './peer.js'
+export type { PeerMailbox } from './peer-mailbox.js'
 export type { GroupPeerDropAppFrameParams } from './peer-types.js'
 export type { RetentionOfParams } from './protocol.js'
 export {
