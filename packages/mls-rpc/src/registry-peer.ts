@@ -470,16 +470,16 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     }
   }
   function fail(error: unknown, record = recoveryAttempt): void {
+    // Manual selection already owns recovery; the superseded worker's failure is diagnostic only.
+    if (!preparingManual) failure ??= { error }
     if (
       disposed ||
       status.kind === 'failed' ||
       (status.kind === 'source-revoked' && status.error === error)
     )
       return
-    // Manual selection already owns recovery; the superseded worker's failure is diagnostic only.
     if (!preparingManual) {
       status = statusWithPrecedence(status, { kind: 'failed', error })
-      if (status.kind === 'failed') failure = { error: status.error }
     }
     if (current !== null) void track(stopPeer(current)).catch(() => {})
     if (!preparingManual) manualCompletion?.reject(error)
@@ -743,6 +743,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (!installed) startingScheduler?.stop()
       startingScheduler = null
       if (!installed) {
+        // A factory-time receive-ended notice holds until another build installs.
         if (buildToken === token) buildToken = null
         try {
           if (peer !== undefined) await stopPeer(peer)

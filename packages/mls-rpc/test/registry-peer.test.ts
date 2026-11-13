@@ -431,8 +431,31 @@ describe('registry peer receive lane', () => {
       )
       owner.dispose()
       expect(owner.status()).toEqual({ kind: 'disposed' })
-      if (first === 'failed') await expect(owner.drained()).rejects.toBe(error)
+      if (first === 'failed' || second === 'failed')
+        await expect(owner.drained()).rejects.toBe(error)
       else await owner.drained()
+    } finally {
+      completion.resolve()
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
+  test('a coordinator failure after dispose is rethrown by drained', async () => {
+    const s = await setup(false)
+    const completion = deferred<void>()
+    const owner = await s.start()
+    const error = new Error('coordinator failed after disposal')
+    try {
+      await owner.ready
+      const options = s.created[0]?.options
+      if (options === undefined) throw new Error('Missing source')
+      options.onConfirmedRecovery({ record: s.recovery.record, completion: completion.promise })
+      owner.dispose()
+      completion.reject(error)
+      await expect(owner.drained()).rejects.toBe(error)
+      expect(owner.status()).toEqual({ kind: 'disposed' })
     } finally {
       completion.resolve()
       owner.dispose()
