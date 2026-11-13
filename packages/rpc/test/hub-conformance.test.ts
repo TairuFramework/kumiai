@@ -3,10 +3,11 @@ import {
   testHubPublishIDConformance,
   testLogHubConformance,
   testMailboxAckConformance,
+  testMailboxHubConformance,
 } from '@kumiai/hub-conformance'
 import type { MailboxHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
-import { afterEach, beforeEach, vi } from 'vitest'
+import { afterEach, beforeEach, expect, vi } from 'vitest'
 
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -136,4 +137,62 @@ testMailboxAckConformance({
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
   redeliver: ({ hub }) => hub.redeliver(),
+})
+
+// Route each test identity through its own fixed-DID public view. The shared clauses only use
+// this topic for unscoped receives, so supply it here without weakening the public scope guard.
+async function createPeerMailboxHub(options: { maxRetention: number; maxDepth: number }) {
+  const path = '../src/peer-mailbox.js'
+  const module = await import(path).catch(() => ({}))
+  expect(typeof module.createPeerMailbox).toBe('function')
+  const createPeerMailbox = module.createPeerMailbox as (params: {
+    mux: HubMux
+    localDID: string
+  }) => MailboxHub
+  const inner = new DurableFakeHub(options)
+  const views = new Map<string, MailboxHub>()
+  const view = (localDID: string): MailboxHub => {
+    let mailbox = views.get(localDID)
+    if (mailbox == null) {
+      const mux = createHubMux({
+        sourceWire: createMemorySourceWire(),
+        hub: inner,
+        localDID,
+        onSubscribeFailed: () => {},
+      })
+      muxInstances.push(mux)
+      mailbox = createPeerMailbox({ mux, localDID })
+      views.set(localDID, mailbox)
+    }
+    return mailbox
+  }
+  return {
+    subscribe: (params: Parameters<MailboxHub['subscribe']>[0]) =>
+      view(params.subscriberDID).subscribe(params),
+    unsubscribe: (params: { subscriberDID: string; topicID: string }) =>
+      view(params.subscriberDID).unsubscribe?.(params),
+    publish: (params: Parameters<MailboxHub['publish']>[0]) =>
+      view(params.senderDID).publish(params),
+    receive: (params: Parameters<MailboxHub['receive']>[0]) =>
+      view(params.subscriberDID).receive({
+        ...params,
+        topicID: params.topicID ?? 'topic:log-hub-conformance',
+      }),
+    redeliver: (subscriberDID: string) => inner.redeliver(subscriberDID),
+  }
+}
+
+testMailboxHubConformance({
+  label: 'PeerMailbox (identity routing)',
+  createHub: createPeerMailboxHub,
+  maxRetention: MAX_RETENTION,
+  maxDepth: MAX_DEPTH,
+})
+
+testMailboxAckConformance({
+  label: 'PeerMailbox (identity routing)',
+  createHub: createPeerMailboxHub,
+  maxRetention: MAX_RETENTION,
+  maxDepth: MAX_DEPTH,
+  redeliver: ({ hub, subscriberDID }) => hub.redeliver(subscriberDID),
 })

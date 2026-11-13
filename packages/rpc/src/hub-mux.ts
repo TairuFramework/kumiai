@@ -10,7 +10,9 @@ import type {
   HubSubscribeOptions,
   LogHub,
   MailboxHub,
+  MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
+import { EventEmitter } from '@sozai/event'
 import { getReporter } from '@sozai/log'
 
 import { asDeliveryPosition, assertLogPosition, type DeliveryPosition } from './cursor.js'
@@ -166,6 +168,22 @@ export type HubMux = {
   readonly bus: BroadcastBus
   /** A mailbox-shaped view of the drain, for the directed tunnels. It carries no log. */
   readonly mailbox: MailboxHub
+  readonly events: MailboxHubEvents
+  /** Ends on upstream lane termination or disposal. */
+  readonly laneEnded: AbortSignal
+  /** A caller-owned hold, with admission and retention upgrades awaited. */
+  subscribeMailbox: (
+    topicID: string,
+    options?: HubSubscribeOptions,
+  ) => {
+    ready: Promise<void>
+    release: () => Promise<void>
+  }
+  receiveMailbox: (params: {
+    topicID: string
+    maxQueueSize: number
+    onOverflow: () => void
+  }) => HubReceiveSubscription
   publish: (params: MuxPublishParams) => Promise<{ sequenceID: string }>
   /**
    * Subscribe the local DID to a topic with NO listener, and never release it. The hub gates a
@@ -238,6 +256,7 @@ type PendingAck = {
   position: DeliveryPosition
   claimedAt: number
   unmatched?: StoredMessage
+  abandoned?: boolean
 }
 
 type TopicDemand = { options: HubSubscribeOptions | undefined }
@@ -255,7 +274,11 @@ type TopicDemand = { options: HubSubscribeOptions | undefined }
  */
 type TopicSubscription =
   | { kind: 'deferred'; options: HubSubscribeOptions | undefined }
-  | { kind: 'asking'; ready: Promise<void> }
+  | {
+      kind: 'asking'
+      ready: Promise<void>
+      failure?: { error: unknown; retention: number | undefined }
+    }
   | { kind: 'held' }
   /**
    * `permanent` and the request `options` together decide what a later retain may do. A refusal is
@@ -359,6 +382,10 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const demands = new Map<string, TopicDemand>()
   const subscriptions = new Map<string, TopicSubscription>()
   const sinks = new Set<Sink>()
+  const laneEnd = new AbortController()
+  const events: MailboxHubEvents = hub.events ?? new EventEmitter()
+  const heldRetention = new Map<string, number>()
+  const peerTopics = new Set<string>()
   let disposed = false
   let started = false
   const networkAllowed = (): boolean => !disposed && started && (params.networkAllowed?.() ?? true)
@@ -417,6 +444,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     options: HubSubscribeOptions | undefined,
     attempt: number,
     demand = demands.get(topicID),
+    refuseUpgrade?: (error: unknown) => void,
   ): Promise<void> => {
     if (disposed || (refcount.get(topicID) ?? 0) === 0) {
       if (subscriptions.get(topicID)?.kind === 'asking') subscriptions.delete(topicID)
@@ -424,7 +452,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
     const currentDemand = demands.get(topicID)
     if (currentDemand !== demand) {
-      await attemptSubscribe(topicID, currentDemand?.options, 0)
+      await attemptSubscribe(topicID, currentDemand?.options, 0, currentDemand, refuseUpgrade)
       return
     }
     if (!networkAllowed()) {
@@ -434,8 +462,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
     try {
       // Inside the try, and awaited: `subscribe` may reject OR throw synchronously (the type
       // allows `void`), and the old code's `Promise.resolve(...).catch()` caught only the first.
-      await invokeSubscribe({ subscriberDID: localDID, topicID, ...options })
+      const retention = heldRetention.get(topicID)
+      const requestedOptions =
+        retention == null ? options : { retention: Math.max(retention, options?.retention ?? 0) }
+      await invokeSubscribe({ subscriberDID: localDID, topicID, ...requestedOptions })
       if (disposed) return
+      if (requestedOptions?.retention != null) {
+        heldRetention.set(
+          topicID,
+          Math.max(heldRetention.get(topicID) ?? 0, requestedOptions.retention),
+        )
+      }
       subscriptions.set(topicID, { kind: 'held' })
       return
     } catch (error) {
@@ -443,12 +480,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
       // A released request cannot refuse or choose options for its replacement.
       const currentDemand = demands.get(topicID)
       if (currentDemand !== demand) {
-        await attemptSubscribe(topicID, currentDemand?.options, 0)
+        await attemptSubscribe(topicID, currentDemand?.options, 0, currentDemand, refuseUpgrade)
         return
       }
       const permanent = isPermanentSubscribeFailure(error)
       const delay = retryDelaysMs[attempt]
       if (permanent || delay === undefined) {
+        if (refuseUpgrade != null) {
+          refuseUpgrade(error)
+          return
+        }
         // The refusal is LATCHED, not just reported: see the note on `createHubMux` for why a
         // notice a host may not have wired cannot be the whole answer.
         subscriptions.set(topicID, {
@@ -462,21 +503,39 @@ export function createHubMux(params: HubMuxParams): HubMux {
       }
       await sleep(delay)
       if (disposed) return
-      await attemptSubscribe(topicID, options, attempt + 1, demand)
+      await attemptSubscribe(topicID, options, attempt + 1, demand, refuseUpgrade)
     }
   }
 
-  const startSubscribe = (topicID: string, options: HubSubscribeOptions | undefined): void => {
+  const startSubscribe = (
+    topicID: string,
+    options: HubSubscribeOptions | undefined,
+    preserveHeld = false,
+  ): Extract<TopicSubscription, { kind: 'asking' }> => {
     // Not `Promise.withResolvers`: this runs on Hermes too. `attemptSubscribe` never rejects.
     let settle: () => void = () => {}
     const ready = new Promise<void>((resolve) => {
       settle = resolve
     })
-    subscriptions.set(topicID, { kind: 'asking', ready })
-    void attemptSubscribe(topicID, options, 0).finally(settle)
+    const asking: Extract<TopicSubscription, { kind: 'asking' }> = { kind: 'asking', ready }
+    subscriptions.set(topicID, asking)
+    const refuseUpgrade = preserveHeld
+      ? (error: unknown) => {
+          asking.failure = { error, retention: options?.retention }
+          // A refused upgrade does not revoke the hub's previously admitted subscription.
+          subscriptions.set(topicID, { kind: 'held' })
+        }
+      : undefined
+    void attemptSubscribe(topicID, options, 0, undefined, refuseUpgrade).finally(settle)
+    return asking
   }
 
   const retain = (topicID: string, options?: HubSubscribeOptions): void => {
+    peerTopics.add(topicID)
+    retainReference(topicID, options)
+  }
+
+  const retainReference = (topicID: string, options?: HubSubscribeOptions): void => {
     if (disposed) return
     if ((refcount.get(topicID) ?? 0) === 0) demands.set(topicID, { options })
     refcount.set(topicID, (refcount.get(topicID) ?? 0) + 1)
@@ -572,6 +631,76 @@ export function createHubMux(params: HubMuxParams): HubMux {
     } else refcount.set(topicID, next)
   }
 
+  const subscribeMailbox: HubMux['subscribeMailbox'] = (topicID, options) => {
+    if (disposed) throw new PeerDisposedError('mux: subscribe after dispose')
+    retainReference(topicID, options)
+    let released = false
+    const ready = (async () => {
+      while (!disposed) {
+        const state = subscriptions.get(topicID)
+        if (state?.kind === 'asking') {
+          await state.ready
+          if (state.failure != null && options?.retention === state.failure.retention)
+            throw state.failure.error
+          continue
+        }
+        if (state?.kind === 'deferred') {
+          if (networkAllowed()) {
+            subscriptions.delete(topicID)
+            startSubscribe(topicID, state.options)
+            continue
+          }
+          await new Promise<void>((resolve) => resumeWaiters.add(resolve))
+          continue
+        }
+        assertSubscribable(topicID)
+        const requested = options?.retention
+        if (requested != null && requested > (heldRetention.get(topicID) ?? -1)) {
+          const upgrade = startSubscribe(topicID, { retention: requested }, true)
+          await upgrade.ready
+          if (upgrade.failure != null) throw upgrade.failure.error
+          continue
+        }
+        return
+      }
+      throw new PeerDisposedError('mux: subscribe after dispose')
+    })()
+    return {
+      ready,
+      release: async () => {
+        if (released) return
+        released = true
+        // Keep this hold through admission so cancellation cannot erase its result or retries.
+        await ready.catch(() => {})
+        release(topicID)
+        if (disposed || peerTopics.has(topicID) || (refcount.get(topicID) ?? 0) > 0) return
+        if (subscriptions.get(topicID)?.kind === 'refused') {
+          subscriptions.delete(topicID)
+          return
+        }
+        const unsubscribe = hub.unsubscribe
+        if (unsubscribe == null) return
+        // Block new admission until the old unsubscribe settles, including asynchronous hubs.
+        let settle: () => void = () => {}
+        const closing = new Promise<void>((resolve) => {
+          settle = resolve
+        })
+        subscriptions.set(topicID, { kind: 'asking', ready: closing })
+        heldRetention.delete(topicID)
+        try {
+          sourceWire.assertInvocation()
+          await Reflect.apply(unsubscribe, hub, [{ subscriberDID: localDID, topicID }])
+        } finally {
+          if (!disposed && (refcount.get(topicID) ?? 0) > 0) {
+            // Keep the closing barrier until any replacement subscription has been answered.
+            await attemptSubscribe(topicID, demands.get(topicID)?.options, 0)
+          } else subscriptions.delete(topicID)
+          settle()
+        }
+      },
+    }
+  }
+
   const handoff = (topicID: string, listener: InboundListener): void => {
     if (!networkAllowed()) return
     sweepPending(Date.now())
@@ -646,7 +775,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     entry.holders.delete(holder)
     if (entry.holders.size > 0) return
     pending.delete(sequenceID)
-    ackUpstream(entry.position)
+    if (!entry.abandoned) ackUpstream(entry.position)
   }
 
   /**
@@ -685,6 +814,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   // host being told its lane died in response to its own teardown is noise that trains hosts to
   // ignore the notice.
   const reportEnded = (ended: ReceiveLaneEnded): void => {
+    laneEnd.abort()
     if (disposed) return
     try {
       onReceiveEnded?.(ended)
@@ -784,6 +914,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     subscription = hub.receive({ subscriberDID: localDID })
     iterator = subscription[Symbol.asyncIterator]()
     void drain(iterator)
+    for (const wake of resumeWaiters) wake()
+    resumeWaiters.clear()
   }
 
   const resume = (): void => {
@@ -828,63 +960,88 @@ export function createHubMux(params: HubMuxParams): HubMux {
     unsubscribe: ({ subscriberDID: _subscriberDID, topicID }) => {
       release(topicID)
     },
-    receive: ({ subscriberDID: _subscriberDID, ...options }): HubReceiveSubscription => {
-      const queue: Array<StoredMessage> = []
-      let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
-      let closed = false
-      const sink: Sink = {
-        push: (message) => {
-          if (closed) return
-          if (resolveNext != null) {
-            const resolve = resolveNext
-            resolveNext = undefined
-            resolve({ value: message, done: false })
-          } else {
-            queue.push(message)
+    receive: ({ subscriberDID: _subscriberDID, ...options }) => receiveMailbox(options),
+  }
+
+  const receiveMailbox = (
+    options: { topicID?: string },
+    policy?: { maxQueueSize: number; onOverflow: () => void },
+  ): HubReceiveSubscription => {
+    const queue: Array<StoredMessage> = []
+    let resolveNext: ((result: IteratorResult<StoredMessage>) => void) | undefined
+    let closed = false
+    let overflowReported = false
+    const sink: Sink = {
+      push: (message) => {
+        if (closed) return
+        if (resolveNext != null) {
+          const resolve = resolveNext
+          resolveNext = undefined
+          resolve({ value: message, done: false })
+        } else if (policy != null && queue.length >= policy.maxQueueSize) {
+          const entry = pending.get(message.sequenceID)
+          if (entry != null) {
+            entry.abandoned = true
+            entry.holders.delete(sink)
+            if (entry.holders.size === 0) pending.delete(message.sequenceID)
           }
-        },
-        close: () => {
-          closed = true
-          if (resolveNext != null) {
-            const resolve = resolveNext
-            resolveNext = undefined
-            resolve({ value: undefined as unknown as StoredMessage, done: true })
+          if (!overflowReported) {
+            overflowReported = true
+            policy.onOverflow()
           }
-        },
-        // Unscoped, this sink holds every message on every topic — including the ones it discards
-        // on topic mismatch, which would then wait out the TTL rather than being acked.
-        topicID: options?.topicID,
-      }
+        } else {
+          queue.push(message)
+        }
+      },
+      close: () => {
+        closed = true
+        if (policy != null) {
+          queue.length = 0
+          laneEnd.signal.removeEventListener('abort', remove)
+        }
+        if (resolveNext != null) {
+          const resolve = resolveNext
+          resolveNext = undefined
+          resolve({ value: undefined as unknown as StoredMessage, done: true })
+        }
+      },
+      // Unscoped, this sink holds every message on every topic — including the ones it discards
+      // on topic mismatch, which would then wait out the TTL rather than being acked.
+      topicID: options?.topicID,
+    }
+    // A closing consumer has not handled what it still holds, so its claims are abandoned, not
+    // acked. See `abandonSink`.
+    const remove = () => abandonSink(sink)
+    if (policy != null && laneEnd.signal.aborted) sink.close()
+    else {
       sinks.add(sink)
-      // A closing consumer has not handled what it still holds, so its claims are abandoned, not
-      // acked. See `abandonSink`.
-      const remove = () => abandonSink(sink)
-      const iter: AsyncIterator<StoredMessage> = {
-        next: () => {
-          if (queue.length > 0) {
-            return Promise.resolve({ value: queue.shift() as StoredMessage, done: false })
-          }
-          if (closed) {
-            return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
-          }
-          return new Promise((resolve) => {
-            resolveNext = resolve
-          })
-        },
-        return: () => {
-          remove()
+      if (policy != null) laneEnd.signal.addEventListener('abort', remove, { once: true })
+    }
+    const iter: AsyncIterator<StoredMessage> = {
+      next: () => {
+        if (queue.length > 0) {
+          return Promise.resolve({ value: queue.shift() as StoredMessage, done: false })
+        }
+        if (closed) {
           return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
-        },
-      }
-      return {
-        [Symbol.asyncIterator]: () => iter,
-        return: remove,
-        // Advertised UNCONDITIONALLY, even when upstream `subscription.ack` is absent (`ackUpstream`
-        // then no-ops): releasing this sink's claim does real local work regardless — freeing the
-        // holder-set entry so other holders' acks can free the frame.
-        ack: (sequenceID) => releaseClaim(sequenceID, sink),
-      }
-    },
+        }
+        return new Promise((resolve) => {
+          resolveNext = resolve
+        })
+      },
+      return: () => {
+        remove()
+        return Promise.resolve({ value: undefined as unknown as StoredMessage, done: true })
+      },
+    }
+    return {
+      [Symbol.asyncIterator]: () => iter,
+      return: remove,
+      // Advertised UNCONDITIONALLY, even when upstream `subscription.ack` is absent (`ackUpstream`
+      // then no-ops): releasing this sink's claim does real local work regardless — freeing the
+      // holder-set entry so other holders' acks can free the frame.
+      ack: (sequenceID) => releaseClaim(sequenceID, sink),
+    }
   }
 
   const publish = async (params: MuxPublishParams): Promise<{ sequenceID: string }> => {
@@ -1007,6 +1164,10 @@ export function createHubMux(params: HubMuxParams): HubMux {
     resume,
     bus,
     mailbox,
+    events,
+    laneEnded: laneEnd.signal,
+    subscribeMailbox,
+    receiveMailbox: ({ topicID, ...policy }) => receiveMailbox({ topicID }, policy),
     publish,
     retainTopic: (topicID, options) => {
       retain(topicID, options)
@@ -1034,6 +1195,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     dispose: () => {
       if (disposePromise != null) return disposePromise
       disposed = true
+      laneEnd.abort()
       appFetchListeners.clear()
       for (const wake of resumeWaiters) wake()
       resumeWaiters.clear()
