@@ -43,6 +43,7 @@ import {
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
 import {
   inspectRecoveryCapture,
+  recoveryBindingRequest,
   restoreRecoveryCandidateGroupInScope,
   validateRecoveryCandidateInScope,
 } from '../recovery.js'
@@ -554,11 +555,14 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             record.candidate,
             await recoveryRecordKey(reads, record),
           )
-          const request = {
-            groupID: current.key.groupID,
-            controllerID: current.trust.binding?.id,
-            current: current.trust.binding,
-          }
+          const request =
+            current.trust.binding === null
+              ? undefined
+              : recoveryBindingRequest(
+                  current.key.groupID,
+                  current.trust.binding.id,
+                  current.trust.binding,
+                )
           if (renewal !== undefined && !sameStoredValue(renewal.request, request))
             throw new DisplacedGroupHandleError('Recovery binding renewal answered another request')
           let inspected: Awaited<ReturnType<typeof inspectRecoveryCapture>>

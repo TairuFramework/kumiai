@@ -69,6 +69,50 @@ test('a foreign stale-generation sentinel is an ordinary failure', async () => {
   }
 })
 
+test('load supersession before and during restoration still retries', async () => {
+  const s = await fixture()
+  const generation = s.slot.generation
+  const load = s.f.device.groups.load.bind(s.f.device.groups)
+  let beforeLoad = false
+  let duringRestore = false
+  vi.spyOn(s.f.device.groups, 'load').mockImplementation(async (groupID) => {
+    const lifetime = await load(groupID)
+    if (!beforeLoad) {
+      beforeLoad = true
+      s.slot.generation++
+    }
+    return lifetime
+  })
+  s.f.overrideRestore(async (record) => {
+    const state = decodeClientState(record.state)
+    if (state === undefined) throw new Error('Missing state')
+    const group = await restoreMemoryControlHandle({
+      state,
+      credential: record.credential,
+      ledgerEntries: record.ledger,
+      options: s.f.environment.options,
+    })
+    if (!duringRestore) {
+      expect(s.slot.generation, 'loader starts after the first supersession').toBe(generation + 1)
+      duringRestore = true
+      s.slot.generation++
+    }
+    return group
+  })
+  try {
+    await expect(s.f.registry.access('load-retries')).resolves.toHaveProperty(
+      'key.groupID',
+      'load-retries',
+    )
+    expect(beforeLoad).toBe(true)
+    expect(duringRestore).toBe(true)
+    expect(s.retained.retained('StaleRegistryGeneration')).toBeInstanceOf(Error)
+  } finally {
+    vi.restoreAllMocks()
+    await s.f.close()
+  }
+})
+
 test.each([
   { supersessions: 9, name: 'load supersession retries share one cap' },
   { supersessions: 3, name: 'bounded supersession still succeeds' },

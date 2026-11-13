@@ -6,6 +6,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
 import type { RecoveryBindingRequest } from '../src/recovery.js'
+import * as Recovery from '../src/recovery.js'
 import * as Codec from '../src/recovery-codec.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { automaticRegistrySwitches } from '../src/registry/switch.js'
@@ -234,7 +235,12 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
   })
 
   async function automaticSwitchRenewal(
-    lifecycleChange: 'live' | 'removed' | 'changed-source' | 'foreign-renewal',
+    lifecycleChange:
+      | 'live'
+      | 'removed'
+      | 'changed-source'
+      | 'foreign-renewal'
+      | 'foreign-callback-request',
   ) {
     const lifecycle = await loadLifecyclePipelineFixture()
     const identity = lifecycle.agent(63)
@@ -297,6 +303,7 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
     let rootFailure: unknown
     let work: Promise<unknown> | undefined
     let probe: Promise<unknown> | undefined
+    let callbackRequests = 0
     if (lifecycleChange === 'foreign-renewal') {
       const execute = s.source.executor.execute.bind(s.source.executor)
       vi.spyOn(s.source.executor, 'execute').mockImplementation((request) =>
@@ -342,7 +349,31 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
           get: () => ({ ...own, controllerID: 'another-controller' }),
         })
         inspect.mockRejectedValueOnce(replay)
-      } else inspect.mockRejectedValueOnce(new Mls.LeafBindingError('floating-refused'))
+      } else {
+        inspect.mockRejectedValueOnce(new Mls.LeafBindingError('floating-refused'))
+        if (lifecycleChange === 'foreign-callback-request') {
+          inspect.mockRejectedValueOnce(new Mls.LeafBindingError('floating-refused'))
+          const inspectCapture = Recovery.inspectRecoveryCapture
+          vi.spyOn(Recovery, 'inspectRecoveryCapture').mockImplementation(async (params) => {
+            return await inspectCapture({
+              ...params,
+              environment: {
+                ...params.environment,
+                recoveryBinding: async (request) => {
+                  callbackRequests++
+                  return (
+                    (await params.environment.recoveryBinding?.(
+                      callbackRequests === 2
+                        ? { ...request, controllerID: 'another-controller' }
+                        : request,
+                    )) ?? null
+                  )
+                },
+              },
+            })
+          })
+        }
+      }
       automaticRegistrySwitches.add(candidate)
       work = s.switchCandidate(candidate).catch((error: unknown) => error)
       await Promise.race([
@@ -371,7 +402,18 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       decode.mockClear()
       release.resolve()
       const result = await work
-      if (lifecycleChange === 'foreign-renewal') {
+      if (lifecycleChange === 'foreign-callback-request') {
+        expect(callback, 'the outer request matched before reinspection').toHaveBeenCalledOnce()
+        expect(callback.mock.calls[0]?.[0].controllerID).toBe(controller.id)
+        expect(callbackRequests, 'both inspections request a binding').toBe(2)
+        expect(result, 'the callback refuses an answer for its different request').toBeInstanceOf(
+          DisplacedGroupHandleError,
+        )
+        expect(result).toMatchObject({
+          message: 'Recovery binding renewal answered another request',
+        })
+        expect(await s.f.device.groups.loadState({ ...s.key, incarnation: 2 })).toBeNull()
+      } else if (lifecycleChange === 'foreign-renewal') {
         expect(callback, 'retained renewal reaches automatic switch catch').toHaveBeenCalledOnce()
         expect(callback.mock.calls[0]?.[0].controllerID).toBe('another-controller')
         expect(
@@ -413,6 +455,9 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
   )
   test('automatic switch refuses a renewal answered for another request', async () => {
     await automaticSwitchRenewal('foreign-renewal')
+  })
+  test('automatic switch binding callback refuses another request on reinspection', async () => {
+    await automaticSwitchRenewal('foreign-callback-request')
   })
 
   test('switch rollback retry survives a transient preparation failure', async () => {

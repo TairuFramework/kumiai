@@ -727,7 +727,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       assertKey(source)
       if (normalizeDID(source.trust.credential.id) !== normalizeDID(params.identity.id))
         throw new GroupUnavailableError({ reason: 'invalid' })
-      // A retry must produce its own request before the answer enters shared memory.
+      // Re-arm request generation so the retry can validate its own request before installing an answer.
       if (renewal !== undefined) recoveryBindingMemory(lazy).asked = false
       const environment: RecoveryEnvironment = {
         ...scopedRecoveryEnvironment({ ...params.recovery, identity: params.identity }, scope),
@@ -738,6 +738,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
               throw new DisplacedGroupHandleError(
                 'Recovery binding renewal answered another request',
               )
+            // Inspection calls this callback directly, bypassing the binding state's assignment.
             const memory = recoveryBindingMemory(lazy)
             memory.binding = copyStoredValue(renewal.binding) ?? undefined
             memory.prepared = true

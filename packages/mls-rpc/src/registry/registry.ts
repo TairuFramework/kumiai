@@ -1355,7 +1355,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
                   : undefined
               const superseded =
                 (error instanceof DisplacedGroupHandleError && slot.generation !== generation) ||
-                (stale?.slot === slot && stale.generation === generation)
+                (stale?.slot === slot && stale.generation >= generation)
               retirement.assertGeneration(groupID, retirementGeneration)
               retirement.assertAvailable(groupID)
               if (superseded) {

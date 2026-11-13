@@ -170,11 +170,13 @@ export async function inspectRecoveryCapture(params: {
       ) {
         // Renew against the authenticated public tree before any candidate can be constructed.
         controller =
-          (await environment.recoveryBinding?.({
-            groupID: source.key.groupID,
-            controllerID: source.trust.binding.id,
-            current: source.trust.binding,
-          })) ?? undefined
+          (await environment.recoveryBinding?.(
+            recoveryBindingRequest(
+              source.key.groupID,
+              source.trust.binding.id,
+              source.trust.binding,
+            ),
+          )) ?? undefined
         if (controller === undefined) return null
         continue
       }
@@ -206,6 +208,14 @@ export type RecoveryBindingRequest = {
   groupID: string
   controllerID: string
   current: ControllerBinding
+}
+
+export function recoveryBindingRequest(
+  groupID: string,
+  controllerID: string,
+  current: ControllerBinding,
+): RecoveryBindingRequest {
+  return { groupID, controllerID, current }
 }
 
 export type RecoveryBinding = (request: RecoveryBindingRequest) => Promise<ControllerBinding | null>
@@ -327,11 +337,8 @@ export function createRecoveryBindingState(
     const held = current(group)
     if (host == null || held == null || group.anchor.controller == null) return undefined
     return (
-      (await host({
-        groupID: group.groupID,
-        controllerID: group.anchor.controller,
-        current: held,
-      })) ?? undefined
+      (await host(recoveryBindingRequest(group.groupID, group.anchor.controller, held))) ??
+      undefined
     )
   }
   return {
