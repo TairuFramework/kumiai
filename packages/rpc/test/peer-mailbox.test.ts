@@ -9,7 +9,7 @@ import { EventEmitter } from '@sozai/event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
-import type { HubMux } from '../src/hub-mux.js'
+import type { HubMux, SubscribeFailure } from '../src/hub-mux.js'
 import * as muxModule from '../src/hub-mux.js'
 import {
   DEFAULT_APP_LOG_RETENTION_SECONDS,
@@ -48,9 +48,10 @@ async function setup(
       networkAllowed: () => (params.networkAllowed?.() ?? true) && (networkAllowed?.() ?? true),
     })
   })
+  const onSubscribeFailed = vi.fn<(failure: SubscribeFailure) => void>()
   const member = makeMLSPeer(hub, localDID, secret, {
     members: ['alice', localDID],
-    onSubscribeFailed: () => {},
+    onSubscribeFailed,
   })
   members.push(member)
   const mux = createMux.mock.results.at(-1)?.value as HubMux
@@ -59,7 +60,7 @@ async function setup(
   beforeStartup?.(mailbox)
   await expect.poll(() => receive.mock.calls.length).toBe(1)
   await expect.poll(() => member.peer.anchorEpoch()).toBe(1)
-  return { member, mux, mailbox, createPeerMailbox }
+  return { member, mux, mailbox, createPeerMailbox, onSubscribeFailed }
 }
 
 async function advance(hub: LogHub, member: TestPeer) {
@@ -282,6 +283,237 @@ describe('peer mailbox', () => {
     const before = requests()
     await mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 60 })
     expect(requests()).toEqual(before)
+    await advance(hub, member)
+  })
+
+  test.each([
+    { window: 'default', retention: undefined },
+    { window: 'admitted', retention: 120 },
+    { window: 'refused', retention: 2_592_001 },
+  ])(
+    'a refused public first subscribe preserves a waiting internal $window request',
+    async (row) => {
+      const inner = new DurableFakeHub()
+      const entered = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const publicRefusal = new RetentionExceededError('public window exceeds the maximum')
+      const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
+        if (request.topicID === topicID && request.retention === 2_592_002) {
+          entered.resolve()
+          await finish.promise
+          throw publicRefusal
+        }
+        inner.subscribe(request)
+      })
+      const hub: LogHub = {
+        ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+        subscribe,
+      }
+      const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
+      const rejected = expect(
+        mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 2_592_002 }),
+      ).rejects.toBe(publicRefusal)
+      await entered.promise
+      try {
+        mux.retainTopic(topicID, { retention: row.retention })
+        expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toEqual([
+          [{ subscriberDID: 'bob', topicID, retention: 2_592_002 }],
+        ])
+      } finally {
+        finish.resolve()
+      }
+      await rejected
+      await expect
+        .poll(() => subscribe.mock.calls.filter(([request]) => request.topicID === topicID), {
+          message: 'the internal request must reach the hub after the public refusal',
+        })
+        .toEqual([
+          [{ subscriberDID: 'bob', topicID, retention: 2_592_002 }],
+          [{ subscriberDID: 'bob', topicID, retention: row.retention }],
+        ])
+      if (row.window === 'refused') {
+        await expect.poll(() => onSubscribeFailed.mock.calls.length).toBe(1)
+        const failure = onSubscribeFailed.mock.calls[0]?.[0]
+        expect(failure).toMatchObject({ topicID, permanent: true })
+        expect(failure?.error).toBeInstanceOf(RetentionExceededError)
+        expect(failure?.error, 'only the internal refusal belongs to the host').not.toBe(
+          publicRefusal,
+        )
+        await expect(mux.fetchTopic({ topicID })).rejects.toBe(failure?.error)
+      } else {
+        await expect(mux.fetchTopic({ topicID })).resolves.toHaveProperty('messages')
+        expect(
+          onSubscribeFailed,
+          'a public refusal must not notify the peer host',
+        ).not.toHaveBeenCalled()
+        await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+        await expect(
+          mux.publish({ topicID, payload: new Uint8Array([8]), retain: 'log' }),
+        ).resolves.toHaveProperty('sequenceID')
+      }
+      await advance(hub, member)
+    },
+  )
+
+  test.each(['held', 'asking'] as const)(
+    'a refused internal upgrade of a public $0 default notifies the host and preserves admission',
+    async (state) => {
+      const inner = new DurableFakeHub()
+      const entered = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
+        if (request.topicID === topicID && request.retention == null) {
+          entered.resolve()
+          if (state === 'asking') await finish.promise
+        }
+        inner.subscribe(request)
+      })
+      const hub: LogHub = {
+        ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+        subscribe,
+      }
+      const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
+      const subscribed = mailbox.subscribe({ subscriberDID: 'bob', topicID })
+      await entered.promise
+      if (state === 'held') await subscribed
+      try {
+        mux.retainTopic(topicID, { retention: 2_592_001 })
+      } finally {
+        finish.resolve()
+      }
+      await subscribed
+      await expect
+        .poll(() => onSubscribeFailed.mock.calls, {
+          message: 'the refused internal upgrade must notify the host exactly once',
+        })
+        .toEqual([[{ topicID, error: expect.any(RetentionExceededError), permanent: true }]])
+      expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toEqual([
+        [{ subscriberDID: 'bob', topicID }],
+        [{ subscriberDID: 'bob', topicID, retention: 2_592_001 }],
+      ])
+      await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+      await expect(
+        mux.publish({ topicID, payload: new Uint8Array([5]), retain: 'log' }),
+      ).resolves.toHaveProperty('sequenceID')
+      await expect(mux.fetchTopic({ topicID })).resolves.toHaveProperty('messages')
+      await advance(hub, member)
+      expect(onSubscribeFailed).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('a public refusal preserves the peer refusal and its host notification', async () => {
+    const hub = new DurableFakeHub()
+    const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
+    mux.retainTopic(topicID, { retention: 2_592_001 })
+    await expect.poll(() => onSubscribeFailed.mock.calls.length).toBe(1)
+    const failure = onSubscribeFailed.mock.calls[0]?.[0]
+    await expect(mux.fetchTopic({ topicID })).rejects.toBe(failure?.error)
+    await expect(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 2_592_002 }),
+    ).rejects.toBeInstanceOf(RetentionExceededError)
+    expect(
+      onSubscribeFailed,
+      'a public refusal cannot add a host notification',
+    ).toHaveBeenCalledTimes(1)
+    await expect(
+      mux.fetchTopic({ topicID }),
+      'the internal refusal must remain the reason the peer cannot fetch',
+    ).rejects.toBe(failure?.error)
+    await advance(hub, member)
+  })
+
+  test.each(['released peer hold', 'closing public hold'] as const)(
+    'a public replacement after a $0 keeps its own refusal',
+    async (origin) => {
+      const inner = new DurableFakeHub()
+      const entered = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const subscribe = vi.fn((request: Parameters<LogHub['subscribe']>[0]) => {
+        if (
+          origin === 'released peer hold' &&
+          request.topicID === topicID &&
+          request.retention === 120
+        ) {
+          entered.resolve()
+          return finish.promise.then(() => {
+            throw new Error('the released peer request lost its connection')
+          })
+        }
+        inner.subscribe(request)
+      })
+      const hub: LogHub = {
+        ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+        subscribe,
+        unsubscribe: async (request) => {
+          entered.resolve()
+          await finish.promise
+          inner.unsubscribe(request)
+        },
+      }
+      const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
+      let closing: Promise<void> | undefined
+      if (origin === 'released peer hold') {
+        const release = mux.onInbound(topicID, () => {}, { retention: 120 })
+        release()
+      } else {
+        await mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 120 })
+        closing = Promise.resolve(mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID }))
+      }
+      await entered.promise
+      const rejected = expect(
+        mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 2_592_001 }),
+      ).rejects.toBeInstanceOf(RetentionExceededError)
+      finish.resolve()
+      await rejected
+      await closing
+      expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toEqual([
+        [{ subscriberDID: 'bob', topicID, retention: 120 }],
+        [{ subscriberDID: 'bob', topicID, retention: 2_592_001 }],
+      ])
+      expect(
+        onSubscribeFailed,
+        'the replacement public refusal must not notify the peer host',
+      ).not.toHaveBeenCalled()
+      await advance(hub, member)
+    },
+  )
+
+  test('a synchronous public refusal stays with its hold and leaves the peer usable', async () => {
+    const inner = new DurableFakeHub()
+    const unsubscribe = vi.spyOn(inner, 'unsubscribe')
+    const refusal = new RetentionExceededError('the first policy snapshot refuses 120s')
+    let refuseOnce = true
+    const subscribe = vi.fn((request: Parameters<LogHub['subscribe']>[0]) => {
+      if (request.topicID === topicID && refuseOnce) {
+        refuseOnce = false
+        throw refusal
+      }
+      inner.subscribe(request)
+    })
+    const hub: LogHub = {
+      ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+      subscribe,
+    }
+    const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
+    await expect(mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 120 })).rejects.toBe(
+      refusal,
+    )
+    expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toHaveLength(1)
+    expect(
+      unsubscribe,
+      'a refused public hold never acquired a hub subscription',
+    ).not.toHaveBeenCalled()
+    expect(onSubscribeFailed, 'only the public caller owns this refusal').not.toHaveBeenCalled()
+    await expect(
+      mux.publish({ topicID, payload: new Uint8Array([3]), retain: 'log' }),
+      'a public refusal cannot latch the peer topic',
+    ).resolves.toHaveProperty('sequenceID')
+    mux.retainTopic(topicID, { retention: 120 })
+    await expect(mux.fetchTopic({ topicID })).resolves.toHaveProperty('messages')
+    expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toEqual([
+      [{ subscriberDID: 'bob', topicID, retention: 120 }],
+      [{ subscriberDID: 'bob', topicID, retention: 120 }],
+    ])
     await advance(hub, member)
   })
 

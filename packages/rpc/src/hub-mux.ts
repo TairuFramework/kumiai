@@ -21,9 +21,9 @@ import { assertFrameFits } from './frame-size.js'
 import type { SourceWireGate } from './source-wire.js'
 
 /**
- * A subscribe the hub refused for good — either a permanent refusal (it has answered, and the
- * answer will not change) or a transient one the retry schedule ran out on. Either way this peer
- * is NOT a subscriber of `topicID`: nothing is pushed to it there and it cannot pull it.
+ * An internal subscribe request the hub definitively refused, permanently or after retries.
+ * A refused upgrade preserves the previously admitted window. Without an earlier admission,
+ * the peer cannot receive or pull the topic, and every publish and fetch throws the refusal.
  */
 export type SubscribeFailure = {
   topicID: string
@@ -66,8 +66,9 @@ const warnSubscribeFailed = (failure: SubscribeFailure): void => {
   report(
     `hub refused the subscription to ${failure.topicID}` +
       `${failure.permanent ? ' (permanently)' : ' (after exhausting retries)'}. ` +
-      'This peer receives nothing on that topic and cannot pull it; every publish and fetch on ' +
-      'it now throws. Wire `onSubscribeFailed` to handle this.',
+      'The requested window is unavailable. An already admitted subscription keeps its previous ' +
+      'window; otherwise every publish and fetch on this topic now throws. ' +
+      'Wire `onSubscribeFailed` to handle this.',
     failure.error,
   )
 }
@@ -92,8 +93,8 @@ export type HubMuxParams = {
   /** Checked before receive, retain and every subscribe attempt. */
   networkAllowed?: () => boolean
   /**
-   * Called once per topic the hub has definitively refused. A NOTICE, not the enforcement: the
-   * enforcement is that every publish and fetch on a refused topic throws (see
+   * Called for an internal request the hub definitively refused. A refused upgrade keeps the
+   * previously admitted window. Otherwise every publish and fetch on the refused topic throws (see
    * {@link createHubMux}). This exists because a peer that only READS a topic calls nothing that
    * could throw, so without it a pure consumer would sit silent — which is the whole defect.
    *
@@ -259,7 +260,9 @@ type PendingAck = {
   abandoned?: boolean
 }
 
-type TopicDemand = { options: HubSubscribeOptions | undefined }
+type TopicDemand = { options: HubSubscribeOptions | undefined; public: boolean }
+
+type SubscribePolicy = { public?: boolean; preserveHeld?: boolean }
 
 /**
  * The state of the SUBSCRIPTION at the hub, per topic — deliberately NOT the refcount, which
@@ -444,7 +447,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     options: HubSubscribeOptions | undefined,
     attempt: number,
     demand = demands.get(topicID),
-    refuseUpgrade?: (error: unknown) => void,
+    refuseRequest?: (failure: SubscribeFailure) => void,
   ): Promise<void> => {
     if (disposed || (refcount.get(topicID) ?? 0) === 0) {
       if (subscriptions.get(topicID)?.kind === 'asking') subscriptions.delete(topicID)
@@ -452,14 +455,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
     const currentDemand = demands.get(topicID)
     if (currentDemand !== demand) {
-      await attemptSubscribe(topicID, currentDemand?.options, 0, currentDemand, refuseUpgrade)
+      await startSubscribe(topicID, currentDemand?.options, {
+        public: currentDemand?.public,
+        preserveHeld: heldRetention.has(topicID),
+      }).ready
       return
     }
     if (!networkAllowed()) {
-      if (refuseUpgrade != null) {
-        // Keep the admitted subscription and this request's refusal handler across the pause.
+      if (refuseRequest != null) {
+        // Keep this request and its refusal policy across the pause.
         await new Promise<void>((resolve) => resumeWaiters.add(resolve))
-        await attemptSubscribe(topicID, options, attempt, demand, refuseUpgrade)
+        await attemptSubscribe(topicID, options, attempt, demand, refuseRequest)
         return
       }
       subscriptions.set(topicID, { kind: 'deferred', options })
@@ -483,14 +489,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
       // A released request cannot refuse or choose options for its replacement.
       const currentDemand = demands.get(topicID)
       if (currentDemand !== demand) {
-        await attemptSubscribe(topicID, currentDemand?.options, 0, currentDemand, refuseUpgrade)
+        await startSubscribe(topicID, currentDemand?.options, {
+          public: currentDemand?.public,
+          preserveHeld: heldRetention.has(topicID),
+        }).ready
         return
       }
       const permanent = isPermanentSubscribeFailure(error)
       const delay = retryDelaysMs[attempt]
       if (permanent || delay === undefined) {
-        if (refuseUpgrade != null) {
-          refuseUpgrade(error)
+        if (refuseRequest != null) {
+          refuseRequest({ topicID, error, permanent })
           return
         }
         // The refusal is LATCHED, not just reported: see the note on `createHubMux` for why a
@@ -506,30 +515,39 @@ export function createHubMux(params: HubMuxParams): HubMux {
       }
       await sleep(delay)
       if (disposed) return
-      await attemptSubscribe(topicID, options, attempt + 1, demand, refuseUpgrade)
+      await attemptSubscribe(topicID, options, attempt + 1, demand, refuseRequest)
     }
   }
 
   const startSubscribe = (
     topicID: string,
     options: HubSubscribeOptions | undefined,
-    preserveHeld = false,
+    policy: SubscribePolicy = {},
   ): Extract<TopicSubscription, { kind: 'asking' }> => {
     // Not `Promise.withResolvers`: this runs on Hermes too. `attemptSubscribe` never rejects.
     let settle: () => void = () => {}
     const ready = new Promise<void>((resolve) => {
       settle = resolve
     })
+    const previous = subscriptions.get(topicID)
     const asking: Extract<TopicSubscription, { kind: 'asking' }> = { kind: 'asking', ready }
     subscriptions.set(topicID, asking)
-    const refuseUpgrade = preserveHeld
-      ? (error: unknown) => {
-          asking.failure = { error, retention: options?.retention }
-          // A refused upgrade does not revoke the hub's previously admitted subscription.
-          subscriptions.set(topicID, { kind: 'held' })
-        }
-      : undefined
-    void attemptSubscribe(topicID, options, 0, undefined, refuseUpgrade).finally(settle)
+    const refuseRequest =
+      policy.public || policy.preserveHeld
+        ? (failure: SubscribeFailure) => {
+            asking.failure = { error: failure.error, retention: options?.retention }
+            // Public failures belong to the asking request, never the peer's latch or host.
+            if (previous?.kind === 'refused') subscriptions.set(topicID, previous)
+            else if (heldRetention.has(topicID)) subscriptions.set(topicID, { kind: 'held' })
+            else subscriptions.delete(topicID)
+            if (!policy.public) reportFailure(failure)
+          }
+        : undefined
+    void attemptSubscribe(topicID, options, 0, undefined, refuseRequest).finally(() => {
+      // Replacement admission also answers holders waiting on the previous barrier.
+      if (previous?.kind === 'asking') previous.failure = asking.failure
+      settle()
+    })
     return asking
   }
 
@@ -542,34 +560,38 @@ export function createHubMux(params: HubMuxParams): HubMux {
     topicID: string,
     options?: HubSubscribeOptions,
     explicit = false,
-  ): void => {
+  ): Extract<TopicSubscription, { kind: 'asking' }> | undefined => {
     if (disposed) return
-    if ((refcount.get(topicID) ?? 0) === 0) demands.set(topicID, { options })
+    if ((refcount.get(topicID) ?? 0) === 0) demands.set(topicID, { options, public: !explicit })
     refcount.set(topicID, (refcount.get(topicID) ?? 0) + 1)
-    // Gate on the subscription, never on the refcount: a refused topic is not held.
+    return requestSubscription(topicID, options, explicit)
+  }
+
+  const requestSubscription = (
+    topicID: string,
+    options: HubSubscribeOptions | undefined,
+    internal: boolean,
+  ): Extract<TopicSubscription, { kind: 'asking' }> | undefined => {
+    if (disposed) return
     const state = subscriptions.get(topicID)
     if (state == null) {
-      startSubscribe(topicID, options)
+      return startSubscribe(topicID, options, { public: !internal })
+    }
+    if (internal && state.kind === 'asking') {
+      // Recheck admission without counting this internal hold twice.
+      void state.ready.then(() => requestSubscription(topicID, options, true))
       return
     }
-    if (explicit && options?.retention != null) {
-      const requested = options.retention
-      const upgrade = (): void => {
-        if (disposed) return
-        const current = subscriptions.get(topicID)
-        if (current?.kind === 'asking') {
-          void current.ready.then(upgrade)
-          return
-        }
-        const held = heldRetention.get(topicID)
-        // Internal holds must send the peer's window even when a public hold chose the default.
-        if (current?.kind === 'held' && (typeof held !== 'number' || held < requested)) {
-          startSubscribe(topicID, { retention: requested }, true)
-        }
-      }
-      upgrade()
+    const held = heldRetention.get(topicID)
+    if (
+      internal &&
+      state.kind === 'held' &&
+      options?.retention != null &&
+      (typeof held !== 'number' || held < options.retention)
+    ) {
+      startSubscribe(topicID, options, { preserveHeld: true })
     }
-    if (state.kind !== 'refused') return
+    if (state.kind !== 'refused') return state.kind === 'asking' ? state : undefined
     // A PERMANENT refusal is an answer to a specific request, and is re-asked only under a
     // different one. In particular a retain carrying NO retention does not clear it: a caller with
     // no opinion about the window must not overrule the one that had an opinion and was refused —
@@ -583,7 +605,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     ) {
       return
     }
-    startSubscribe(topicID, options)
+    return startSubscribe(topicID, options, { public: !internal })
   }
 
   /**
@@ -655,11 +677,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
 
   const subscribeMailbox: HubMux['subscribeMailbox'] = (topicID, options) => {
     if (disposed) throw new PeerDisposedError('mux: subscribe after dispose')
-    retainReference(topicID, options)
+    let asking = retainReference(topicID, options)
     let released = false
     const ready = (async () => {
       while (!disposed) {
-        const state = subscriptions.get(topicID)
+        // A synchronous refusal can remove the shared slot before this hold observes it.
+        const state = asking ?? subscriptions.get(topicID)
+        asking = undefined
         if (state?.kind === 'asking') {
           await state.ready
           if (state.failure != null && options?.retention === state.failure.retention)
@@ -675,12 +699,23 @@ export function createHubMux(params: HubMuxParams): HubMux {
           await new Promise<void>((resolve) => resumeWaiters.add(resolve))
           continue
         }
+        if (state == null) {
+          asking = startSubscribe(topicID, options, { public: true })
+          continue
+        }
         assertSubscribable(topicID)
         const requested = options?.retention
         const held = heldRetention.get(topicID)
         // The hub default is unknown. An explicit request could lower it.
         if (requested != null && held !== 'default' && requested > (held ?? -1)) {
-          const upgrade = startSubscribe(topicID, { retention: requested }, true)
+          const upgrade = startSubscribe(
+            topicID,
+            { retention: requested },
+            {
+              public: true,
+              preserveHeld: true,
+            },
+          )
           await upgrade.ready
           if (upgrade.failure != null) throw upgrade.failure.error
           continue
@@ -702,6 +737,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
           subscriptions.delete(topicID)
           return
         }
+        if (!heldRetention.has(topicID)) return
         const unsubscribe = hub.unsubscribe
         if (unsubscribe == null) return
         // Block new admission until the old unsubscribe settles, including asynchronous hubs.
@@ -718,7 +754,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
           // A failed unsubscribe leaves retention uncached, so the next subscribe asks again.
           if (!disposed && (refcount.get(topicID) ?? 0) > 0) {
             // Keep the closing barrier until any replacement subscription has been answered.
-            await attemptSubscribe(topicID, demands.get(topicID)?.options, 0)
+            const demand = demands.get(topicID)
+            await startSubscribe(topicID, demand?.options, { public: demand?.public }).ready
           } else subscriptions.delete(topicID)
           settle()
         }
