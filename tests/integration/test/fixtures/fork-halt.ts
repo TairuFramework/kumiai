@@ -32,6 +32,7 @@ import {
   type GroupSafetyEvent,
   HANDSHAKE_KIND,
   type LogHub,
+  RETAINED_EPOCHS_DEFAULT,
   type RecoveryEvent,
   type StrandObservation,
 } from '@kumiai/rpc'
@@ -196,6 +197,10 @@ export async function createCapturedRecoveryFixture(
           const capability = entryCapability(fixture.device.groups)
           if (capability === null) throw new Error('Missing registry capability')
           const access: RegistryHandleAccess = {
+            keyRetention:
+              notificationAccess?.keyRetention ??
+              fixture.environment.options.keyRetention?.retainKeysForEpochs ??
+              RETAINED_EPOCHS_DEFAULT,
             createInvite: async (params) => (await opened()).createInvite(params),
             get key() {
               return current
@@ -265,7 +270,7 @@ export async function createCapturedRecoveryFixture(
             newID: () => crypto.randomUUID(),
           })
           const cryptoPort = options.recoveryOnly
-            ? createRecoveryOnlyCrypto(options.mls, access.pending)
+            ? createRecoveryOnlyCrypto(options.mls, access.pending, access.keyRetention)
             : createGroupCrypto({ access })
           const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
             openedDeliveryContext,
@@ -876,11 +881,13 @@ export function observeStartup(hub: FakeHub) {
 export function createRecoveryOnlyCrypto(
   mls: { sendAdmission(): { epoch: number } },
   pending: NonNullable<GroupCrypto['pending']>,
+  keyRetention: number,
 ): GroupCrypto {
   const unavailable = async (): Promise<never> => {
     throw new GroupUnavailableError({ reason: 'state-unreadable' })
   }
   return {
+    keyRetention,
     epoch: () => mls.sendAdmission().epoch,
     exportSecret: unavailable,
     wrap: unavailable,

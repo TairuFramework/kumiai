@@ -20,6 +20,7 @@ import {
   type LogHub,
   type LogPosition,
   type MailboxHub,
+  RETAINED_EPOCHS_DEFAULT,
   type RecoveryEvent,
   rendezvousTopic,
 } from '@kumiai/rpc'
@@ -284,6 +285,10 @@ async function liveOwner(
       const capability = entryCapability(fixture.device.groups)
       if (capability === null) throw new Error('Missing registry capability')
       const access: api.RegistryHandleAccess = {
+        keyRetention:
+          notificationAccess?.keyRetention ??
+          fixture.environment.options.keyRetention?.retainKeysForEpochs ??
+          RETAINED_EPOCHS_DEFAULT,
         createInvite: async (params) => (await opened()).createInvite(params),
         get key() {
           return current
@@ -371,7 +376,7 @@ async function liveOwner(
         protocols: {},
         handlers: {},
         crypto: options.recoveryOnly
-          ? createRecoveryOnlyCrypto(options.mls, access.pending)
+          ? createRecoveryOnlyCrypto(options.mls, access.pending, access.keyRetention)
           : api.createGroupCrypto({ access }),
         control: options.control ?? ports.control,
         prepareBuild: async () => {

@@ -402,6 +402,7 @@ export function createRecoveryBindingState(
           },
           options: {
             ...options,
+            keyRetention: group.context.clientConfig?.keyRetentionConfig,
             commitPolicy: group.commitPolicy,
             resolveLedgerEntries: group.resolveLedgerEntries,
             onLedgerEntries: group.onLedgerEntries,

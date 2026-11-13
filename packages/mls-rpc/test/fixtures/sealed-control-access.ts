@@ -7,6 +7,7 @@ import {
   restrictCommitAuthoring,
 } from '@kumiai/mls'
 import type { AdoptionWrite, ControlStore } from '@kumiai/rpc'
+import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
@@ -31,7 +32,14 @@ export async function createSealedControlAccess(
     state: GroupHandle['state']
     credential: GroupHandle['credential']
     ledgerEntries: Array<string>
-  }) => Promise<GroupHandle> = restoreGroup,
+  }) => Promise<GroupHandle> = async (params) => {
+    return restrictCommitAuthoring(
+      await restoreGroup({
+        ...params,
+        options: { keyRetention: fallback.context.clientConfig?.keyRetentionConfig },
+      }),
+    )
+  },
 ) {
   const read = async () => {
     const row = await groups.loadState(key)
@@ -124,7 +132,11 @@ export async function createSealedControlAccess(
       }
     })
   }
+  const keyRetention =
+    live.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
+    defaultKeyRetentionConfig.retainKeysForEpochs
   const access: UnmanagedHandleAccess = {
+    keyRetention,
     epoch: () => Number(live.epoch),
     admission: () => live.sendAdmission(),
     read: (fn) => serial(async () => fn(live)),
@@ -153,6 +165,10 @@ export async function createSealedControlAccess(
       }),
     replace: (next, adoption, prepare) =>
       serial(async () => {
+        const retention =
+          next.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
+          defaultKeyRetentionConfig.retainKeysForEpochs
+        if (retention !== keyRetention) throw new TypeError('Replacement key retention differs')
         const current = await read()
         if (prepare !== undefined && !(await prepare(current.handle, current.source))) return
         const write = adoption?.({

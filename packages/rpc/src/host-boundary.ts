@@ -76,6 +76,7 @@ export const capturedRecoveryHostMembers = {
 } as const satisfies HostMembers<CapturedRecoveryPort>
 
 export const cryptoHostMembers = {
+  keyRetention: 'data',
   epoch: 'host',
   exportSecret: 'host',
   wrap: 'host',

@@ -41,6 +41,7 @@ test('standalone entry helpers preserve the factory blob format in both directio
   expect(oldSealed.length).toBe(1 + 24 + entries.length + 16)
 
   const handle = {
+    context: {},
     epoch: 0n,
     sendAdmission: () => ({ epoch: 0, admissible: true }),
     exportSecret: async () => Uint8Array.from(key),
@@ -73,6 +74,7 @@ test('factory seals after releasing access and wipes the derived key on a seal e
   let inRead = false
   let failRandom = false
   const handle = {
+    context: {},
     epoch: 0n,
     sendAdmission: () => ({ epoch: 0, admissible: true }),
     exportSecret: async () => {

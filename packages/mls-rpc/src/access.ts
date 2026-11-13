@@ -18,6 +18,7 @@ import {
   type RosterEntry,
   type SendAdmission,
 } from '@kumiai/rpc'
+import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { DisplacedGroupHandleError } from './persistence-errors.js'
 
@@ -34,7 +35,7 @@ export type UnmanagedControlReadScope = ControlRead & {
 
 export type UnmanagedControlHandleAccess = Pick<
   UnmanagedHandleAccess,
-  'epoch' | 'admission' | 'read' | 'readControl' | 'mutate' | 'replace'
+  'keyRetention' | 'epoch' | 'admission' | 'read' | 'readControl' | 'mutate' | 'replace'
 >
 
 type UnmanagedHandleAccessOpenParams<TValue> = {
@@ -43,6 +44,7 @@ type UnmanagedHandleAccessOpenParams<TValue> = {
 }
 
 export type UnmanagedHandleAccess = {
+  readonly keyRetention: number
   readControl<TValue>(fn: (scope: UnmanagedControlReadScope) => Promise<TValue>): Promise<TValue>
   /** Published with admission after mutation/open and after replacement adoption resolves. */
   epoch(): number
@@ -110,7 +112,11 @@ export type SimpleHandleAccessParams = {
 
 export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedHandleAccess {
   const key = { ...params.key }
-  let publishedAdmission = params.handle().sendAdmission()
+  const initial = params.handle()
+  const keyRetention =
+    initial.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
+    defaultKeyRetentionConfig.retainKeysForEpochs
+  let publishedAdmission = initial.sendAdmission()
   let tail: Promise<void> = Promise.resolve()
   const serialise = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
     const previous = tail
@@ -163,6 +169,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
   }
 
   return {
+    keyRetention,
     epoch: () => publishedAdmission.epoch,
     admission: () => publishedAdmission,
     readControl: (fn) =>
@@ -208,6 +215,10 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       }),
     replace: (next, adoption, prepare) =>
       serialise(async () => {
+        const retention =
+          next.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
+          defaultKeyRetentionConfig.retainKeysForEpochs
+        if (retention !== keyRetention) throw new TypeError('Replacement key retention differs')
         restrictCommitAuthoring(next)
         const current = await readControl()
         if (prepare != null && !(await prepare(current.handle, current.source))) return
@@ -239,6 +250,7 @@ export type GroupReadSnapshot = {
 }
 
 export type HandleAccess = {
+  readonly keyRetention: number
   epoch(): number
   admission(): SendAdmission
   read(): Promise<GroupReadSnapshot>

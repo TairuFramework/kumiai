@@ -110,7 +110,10 @@ export async function controlAdoptionFixture() {
       state,
       credential: member.handle.credential,
       ledgerEntries: member.handle.ledgerTokens,
-      options: { resolveLedgerEntries: member.slot.resolve },
+      options: {
+        resolveLedgerEntries: member.slot.resolve,
+        keyRetention: member.handle.context.clientConfig?.keyRetentionConfig,
+      },
     })
   }
   const port = createControlAdoptionPort({

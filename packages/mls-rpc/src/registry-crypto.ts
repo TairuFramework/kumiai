@@ -72,6 +72,7 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
   }
 
   const result: GroupCrypto & { pending: PendingAppFrames; unwrapBatch: typeof unwrapBatch } = {
+    keyRetention: access.keyRetention,
     epoch: access.epoch,
     frameEpoch: (bytes) => {
       const epoch = readMessageEpoch(bytes)

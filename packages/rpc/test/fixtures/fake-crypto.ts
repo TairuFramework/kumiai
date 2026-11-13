@@ -479,6 +479,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       return { ...starts }
     },
     restart: () => createFakeCrypto({ ...options, state: saveState() }),
+    keyRetention: retainedEpochs,
     epoch: () => epoch,
     // `label` is the CALLER's, taken as given and never defaulted or ignored here — a fake that
     // fell back to a default for an omitted label would hide the exact caller mistake the port's

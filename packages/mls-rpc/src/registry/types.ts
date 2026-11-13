@@ -74,6 +74,7 @@ export type ReceiveResult =
       error?: unknown
     }
 export type RegistryHandleAccess = {
+  readonly keyRetention: number
   createInvite(params: ManagedInviteParams): Promise<CreateInviteResult>
   assertPublicationEntry(): void
   preparePublication(entry: AppOutboxEntry, floor: string | null): Promise<PreparedAppPublication>

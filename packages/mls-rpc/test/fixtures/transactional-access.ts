@@ -20,6 +20,7 @@ import {
   controlSafetyHeld,
   type PendingAppFrame,
 } from '@kumiai/rpc'
+import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
 import { retainsKnownEffects } from '../../src/access.js'
@@ -482,7 +483,11 @@ export async function createTransactionalAccess(
       },
     }
   }
+  const keyRetention =
+    live.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
+    defaultKeyRetentionConfig.retainKeysForEpochs
   const access: UnmanagedHandleAccess = {
+    keyRetention,
     readControl: (fn) =>
       locked(async () => {
         let active = true
@@ -546,6 +551,10 @@ export async function createTransactionalAccess(
       }),
     replace: (next, adoption, prepare) =>
       locked(async () => {
+        const retention =
+          next.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
+          defaultKeyRetentionConfig.retainKeysForEpochs
+        if (retention !== keyRetention) throw new TypeError('Replacement key retention differs')
         await store.settled()
         const row = store.snapshot()
         const current = await restore(row)

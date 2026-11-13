@@ -18,6 +18,7 @@ import {
   isHardControlHold,
   type LogPosition,
   PeerRemovedError,
+  RETAINED_EPOCHS_DEFAULT,
   RecoveryTargetBehindError,
   type ResyncProof,
   type SendAdmission,
@@ -363,6 +364,9 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     }
   }
   const lazy: HandleAccess = {
+    keyRetention:
+      registryOptions(params.recovery.options).keyRetention?.retainKeysForEpochs ??
+      RETAINED_EPOCHS_DEFAULT,
     epoch: () => admission.epoch,
     admission: recompute,
     async read() {
@@ -790,6 +794,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         return handle
       }
       const ownedAccess: UnmanagedControlHandleAccess = {
+        keyRetention: lazy.keyRetention,
         epoch: () => source.trust.installed.epoch,
         admission: () => ({ epoch: source.trust.installed.epoch, admissible: true }),
         read: async (fn) => {

@@ -976,6 +976,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         },
       })
       owner.access = {
+        keyRetention: access.keyRetention,
         createInvite: access.createInvite,
         get key() {
           return access.key

@@ -54,6 +54,7 @@ import {
   createGroupPeer,
   type GroupCrypto,
   type GroupPeer,
+  RETAINED_EPOCHS_DEFAULT,
   type ReceiveLaneEnded,
 } from '@kumiai/rpc'
 
@@ -326,6 +327,7 @@ export async function createHttpMember(params: {
         const groupCrypto: GroupCrypto =
           access == null
             ? {
+                keyRetention: RETAINED_EPOCHS_DEFAULT,
                 epoch: () => peerOptions.mls.sendAdmission().epoch,
                 exportSecret: unavailable,
                 wrap: unavailable,

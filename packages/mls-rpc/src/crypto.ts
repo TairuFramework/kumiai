@@ -326,7 +326,7 @@ export function assertDurableCryptoSafety(access: Pick<UnmanagedHandleAccess, 'a
 
 export function createGroupCryptoBase(
   params: Omit<GroupCryptoParams, 'access' | 'pending'> & {
-    access: Pick<UnmanagedHandleAccess, 'epoch' | 'admission' | 'read' | 'mutate'>
+    access: Pick<UnmanagedHandleAccess, 'keyRetention' | 'epoch' | 'admission' | 'read' | 'mutate'>
   },
 ): GroupCrypto {
   const { access, entryLabel = ENTRY_SEAL_LABEL, runtime = createRuntime() } = params
@@ -335,6 +335,7 @@ export function createGroupCryptoBase(
     assertCryptoSafety(access)
   }
   return {
+    keyRetention: access.keyRetention,
     epoch: () => access.epoch(),
 
     // Passed straight through to the handle's exporter, except `entryLabel`: reusing it would

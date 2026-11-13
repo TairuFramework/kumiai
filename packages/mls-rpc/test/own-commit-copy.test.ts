@@ -125,6 +125,7 @@ async function fixture(named = false, nonempty = false) {
       state,
       credential: author.handle.credential,
       ledgerEntries: prepared.newGroup.ledgerTokens,
+      options: { keyRetention: author.handle.context.clientConfig?.keyRetentionConfig },
     })
   }
   const port = createControlValidationPort({

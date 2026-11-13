@@ -5,6 +5,7 @@ import {
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  RETAINED_EPOCHS_DEFAULT,
   rendezvousTopic,
 } from '@kumiai/rpc'
 import { expect, type MockInstance, test, vi } from 'vitest'
@@ -176,6 +177,10 @@ async function startPeerOwner(
       const capability = entryCapability(fixture.device.groups)
       if (capability === null) throw new Error('Missing registry capability')
       const access: RegistryHandleAccess = {
+        keyRetention:
+          notificationAccess?.keyRetention ??
+          fixture.environment.options.keyRetention?.retainKeysForEpochs ??
+          RETAINED_EPOCHS_DEFAULT,
         createInvite: async (params) => (await opened()).createInvite(params),
         get key() {
           return key
@@ -258,7 +263,7 @@ async function startPeerOwner(
         protocols: {},
         handlers: {},
         crypto: options.recoveryOnly
-          ? createRecoveryOnlyCrypto(options.mls, access.pending)
+          ? createRecoveryOnlyCrypto(options.mls, access.pending, access.keyRetention)
           : createGroupCrypto({ access }),
         control: ports.control,
         prepareBuild: async () => {

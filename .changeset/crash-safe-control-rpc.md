@@ -48,3 +48,5 @@ Breaking changes from 0.10:
   `readRecoverySource` and `restoreRecovery`; `PendingRecovery` requires `serialize()` and
   `onAccepted(write)` with an adoption factory. `processCommit` must return `applied` separately
   from `advanced` and persist `CommitContext.adoption` with the staged MLS state.
+
+`GroupCrypto.keyRetention` is required; peers reject retention above 32 before any effect.

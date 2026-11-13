@@ -1084,6 +1084,7 @@ function createGroupMLSBase(
                     current.context.cipherSuite.id,
                 ),
                 cryptoProvider: params.recoveryAdoption?.environment.options.cryptoProvider,
+                keyRetention: current.context.clientConfig?.keyRetentionConfig,
                 commitPolicy: current.commitPolicy,
                 resolveLedgerEntries: current.resolveLedgerEntries,
                 onLedgerEntries: current.onLedgerEntries,

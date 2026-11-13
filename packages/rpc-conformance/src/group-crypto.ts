@@ -58,6 +58,7 @@ export type ConformanceGroupCryptoUnwrapParams = {
 
 /** The `GroupCrypto` of `@kumiai/rpc`, re-declared structurally. */
 export type ConformanceGroupCrypto = {
+  readonly keyRetention: number
   epoch: () => number
   exportSecret: (
     params: ConformanceGroupCryptoExportSecretParams,
@@ -180,6 +181,27 @@ export function testGroupCryptoConformance(params: GroupCryptoConformanceParams)
   }
 
   describe(`GroupCrypto conformance — ${label}`, () => {
+    test('key retention describes the readable past-epoch window and stays fixed on adoption', async () => {
+      await withGroup(2, 'key-retention', async (group) => {
+        const alice = memberAt(group.members, 0)
+        const bob = memberAt(group.members, 1)
+        const retention = group.retainedEpochs ?? 4
+        expect(alice.crypto.keyRetention).toBe(retention)
+        expect(bob.crypto.keyRetention).toBe(retention)
+        const payload = utf8.encode('retention boundary')
+        const retained = await alice.crypto.wrap({ bytes: payload })
+        const evicted = await alice.crypto.wrap({ bytes: payload })
+        for (let i = 0; i < retention; i++) await group.advance()
+        expect(await bob.crypto.unwrap({ bytes: retained })).toMatchObject({ payload })
+        await group.advance()
+        await expect(
+          Promise.resolve().then(() => bob.crypto.unwrap({ bytes: evicted })),
+        ).rejects.toThrow()
+        expect(alice.crypto.keyRetention).toBe(retention)
+        expect(bob.crypto.keyRetention).toBe(retention)
+      })
+    })
+
     // Three passes (hint offsets 0, -1, 1) over a real MLS group: slow on CI runners.
     test('locked results and frame refusals ignore a lagging or leading epoch hint', async () => {
       await withGroup(3, 'lying-epoch-hint', async (group) => {

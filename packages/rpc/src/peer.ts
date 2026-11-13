@@ -360,6 +360,8 @@ export function createGroupPeerWithControlWalk<
     stepOperation(operationID?: string): Promise<Operation | null>
   }
 } {
+  if (input.crypto.keyRetention > RETAINED_EPOCHS_MAX)
+    throw new TypeError('Key retention exceeds the departing-topic window')
   let sourceRevocation: Error | undefined
   const sourceWire = input.sourceWire
   sourceWire.assertInvocation()
@@ -1098,6 +1100,7 @@ export function createGroupPeerWithControlWalk<
     boundary,
     mux,
     crypto: {
+      keyRetention: crypto.keyRetention,
       epoch: () => crypto.epoch(),
       exportSecret: ({ label: params }) => crypto.exportSecret({ label: params }),
       frameEpoch: (bytes) => crypto.frameEpoch(bytes),

@@ -104,7 +104,10 @@ async function createAuthoringAccessFixture(
       options:
         kind === 'registry'
           ? registryOptions(f.environment.options)
-          : { resolveLedgerEntries: member.slot.resolve },
+          : {
+              resolveLedgerEntries: member.slot.resolve,
+              keyRetention: member.handle.context.clientConfig?.keyRetentionConfig,
+            },
     })
   }
   const persistentSave = async (handle: GroupHandle, write?: AdoptionWrite) => {
@@ -192,7 +195,10 @@ async function createAuthoringAccessFixture(
       state,
       credential: member.handle.credential,
       ledgerEntries: member.handle.ledgerTokens,
-      options: { resolveLedgerEntries: member.slot.resolve },
+      options: {
+        resolveLedgerEntries: member.slot.resolve,
+        keyRetention: member.handle.context.clientConfig?.keyRetentionConfig,
+      },
     })
   }
   const build = async (_op: Operation, supplied: GroupHandle): Promise<HostBuilt> => {

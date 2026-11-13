@@ -56,6 +56,8 @@ import type { CapturedRecoveryPort } from './recovery-types.js'
  * not run the suite has an untested crypto boundary, whatever else it tests.
  */
 export type GroupCrypto = {
+  /** Construction snapshot of the number of past epochs whose receive keys are retained. */
+  readonly keyRetention: number
   /** Published hint; decisions must use an epoch returned by the operation they await. */
   epoch(): number
   /**

@@ -17,3 +17,5 @@ Breaking changes from 0.10:
   `serialize()` and `onAccepted(write)` with an adoption factory.
 - `ConformanceMLSGroup` fixtures must supply `buildRotation`, `confirmationTag` and `pauseNextSave`
   for speculative identity, confirmation and adoption-persistence checks.
+
+Crypto conformance requires `keyRetention` and verifies the advertised past-epoch window across adoption.

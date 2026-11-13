@@ -23,6 +23,7 @@ import {
   PeerRemovedError,
   type PublicControlSnapshot,
   publicControlSnapshot,
+  RETAINED_EPOCHS_DEFAULT,
   type SafetyHold,
   SavedControlCompatibilityError,
   type SendAdmission,
@@ -116,7 +117,7 @@ import type {
 } from './source-executor-types.js'
 import { recoveryTrustFor } from './trust.js'
 import type { GroupRuntimeSnapshot, ReadableGroupState, RegistryHandleAccess } from './types.js'
-import { ordinaryCandidateMatches, validateRegistryHandle } from './validation.js'
+import { ordinaryCandidateMatches, registryOptions, validateRegistryHandle } from './validation.js'
 
 class ControlReadResult<TValue> extends Error {
   #value: TValue
@@ -589,6 +590,9 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   }
 
   const access: RegistryHandleAccess = {
+    keyRetention:
+      registryOptions(environment.recovery.options).keyRetention?.retainKeysForEpochs ??
+      RETAINED_EPOCHS_DEFAULT,
     createInvite: (input) => controlAdapter.execute('control.createInvite', input),
     assertPublicationEntry: publication.assertPublicationEntry,
     preparePublication: async (entry, floor) => {
@@ -848,6 +852,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   assertActive()
                 }
                 const local: UnmanagedControlHandleAccess = {
+                  keyRetention: access.keyRetention,
                   epoch: () => {
                     assertActive()
                     return Number(handle.epoch)
@@ -1229,6 +1234,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         return copyStoredValue(snapshot)
       }
       const local: UnmanagedControlHandleAccess = {
+        keyRetention: access.keyRetention,
         epoch: () => {
           scope.assertLive()
           return Number(handle.epoch)

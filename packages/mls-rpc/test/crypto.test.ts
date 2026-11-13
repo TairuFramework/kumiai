@@ -117,6 +117,7 @@ describe('createGroupCrypto', () => {
       access: testHandleAccess({
         handle: () =>
           ({
+            context: {},
             epoch: 0n,
             sendAdmission: () => ({ epoch: 0, admissible: true }),
             exportSecret: async () => {
