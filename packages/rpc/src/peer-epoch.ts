@@ -30,7 +30,7 @@ import type { GroupTransaction, HandlerCompletion } from './handler-completion.j
 import { adaptBusHandlers } from './handlers.js'
 import { type HostBoundary, wrapGatherOptions } from './host-boundary.js'
 import type { HubMux } from './hub-mux.js'
-import { createOpenOncePath } from './open-once.js'
+import { createOpenOncePath, type OpenOnceInventory } from './open-once.js'
 import type { GroupPeerParams, InternalSurface } from './peer-types.js'
 import { retentionOf } from './protocol.js'
 import { inboxTopic, protocolTopic } from './topic.js'
@@ -55,6 +55,7 @@ export type EpochRuntimeParams<
   Protocols extends Record<string, ProtocolDefinition>,
   TTx extends GroupTransaction = GroupTransaction,
 > = {
+  inventory: OpenOnceInventory
   boundary: HostBoundary
   mux: HubMux
   crypto: GroupCrypto
@@ -192,6 +193,7 @@ export function createEpochRuntime<
       mux,
       topicID,
       ingress,
+      inventory: params.inventory,
       unwrap: (b) => {
         assertOpen()
         const hinted = crypto.frameAAD(b)
@@ -289,6 +291,7 @@ export function createEpochRuntime<
         key: params.completion.key,
         topicID: selfInbox,
         ingress,
+        inventory: params.inventory,
         unwrap: (b) => {
           assertOpen()
           return crypto.unwrap({

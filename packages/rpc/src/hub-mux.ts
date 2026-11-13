@@ -18,6 +18,7 @@ import { getReporter } from '@sozai/log'
 import { asDeliveryPosition, assertLogPosition, type DeliveryPosition } from './cursor.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
+import { createRetainedIngress, type RetainedIngress } from './retained-ingress.js'
 import type { SourceWireGate } from './source-wire.js'
 
 /**
@@ -86,6 +87,7 @@ export type HubMuxParams = {
   /** The real hub. It must serve a log: the commit lane reads one. */
   hub: LogHub
   sourceWire: SourceWireGate
+  retainedIngress?: RetainedIngress
   /** Authenticated DID used to drain `hub.receive` and stamp bus publishes. */
   localDID: string
   /** Leave receive idle until start. Default: eager. */
@@ -164,6 +166,11 @@ export type MuxFetchTopicParams = {
 }
 
 export type HubMux = {
+  /** Synchronous raw ingress, before policy waits, cancellation or response slicing. */
+  observeIngress: (observer: (message: StoredMessage, via: 'push' | 'fetch') => void) => () => void
+  observationHealth: () => number
+  observing: () => boolean
+  unmatchedPending: () => Array<StoredMessage>
   /** Start receive at most once, while network is allowed. */
   start: () => void
   /** Retry demanded subscriptions and wake the safety-paused receive drain. */
@@ -394,6 +401,34 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const peerTopics = new Set<string>()
   let disposed = false
   let started = false
+  let observationHealth = 0
+  let receiveEnded = false
+  let observationPaused = false
+  let observationFailed = false
+  const retainedIngress = params.retainedIngress ?? createRetainedIngress()
+  const observers = new Set<(message: StoredMessage, via: 'push' | 'fetch') => void>()
+  const observe = (message: StoredMessage, via: 'push' | 'fetch'): void => {
+    let failed = false
+    for (const observer of [...observers]) {
+      try {
+        observer(message, via)
+      } catch {
+        observationHealth += 1
+        observationFailed = true
+        failed = true
+      }
+    }
+    if (!failed) return
+    // Push sequenceIDs belong to the delivery queue; only fetch sequenceIDs name the log.
+    const logPosition = via === 'fetch' ? message.sequenceID : message.logPosition
+    if (logPosition == null) return
+    try {
+      retainedIngress.add({ topicID: message.topicID, logPosition, bytes: message.payload })
+    } catch (error) {
+      // The bytes are already held even if a replacement peer's subscriber throws.
+      report('retained ingress subscriber failed', error)
+    }
+  }
   const admissionAllowed = (): boolean =>
     (params.networkAllowed?.() ?? true) && (params.sourceAllowed?.() ?? true)
   const networkAllowed = (): boolean => !disposed && started && admissionAllowed()
@@ -924,21 +959,30 @@ export function createHubMux(params: HubMuxParams): HubMux {
       try {
         result = await iterator.next()
       } catch (error) {
+        receiveEnded = true
+        observationHealth += 1
         reportEnded({ error })
         return
       }
-      if (disposed) return
       if (result.done) {
+        receiveEnded = true
+        observationHealth += 1
         reportEnded({})
         return
       }
-      while (!disposed && !networkAllowed()) {
-        await new Promise<void>((resolve) => {
-          resumeWaiters.add(resolve)
-        })
+      const message = result.value
+      observe(message, 'push')
+      if (!disposed && !networkAllowed()) {
+        observationPaused = true
+        observationHealth += 1
+        while (!disposed && !networkAllowed()) {
+          await new Promise<void>((resolve) => {
+            resumeWaiters.add(resolve)
+          })
+        }
+        observationPaused = false
       }
       if (disposed) return
-      const message = result.value
       const now = Date.now()
       sweepPending(now)
 
@@ -1208,7 +1252,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
           ...(params.after != null ? { after: params.after } : {}),
           ...(params.limit != null ? { limit: params.limit } : {}),
         })
-        return await underlying
+        const result = await underlying
+        if (observers.size > 0) {
+          for (const message of result.messages) observe(message, 'fetch')
+        }
+        return result
       } finally {
         if (signal != null) {
           unsettledAppRequests -= 1
@@ -1259,6 +1307,22 @@ export function createHubMux(params: HubMuxParams): HubMux {
   if (!params.deferredStart) start()
 
   return {
+    observeIngress: (observer) => {
+      observers.add(observer)
+      return () => {
+        observers.delete(observer)
+      }
+    },
+    observationHealth: () => observationHealth,
+    observing: () =>
+      started && !disposed && !receiveEnded && !observationPaused && !observationFailed,
+    unmatchedPending: () => {
+      const messages: Array<StoredMessage> = []
+      for (const entry of pending.values()) {
+        if (entry.unmatched != null) messages.push(entry.unmatched)
+      }
+      return messages
+    },
     start,
     resume,
     bus,
@@ -1294,6 +1358,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     dispose: () => {
       if (disposePromise != null) return disposePromise
       disposed = true
+      observationHealth += 1
       laneEnd.abort()
       appFetchListeners.clear()
       for (const wake of resumeWaiters) wake()

@@ -161,7 +161,15 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
   groupKey: GroupKey
 }
 
+export type HeldAppFrame = {
+  topicID: string
+  position: string
+  bytes: Uint8Array
+  segment: number
+}
+
 export type AppLane = {
+  heldFrames: () => Array<HeldAppFrame>
   /**
    * Deliver buffered frames at current or retained epochs, leaving future frames buffered.
    */
@@ -1705,6 +1713,27 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   }
 
   return {
+    heldFrames: () => {
+      const epochs = new Map<string, number>()
+      for (const at of [...departing().map(({ anchor }) => anchor), anchor()]) {
+        for (const protocol of Object.keys(protocols)) {
+          epochs.set(protocolTopic({ secret: at.secret, epoch: at.epoch, protocol }), at.epoch)
+        }
+      }
+      const held: Array<HeldAppFrame> = []
+      const add = (topicID: string, frame: AppFrame): void => {
+        const epoch = cursors.get(topicID)?.anchorEpoch ?? epochs.get(topicID)
+        if (frame.sealed.state !== 'sealed' || epoch == null) return
+        held.push({ topicID, position: frame.position, bytes: frame.sealed.bytes, segment: epoch })
+      }
+      for (const [topicID, frames] of segment) {
+        for (const frame of frames) add(topicID, frame)
+      }
+      for (const [topicID, pushes] of staged) {
+        for (const { frame } of pushes) add(topicID, frame)
+      }
+      return held
+    },
     dropFrame: async (topicID, position) => {
       const unknown = await runAppLane(async () => {
         if (disposed) throw new PeerDisposedError('Peer is disposed')

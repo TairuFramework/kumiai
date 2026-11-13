@@ -29,7 +29,7 @@ import {
 import { SendNotAdmissibleError } from './errors.js'
 import { groupHandlerMetadata } from './handlers.js'
 import type { HubMux } from './hub-mux.js'
-import { createOpenOncePath } from './open-once.js'
+import { createOpenOncePath, type OpenOnceInventory } from './open-once.js'
 
 /**
  * An inbound frame that has ALREADY been opened, with the sender the open authenticated.
@@ -57,6 +57,7 @@ export type OpenedInbound = {
 export type InboundPath = (onOpened: (message: OpenedInbound) => void) => () => void
 
 export type InboxPathParams = {
+  inventory?: OpenOnceInventory
   key: GroupKey
   mux: HubMux
   topicID: string
@@ -79,6 +80,7 @@ export function createInboxPath(params: InboxPathParams): InboundPath {
     mux,
     topicID,
     unwrap,
+    ...(params.inventory != null ? { inventory: params.inventory } : {}),
     ...(params.ingress != null ? { ingress: params.ingress } : {}),
     ...(retainOnFailure != null ? { retainOnFailure } : {}),
     project: (message, opened) => {

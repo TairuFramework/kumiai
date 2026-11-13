@@ -3,7 +3,29 @@ import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { GroupUnwrapResult } from './crypto.js'
 import type { HubMux } from './hub-mux.js'
 
+export type OpenOnceEntry = { topicID: string; bytes: Uint8Array; logPosition: string }
+
+export type OpenOnceInventory = {
+  add(entry: OpenOnceEntry): () => void
+  entries(): Array<OpenOnceEntry>
+}
+
+export function createOpenOnceInventory(): OpenOnceInventory {
+  const entries = new Set<OpenOnceEntry>()
+  return {
+    add: (entry) => {
+      const held = { ...entry }
+      entries.add(held)
+      return () => {
+        entries.delete(held)
+      }
+    },
+    entries: () => [...entries],
+  }
+}
+
 export type OpenOncePathParams<Opened> = {
+  inventory?: OpenOnceInventory
   mux: HubMux
   topicID: string
   unwrap: (bytes: Uint8Array) => GroupUnwrapResult | Promise<GroupUnwrapResult>
@@ -62,6 +84,14 @@ export function createOpenOncePath<Opened>(
   return (onOpened: (value: Opened) => void): (() => void) => {
     listeners.add(onOpened)
     unsubscribe ??= mux.onInbound(topicID, (message, ack) => {
+      const releaseInventory =
+        message.logPosition == null
+          ? undefined
+          : params.inventory?.add({
+              topicID: message.topicID,
+              bytes: message.payload,
+              logPosition: message.logPosition,
+            })
       // Every outcome is HANDLED — opened, or permanently unopenable — except a failure
       // `retainOnFailure` says is not yet reachable, which flips this false to withhold the ack.
       let handled = true
@@ -89,6 +119,7 @@ export function createOpenOncePath<Opened>(
           if (retainOnFailure?.(message, error) === true) handled = false
         })
         .finally(() => {
+          releaseInventory?.()
           // Acked once the frame's link settles, unless `handled` was flipped false. Acking on
           // arrival would release it before the open that consumes its ratchet key ran.
           if (handled) ack()

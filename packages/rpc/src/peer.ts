@@ -128,6 +128,7 @@ import {
   UnsupportedLedgerEntriesVersionError,
 } from './ledger-entries.js'
 import { checkedFetchResult, createLogDelivery, type EpochFloor } from './log-delivery.js'
+import { createOpenOnceInventory } from './open-once.js'
 import {
   assertOpenedDeliveryEntry,
   createOpenedAppHandler,
@@ -1121,7 +1122,9 @@ export function createGroupPeerWithControlWalk<
     armAppPull(0)
   }
 
+  const openOnceInventory = createOpenOnceInventory()
   const epochRuntime = createEpochRuntime<Record<string, GroupProtocolDefinition>, TTx>({
+    inventory: openOnceInventory,
     boundary,
     mux,
     crypto: {

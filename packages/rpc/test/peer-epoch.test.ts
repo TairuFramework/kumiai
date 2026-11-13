@@ -6,6 +6,7 @@ import type * as Directed from '../src/directed.js'
 import { PeerDisposedError } from '../src/errors.js'
 import { createHostBoundary } from '../src/host-boundary.js'
 import { createHubMux } from '../src/hub-mux.js'
+import { createOpenOnceInventory } from '../src/open-once.js'
 import { createEpochRuntime } from '../src/peer-epoch.js'
 import { createFakeCrypto, createTestCompletion } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
@@ -49,6 +50,7 @@ describe('directed reply lifecycle', () => {
     let disposed = false
     let at: Anchor = { epoch: 1, secret: new Uint8Array(32).fill(7) }
     const epoch = createEpochRuntime({
+      inventory: createOpenOnceInventory(),
       boundary: createHostBoundary(),
       mux,
       crypto,
