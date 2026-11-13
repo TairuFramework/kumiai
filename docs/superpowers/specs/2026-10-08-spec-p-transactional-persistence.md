@@ -1,7 +1,7 @@
 # Spec P: transactional persistence — design
 
 Date: 2026-10-08
-Status: draft r30 (2026-11-12)
+Status: draft r31 (2026-11-13)
 Parent: [client host, messaging protocol and multi-device e2e](2026-10-08-client-messaging-e2e-design.md)
 Control baseline: [Spec P2a](2026-10-08-spec-p2a-crash-safe-control-design.md), superseded where amended here.
 
@@ -128,6 +128,7 @@ machine-readable `group:fork` event in one group transaction. Failure/ambiguity 
 New ForkHalt records carry `producer: 'app-report' | 'internal'`. Event IDs never imply ownership.
 After proven commit emit the event; replay until acknowledged. Event acknowledgement never clears the halt.
 Block durable and ephemeral sends, new opens, control enqueue/build/adoption/publication and automatic recovery, live and after restart.
+Retained-log app-drain obligations remain suspended under safety or hard control holds (D9). Drain fetch and staging cannot bypass those holds.
 Already opened handlers may finish; storage-only outcomes/events and certified settlement remain serviceable.
 Keep local history. Do not choose a winning branch, erase evidence or automatically reenact fork-touched operations.
 Already handed-off network bytes cannot be recalled. Restart loads the halt before enabling any network work.
@@ -461,6 +462,7 @@ Under D8 ownership, admission MUST validate terminal, restore quarantine and tha
 Incarnation switch, readmission, terminal closure and restore quarantine supersede that binding before replacement work can start.
 Prepared results, cached handles/clones and pending wire work retain their originating binding.
 After supersession, they refuse use except persistence of frozen transition data under the closing authority below.
+App-drain reports and tokens bind that exact key and lifecycle generation. Durable exemptions bind the key and transition, revalidated under fresh runtime authority (D9).
 
 Managed handles, clones (`GroupHandle.clone`), credentials, signing keys, private group state and reusable private authority MUST NOT escape D8 protected operations through results or callbacks.
 Cloning grants neither fresh admission nor a sender lease.
@@ -482,6 +484,7 @@ Only that mutation's coordinator may persist the data after supersession, subjec
 This grants no protected source effect, reusable private authority or escape through callbacks/results.
 After proven rollback, fresh admitted authority MUST revalidate frozen data against current identity/version and all transition guards before reuse.
 Revalidation never revives the originating binding or relaxes D3's proven-commit publication rule.
+(r31) Preparation freezes and validates closing data without revoking the source binding. Revocation moves to submission phase 2, after every root validation succeeds (D9).
 
 **Spent set (r16 decision).** Retained recovery trust and its spent-epoch-authenticator set live above incarnations. Genesis, Welcome, own/received commit and resync
 append each installed authenticator in its installation transaction. Progress saves, tombstones and deletion retain trust and sorted, unique defensive spent byte
@@ -494,6 +497,7 @@ Every terminal write co-writes that metadata in the same transaction.
 Recovery admission validates the exact source binding under D8 ownership before trust-derived crypto or recovery transport.
 Terminal or missing/unreadable admission metadata refuses recovery authority. Readable non-terminal metadata permits recovery under D1's existing policy.
 Recovery never restores damaged source private state and grants no ordinary source authority.
+An unreadable or quarantined source cannot stage through recovery authority. Its app drain waits for readability or explicit host give-up (D9).
 
 **Welcome admission (r14 decision).** Derive groupID/epoch/authenticator from the verified joined handle.
 After the spent check: absent lifetime joins incarnation 1; a live incarnation at/above the Welcome epoch returns
@@ -511,13 +515,15 @@ Last-resort packages deliberately remain reusable; their replay protection is th
 Installation queues hub-copy cleanup at device level. No incarnation `joinRef` remains a security obligation.
 This implements [RFC 9420 §16.8](https://www.rfc-editor.org/rfc/rfc9420.html#section-16.8)'s ordinary-package replay protection.
 
-**Switch (r14 decision).** Block new source work, settle in-flight publications and drain previously opened handlers. One transaction validates the expected source
+**Switch (r14 decision, amended r31).** Automatic confirmed switching first enters `source-draining` and settles retained-log app obligations (D9).
+Then quiesce the source, settle in-flight publications and run the reversible preparation drain of previously opened handlers.
+One transaction validates the expected source
 incarnation/revision/version and exact resync acceptance, tombstones `n`, installs fresh `n+1`, appends its authenticator, creates its anchor/control/cursor and
 records failed old outbox statuses/events. Across incarnations candidate epochs may differ; within one, lower epochs or same-number different authenticators always
 refuse. Copy no source progress/ceilings/cursors/applied/anchor; no same-epoch replacement exception. Old unsettled operations become `unknown`; old outcomes and
 owed Welcomes remain addressable under `n` until ack/delivery. Storage-only workers serve those obligations without starting an old peer. Old applied rows cannot
 mask new self-removal. Resync bootstrap reports missing ledger tokens as `reenact`; only the host decides to enqueue them again.
-(r29) Switch/readmission applies D3's pre-submission source/wire closure and unknown-outcome/rollback rules to the old binding.
+(r31) Switch/readmission applies D3's submission-time source/wire closure and unknown-outcome/rollback rules to the old binding. Explicit seed-replace records host give-up atomically (D9).
 
 (r25) Until 2.3c, every retirement (resync switch, delete, successor) leaves opened records durable and undelivered in the retired incarnation; 2.3c retired-port delivery drains them without a live peer, and the visible blocked-switch status moves with it.
 
@@ -564,10 +570,12 @@ round-robin other lanes and enqueue/completion work before another burst-lane ba
 sustained burst, ready lane B work and control adoption complete before a second further A batch; with only A/B/control ready, both finish within three total batches
 including the active A batch. The bound assumes protocol prerequisites, available storage and short/settling handlers. Enqueue cannot wait for backlog exhaustion.
 Terminal clearing/switch await opened-record drains. Groups have independent gates/queues; SQLite writer limits authorise no global application mutex.
+(r31) Retention-drain staging and completion use these bounded turns. Network waits and drain coordination release the commit queue, scheduler turn and ordinary ownership (D9).
 
 (r25) Until 2.3c, every retirement (resync switch, delete, successor) leaves opened records durable and undelivered in the retired incarnation; 2.3c retired-port delivery drains them without a live peer, and the visible blocked-switch status moves with it.
 
 **Durable lanes only (r14 decision).** Only log-retained events use outbox/pending/cursor/completion persistence.
+Retention-drain staging covers only retained-log protocols with registered handlers. It stages durable plaintext even when handler completion is non-transactional (D9).
 Ephemeral RPC requests/responses, streams/channels and signals perform no persistence and initiate no provider transaction.
 Use memory-only receive progress and pre-reserved send leases (D5). Exhaustion rejects/holds the ephemeral call without storage work;
 separately scheduled maintenance refills. A later independent durable transition may save current same-identity progress.
@@ -586,7 +594,8 @@ completion policy. The frame key is JSON of `['kumiai/frame/v1', groupID, incarn
 Different occurrences have different keys; applications also dedup semantic message identity. MessageStore/status effects use this common boundary.
 
 **Terminal drain (r29).** Protected-effect admission MUST be ordered against the terminal commit itself, not observation or proof of that commit.
-Before submitting the terminal transaction, close internal source/wire admission and supersede its binding (D2).
+After every root submission validation succeeds, synchronously close internal source/wire admission and supersede its binding in submission phase 2 (D9).
+Preparation remains reversible. Phase-1 refusal closes nothing and writes nothing.
 Closure lasts while the outcome is unknown. Only proven rollback may reopen admission, with fresh authority and never old permits.
 Until D8 barrier/marker proof resolves the outcome, ownership and closure can persist indefinitely, blocking queued completion work despite its separate authority.
 Final fetch/publish admission MUST synchronously validate its binding and closure at actual invocation, not when work is queued.
@@ -870,6 +879,7 @@ a head-only move does not. Incarnation retirement fails entries without resealin
 Both proof paths and acknowledgements bind incarnation/epoch/authenticator, sealVersion and acknowledgement cutoff.
 Snapshot before/after sealing/walking; suspend snapshots during uncertainty. A crossed walk, stale ack or no-new-head probe cannot
 certify a replacement identity. The client result remains `{sequenceID}`; HTTP adds no `deduped` field.
+A yielded app-drain walk remains incomplete, keeps `commitLaneCaughtUp` false and certifies no publication or replacement identity (r31, D9).
 
 **Durable settlement.** Before freezing proof persist `{sequenceID, attemptID, topicID, outcome: 'published'}`.
 Capture expected identity/stateVersion/attemptID before queuing; inside the acquired gate/transaction reread live state and entry.
@@ -905,6 +915,7 @@ Memory persists sealed bytes without a plaintext shadow map. Provider encryption
 
 **Ambiguity.** Rejected COMMIT can still commit. Ownership, phases and proof sequencing follow D8. One mutationID/revision and coordinator own completion across all namespaces.
 Keep the group gate, started-operation set and both hook queues until proof. Never release payload/state/callers on raw negative reads.
+App-drain staging counts as settled only after commit proof. An ambiguous adoption retains ownership until D7 proof, and the drain waits behind it (r31).
 State-free P2a apply may throw canonical `StorageOutcomeUnknownError`; `lastMutation()` first performs the same completion barrier.
 Each transaction unconditionally upserts/updates retained `groupOwner(groupID)`. After uncertainty, a fresh root transaction takes
 that lock, then reads markers in subsequent statements. Postgres READ COMMITTED waits on the original owner-row writer.
@@ -965,6 +976,7 @@ under FIFO slots.
 occupy the same group owner slot without opening a provider transaction.
 Entries and transaction-free commands are ownership holders subject to the same scope-ordering, reentrancy, callback-dependency and revocation rules.
 Both obey D3 scheduling, including service of ready control adoption and saved-plaintext completions.
+App-drain `admit` and submission-time `validate` are synchronous. A control turn never awaits the drain coordinator or its network work (r31, D9).
 `Transition` (group save/transition/delete, or device-only package/cleanup/restore work) and `Combined` (Welcome/combined device+group
 transition) may become ambiguous. `Read` (root `loadState`, `load`, `lastMutation`, facade, device and package reads) never becomes
 ambiguous and retains nothing: any failure, including an unknown backend outcome on its read transaction, rejects that read and releases
@@ -977,6 +989,7 @@ the group waiter and releases the device slot; a group grant racing that cancell
 Ownership spans all nested asynchronous restore/crypto continuations and orders binding supersession. Managed private authority remains contained by the operation (D2).
 Every ownership holder's callbacks MUST obey D8's callback-dependency restrictions.
 They MUST NOT await root calls, new ownership acquisition or work whose progress requires releasing a held slot.
+An app-drain prerequisite releases the control turn and ordinary ownership before draining. Submission ambiguity retains ownership under D7 instead (r31).
 
 Network seams split operations at data-only boundaries. Framework transport initiation uses D3's binding-aware wire admission outside entries.
 Network waits and ordinary handlers never retain source ownership. Further source work on a network result requires a freshly admitted operation.
@@ -1110,6 +1123,205 @@ device+group ambiguity settles both scopes once; (f) conflicting marker fail-sto
 lock freed for the next writer. Memory alone cannot satisfy a
 database provider's row.
 
+### D9. Retention-aware app drain (r31)
+
+This amendment incorporates the [U3 design, rev 11](2026-11-13-spec-p-u3-retention-drain-design.md) and the binding user rulings of 2026-11-13.
+Design precedence is §23 > §22 > §21. Section 21.4 identifies the earlier contracts that survive the pivot.
+The later rulings govern seed-replace/delete, failed-observation byte retention and quiesce option A below.
+
+**Guarantee and scope.** Every transition that makes source epochs unreadable first settles its relevant retained-log app obligations or holds durable explicit exemptions.
+This covers ordinary retention eviction, own or received removal, portable replacement and automatic confirmed incarnation switching.
+Relevant protocols have registered retained-log handlers. Ephemeral RPC, streams and signals create no staging obligation.
+Non-transactional handlers receive the same durable-plaintext staging guarantee as transactional handlers.
+
+Settlement means committed durable plaintext, completion/duplicate/saved pending or poison, finished invalid-frame processing, or missing bytes inside a reported pruned gap.
+A gap never settles ciphertext still held locally. Relevant bytes include the hot buffer, queued ingress, unmatched mux deliveries, pushes and full fetch responses.
+An unreadable or quarantined source remains pending until readable or explicitly given up. Recovery authority never opens that source.
+Safety and hard control holds suspend obligations without erasing them. Terminal removal preserves staged plaintext for completion-authority delivery.
+
+**Admission on every path.** `AdmissionContext` provides synchronous `admit` and `validate` operations.
+`EvictionReport` binds the exact `GroupKey`, `lifecycleGeneration`, transition digest, path, from/to epochs, removal flag and evicted epochs.
+The paths are `'received' | 'own' | 'replacement'`. Evicted epochs are `readable(before) \ readable(candidate)`, including sparse retained history.
+Removal and replacement report every readable source epoch, including the current epoch without an epoch advance.
+`CoverageToken` binds the report's key, generation and transition, obligation version, observation health and durable versions.
+Its `basis` is `'coverage' | 'exemption'`. Tokens, obligations and traversal coverage are volatile and rebuilt on restart.
+
+The received-commit, buffered-prepare, own-adopt and replacement-install ports carry admission and return an app-drain prerequisite on refusal.
+Received refusal returns `applied: false`, `advanced: false` and `{ kind: 'app-drain', report }` as its prerequisite.
+Buffered refusal returns `consumed: false` with the prerequisite and never takes the ordinary `!applied` skip branch.
+Own admission follows reconciliation against current receive progress. The adoption factory still constructs the expected journal before reconciliation.
+Own refusal preserves the journal, slot, cursor and publication evidence. Replacement refusal preserves the accepted recovery identity and pending installation.
+Requests propagate admission through a non-serialised side channel, including wrappers and executor contexts. Callbacks never enter stored commands or prepared values.
+Real obligated adapters fail closed with `AdmissionMissingError` when admission is missing.
+Absent admission may admit only in doubles or portable configurations without obligations. Portable crypto with pending storage counts as obligated.
+
+Tentative refusal throws `EvictionRefused` through the persist boundary and rolls back state, projections, stateVersion and tentative `anchor.pending`.
+Adapters catch it outside fallback-save handling. No transition save or source-secret zeroing occurs on refusal.
+Final submission refusal discards managed batch preparations and restores persisted state. Portable access clears its known-unlanded anchor pending/seal barrier.
+An ambiguous write instead follows D7 proof. Durable staging counts towards coverage only after that proof.
+
+**Retention and traversal.** Access and `GroupCrypto.keyRetention` capture the authoritative retention at construction.
+Every peer configuration, portable included, validates `keyRetention <= RETAINED_EPOCHS_MAX` (32) before effects.
+Excess throws `TypeError('Key retention exceeds the departing-topic window')`. Replacement with different retention refuses without installation.
+Obligations cross relevant protocols with every current or departing segment whose epoch interval overlaps the evicted set.
+Uncertain overlap includes the segment. Yielding prevents anchor capture or truncation from dropping a still-readable obligated segment.
+
+Each topic has a drain frontier separate from delivery and completion cursors. The first valid fetch fixes the attempt's `targetHead`.
+Traversal stages relevant evicted epochs, settles existing saved/completed/invalid occurrences and skips future or unaffected epochs for later delivery fetches.
+Locally held relevant occurrences settle from their own bytes, regardless of their position relative to the frontier.
+An empty terminal page is valid. Non-empty pages must advance, and later appends do not change the fixed target.
+Backwards heads, repeated/backwards positions and malformed pages fail the attempt. Exhausted budgets, busy slots and full buffers mean continuation, never completion.
+A first fetch without a cursor reports `prefix-unknown` rather than claiming unavailable prefix coverage.
+
+Traversal never advances delivery `position`, `accepted`, `fetched` or completion coverage.
+A separate delivery walk proves the prefix from the durable cursor before staged records become handler-eligible.
+Order remains `(incarnation, anchorEpoch, position)`. Later segments wait for every older segment's validated frontier and staging/settlement of its sealed occurrences.
+Any newly observed unsettled older occurrence withdraws later eligibility, at any position. Dispatch rechecks eligibility/version after asynchronous claim waits.
+Already dispatched records are not recalled. Expired staged-only segments keep their identity, anchor, cursor and bounded delivery traversal until pending records complete.
+Restart rebuilds these segments from saved records even after departing-anchor truncation. Reported gaps can advance the delivery walk past pruned positions.
+Plaintext-only ordering starts only with committed terminal or handoff processing, in `(anchorEpoch, position)` order.
+
+**Observation health and retained bytes.** Push observation is synchronous before asynchronous dispatch or a `networkAllowed()` wait.
+Fetch observation runs on the full underlying response at fulfilment, before cancellation discard, limit slicing or merging.
+Observation uses `GroupCrypto.frameEpoch` without decrypting or acknowledging. Relevant arrivals add occurrences and increment the obligation version synchronously.
+`observationHealth` combines monotonic mux health and peer observer-failure counters. Admission captures it in the token.
+Receive completion/rejection, reader release/disposal, intentional pauses and observer failures increment health synchronously.
+Coverage admission also requires `observing()` to be true. Equality with a fresh counter snapshot alone cannot establish observation health.
+While paused, coverage admission refuses and coverage-token validation fails with `observation-lost`.
+Resume rebuilds coverage from fresh inventory. Lane end or observer throw latches observation off until a new peer observes and rebuilds coverage.
+A null epoch on an obligated topic invalidates outstanding tokens and creates an unknown-epoch occurrence, settled through staging or invalid-frame processing.
+It does not latch observation off. An observer throw does latch it off.
+
+Received relevant bytes are never discarded because of a budget, cancellation or disposal.
+Failed-observation push and fetch bytes enter a `RetainedIngress` holder that outlives the peer, until settled or explicitly exempted.
+Registry holders belong to the shared registry and source key. Portable holders belong to the persistence owner's shared `DurableClock` object.
+A replacement peer atomically snapshots and subscribes to inherited entries, including late results from cancelled predecessor fetches.
+Each addition increments the holder version and synchronously reaches the active peer's inventory. Repeated observer failure latches the replacement too.
+The holder owns one intake budget for retained bytes and unsettled request debt across predecessor and active muxes.
+Cancellation or disposal never releases debt before the underlying request settles. Fulfilment converts debt into retained or observed bytes in the same step.
+When full, fetch intake stops with `fetch-capacity` and the push reader parks. Received bytes remain retained and admission loses observation coverage while parked.
+The soft budget is `APP_DRAIN_SOFT_BUDGET_BYTES = 16 * 1024 * 1024`, including initial inventory.
+Reservation uses `APP_DRAIN_FRAME_BYTES = 786_432` and fetch limit `clamp(floor(remaining / APP_DRAIN_FRAME_BYTES), 1, 100)`.
+The existing two app fetch slots and `2 * 2` unsettled bound remain. Overshoot accounting belongs to the shared budget, not each replacement mux.
+A hub ignoring `limit` can exceed the soft bound. Its full relevant response is retained, with memory proportional to the oversized response.
+The holder is in memory. Process restart falls back to hub bytes or reported gaps, an explicit residual.
+
+**Full fence and durable-version safety (2026-11-13 ruling, option A).** The durable-version fence is the only safety mechanism, with quiesce providing best-effort liveness.
+Quiesce is best-effort liveness. Missed routes cost a fence abort and retry, never unsafe adoption.
+Admission captures `CoverageToken.durable = { writeVersion, retainedIngress }` synchronously, alongside observation health and occurrence coverage.
+The provider advances per-group `writeVersion` on every committed transaction that writes group rows, including journal, anchor, outbox, pending and cursor writes.
+Device writes touching the group use the same counter. StateVersion and lifetime revision cannot substitute for it.
+The submission root captures its starting version immediately after acquiring the scope lock, which it holds through submission.
+`GroupTransaction.startWriteVersion(groupID)` and `SubmitContext.startVersion(groupID)` expose that synchronous value for validation.
+In-flight writes committed after admission therefore appear in the root's starting version.
+
+Portable storage supplies one synchronous `DurableClock.current()` advancing on every committed group write, including external host writes.
+`bindDurableClock` brands every write-capable dependency with that same clock. Constructors reject missing or mixed clocks with `DurableClockError` for obligated peers.
+The exhaustive `peerDurableWriters` map classifies every peer parameter, including captured callbacks. Adapters propagate the underlying clock without peer-side counting.
+Retained-ingress additions independently increment `retainedIngress`. Both coverage-based and exemption-based tokens validate these versions in submission phase 1.
+Any mismatch refuses with `durable-changed`, zero closure actions and zero writes.
+The peer remains `pending-app-drain`, with `fence-retry`, attempts, retry deadline and last error, even when all frame obligations are settled.
+
+Only the selected transition's own root staging/preparation writes may advance the token's expected version through `advanceExpected(token)`.
+Each checks its starting version and advances only after proven commit, to the provider's reported committed version, never an anticipated increment.
+A mismatch, failure, rollback, ambiguous result or participating transaction permanently invalidates the token.
+Checkpoint scheduling/persistence is held from admission until settlement or disposal to avoid self-induced retries. This improves liveness only.
+An exemption waives only observation and frame coverage. Its key, transition, current generation, row presence and durable versions remain validated.
+Unknown-extent explicit give-up remains available when observation is lost. The seed-replace/delete exception below requires no app-drain fence.
+
+**Authoritative destructive lifecycle.** The lifecycle is:
+
+> select → admit → quiesce → prepare and reversible preparation drain → submit phase 1 validate → phase 2 close → submit → settle (D7) → after-release cleanup.
+
+Registry quiesce uses a transition-bound lease and joins other source executions without awaiting the lease owner or its nested orchestration.
+Drain staging, saved-record preparation delivery, owed/certified settlement and checkpoints remain allowlisted. Receive/observation remain running.
+Ordinary executor commands and wire invocations refuse with `GroupQuiescedError` where those choke points apply. Release reopens them.
+A request decrypted before quiesce may still dispatch to its host handler. Any resulting durable group write changes the version and refuses the fence.
+Portable peers have no quiesce phase. Their commit queue serialises adoption behind the same admission and persistence fence contracts.
+
+Preparation retains source authority and performs reversible work only. Its dispatcher preserves claim/completion serialisation, delivery-walk eligibility and dispatch-version checks.
+It repeats until staged work stops changing, without setting terminal flags, handing off delivery or caching a terminal drain promise.
+Remaining ineligible records report `switch-blocked` with reason `opened-records` and retry. The final transactional empty-pending check remains mandatory.
+Preparation never calls `stopOpening()`, handoff, `joinStoredOpened()` or `drainOpened()`.
+Closing preparation still consumes its token, freezes domains and validates writes. Only its closure-notification loop moves to submission phase 2.
+
+`GroupTransaction.onSubmit` collects hooks across the root and all participating transactions in registration order.
+All fallible provider/host preparation, including simulated commit-outcome selection, finishes before the two synchronous phases.
+Phase 1 runs every validation. The first throw is a plain known-unsubmitted abort: zero closure actions, zero writes and ordinary rollback hooks.
+Phase 2 runs only non-throwing closure actions. Errors are caught and reported, never propagated. Backend submission follows immediately in the same tick.
+The source binding is revoked here, with today's synchronous `stopSourceWork()` latch calling `appLane.stopOpening()` before backend submission.
+Closure remains throughout submission ambiguity. An already-issued write's relevant arrivals are concurrent with eviction, the remaining wire exposure without an epoch-closed fence.
+Portable host persistence invokes its synchronous fence after all asynchronous preparation, immediately before issuing the atomic write.
+The hook list is consumed at phase-1 entry and cleared on rollback/disposal. A retry registers fresh hooks.
+
+A phase-1 abort returns to draining and selection after releasing ownership. It never requires rebuilding, rebinding, refusal rows or converted submissions.
+Switch retry keeps the saved `switchMutationID` and recovery identity, discarding volatile closing expectations and retirement inputs before fresh reads.
+Removal selects a fresh attempt ID. Restart resolves the saved switch ID before attempting it again.
+Storage rejection or rollback after submission keeps existing revoked-binding and frozen-expectation rules. Ambiguity keeps D7 proof and ownership.
+
+**Expected closure and cleanup.** Only after every phase-1 validation succeeds does the current source build receive `expectedClosure{ transition }`.
+The mark is volatile and build-scoped, immediately preceding its matching phase-2 notification. A phase-1 abort leaves no mark.
+Matching switch revocation projects `switching`. An unmarked external revocation, including during quiesce, remains terminal `source-revoked`.
+Destination installation clears the mark and follows the new build. Removal reaches its existing removed/terminal outcome after commit.
+
+Outcome settlement stays inside ownership. Full handoff, teardown hooks and peer disposal run only after proven commit and ownership release.
+Cleanup uses after-release callbacks, never commit hooks. Failures are reported and retried with the drain backoff, never classified as storage rollback.
+Teardown hooks no longer veto a durable switch. Any pre-submission veto must come from reversible preparation.
+The prior teardown-hook-veto assertions are superseded. The committed destination can start and remain installed while cleanup retries.
+At phase 2, cleanup captures the retiring key, source build token, source peer or creation promise, and that build's teardown callbacks.
+The source build retires once, fixing its retirement generation. Retries touch only captured resources, never mutable current/creating references or destination generations.
+One source-key teardown ledger joins in-flight steps and never reruns successful steps. Failed steps reset for retry and report errors independently.
+Registry disposal stops retries for every outstanding ledger, joins running attempts and attempts remaining steps while retaining its final owner-drain barrier.
+
+**Explicit host give-up and notices.** `AppDrainExemption` durably binds `id`, key, transition, scope, cause and time.
+It has no persisted lifecycle generation. Every use revalidates the current source binding and token generation.
+Finite topic scope covers `(after, targetHead]` exactly. Later relevant frames require a new obligation and explicit decision.
+Occurrence scope covers only the selected `drop-frame`.
+`skipAppDrain(params?: { topics?: Array<string>; unknownExtent?: true })` requires `unknownExtent: true` when the extent is unknown.
+Unknown scope is unbounded per topic, or whole-source when inventory is unavailable. It gives up evicted-epoch frames for this transition only.
+Without that authority, unknown extent or lost observation rejects with `AppDrainUnknownExtentError`.
+Unknown/stale topics throw `TypeError`. A partial skip leaves other obligations pending. Repeats are idempotent, and no-obligation skips do nothing.
+
+The pending/app-frame store's atomic `abandon` operation writes the exemption and full immutable notice payload together.
+For `drop-frame` it co-writes done marking and cursor coverage before changing memory. Exemption deletion joins the adopting transaction, portable included.
+Exemptions survive transport clearing, apply on restart and end on adoption or incarnation deletion.
+Notice rows are group-level, survive incarnation retirement/deletion and retain the full exemption payload independently of its deletion.
+`listAppDrainNotices(groupID)` returns owed notices. `ackAppDrainNotice(groupID, id)` removes only the notice, never the decision or coverage facts.
+`onAppDrainAbandoned` fires after commit and replays at least once until ack, idempotent by notice ID. Callback exceptions are caught and reported.
+Every give-up is reported as abandoned, never delivered. Exemptions never invent completion, and already staged plaintext still delivers.
+
+`skipAppDrain`, `abandon()`, manual recovery, successor and `dropAppFrame` record their respective explicit causes.
+Whole-source abandon/manual/successor actions imply unknown extent, cancel/fence automatic work and never await `ready` or a blocked worker.
+`abandon()` also works on recovery-only peers with empty control. `RegistryPeer.skipAppDrain` delegates to the installed peer or switch coordinator.
+**Seed-replace/delete ruling (2026-11-13): the explicit call itself is host give-up.**
+Each atomically records a durable unknown-extent source exemption and full notice in the same transaction as the lifecycle change, then proceeds without a fence.
+The causes are `seed-replace` and `delete`. No prior skip call is required. A failed notice write rejects and leaves lifetime/state unchanged.
+Existing admission, spent-set, pending-record and unsettled-control rules still apply. Give-up never erases already staged plaintext or owed notices.
+
+**Coordinator, switches and status.** One coordinator runs outside the commit queue, scheduler turns and ordinary control ownership.
+It uses bounded D3/D8 opening/completion turns, direct mux app-fetch slots and coalesced retries from 100 ms, doubling to 15 s without attempt limit.
+`retryAppDelivery()` or reconnect retries immediately. Fetch failure, stall, storage failure and capacity exhaustion remain visible pending states, never silent drops.
+Initialisation resolves `ready` independently of drain/switch completion. The coordinator waits on an internal initialised latch, never on `ready`.
+`GroupPeer.drainSource(report: EvictionReport): Promise<DrainOutcome>` settles the destructive source obligation before switching.
+The switch coordinator owns drain detail when no peer is installed.
+Cold switches start the ordinary source peer through host `createPeer`, with `RegistryPeerOptions.suspendControl` and `coldSource`.
+The source keeps the confirmed record, app subscriptions, staging and opened dispatcher, without starting new control or app publication.
+Owed/certified settlement and checkpoints follow the allowlist. An unreadable cold source waits for explicit give-up rather than opening through recovery authority.
+
+`GroupPeer.status()` and `RegistryPeer.status()` expose `pending-app-drain`, including a `source-draining` switch.
+`appDrain()` remains a separate accessor on both, so stronger status never hides the detail.
+`PendingAppDrain` names key, transition, path, epochs, topics, attempts, nextRetryAt and lastError.
+Topic detail includes protocol, topicID, segmentAnchorEpoch, after, targetHead and reason, including `prefix-unknown`, `observation-lost` and `fence-retry`.
+Registry precedence extends the existing build-token rule: disposed, first build-scoped terminal, spent-set-corrupt, real switch-blocked, switching, not-member, recovery pending, app-drain pending, running.
+Switching begins only after source-drain proof or explicit give-up. A new installed build clears the prior build's terminal observation.
+
+**Crash seams and conformance.** Restart re-reaches the transition and rebuilds obligations, delivery walks and staged-only segments from durable records.
+Crashes after staging, while traversing, after yielding or during cold drainage never invent completion.
+After submission, D7 proof decides adoption. A committed exemption's notice replays with its full payload even after adoption deleted the exemption.
+Pending/completion/cursor atomicity remains unchanged. Both contract suites cover every affected real implementation and double in both ownership-context modes.
+Required witnesses cover every adoption path, retained local bytes, observation/durable-version invalidation, zero closure on root refusal and source-isolated cleanup retries.
+They also cover finite/unknown give-up, atomic seed/delete notice failure, failed-observer byte retention, staged ordering/restart and live/cold switching.
+
 ## Interfaces
 
 Types in this section are normative. Existing P2a types retain unlisted fields.
@@ -1149,9 +1361,16 @@ export type GroupStateRecord = GroupKey & { version: number } & (
 (r25) `GroupOptions.keyRetention.retainKeysForEpochs` is host-configurable: default 4, an integer from 1 to 32; anything else throws KeyRetentionRangeError. Registry handles and storage guards enforce the configured epoch count, and every skipped-key index is a safe integer below its ratchet's generation.
 
 ```ts
+export type SubmitContext = { startVersion(groupID: string): number }
+export type SubmitHook = {
+  validate?: (context: SubmitContext) => void
+  close?: () => void
+}
 export type GroupTransaction = {
   providerID: string
   groupID: string | null
+  startWriteVersion(groupID: string): number
+  onSubmit(hook: SubmitHook): void
   onCommit(fn: () => void): void
   onRollback(fn: () => void): void
 }
@@ -1550,7 +1769,10 @@ Future occurrences arriving while caught up start age at observation. Duplicate/
 Task 5e wires peer commit-lane catch-up into app-lane. Recheck it before poison; after catch-up, try opening held frames before applying bounds.
 Use the open refusal's locked handle epoch, never a crypto epoch hint. Restart permits a fresh bounded wait, preserving committed poison/completed cursors.
 
-(r25) A frame whose epoch is below the handle epoch but still retained opens from the retained epoch; past-epoch refuses only epochs no longer retained, and such frames are not delivered. Authenticated commit progress never awaits application delivery or a handler, and app work never runs on the peer's commit queue. App pulls run under page, byte and time budgets with a bounded number of outstanding hub requests; exhaustion leaves frames undelivered and is retried later. After an anchor rotation, the departing anchor is saved with the new anchor in one anchor-slot write, together with the epoch of the new anchor (its departure epoch). Every later anchor-slot write carries the departing list forward. Its topic keeps being pulled under its own segment identity while the authenticated applied epoch is less than the departure epoch plus 32; neither a short page nor the crypto epoch hint ends it, and expiry is computed when read, never written by app work. Expiry settles that topic's stalled frames with a delivery-settled notice marked `expired`, distinct from `resumed`.
+(r25) A frame whose epoch is below the handle epoch but still retained opens from the retained epoch; past-epoch refuses only epochs no longer retained, and such frames are not delivered. Ordinary commit advancement never waits for handler completion. Before writing a transition that makes source epochs unreadable — ordinary retention eviction, own or received removal, or replacement — the peer settles that transition's retained-log app obligations (staged durable plaintext, completion, invalid-frame processing, or a reported pruned gap for missing bytes only) or holds a durable explicit exemption, and validates a coverage token synchronously as the commit write is issued; a relevant frame observed after admission aborts and retries the adoption. The drain coordinator and its network waits run outside the peer commit queue and outside selected control ownership and scheduler turns; bounded opening and completion operations keep D3/D8 rules. Existing destructive-lifecycle handler drains remain required. App pulls run under page, byte and time budgets with a bounded number of outstanding hub requests; exhaustion leaves frames undelivered and is retried later. After an anchor rotation, the departing anchor is saved with the new anchor in one anchor-slot write, together with the epoch of the new anchor (its departure epoch). Every later anchor-slot write carries the departing list forward. Its topic keeps being pulled under its own segment identity while the authenticated applied epoch is less than the departure epoch plus 32; neither a short page nor the crypto epoch hint ends it, and expiry is computed when read, never written by app work. Expiry settles that topic's stalled frames with a delivery-settled notice marked `expired`, distinct from `resumed`.
+(r31) D9 defines the actual submission fence and the explicit seed-replace/delete give-up exception.
+Every configuration validates authoritative key retention against the departing-topic window before effects.
+Staged-only segments keep delivery traversal until their pending records complete, even after departing-topic expiry (D9).
 
 While caught up, beyond either bound mark completed through the durable cursor without a poison row (r25). Durable cursor commit records completion through the prefix.
 Task 5e tests honest lag >2 epochs delivering all frames after catch-up, plus caught-up +2/+3 and 29,999/30,000 ms boundaries.
@@ -1918,6 +2140,8 @@ export function createRecoveryContinuationPort<TTx extends GroupTransaction>(par
 export type RegistryPeerOptions = {
   mls: GroupMLS
   recoveryOnly: boolean
+  suspendControl?: boolean
+  coldSource?: { confirmed: CapturedRejoinRecord }
   target: RecoveryRouting
   onConfirmedRecovery(handoff: ConfirmedRecoveryHandoff): void
   continuation: RecoveryContinuation | null
@@ -3022,3 +3246,7 @@ ambiguity/external seams and automatic non-fork stranded resync remain.
   Revision 2 retains `GroupCrypto.exportSecret`: new exports require current-binding admission and refuse after terminal, supersession or during restore quarantine.
   Returned epoch-scoped bytes remain host-owned under the trusted-code exception. Containment witnesses require admitted export success and refusal of new exports, without revoking returned bytes.
 - r30 (2026-11-12, plan 2.4, U1): align `MLSEncryptorParams` with r29 source authority (`sourceWire` and access `key`). Define buffered-view retention-cache safety across failed subscribes, reconnects and ended drains. Documentation only.
+- r31 (2026-11-13, U3): retention-aware yielding admission, durable plaintext staging, full observation/durable-version fence and explicit reported give-up.
+  Destructive transitions validate before submission-time closure, settle through D7, then clean up captured source resources after ownership release.
+  Teardown hooks no longer veto a durable switch. Expected closure is build-scoped and set only after every validation succeeds.
+  Later user rulings make seed-replace/delete atomic host give-up, retain failed-observer bytes within shared intake accounting and make quiesce liveness-only.
