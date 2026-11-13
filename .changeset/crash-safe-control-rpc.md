@@ -18,6 +18,8 @@ unready while reporting `running`; startup arms a pull instead. `retryAppDeliver
 control and the app topics immediately, cancelling an armed control-fetch backoff timer; a refused
 fetch re-arms the doubled backoff.
 
+Unexpected recovery responder failures are reported once per error kind.
+
 Verify returned commit positions against the retained payload before adoption. Search absence requires
 coverage through the reported head. Concurrent replay preserves adopted rejoins through durable
 reenact settlement. Refresh re-emits durable outcomes once per peer instance, including after anchor

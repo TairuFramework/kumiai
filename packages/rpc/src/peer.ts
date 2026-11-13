@@ -3,6 +3,7 @@ import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
+import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 
 import type { Anchor, AnchorSlot } from './anchor.js'
@@ -1967,6 +1968,29 @@ export function createGroupPeerWithControlWalk<
       })
   }
 
+  const reportResponderFailure = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
+  const reportedResponderFailures = new Set<string>()
+  const unexpectedResponderFailure = (requestID: string, error: unknown): void => {
+    if (safetyRefusal(error)) return
+    if (
+      sourceStopped() ||
+      removalCommitted() ||
+      error instanceof PeerDisposedError ||
+      (error !== null &&
+        typeof error === 'object' &&
+        'name' in error &&
+        (error.name === 'RecoveryRequestError' || error.name === 'GroupUnavailableError'))
+    )
+      return
+    const key = JSON.stringify(
+      error instanceof Error ? ['error', error.name, error.message] : ['throw', typeof error],
+    )
+    // Bound a wire-driven flood at the cost of later diagnostics.
+    if (reportedResponderFailures.has(key) || reportedResponderFailures.size >= 64) return
+    reportedResponderFailures.add(key)
+    reportResponderFailure(`unexpected recovery responder failure for request ${requestID}`, error)
+  }
+
   // Responder: after a jitter delay, answer a recovery request with GroupInfo sealed to the
   // ephemeral key inside the signed request — unless another responder's reply has already
   // been observed (storm-collapse), in which case the scheduled reply is cancelled.
@@ -2033,8 +2057,7 @@ export function createGroupPeerWithControlWalk<
             }),
           })
         } catch (error) {
-          safetyRefusal(error)
-          // a refused or failed reply just means another responder (or a retry) covers it
+          unexpectedResponderFailure(requestID, error)
         } finally {
           pendingReplies.delete(requestID)
           pendingConfirmations--

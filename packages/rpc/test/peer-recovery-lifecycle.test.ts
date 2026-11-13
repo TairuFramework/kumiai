@@ -1,8 +1,11 @@
-import { describe, expect, test, vi } from 'vitest'
+import { createMemorySourceWireAuthority } from '@kumiai/rpc-conformance'
+import { type LogRecord, renderLogMessage, reset, setup } from '@sozai/log'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import { PeerDisposedError } from '../src/errors.js'
-import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
+import { GroupSafetyHeldError, PeerDisposedError } from '../src/errors.js'
+import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import type { RecoveryEvent, StrandObservation } from '../src/peer.js'
+import { encodeRecoveryRequest } from '../src/recovery.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
@@ -14,6 +17,197 @@ import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
 const members = ['alice', 'bob', 'carol']
 const secret = (byte: number) => new Uint8Array(32).fill(byte)
 const eventsOf = (events: Array<RecoveryEvent>) => events.map((event) => event.phase)
+
+function captureResponderReports(): Array<LogRecord> {
+  const records: Array<LogRecord> = []
+  setup({
+    sinks: { capture: (record) => records.push(record) },
+    loggers: [
+      { category: ['logtape', 'meta'], lowestLevel: 'error', sinks: [] },
+      { category: ['kumiai'], lowestLevel: 'debug', sinks: ['capture'] },
+    ],
+  })
+  onTestFinished(() => reset())
+  return records
+}
+
+async function failingResponder(path: 'legacy' | 'captured') {
+  const hub = new FakeHub()
+  const rs = secret(0xbe)
+  const crypto = createFakeCrypto({ epoch: 2, localDID: 'carol' })
+  const mls = createMemoryGroupMLS({
+    recoverySecret: rs,
+    epoch: 2,
+    localDID: 'carol',
+    members,
+    onAdvance: (epoch) => crypto.setEpoch(epoch),
+  })
+  // Withhold the optional capability to exercise the legacy port contract.
+  if (path === 'legacy') mls.capturedRecovery = undefined
+  const authority = createMemorySourceWireAuthority(mls.control().key)
+  const member = makeMLSPeer(hub, 'carol', rs, {
+    mls,
+    crypto,
+    epoch: 2,
+    members,
+    sourceWire: authority.gate,
+    recovery: { getDelayMs: () => 0 },
+  })
+  onTestFinished(() => member.peer.dispose())
+  await member.peer.replay()
+  const requester = createMemoryGroupMLS({ recoverySecret: rs, localDID: 'bob', members })
+  const seals = vi.spyOn(mls, 'sealGroupInfo')
+  return {
+    member,
+    revoke: authority.revoke,
+    async fail(error: unknown, beforeThrow?: () => void | Promise<void>) {
+      const requestID = globalThis.crypto.randomUUID()
+      const { request, requestKey } = await requester.createRecoveryRequest({ requestID })
+      const attempts = seals.mock.calls.length + 1
+      seals.mockImplementationOnce(async () => {
+        await beforeThrow?.()
+        throw error
+      })
+      try {
+        await hub.publish({
+          senderDID: 'bob',
+          topicID: rendezvousTopic(rs),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.recoveryRequest,
+            payload: encodeRecoveryRequest({ requestID, request }),
+          }),
+        })
+        await drainUntil(
+          () =>
+            seals.mock.settledResults.filter((result) => result.type === 'rejected').length ===
+            attempts,
+          'responder failure',
+        )
+        expect(seals.mock.calls.at(-1)).toEqual(path === 'captured' ? [request, null] : [request])
+        expect(
+          hub.published.filter((row) => {
+            return decodeHandshakeFrame(row.payload)?.kind === HANDSHAKE_KIND.recoveryReply
+          }),
+        ).toEqual([])
+        return requestID
+      } finally {
+        requester.releaseRecoveryRequest(requestKey)
+      }
+    },
+    async remove() {
+      await publishCommit({
+        authenticator: memoryAuthenticator(mls),
+        hub,
+        senderDID: 'alice',
+        recoverySecret: rs,
+        epoch: 2,
+        removes: ['carol'],
+      })
+      await drainUntil(
+        async () => (await member.control.load()).applied.some((row) => row.removed),
+        'committed removal',
+      )
+    },
+  }
+}
+
+describe.each(['legacy', 'captured'] as const)('recovery responder reporting: %s', (path) => {
+  test('unexpected responder failure warns once per error kind', async () => {
+    controlRecoveryClock()
+    const records = captureResponderReports()
+    const responder = await failingResponder(path)
+    const errors = [
+      new Error('boom'),
+      new Error('boom'),
+      new Error('boom'),
+      new Error('other'),
+      new TypeError('boom'),
+    ]
+    const requestIDs: Array<string> = []
+    for (const error of errors) requestIDs.push(await responder.fail(error))
+    expect(records).toHaveLength(3)
+    for (const [index, errorIndex] of [0, 3, 4].entries()) {
+      const record = records[index]
+      expect(record?.level).toBe('error')
+      expect(record?.category).toEqual(['kumiai', 'rpc'])
+      expect(record?.properties.error).toBe(errors[errorIndex])
+      expect(record && renderLogMessage(record)).toContain(requestIDs[errorIndex])
+    }
+  })
+
+  test('non-Error throws are reported by type', async () => {
+    controlRecoveryClock()
+    const records = captureResponderReports()
+    const responder = await failingResponder(path)
+    const first = await responder.fail('x')
+    await responder.fail('x')
+    const second = await responder.fail(1)
+    expect(records).toHaveLength(2)
+    expect(records.map((record) => record.properties.error)).toEqual(['x', 1])
+    expect(records.map(renderLogMessage)).toEqual([
+      expect.stringContaining(first),
+      expect.stringContaining(second),
+    ])
+  })
+
+  test.each([
+    'safety',
+    'request',
+    'unavailable',
+    'disposed-error',
+    'disposed-peer',
+    'revoked',
+    'removed',
+  ] as const)('expected responder outcomes stay quiet: %s', async (outcome) => {
+    controlRecoveryClock()
+    const records = captureResponderReports()
+    const responder = await failingResponder(path)
+    const error =
+      outcome === 'safety'
+        ? new GroupSafetyHeldError('fork-halted')
+        : outcome === 'request'
+          ? Object.assign(new Error('refused'), { name: 'RecoveryRequestError' })
+          : outcome === 'unavailable'
+            ? Object.assign(new Error('unavailable'), { name: 'GroupUnavailableError' })
+            : outcome === 'disposed-error'
+              ? new PeerDisposedError('disposed')
+              : new Error('late failure')
+    await responder.fail(error, async () => {
+      if (outcome === 'revoked') responder.revoke(new Error('source revoked'))
+      if (outcome === 'removed') await responder.remove()
+      if (outcome === 'disposed-peer') await responder.member.peer.dispose()
+    })
+    expect(records).toEqual([])
+    if (outcome === 'safety') {
+      expect(responder.member.controlWalk.safetyHold()).toBe('fork-halted')
+      // The provider remains open: the responder catch must retain the volatile latch.
+      expect(responder.member.mls.sendAdmission().admissible).toBe(true)
+    }
+  })
+
+  test('reporting stops at 64 distinct kinds, per peer', async () => {
+    controlRecoveryClock()
+    const records = captureResponderReports()
+    const responder = await failingResponder(path)
+    for (const name of ['RecoveryRequestError', 'GroupUnavailableError', 'PeerDisposedError']) {
+      await responder.fail(
+        name === 'PeerDisposedError'
+          ? new PeerDisposedError('disposed')
+          : Object.assign(new Error('refused'), { name }),
+      )
+    }
+    const errors = Array.from({ length: 65 }, (_, index) => new Error(`failure ${index}`))
+    for (const error of errors) await responder.fail(error)
+    expect(records).toHaveLength(64)
+    expect(records.map((record) => record.properties.error)).toEqual(errors.slice(0, 64))
+    const second = await failingResponder(path)
+    const error = new Error('failure 0')
+    const requestID = await second.fail(error)
+    expect(records).toHaveLength(65)
+    expect(records[64]?.properties.error).toBe(error)
+    expect(records.map(renderLogMessage).at(-1)).toContain(requestID)
+  })
+})
 
 describe('recovery lifecycle', { concurrent: false }, () => {
   test.each([
