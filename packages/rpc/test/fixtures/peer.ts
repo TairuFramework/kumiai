@@ -1,5 +1,4 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
-import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import type { CommitOnceEvidence, CommitOnceScenario } from '@kumiai/rpc-conformance'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -76,6 +75,7 @@ import {
   tagMemoryCommit,
 } from './memory-group-mls.js'
 import { openedDeliveryContext } from './opened-delivery.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './versioned-peer.js'
 
 /**
  * `chat/changed` is EPHEMERAL — live push, nothing retained, nothing drainable — and every test

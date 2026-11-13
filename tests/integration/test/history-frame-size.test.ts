@@ -4,7 +4,6 @@ import { createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
   assertFrameFits,
   commitTopic,
-  createGroupPeer,
   digestAppliedCommit,
   OperationOutcomeError,
 } from '@kumiai/rpc'
@@ -22,6 +21,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 test('horizon history and a 64 KiB consumer entry fit the real hub with the final recovery seal', async () => {

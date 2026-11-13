@@ -12,7 +12,6 @@ import {
   HANDSHAKE_MAGIC,
   HANDSHAKE_VERSION,
 } from '../src/handshake.js'
-import { createGroupPeer } from '../src/peer.js'
 import { decodeRecoveryRequest, encodeRecoveryReply } from '../src/recovery.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
@@ -29,6 +28,7 @@ import {
   type TestPeer,
 } from './fixtures/peer.js'
 import { controlRecoveryClock, drainUntil } from './fixtures/recovery-clock.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 test('a synchronous report dependency failure releases the reporting latch for retry', async () => {
   vi.useFakeTimers()

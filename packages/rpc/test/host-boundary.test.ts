@@ -20,7 +20,6 @@ import {
 } from '../src/host-boundary.js'
 import { notifyHost } from '../src/host-notice.js'
 import type { GroupPeerMLSParams, GroupPeerParams } from '../src/peer.js'
-import { createGroupPeerWithControlWalk } from '../src/peer.js'
 import type { GroupProtocolDefinition } from '../src/protocol.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -29,6 +28,7 @@ import { createFakeCrypto, createTestCompletion } from './fixtures/fake-crypto.j
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { memoryControlPorts } from './fixtures/peer.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 afterEach(() => vi.restoreAllMocks())
 

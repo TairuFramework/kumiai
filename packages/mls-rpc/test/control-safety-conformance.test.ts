@@ -9,8 +9,10 @@ import {
 import {
   type AdoptionWrite,
   asLogPosition,
+  bindDurableClock,
   type ControlSlot,
   digestAppliedCommit,
+  durableClockOf,
   forkEventID,
   type Operation,
   recoveryUnavailableEventID,
@@ -71,50 +73,54 @@ async function safetyHost(
     mode === 'real'
       ? ((await groups.loadState(key))?.version ?? 0)
       : transactional.snapshot().revision
-  const access = simpleHandleAccess({
-    key,
-    handle: () => handle,
-    stateVersion: version,
-    adopt: (next) => {
-      handle = next
-    },
-    persist: async (next, write) => {
-      if (mode === 'transactional') {
-        await transactional.save(
-          await version(),
-          encodeClientState(next.state),
-          next.ledgerTokens,
-          undefined,
-          write,
-        )
-        return
-      }
-      const previous = await groups.loadState(key)
-      const trust = await groups.loadTrust(id)
-      if (previous === null || previous.deleted || trust === null) throw new Error('Missing source')
-      const state = {
-        ...previous,
-        version: previous.version + 1,
-        epoch: Number(next.epoch),
-        epochAuthenticator: next.state.keySchedule.epochAuthenticator.slice(),
-        state: encodeClientState(next.state),
-        ledger: next.ledgerTokens,
-      }
-      const mutationID = write?.mutationID ?? crypto.randomUUID()
-      await groups.transition(await nextChange(groups, id, mutationID), async (stores) => {
-        await stores.incarnation(1).state.save(state, write?.expected)
-        await stores.trust.save(await recoveryTrustFor(next, key, trust))
-        await writeInstallationCheckpoint(stores, {
-          key,
-          handle: next,
-          mutationID,
-          stateVersion: state.version,
+  const access = bindDurableClock(
+    Reflect.get(control, durableClockOf),
+    simpleHandleAccess({
+      key,
+      handle: () => handle,
+      stateVersion: version,
+      adopt: (next) => {
+        handle = next
+      },
+      persist: async (next, write) => {
+        if (mode === 'transactional') {
+          await transactional.save(
+            await version(),
+            encodeClientState(next.state),
+            next.ledgerTokens,
+            undefined,
+            write,
+          )
+          return
+        }
+        const previous = await groups.loadState(key)
+        const trust = await groups.loadTrust(id)
+        if (previous === null || previous.deleted || trust === null)
+          throw new Error('Missing source')
+        const state = {
+          ...previous,
+          version: previous.version + 1,
+          epoch: Number(next.epoch),
+          epochAuthenticator: next.state.keySchedule.epochAuthenticator.slice(),
+          state: encodeClientState(next.state),
+          ledger: next.ledgerTokens,
+        }
+        const mutationID = write?.mutationID ?? crypto.randomUUID()
+        await groups.transition(await nextChange(groups, id, mutationID), async (stores) => {
+          await stores.incarnation(1).state.save(state, write?.expected)
+          await stores.trust.save(await recoveryTrustFor(next, key, trust))
+          await writeInstallationCheckpoint(stores, {
+            key,
+            handle: next,
+            mutationID,
+            stateVersion: state.version,
+          })
+          if (write !== undefined)
+            await stores.incarnation(1).control.apply(write.changes, write.mutationID)
         })
-        if (write !== undefined)
-          await stores.incarnation(1).control.apply(write.changes, write.mutationID)
-      })
-    },
-  })
+      },
+    }),
+  )
   const intent: Operation & { stage: 'intent' } = {
     id: 'rotation',
     kind: 'rotation',

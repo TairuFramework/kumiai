@@ -11,6 +11,7 @@ import {
   type AdoptionExpected,
   type AdoptionWrite,
   applyChanges,
+  bindDurableClock,
   type CheckpointFactRecord,
   type CommitOnceWriteContext,
   type ControlSnapshot,
@@ -41,6 +42,7 @@ import { currentCheckpointFact, prepareCheckpointInstallation } from '../checkpo
 import { controlCompatible } from '../control-compat.js'
 import { type ControlJournal, decodeControlJournal } from '../control-journal.js'
 import { controlBuildContexts } from '../control-write-context.js'
+import { groupDurableVersion } from '../durable-clock.js'
 import { type EntryCapability, type EntryReads, entryReadsAttempt } from '../entry-capability.js'
 import { groupBatchFor } from '../group-batch-binding.js'
 import { consumesInboundCommit } from '../inbound-commit.js'
@@ -1306,5 +1308,5 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
   registryReceiveSlots.set(access, params.live)
   leaseReaders.set(access, live.snapshot)
 
-  return access
+  return bindDurableClock(groupDurableVersion(capability, owner.key.groupID), access)
 }

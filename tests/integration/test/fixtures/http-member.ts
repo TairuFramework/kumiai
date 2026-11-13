@@ -51,7 +51,6 @@ import {
   memoryFaults,
 } from '@kumiai/mls-rpc/testing'
 import {
-  createGroupPeer,
   type GroupCrypto,
   type GroupPeer,
   RETAINED_EPOCHS_DEFAULT,
@@ -60,6 +59,7 @@ import {
 
 import { createDeterministicAtRestCodec } from '../../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { HttpHub } from './http-hub.js'
+import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js'
 
 type Received = { id: string; text: string; epoch: number; incarnation: number; senderDID: string }
 type OutboxEvent = { kind: 'accepted' | 'published' | 'failed'; topicID?: string }

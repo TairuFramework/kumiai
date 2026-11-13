@@ -1,7 +1,6 @@
 import { decodeClientState, encodeClientState, type GroupHandle, restoreGroup } from '@kumiai/mls'
 import {
   type AppOutbox,
-  createGroupPeer,
   decodeAppAAD,
   type GroupMLS,
   type GroupPeerParams,
@@ -16,6 +15,7 @@ import * as api from '../../src/index.js'
 import type { GroupKey, MemoryTransaction } from '../../src/persistence-types.js'
 import { type createRegistryFixture, registryFixtureObserveRestoredControl } from './registry.js'
 import { restoreMemoryControlHandle } from './sealed-memory-mls.js'
+import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js'
 
 export async function startLeaseRotationPeer(params: {
   mode: 'real-mls' | 'double'

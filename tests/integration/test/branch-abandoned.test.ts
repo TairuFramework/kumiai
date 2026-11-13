@@ -32,11 +32,11 @@ import {
 } from '../../../packages/mls-rpc/src/registry/source-control-commands.js'
 import { createForkRecoveryRealFixture } from '../../../packages/mls-rpc/test/fixtures/captured-recovery.js'
 import type { RegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
-import { createGroupPeerWithControlWalk } from '../../../packages/rpc/src/peer.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
 import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 for (const transactional of [false, true]) {
   test(`hub repair moves advanced losing branch / transactional ${transactional}`, async () => {

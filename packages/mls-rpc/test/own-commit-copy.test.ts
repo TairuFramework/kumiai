@@ -14,11 +14,13 @@ import type { Operation, OperationDeps } from '@kumiai/rpc'
 import {
   asLogPosition,
   type BuiltCommit,
+  bindDurableClock,
   consumeOwnOccurrence,
   createLedgerEntryResolver,
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -203,6 +205,7 @@ test.each([true, false])(
           write,
         ),
     })
+    bindDurableClock(Reflect.get(store, durableClockOf), access)
     const adoption = createControlAdoptionPort({
       access,
       control: store.control,

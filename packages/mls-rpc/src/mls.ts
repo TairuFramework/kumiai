@@ -82,6 +82,7 @@ import { copyBytes } from './bytes.js'
 import { createControlAdoptionPort } from './control-adoption.js'
 import { createControlValidationPort, validateRecoveryCommit } from './control-validation.js'
 import { createGroupCryptoBase, registryControlEntryLabels } from './crypto.js'
+import { propagateDurableClock } from './durable-clock.js'
 import { copyStoredValue } from './memory-incarnation-stores.js'
 import { GroupUnavailableError } from './persistence-errors.js'
 import type { GroupRecoveryTrust } from './persistence-types.js'
@@ -442,6 +443,7 @@ function createGroupMLSBase(
   sourceScope?: SourceCryptoScope,
 ): GroupMLS {
   const { access, identity, entrySlot } = params
+  propagateDurableClock({}, [access, params.control])
   const publicGroupID = params.control.key.groupID
   const publicCrypto = params.crypto ?? params.recoveryAdoption?.environment.options.crypto
   const recoveryHandle = (handle: GroupHandle) =>
@@ -1227,7 +1229,7 @@ function createGroupMLSBase(
   }
   groupHandleAccess.set(port, access)
   bindMLSControlBatch(port, params, access)
-  return port
+  return propagateDurableClock(port, [access, params.control])
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {

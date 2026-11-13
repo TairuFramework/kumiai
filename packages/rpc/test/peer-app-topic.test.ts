@@ -2,7 +2,6 @@ import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
-import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
@@ -18,6 +17,7 @@ import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS, memoryAuthenticator } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { memoryOperationHost } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 50))
 const APP_TOPIC_SETTLE_TIMEOUT_MS = 10_000

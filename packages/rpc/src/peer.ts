@@ -95,6 +95,7 @@ import {
   InvalidLogPositionError,
   type LogPosition,
 } from './cursor.js'
+import { type DurableClock, DurableClockError, durableClockOf } from './durable-clock.js'
 import {
   ControlSafetyImmutableError,
   GroupSafetyHeldError,
@@ -113,7 +114,12 @@ import {
   HANDSHAKE_KIND,
   HANDSHAKE_VERSION,
 } from './handshake.js'
-import { createHostBoundary, wrapPeerHost, wrapPendingRecovery } from './host-boundary.js'
+import {
+  createHostBoundary,
+  peerDurableWriters,
+  wrapPeerHost,
+  wrapPendingRecovery,
+} from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
 import {
@@ -363,6 +369,24 @@ export function createGroupPeerWithControlWalk<
   const keyRetention = input.crypto.keyRetention
   if (!Number.isInteger(keyRetention) || keyRetention < 0 || keyRetention > RETAINED_EPOCHS_MAX)
     throw new TypeError('Key retention exceeds the departing-topic window')
+  if (input.crypto.pending != null) {
+    let clock: DurableClock | undefined
+    for (const [key, kind] of Object.entries(peerDurableWriters)) {
+      const writer: unknown = Reflect.get(input, key)
+      if (kind !== 'writer' || writer == null) continue
+      const branded =
+        typeof writer === 'object' || typeof writer === 'function'
+          ? (Reflect.get(writer, durableClockOf) as DurableClock | undefined)
+          : undefined
+      if (branded === undefined || (clock !== undefined && clock !== branded))
+        throw new DurableClockError(`Missing or mixed durable clock: ${key}`)
+      clock = branded
+    }
+    if (input.durableVersion !== undefined && input.durableVersion !== clock)
+      throw new DurableClockError('Peer durableVersion differs from its writers')
+    if (input.crypto.durableClock !== undefined && input.crypto.durableClock !== clock)
+      throw new DurableClockError('Crypto durableClock differs from its writer brand')
+  }
   let sourceRevocation: Error | undefined
   const sourceWire = input.sourceWire
   sourceWire.assertInvocation()

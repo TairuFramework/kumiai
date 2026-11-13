@@ -5,7 +5,6 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
-import { createGroupPeer } from '../src/peer.js'
 import { encodeLedgerRequest, encodeRecoveryRequest } from '../src/recovery.js'
 import { rendezvousTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
@@ -16,6 +15,7 @@ import { createMemoryHostDatabase } from './fixtures/host-db.js'
 import { createMemoryGroupMLS, requireCapturedRecovery } from './fixtures/memory-group-mls.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 function gate() {
   let release = (): void => {}

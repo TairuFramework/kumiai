@@ -1,7 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import { commitLedgerEntries, createGroup, type GroupHandle, signLedgerEntry } from '@kumiai/mls'
 import { createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
-import { createGroupPeer, digestAppliedCommit } from '@kumiai/rpc'
+import { digestAppliedCommit } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
@@ -16,6 +16,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 import { createGapHub } from './gap-hub.js'
 
 test('real MLS publishes paired snapshots only after an awaited adoption callback', async () => {

@@ -14,12 +14,13 @@ import {
 } from '@kumiai/mls'
 import {
   asLogPosition,
+  bindDurableClock,
   type ControlChanges,
   type ControlSlot,
   type ControlSnapshot,
   controlBatch,
-  createGroupPeer,
   digestAppliedCommit,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -58,6 +59,7 @@ import {
   restoreMemoryControlHandle,
   restoreMemoryControlSource,
 } from './fixtures/sealed-memory-mls.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
@@ -239,12 +241,15 @@ async function setup(
             journal: encodeClientState(result.newGroup.state),
           }
         },
-        saveBuilt: withoutBuild
-          ? async (_intent, built) => {
-              preparedSlot = built
-              return 'saved'
-            }
-          : createPersistenceBuildSaver({ persistence: fixture.device.groups, key }),
+        saveBuilt: bindDurableClock(
+          Reflect.get(ports.control, durableClockOf),
+          withoutBuild
+            ? async (_intent, built) => {
+                preparedSlot = built
+                return 'saved'
+              }
+            : createPersistenceBuildSaver({ persistence: fixture.device.groups, key }),
+        ),
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })

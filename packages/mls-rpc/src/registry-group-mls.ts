@@ -12,6 +12,7 @@ import {
 } from '@kumiai/mls'
 import {
   type AdoptionWriteFactory,
+  bindDurableClock,
   type ControlStore,
   controlSafetyHeld,
   type GroupMLS,
@@ -27,6 +28,7 @@ import {
 import type { HandleAccess, UnmanagedControlHandleAccess } from './access.js'
 import { provenCheckpointFacts } from './checkpoint-store.js'
 import { registerRegistryControlEntryLabel, registryControlEntryLabels } from './crypto.js'
+import { groupDurableVersion } from './durable-clock.js'
 import type { AccountedGroupObservation, EntryReads } from './entry-capability.js'
 import { manualRecoveryAttempt, readManualRecoveryControlInReads } from './manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
@@ -704,7 +706,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
         sealGroupInfo: refuse,
         authoriseForkRecovery: refuse,
       })
-    return groupMLS
+    return bindDurableClock(groupDurableVersion(capability.entry, key.groupID), groupMLS)
   }
   const origin = recoveryBinding
   const adoption = baseParams.recoveryAdoption
@@ -1043,5 +1045,5 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       return result
     }
   }
-  return groupMLS
+  return bindDurableClock(groupDurableVersion(capability.entry, key.groupID), groupMLS)
 }

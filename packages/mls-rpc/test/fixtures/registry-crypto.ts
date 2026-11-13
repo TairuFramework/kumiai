@@ -335,7 +335,13 @@ export async function createRegistryPendingCryptoFixture(
     },
     liveContextOwned: () => true,
     liveState: () => liveState.slice(),
-    saveHandle: async () => {},
+    saveHandle: async () => {
+      await group
+        .fixture()
+        .device.groups.ports(group.key)
+        .cursor.save({ topicID: 'host-clock', position: crypto.randomUUID() })
+      await update()
+    },
     persistCalls: () => revision,
     advance: async () => {
       await group.advance()

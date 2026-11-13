@@ -27,6 +27,7 @@ import type {
   HandlerCompletion,
   PendingAppFrames,
 } from '@kumiai/rpc'
+import { bindDurableClock, durableClockOf } from '@kumiai/rpc'
 import { createMemoryControlStore } from '@kumiai/rpc-conformance'
 import {
   bytesToBase64,
@@ -65,6 +66,12 @@ export function testGroupMLSDependencies(
   control: ControlStore | undefined = controls.get(access),
 ): GroupMLSDependencies & { access: UnmanagedControlHandleAccess } {
   if (control === undefined) throw new Error('Missing fixture control store')
+  const accessClock = Reflect.get(access, durableClockOf)
+  const controlClock = Reflect.get(control, durableClockOf)
+  if (accessClock === undefined && controlClock !== undefined)
+    bindDurableClock(controlClock, access)
+  if (controlClock === undefined && accessClock !== undefined)
+    bindDurableClock(accessClock, control)
   return {
     access,
     control,
@@ -650,7 +657,7 @@ export function persistedTestAccess(
       ),
   })
   controls.set(access, store.control)
-  return access
+  return bindDurableClock(Reflect.get(store, durableClockOf), access)
 }
 
 export function testHandleAccess(

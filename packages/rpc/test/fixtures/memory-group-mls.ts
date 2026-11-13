@@ -34,6 +34,7 @@ import type {
   RosterEntry,
 } from '../../src/crypto.js'
 import type { LogPosition } from '../../src/cursor.js'
+import { bindDurableClock } from '../../src/durable-clock.js'
 import {
   ControlWriteNotCommittedError,
   GroupSafetyHeldError,
@@ -2147,7 +2148,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     return sealReply(SEAL_DOMAIN.groupInfo, to, fromUTF(JSON.stringify(info)))
   }
 
-  return {
+  return bindDurableClock(hostDB.clock(storageID), {
     ...(options.onSafetyChanged === undefined ? {} : { onSafetyChanged: options.onSafetyChanged }),
     ...(options.onSafetyHold === undefined ? {} : { onSafetyHold: options.onSafetyHold }),
     capturedRecovery,
@@ -2943,7 +2944,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     exportRecoverySecret() {
       return recoverySecret
     },
-  }
+  })
 }
 
 export function memoryAuthenticator(mls: Pick<MemoryGroupMLS, 'authenticator'>): Uint8Array {

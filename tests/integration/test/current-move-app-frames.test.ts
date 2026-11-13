@@ -1,12 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
-import {
-  APP_TOPIC_LABEL,
-  appBatch,
-  createGroupPeer,
-  encodeAppAAD,
-  type LogHub,
-  protocolTopic,
-} from '@kumiai/rpc'
+import { APP_TOPIC_LABEL, appBatch, encodeAppAAD, type LogHub, protocolTopic } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import * as api from '../../../packages/mls-rpc/src/index.js'
@@ -14,6 +7,7 @@ import { registryFixtureSafetyParams } from '../../../packages/mls-rpc/test/fixt
 import { createRegistryCryptoGroup } from '../../../packages/mls-rpc/test/fixtures/registry-crypto.js'
 import { fixtureTopic } from './fixture-topic.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 test('current move over real hub-server wire delivers real MLS app frames', async () => {

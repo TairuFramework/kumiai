@@ -2,9 +2,9 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
-import { createGroupPeer } from '../src/peer.js'
 import { createFakeCrypto, createTestCompletion } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 

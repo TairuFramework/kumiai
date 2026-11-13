@@ -133,10 +133,16 @@ testPendingGroupCryptoConformance({
       },
     })
     const host = await createTransactionalAccess(member, store)
+    let latestStore = store
+    let latestHost = host
     const receiver = createGroupCrypto({ access: host.access, pending: counted(host) })
     const saveLive = async () => {
-      const live = host.live()
-      await store.save(store.snapshot().revision, encodeClientState(live.state), live.ledgerTokens)
+      const live = latestHost.live()
+      await latestStore.save(
+        latestStore.snapshot().revision,
+        encodeClientState(live.state),
+        live.ledgerTokens,
+      )
     }
     return {
       encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),
@@ -151,8 +157,9 @@ testPendingGroupCryptoConformance({
       }),
       receiver,
       restore: async () => {
-        const restarted = await createTransactionalAccess(member, await store.fork())
-        return createGroupCrypto({ access: restarted.access, pending: counted(restarted) })
+        latestStore = await store.fork()
+        latestHost = await createTransactionalAccess(member, latestStore)
+        return createGroupCrypto({ access: latestHost.access, pending: counted(latestHost) })
       },
       failPersist: (yes: boolean) => {
         store.beforeWrite = yes

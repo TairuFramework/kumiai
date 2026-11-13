@@ -62,11 +62,13 @@ import type {
   WelcomeObligation,
 } from '@kumiai/rpc'
 import {
+  bindDurableClock,
   commitTopic,
   decodeAppEntry,
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  durableClockOf,
   encodeAppAAD,
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -75,7 +77,6 @@ import {
   OperationRejectedError,
   protocolTopic,
 } from '@kumiai/rpc'
-import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import type { CommitOnceEvidence, CommitOnceScenario } from '@kumiai/rpc-conformance'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
@@ -92,6 +93,7 @@ import {
   runCommitOnceHost,
 } from '../../../packages/rpc/test/fixtures/peer.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 import { createMemoryHostDatabase, type MemoryHostDatabase } from './host-db.js'
 import type { WireHub } from './log-hub-over-wire.js'
 import { createWireHub } from './log-hub-over-wire.js'
@@ -363,6 +365,8 @@ export function makeMember(params: MakeMemberParams): Member {
   const anchorStore =
     restartOf?.anchorStore ?? createMemoryAnchorStore(stateStore.database.anchorStore('state'))
 
+  const clock = memberPersistence.clock
+  bindDurableClock(clock, anchorStore)
   const getHandle = () => handle
   const adoptHandle = async (next: GroupHandle) => {
     await params.beforeAdopt?.(next)
@@ -376,7 +380,9 @@ export function makeMember(params: MakeMemberParams): Member {
     handle: getHandle,
     stateVersion: () => stateStore.database.loadVersion('state'),
     adopt: adoptHandle,
-    persist: (next, write) => stateStore.save(next, write),
+    persist: bindDurableClock(clock, (next: GroupHandle, write?: AdoptionWrite) =>
+      stateStore.save(next, write),
+    ),
   })
   operationStores.set(access, stateStore)
   operationPersistence.set(access, memberPersistence)
@@ -467,7 +473,7 @@ export function makeMember(params: MakeMemberParams): Member {
     access,
     control,
     build,
-    saveBuilt: (intent, built, expected, mutationID) => {
+    saveBuilt: bindDurableClock(clock, (intent, built, expected, mutationID) => {
       const body = decodeOperationBody(intent.body) as { material?: InviteMaterial }
       // Assemble the transport envelope after receipt validation. The Welcome embeds its tree.
       const retained =
@@ -491,7 +497,7 @@ export function makeMember(params: MakeMemberParams): Member {
         expected,
         mutationID,
       )
-    },
+    }),
     now: () => Date.now(),
     newID: () => globalThis.crypto.randomUUID(),
   })
@@ -589,7 +595,10 @@ export async function restoreMemberHandle(
     state,
     credential: member.handle().credential,
     ledgerEntries: saved.ledger,
-    options: { resolveLedgerEntries: entrySlot.resolve },
+    options: {
+      resolveLedgerEntries: entrySlot.resolve,
+      keyRetention: member.handle().context.clientConfig?.keyRetentionConfig,
+    },
   })
 }
 
@@ -803,8 +812,11 @@ export function createOperationHost(access: UnmanagedHandleAccess, identity: Own
     access,
     control,
     build,
-    saveBuilt: (intent, built, expected, mutationID) =>
-      store.database.saveBuilt('state', control.key, intent, built, expected, mutationID),
+    saveBuilt: bindDurableClock(
+      persistenceForAccess(access).clock,
+      (intent, built, expected, mutationID) =>
+        store.database.saveBuilt('state', control.key, intent, built, expected, mutationID),
+    ),
     now: Date.now,
     newID: () => crypto.randomUUID(),
   })
@@ -822,7 +834,10 @@ export function createOperationHost(access: UnmanagedHandleAccess, identity: Own
     deliverWelcome: async (obligation: WelcomeObligation) => {
       welcomes.push(structuredClone(obligation))
     },
-    anchorStore: createMemoryAnchorStore(store.database.anchorStore('state')),
+    anchorStore: bindDurableClock(
+      persistenceForAccess(access).clock,
+      createMemoryAnchorStore(store.database.anchorStore('state')),
+    ),
     adopt: createControlAdoptionPort({ access, control, restoreCandidate }).adopt,
   }
 }
@@ -849,7 +864,12 @@ function candidateRestorer(
     const state = decodeClientState(saved.state)
     if (state == null) throw new InvalidCandidateError('Invalid candidate state')
     const credential = await access.read((handle) => handle.credential)
-    return restoreGroup({ state, credential, ledgerEntries: saved.ledger, options })
+    return restoreGroup({
+      state,
+      credential,
+      ledgerEntries: saved.ledger,
+      options: { keyRetention: { retainKeysForEpochs: access.keyRetention }, ...options },
+    })
   }
 }
 
@@ -1168,7 +1188,7 @@ export function createHostApplicationPorts(access: UnmanagedHandleAccess): {
         topicID: protocolTopic({ secret: slot.anchor.secret, epoch: slot.anchor.epoch, protocol }),
       }
     })
-  return {
+  const ports: { appOutbox: AppOutbox; appPublication: AppPublicationPort } = {
     appOutbox,
     appPublication: {
       assertRoot: () => {},
@@ -1237,4 +1257,10 @@ export function createHostApplicationPorts(access: UnmanagedHandleAccess): {
       },
     },
   }
+  const clock = Reflect.get(access, durableClockOf)
+  if (clock !== undefined) {
+    bindDurableClock(clock, ports.appOutbox)
+    bindDurableClock(clock, ports.appPublication)
+  }
+  return ports
 }

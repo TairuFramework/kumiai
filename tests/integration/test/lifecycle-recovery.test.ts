@@ -26,7 +26,6 @@ import {
 } from '@kumiai/mls-rpc'
 import {
   commitTopic,
-  createGroupPeer,
   encodeCommitFrame,
   encodeHandshakeFrame,
   type GroupMLS,
@@ -47,6 +46,7 @@ import {
   type Protocols,
 } from './app-lane-e2e.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import(

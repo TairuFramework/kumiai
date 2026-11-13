@@ -17,6 +17,7 @@ import {
   type AdoptionExpected,
   type AdoptionWrite,
   asLogPosition,
+  bindDurableClock,
   type ControlSlot,
   commitTopic,
   controlBatch,
@@ -29,7 +30,6 @@ import {
   type OwnOccurrence,
   type StoredRejoinRecord,
 } from '@kumiai/rpc'
-import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import type { CommitOnceEvidence, StorageTestPorts } from '@kumiai/rpc-conformance'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { toB64U } from '@sozai/codec'
@@ -42,6 +42,7 @@ import { createControlBuildPort, createPersistenceBuildSaver } from '../../src/c
 import { decodeControlJournal } from '../../src/control-journal.js'
 import { createControlValidationPort } from '../../src/control-validation.js'
 import { createGroupCrypto } from '../../src/crypto.js'
+import { groupDurableVersion } from '../../src/durable-clock.js'
 import { type EntryCapability, entryCapability } from '../../src/entry-capability.js'
 import { createHandlerCompletion } from '../../src/handler-completion.js'
 import { memoryGroupOwnerQueues } from '../../src/memory-group-persistence.js'
@@ -110,6 +111,7 @@ import {
   type StorageSeed,
   storageTranscript,
 } from './storage-seed.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './versioned-peer.js'
 
 const sideNamespace = 'host-side'
 const transactionErrorObservers = new WeakMap<
@@ -1190,6 +1192,7 @@ export async function createControlCrashHarness(
       }
       return persistBuild(intent, built, expected, mutationID)
     }
+    bindDurableClock(groupDurableVersion(groups, key.groupID), saveBuilt)
     const apply = control.apply.bind(control)
     control.apply = async (changes, mutationID) => {
       if (changes.commitOnce?.acceptedAs !== undefined) hooks.beforeAccept?.()
@@ -1411,13 +1414,16 @@ export async function createControlCrashHarness(
           crypto: cryptoPort,
           mls,
           control,
-          prepareBuild: async (op, frame) => {
-            const result = await buildPort.prepareBuild(op, frame)
-            if (result.kind === 'saved') observations.buildCompletions++
-            return result
-          },
+          prepareBuild: bindDurableClock(
+            groupDurableVersion(groups, key.groupID),
+            async (op, frame) => {
+              const result = await buildPort.prepareBuild(op, frame)
+              if (result.kind === 'saved') observations.buildCompletions++
+              return result
+            },
+          ),
           validation,
-          adopt: adoptControl,
+          adopt: bindDurableClock(groupDurableVersion(groups, key.groupID), adoptControl),
           appOutbox: groups.ports(key).outbox,
           appPublication: {
             assertRoot: () => {},
@@ -1517,11 +1523,14 @@ export async function createControlCrashHarness(
             ledgerEntries,
           })
         },
-        saveBuilt: async (_intent, value, source) => {
-          slot = value
-          expected = source
-          return 'saved'
-        },
+        saveBuilt: bindDurableClock(
+          groupDurableVersion(groups, key.groupID),
+          async (_intent, value, source) => {
+            slot = value
+            expected = source
+            return 'saved'
+          },
+        ),
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })

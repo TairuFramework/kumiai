@@ -5,13 +5,13 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
-import { createGroupPeer } from '../src/peer.js'
 import { detectRosterChange } from '../src/roster.js'
 import { APP_TOPIC_LABEL, inboxTopic, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, createTestCompletion, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { makeMLSPeer } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 

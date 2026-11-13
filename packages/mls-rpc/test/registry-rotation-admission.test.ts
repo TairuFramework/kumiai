@@ -32,6 +32,7 @@ import { createRegistryFixture } from './fixtures/registry.js'
 import { createRegistryLeaseFixture } from './fixtures/registry-lease.js'
 import { requireValue } from './fixtures/require-value.js'
 import { restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const fixtures: Array<Awaited<ReturnType<typeof createRegistryLeaseFixture>>> = []
 afterEach(async () => {
@@ -1305,7 +1306,6 @@ test.each([
   ['double', false],
   ['double', true],
 ] as const)('registry peer handles final-lease admission (%s, cold=%s)', async (mode, cold) => {
-  const { createGroupPeer } = await import('@kumiai/rpc')
   const api = await import('../src/index.js')
   const { FakeHub } = (await import(
     new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href

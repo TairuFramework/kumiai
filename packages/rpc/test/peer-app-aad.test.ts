@@ -3,7 +3,6 @@ import { describe, expect, test } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupCrypto, GroupCryptoWrapParams } from '../src/crypto.js'
-import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -13,6 +12,7 @@ import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { memoryOperationHost } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const room = defineGroupProtocol({
   'room/posted': { type: 'event', retain: 'log', data: { type: 'object' } },

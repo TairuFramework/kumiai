@@ -10,7 +10,6 @@ import { InvalidCandidateError } from '@kumiai/mls-rpc'
 import {
   checkpointTopic,
   commitTopic,
-  createGroupPeer,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -52,6 +51,7 @@ import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
 import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const key = { groupID: 'hub-migration-live', incarnation: 1 }
 const binding = { targetID: 'registry-recovery-hub', commitTopicID: `commits/${key.groupID}` }

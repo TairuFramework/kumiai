@@ -1589,6 +1589,7 @@ export function createMemoryGroupCoordinator(params: {
     resolve,
   }
   const capability: EntryCapability<MemoryTransaction> = {
+    writeVersion: (groupID) => db.writeVersion(groupID),
     command(groupID, work, options) {
       capability.assertRoot()
       return owners.run(

@@ -158,6 +158,14 @@ Other runtimes supply an equivalent async context; reuse the same context for th
 its peers and storage-only delivery.
 
 Supplying `GroupCrypto.pending` enables acknowledged delivery for events declared `retain: 'log'`.
+
+These peers require one host-owned `DurableClock` shared by every durable writer, including captured callbacks.
+`bindDurableClock(clock, writer)` declares that ownership without wrapping or counting writes.
+The synchronous `clock.current()` must advance after every committed group write, including external host writes.
+Reads and rolled-back transactions leave it unchanged.
+Missing or mixed clocks throw `DurableClockError` during peer construction.
+`crypto.durableClock` exposes the same clock. An optional `durableVersion` must identify that clock too.
+
 For a conforming hub that appends and retains the frame until it is durably opened, the peer
 delivers these events **at least once**, in log order per protocol, across process restarts and
 handler failures. A successful handler return acknowledges the event; a thrown handler or failed

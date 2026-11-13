@@ -1,3 +1,4 @@
+import type { DurableClock } from './durable-clock.js'
 export type GroupCryptoExportSecretParams = {
   label: string
   length?: number
@@ -56,6 +57,7 @@ import type { CapturedRecoveryPort } from './recovery-types.js'
  * not run the suite has an untested crypto boundary, whatever else it tests.
  */
 export type GroupCrypto = {
+  durableClock?: DurableClock
   /** Construction snapshot of the number of past epochs whose receive keys are retained. */
   readonly keyRetention: number
   /** Published hint; decisions must use an epoch returned by the operation they await. */

@@ -9,6 +9,7 @@ import {
 } from '@kumiai/mls'
 import {
   type AdoptionWrite,
+  bindDurableClock,
   digestAppliedCommit,
   type HostBuilt,
   type Operation,
@@ -20,6 +21,7 @@ import {
   type UnmanagedHandleAccess,
 } from '../../src/access.js'
 import { createControlBuildPort, createPersistenceBuildSaver } from '../../src/control-build.js'
+import { groupDurableVersion } from '../../src/durable-clock.js'
 import { decodeStoredValue, encodeStoredValue } from '../../src/persistence-codec.js'
 import type { RegistryHandleAccess } from '../../src/registry/types.js'
 import { registryOptions } from '../../src/registry/validation.js'
@@ -157,15 +159,18 @@ async function createAuthoringAccessFixture(
   const construct = async (): Promise<UnmanagedControlHandleAccess | RegistryHandleAccess> => {
     if (kind === 'transactional') return (await createTransactionalAccess(member, store)).access
     if (kind === 'simple')
-      return simpleHandleAccess({
-        key,
-        handle: () => live,
-        adopt: (next) => {
-          live = next
-        },
-        stateVersion: async () => (await f.device.groups.loadState(key))?.version ?? 0,
-        persist: persistentSave,
-      })
+      return bindDurableClock(
+        groupDurableVersion(f.device.groups, key.groupID),
+        simpleHandleAccess({
+          key,
+          handle: () => live,
+          adopt: (next) => {
+            live = next
+          },
+          stateVersion: async () => (await f.device.groups.loadState(key))?.version ?? 0,
+          persist: persistentSave,
+        }),
+      )
     if (kind === 'sealed-control')
       return (
         await createSealedControlAccess(

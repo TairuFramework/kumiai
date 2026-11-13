@@ -98,6 +98,7 @@ export type FinaliseBatchResult =
   | { kind: 'settled'; consumed: number; results: Array<CertifiedFinalisationResult> }
 
 export type EntryCapability<TTx extends GroupTransaction> = {
+  writeVersion(groupID: string): number
   assertRoot(): void
   command<T>(
     groupID: string,
@@ -146,11 +147,17 @@ const bindings = new WeakMap<
   { capability: unknown; coordinatorBinding: CoordinatorBinding }
 >()
 
+const clockOwners = new WeakMap<object, object>()
+export function entryClockOwner(entry: object): object {
+  return clockOwners.get(entry) ?? entry
+}
+
 export function bindEntryCapability<TTx extends GroupTransaction>(params: {
   persistence: GroupPersistence<TTx>
   capability: EntryCapability<TTx>
   coordinatorBinding: CoordinatorBinding
 }): void {
+  clockOwners.set(params.capability, params.coordinatorBinding)
   bindings.set(params.persistence, {
     capability: params.capability,
     coordinatorBinding: params.coordinatorBinding,

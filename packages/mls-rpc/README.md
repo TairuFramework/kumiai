@@ -1078,3 +1078,9 @@ Terminal saved plaintext remains available through canonical completion, without
 The phase-2 policy keeps `RestoreWork.stage = 'invalidate'` and the full `remainingGroups` list, including after acknowledgement and reconstruction.
 Startup continues refusing `GroupUnavailableError({ reason: 'restore-pending' })`. Cleanup and all restored-device network workers remain stopped.
 Package invalidation/rotation and restored-group resynchronisation remain phase-4 work. Undeclared backup restoration remains outside the supported model.
+
+Durable adapters propagate their underlying store's `DurableClock` and reject mixed clocks with `DurableClockError`.
+Registry stores, access, MLS, crypto, completion, control builders, publication and checkpoints share the provider's per-group clock.
+Every committed group transaction advances it, including device transactions touching group rows.
+Portable hosts bind access, pending storage, control stores and captured write callbacks with `bindDurableClock` from `@kumiai/rpc`.
+Their synchronous clock must also advance for external host writes. Reads and rollback leave it unchanged.

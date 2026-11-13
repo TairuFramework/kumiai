@@ -79,12 +79,12 @@ import {
   registryFixtureRestore,
 } from '../../../../packages/mls-rpc/test/fixtures/registry.js'
 import * as muxModule from '../../../../packages/rpc/src/hub-mux.js'
-import { createGroupPeerWithControlWalk } from '../../../../packages/rpc/src/peer.js'
 import type { EpochRuntime, EpochRuntimeParams } from '../../../../packages/rpc/src/peer-epoch.js'
 import * as epochModule from '../../../../packages/rpc/src/peer-epoch.js'
 import { FakeHub } from '../../../../packages/rpc/test/fixtures/fake-hub.js'
 import { chat, type Protocols } from '../app-lane-e2e.js'
 import { openedDeliveryContext } from './opened-delivery.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './versioned-peer.js'
 
 export async function createCapturedRecoveryFixture(
   params: { timeoutMs?: number; deadlineMs?: number } = {},

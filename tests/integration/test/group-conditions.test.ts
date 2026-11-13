@@ -3,7 +3,6 @@ import {
   type ControlValidationPort,
   checkpointTopic,
   commitTopic,
-  createGroupPeer,
   decodeHandshakeFrame,
   decodeRecoveryRequest,
   encodeHandshakeFrame,
@@ -45,6 +44,7 @@ import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
 import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {

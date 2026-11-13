@@ -17,7 +17,7 @@ import {
   verifyLedgerEntry,
 } from '@kumiai/mls'
 import { createGroupMLS, createLedgerEntrySlot, type UnmanagedHandleAccess } from '@kumiai/mls-rpc'
-import { createGroupPeer, type GroupMLS, type RecoveryEvent } from '@kumiai/rpc'
+import type { GroupMLS, RecoveryEvent } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -32,6 +32,7 @@ import {
 import { revokeChain } from './fixtures/controller-chain.js'
 import { drainUntil } from './fixtures/drain.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 import { createWireHub, type WireHub } from './log-hub-over-wire.js'
 
 const fixture = (await import(

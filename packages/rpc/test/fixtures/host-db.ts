@@ -29,6 +29,7 @@ import type {
   Operation,
 } from '../../src/control/types.js'
 import { executableOperations } from '../../src/control/types.js'
+import type { DurableClock } from '../../src/durable-clock.js'
 import {
   GroupControlUnsettledError,
   PeerRemovedError,
@@ -68,6 +69,8 @@ export type MemoryHostTransaction = (
 ) => Promise<boolean>
 
 export type MemoryHostDatabase = {
+  writeVersion(groupID: string): number
+  clock(groupID: string): DurableClock
   bindTransactions(run: MemoryHostTransaction): void
   bindIdentity(
     storageID: string,
@@ -149,6 +152,8 @@ export function createMemoryHostDatabase(
     committed?: Array<[string, GroupRecord]>
   } = {},
 ): MemoryHostDatabase {
+  const versions = new Map<string, number>()
+  const clocks = new Map<string, DurableClock>()
   let version = Math.max(0, ...(options.committed ?? []).map(([, row]) => row.version))
   const readers = new Map<string, (state: Uint8Array, key: GroupKey) => EpochIdentity | null>()
   const readIdentity = (storageID: string, state: Uint8Array, key: GroupKey) =>
@@ -205,7 +210,10 @@ export function createMemoryHostDatabase(
         throw new Error('Injected transaction failure')
       }
       if (point === 'save' || point === 'seed') next.version = ++version
-      await commit(next, () => groups.set(groupID, next))
+      await commit(next, () => {
+        groups.set(groupID, next)
+        versions.set(groupID, (versions.get(groupID) ?? 0) + 1)
+      })
       return true
     }
     const committed =
@@ -221,6 +229,15 @@ export function createMemoryHostDatabase(
   }
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   return {
+    writeVersion: (groupID) => versions.get(groupID) ?? 0,
+    clock(groupID) {
+      let clock = clocks.get(groupID)
+      if (clock === undefined) {
+        clock = { current: () => versions.get(groupID) ?? 0 }
+        clocks.set(groupID, clock)
+      }
+      return clock
+    },
     bindTransactions(run) {
       if (transaction !== undefined) throw new Error('Host transaction already bound')
       transaction = run
@@ -682,7 +699,7 @@ export function createMemoryHostDatabase(
       if (!controlSettled(read(groupID).control)) {
         throw new GroupControlUnsettledError('Group has unsettled control records')
       }
-      groups.delete(groupID)
+      if (groups.delete(groupID)) versions.set(groupID, (versions.get(groupID) ?? 0) + 1)
     },
     failNext: (point) => {
       failure = point

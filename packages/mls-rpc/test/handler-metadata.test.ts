@@ -1,5 +1,4 @@
 import type { LogHub } from '@kumiai/rpc'
-import { createGroupPeer } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
@@ -11,6 +10,7 @@ import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href

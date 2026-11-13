@@ -20,6 +20,7 @@ import {
 } from '@kumiai/rpc'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
+import { propagateDurableClock } from './durable-clock.js'
 import { DisplacedGroupHandleError } from './persistence-errors.js'
 
 export type PersistContext = { holding?: HoldingToken }
@@ -168,7 +169,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
     await params.persist?.(handle, write)
   }
 
-  return {
+  const access: UnmanagedHandleAccess = {
     keyRetention,
     epoch: () => publishedAdmission.epoch,
     admission: () => publishedAdmission,
@@ -239,6 +240,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         return result
       }),
   }
+  return propagateDurableClock(access, [params.persist])
 }
 
 export type GroupReadSnapshot = {

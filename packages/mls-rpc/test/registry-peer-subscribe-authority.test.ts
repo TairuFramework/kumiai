@@ -1,4 +1,5 @@
 import type { createGroupPeer as CreateGroupPeer, LogHub } from '@kumiai/rpc'
+import { versionedPeerFactory } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -11,9 +12,10 @@ import {
 import { registryFixtureSourceDiagnostics } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 
-const { createGroupPeer } = (await import(
+const { createGroupPeer: rawCreateGroupPeer } = (await import(
   new URL('../../rpc/src/peer.ts', import.meta.url).href
 )) as { createGroupPeer: typeof CreateGroupPeer }
+const createGroupPeer = versionedPeerFactory(rawCreateGroupPeer)
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
 )) as { FakeHub: new () => LogHub }

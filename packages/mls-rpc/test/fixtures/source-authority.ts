@@ -27,7 +27,6 @@ import {
   type CapturedPendingRecovery,
   type CapturedRejoinRecord,
   type ControlValidation,
-  createGroupPeer,
   createOpenedAppHandler,
   digestAppliedCommit,
   encodeAppAAD,
@@ -114,6 +113,7 @@ import { registryHandle } from './registry-welcome.js'
 import { MemoryControlHandle, memoryModel } from './sealed-memory-mls.js'
 import { flushReady } from './source-executor.js'
 import { writeSideRow } from './storage-persistence.js'
+import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js'
 
 // Load ordinary rpc adapters without adding fixture-only exports to the package.
 const { createHubMux } = (await import(

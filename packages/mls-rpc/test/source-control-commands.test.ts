@@ -16,7 +16,6 @@ import {
   PeerRemovedError,
   type ReadyControlScope,
 } from '@kumiai/rpc'
-import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -46,6 +45,7 @@ import {
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { memoryModel } from './fixtures/sealed-memory-mls.js'
 import { flushReady } from './fixtures/source-executor.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 afterEach(() => vi.restoreAllMocks())
 

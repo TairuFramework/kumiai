@@ -3,7 +3,6 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { toUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
-import { createGroupPeer } from '../src/peer.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
@@ -14,6 +13,7 @@ import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { memoryOperationHost } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 /**
  * A per-procedure `retain: 'log'` marker declared in the group protocol makes a logged event

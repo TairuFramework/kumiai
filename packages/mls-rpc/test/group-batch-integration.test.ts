@@ -19,7 +19,6 @@ import {
   protocolTopic,
   type StrandObservation,
 } from '@kumiai/rpc'
-import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -45,6 +44,7 @@ import { registryFixtureObserveRestoredControl } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { requireValue } from './fixtures/require-value.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 const protocol = { posted: { type: 'event', retain: 'log', data: { type: 'object' } } } as const
 const { FakeHub } = (await import(

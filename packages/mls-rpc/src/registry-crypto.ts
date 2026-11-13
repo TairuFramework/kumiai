@@ -4,6 +4,7 @@ import {
   appFrameIdempotencyKey,
   bindAppBatch,
   decodeAppAAD,
+  durableClockOf,
   FrameEpochError,
   type GroupCrypto,
   GroupSafetyHeldError,
@@ -72,6 +73,7 @@ export function createRegistryGroupCrypto(params: RegistryGroupCryptoParams): Gr
   }
 
   const result: GroupCrypto & { pending: PendingAppFrames; unwrapBatch: typeof unwrapBatch } = {
+    durableClock: Reflect.get(access, durableClockOf),
     keyRetention: access.keyRetention,
     epoch: access.epoch,
     frameEpoch: (bytes) => {

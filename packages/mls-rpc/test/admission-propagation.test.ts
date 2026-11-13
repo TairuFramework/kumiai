@@ -1,8 +1,10 @@
 import type { AdmissionContext, CoverageToken, EvictionReport } from '@kumiai/rpc'
 import {
   asLogPosition,
+  bindDurableClock,
   controlBatch,
   digestAppliedCommit,
+  durableClockOf,
   EvictionRefused,
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -55,6 +57,7 @@ async function managedFacade(facade: 'access' | 'lazy') {
   const local = group.group.members[0]
   if (local === undefined) throw new Error('Missing local member')
   const access = testHandleAccess({ handle: () => local.handle, adopt: async () => {} })
+  bindDurableClock(Reflect.get(group.access(), durableClockOf), access)
   const commands = controlCommands(group.access())
   const underlyingBatch = registryControlBatch(group.access())
   if (commands === undefined || underlyingBatch === undefined) throw new Error('Missing commands')

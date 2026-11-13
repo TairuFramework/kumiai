@@ -10,7 +10,6 @@ import {
   asLogPosition,
   type CheckpointRecord,
   checkpointTopic,
-  createGroupPeer,
   decodeHandshakeFrame,
   encodeHandshakeFrame,
   encodeRecoveryRequest,
@@ -62,6 +61,7 @@ import {
   registryFixtureMutateControl,
   registryFixtureSafetyParams,
 } from './fixtures/registry.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 expectTypeOf<ManualRecoveryRecord>().toEqualTypeOf<ConformanceManualRecoveryRecord<LogPosition>>()
 expectTypeOf<ManualRecoveryStatus>().toEqualTypeOf<ConformanceManualRecoveryStatus>()

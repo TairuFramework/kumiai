@@ -10,6 +10,7 @@ import {
   type AdoptionWrite,
   type AnchorSlot,
   applyChanges,
+  bindDurableClock,
   type CheckpointRecord,
   type CheckpointStore,
   type CommitOnceWriteContext,
@@ -18,6 +19,7 @@ import {
   type ControlStore,
   controlAdoptionAllowed,
   controlSafetyHeld,
+  durableClockOf,
   type PendingAppFrame,
 } from '@kumiai/rpc'
 import { defaultKeyRetentionConfig } from 'ts-mls'
@@ -388,6 +390,9 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
       return saving
     },
   }
+  const clock = { current: () => row.revision }
+  for (const owner of [store, store.control, store.checkpoints, store.saveBuilt])
+    bindDurableClock(clock, owner)
   return store
 }
 
@@ -633,16 +638,17 @@ export async function createTransactionalAccess(
     },
   }
 
+  const clock = Reflect.get(store, durableClockOf)
   return {
-    access,
-    pending: {
+    access: bindDurableClock(clock, access),
+    pending: bindDurableClock(clock, {
       persistOpened: (state, record) =>
         store.save(openRevision, state, store.snapshot().ledger, record),
       list: async () => [...store.records.values()],
       complete: async (id) => {
-        store.records.delete(id)
+        if (store.records.delete(id)) store.bump()
       },
-    },
+    }),
     live: () => live,
   }
 }

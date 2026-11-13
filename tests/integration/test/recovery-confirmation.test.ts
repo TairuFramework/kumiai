@@ -18,7 +18,6 @@ import {
 import { createGroupMLS, createLedgerEntrySlot, deriveEntryKey, sealEntries } from '@kumiai/mls-rpc'
 import {
   commitTopic,
-  createGroupPeer,
   decodeCommitFrame,
   decodeHandshakeFrame,
   decodeRecoveryConfirmRequest,
@@ -52,6 +51,7 @@ import {
 import { drainUntil } from './fixtures/drain.js'
 import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 // Recovery windows here are tens of milliseconds, so verification has to run on the native provider.

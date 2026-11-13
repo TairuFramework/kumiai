@@ -427,6 +427,78 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
   },
 ): void {
   describe(`Group storage conformance -- ${params.label}`, () => {
+    test('committed store methods and external host writes move writeVersion', async () => {
+      const fixture = await params.createFixture(groupID)
+      try {
+        const entry = fixture.entry()
+        const groups = fixture.ports.device.groups
+        expect(entry).toHaveProperty('writeVersion')
+        const start = entry.writeVersion(groupID)
+        await groups.ports(key).cursor.load('clock-topic')
+        expect(entry.writeVersion(groupID)).toBe(start)
+        await groups.ports(key).cursor.save({ topicID: 'clock-topic', position: '10' })
+        expect(entry.writeVersion(groupID)).toBeGreaterThan(start)
+        const anchor = await groups.ports(key).anchor.load()
+        if (anchor === null) throw new Error('Missing seeded anchor')
+        const publicWrites: Array<() => Promise<void>> = [
+          () => groups.ports(key).anchor.save(anchor),
+          () => groups.ports(key).control.apply({}, 'clock-control'),
+          () =>
+            groups.ports(key).outbox.put({
+              seq: 90,
+              protocol: 'chat',
+              prc: 'posted',
+              data: utf8('clock'),
+              status: 'accepted',
+              lastAttempt: null,
+            }),
+          () => groups.ports(key).outbox.remove(90),
+        ]
+        for (const write of publicWrites) {
+          const before = entry.writeVersion(groupID)
+          await write()
+          expect(entry.writeVersion(groupID)).toBeGreaterThan(before)
+        }
+        const independent = { groupID: 'group-B', incarnation: 1 }
+        const independentOutbox = groups.ports(independent).outbox
+        await independentOutbox.put({
+          seq: 90,
+          protocol: 'chat',
+          prc: 'posted',
+          data: utf8('clock'),
+          status: 'accepted',
+          lastAttempt: null,
+        })
+        const otherBefore = entry.writeVersion(independent.groupID)
+        const originalBefore = entry.writeVersion(groupID)
+        await independentOutbox.clear()
+        expect(entry.writeVersion(independent.groupID)).toBeGreaterThan(otherBefore)
+        expect(entry.writeVersion(groupID)).toBe(originalBefore)
+        const saved = entry.writeVersion(groupID)
+        const failure = new Error('rollback clock write')
+        await expect(
+          groups.transition(
+            await storageChange(groups, groupID, 'clock-rollback'),
+            async (stores) => {
+              await stores.incarnation(1).cursor.save('clock-topic', '11')
+              throw failure
+            },
+          ),
+        ).rejects.toBe(failure)
+        expect(entry.writeVersion(groupID)).toBe(saved)
+        await groups.transition(
+          await storageChange(groups, groupID, 'clock-host'),
+          async (stores) => {
+            await stores.incarnation(1).cursor.save('clock-topic', '12')
+            await stores.incarnation(1).control.apply({}, 'clock-host')
+          },
+        )
+        expect(entry.writeVersion(groupID)).toBeGreaterThan(saved)
+      } finally {
+        await fixture.close()
+      }
+    })
+
     test('same-epoch own application generation cannot regress', async () => {
       const fixture = await params.createFixture(groupID)
       try {

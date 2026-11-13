@@ -1,6 +1,8 @@
 import type { ControlChanges } from '@kumiai/rpc'
+import { bindDurableClock } from '@kumiai/rpc'
 
 import { finaliseCertifiedAppInTransaction } from './app-settlement.js'
+import { groupDurableVersion } from './durable-clock.js'
 import { coordinatorBinding, entryCapability } from './entry-capability.js'
 import { groupBatchFor } from './group-batch-binding.js'
 import {
@@ -83,7 +85,7 @@ export function createMemoryGroupPorts(params: {
       signal: capability.failureSignal,
       run,
     })
-  return {
+  const ports: GroupPersistencePorts = {
     get key() {
       return { ...key }
     },
@@ -261,6 +263,10 @@ export function createMemoryGroupPorts(params: {
       },
     },
   }
+  const clock = groupDurableVersion(params.groups, key.groupID)
+  for (const port of [ports.control, ports.anchor, ports.cursor, ports.outbox])
+    bindDurableClock(clock, port)
+  return ports
   async function remove(
     seq: number,
     outcome?: Parameters<GroupPersistencePorts['outbox']['remove']>[1],

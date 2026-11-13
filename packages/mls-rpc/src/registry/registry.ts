@@ -3,6 +3,7 @@ import { decodeClientState, restrictCommitAuthoring } from '@kumiai/mls'
 import type { ControlSnapshot, ForkHalt, SafetyHold } from '@kumiai/rpc'
 import {
   assertOpenedDeliveryEntry,
+  bindDurableClock,
   OpenedDeliveryReentryError,
   PeerRemovedError,
   requireOpenedDeliveryContext,
@@ -14,6 +15,7 @@ import { retirementDomain } from '../closing-preparation.js'
 import { createDeviceCleanup } from '../device-cleanup.js'
 import { bindDeviceLifecycleState, type DeviceLifecycleState } from '../device-lifecycle.js'
 import { validateDevicePackages } from '../device-packages.js'
+import { groupDurableVersion } from '../durable-clock.js'
 import type { ClosingPreparation, Prepared } from '../entry-capability.js'
 import {
   type AccountedGroupObservation,
@@ -1005,6 +1007,8 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         adopt: access.adopt,
         onRetire: access.onRetire,
       }
+      bindDurableClock(groupDurableVersion(capability, groupID), owner.access)
+      bindDurableClock(groupDurableVersion(capability, groupID), owner.access.pending)
       copyControlCommands(access, owner.access)
       const batch = registryStreamingOpen(access)
       if (batch !== undefined) bindRegistryStreamingOpen(owner.access, batch)

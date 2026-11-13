@@ -3,7 +3,6 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
-import { createGroupPeer } from '../src/peer.js'
 import { commitTopic, rendezvousTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -17,6 +16,7 @@ import {
   memoryEntryID,
 } from './fixtures/memory-group-mls.js'
 import { makeMLSPeer, memoryOperationHost } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const flush = (ms = 30) => new Promise((r) => setTimeout(r, ms))
 

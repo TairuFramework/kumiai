@@ -8,6 +8,7 @@ import {
 } from '@kumiai/mls'
 import {
   type AuthenticatedRosterAbsence,
+  bindDurableClock,
   type CapturedRecoveryPort,
   type GroupCrypto,
   type GroupMLS,
@@ -156,7 +157,8 @@ testPendingGroupCryptoConformance({
       records: new Map<string, PendingAppFrame>(),
       fail: false,
     }
-    const pending = {
+    const clock = { current: () => store.revision }
+    const pending = bindDurableClock(clock, {
       persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
         if (store.fail) throw new Error('database unavailable')
@@ -166,17 +168,20 @@ testPendingGroupCryptoConformance({
       },
       list: async () => [...store.records.values()],
       complete: async (recordID: string) => {
-        store.records.delete(recordID)
+        if (store.records.delete(recordID)) store.revision++
       },
-    }
+    })
     const receiver = createGroupCrypto({
-      access: testHandleAccess({
-        handle: () => member.handle,
-        stateVersion: () => store.revision,
-        adopt: (next) => {
-          member.handle = next
-        },
-      }),
+      access: bindDurableClock(
+        clock,
+        testHandleAccess({
+          handle: () => member.handle,
+          stateVersion: () => store.revision,
+          adopt: (next) => {
+            member.handle = next
+          },
+        }),
+      ),
       pending,
     })
     const restore = async () => {
@@ -196,7 +201,7 @@ testPendingGroupCryptoConformance({
       expect((await access.readControl(async (scope) => scope.source)).stateVersion).toBe(
         store.revision,
       )
-      return createGroupCrypto({ access, pending })
+      return createGroupCrypto({ access: bindDurableClock(clock, access), pending })
     }
     return {
       encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),

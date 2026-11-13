@@ -40,6 +40,7 @@ import type {
   RecoveryRefusalReason,
 } from './crypto.js'
 import type { LogPosition } from './cursor.js'
+import type { DurableClock } from './durable-clock.js'
 import type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
 import type { GroupProcedureHandlers } from './handlers.js'
 import type { ReceiveLaneEnded, SubscribeFailure } from './hub-mux.js'
@@ -253,6 +254,7 @@ export type GroupPeerParams<
 > = {
   completion: HandlerCompletion<TTx>
   hub: LogHub
+  durableVersion?: DurableClock
   sourceWire: SourceWireGate
   onSourceRevoked?: (error: Error) => void
   crypto: GroupCrypto

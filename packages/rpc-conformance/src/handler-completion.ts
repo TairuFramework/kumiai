@@ -101,6 +101,44 @@ function runHandlerCompletionConformance<TTx extends ConformanceGroupTransaction
   params: HandlerConformanceParams<TTx>,
 ): void {
   describe(`${params.label} handler completion`, () => {
+    test('captured transactional handlers advance the clock only after commit, including external host writes', async () => {
+      const key = { groupID: 'handler-clock', incarnation: 1 }
+      const fixture = await params.createFixture(key.groupID)
+      try {
+        const clock = () => fixture.entry().writeVersion(key.groupID)
+        await saveHandlerRecords(fixture, key, [
+          handlerRecord(key, 'clock-first'),
+          handlerRecord(key, 'clock-second'),
+        ])
+        const completion = fixture.ports.completion(key)
+        let before = clock()
+        await completion.transact(['clock-first'], async (tx) => {
+          await params.writeSideRow(tx, 'clock-effect', new Uint8Array([1]))
+          expect(clock()).toBe(before)
+        })
+        expect(clock()).toBeGreaterThan(before)
+        before = clock()
+        const failure = new Error('rollback handler')
+        await expect(
+          completion.transact(['clock-second'], async (tx) => {
+            await params.writeSideRow(tx, 'clock-effect', new Uint8Array([2]))
+            throw failure
+          }),
+        ).rejects.toBe(failure)
+        expect(clock()).toBe(before)
+        await completion.complete(['clock-second'])
+        expect(clock()).toBeGreaterThan(before)
+        before = clock()
+        await saveHandlerRecords(fixture, key, [handlerRecord(key, 'clock-external')])
+        expect(clock()).toBeGreaterThan(before)
+        before = clock()
+        await handlerPending(fixture, key)
+        expect(clock()).toBe(before)
+      } finally {
+        await fixture.close()
+      }
+    })
+
     for (const timing of ['synchronous', 'after await'] as const) {
       test(`transactional completion root ${timing} obeys ownership diagnostics`, async () => {
         const key = { groupID: 'handler-root', incarnation: 1 }

@@ -20,7 +20,6 @@ import type {
 } from '@kumiai/rpc'
 import {
   commitTopic,
-  createGroupPeer,
   decodeCommitFrame,
   decodeHandshakeFrame,
   encodeCommitFrame,
@@ -70,6 +69,7 @@ import {
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { type SourceReplayMode, sourceReplayModes } from './fixtures/source-replay.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const groupID = 'registry-peer'
 const source = { groupID, incarnation: 1 }

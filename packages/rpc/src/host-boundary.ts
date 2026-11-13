@@ -77,6 +77,7 @@ export const capturedRecoveryHostMembers = {
 
 export const cryptoHostMembers = {
   keyRetention: 'data',
+  durableClock: 'data',
   epoch: 'host',
   exportSecret: 'host',
   wrap: 'host',
@@ -144,6 +145,7 @@ type ParamKind =
   | 'transport'
   | 'runtime'
 export const peerHostFields = {
+  durableVersion: 'data',
   hub: 'transport',
   sourceWire: 'data',
   onSourceRevoked: 'callback',
@@ -196,6 +198,62 @@ export const peerHostFields = {
   onSubscribeFailed: 'callback',
   onReceiveEnded: 'callback',
 } as const satisfies Record<keyof Params | keyof GroupPeerMLSParams, ParamKind>
+
+export type DurableWriterKind = 'writer' | 'none'
+export const peerDurableWriters = {
+  durableVersion: 'none', // Clock identity only.
+  hub: 'none', // Transport only.
+  sourceWire: 'none', // Source authority only.
+  onSourceRevoked: 'none', // Host notification.
+  runtime: 'none', // Runtime primitives.
+  crypto: 'writer',
+  mls: 'writer',
+  control: 'writer',
+  checkpoints: 'writer',
+  prepareBuild: 'writer',
+  validation: 'none', // Read-only validation.
+  readEvidence: 'none', // Read-only evidence.
+  adopt: 'writer',
+  deliverWelcome: 'none', // Host-owned delivery effect.
+  recoveryTarget: 'none', // Routing data.
+  manualRecovery: 'none', // Authority data.
+  recoveryOnly: 'none', // Mode data.
+  onConfirmedRecovery: 'none', // Host notification.
+  settleAcceptedRecovery: 'writer',
+  reconcileConfirmedRecovery: 'none', // Recovery identity data.
+  reconcileAcceptedRecovery: 'writer',
+  continuation: 'none', // Continuation data.
+  completion: 'writer',
+  recoveryCompletion: 'writer',
+  operationTimeoutMs: 'none', // Timing data.
+  anchorStore: 'writer',
+  appCursorStore: 'writer',
+  appOutbox: 'writer',
+  appPublication: 'writer',
+  appOutboxLimit: 'none', // Capacity data.
+  onAppOutboxCleared: 'none', // Host notification.
+  handlers: 'none', // Host-owned handler effects.
+  openedDeliveryContext: 'none', // In-memory delivery coordination.
+  recovery: 'none', // Recovery policy data.
+  localDID: 'none', // Identity data.
+  protocols: 'none', // Protocol definitions.
+  suppress: 'none', // In-memory publication policy.
+  commitLogRetentionSeconds: 'none', // Retention data.
+  appLogRetentionSeconds: 'none', // Retention data.
+  onAppWindowPruned: 'none', // Host notification.
+  onStrand: 'none', // Host notification.
+  onSafetyEvent: 'none', // Host notification.
+  onRecovery: 'none', // Host notification.
+  onNotMember: 'none', // Host notification.
+  onOutcome: 'none', // Host notification.
+  onInternalOutcome: 'none', // Host notification.
+  internalOperations: 'writer',
+  onControlPublishError: 'none', // Host notification.
+  onAppDeliveryStalled: 'none', // Host notification.
+  onAppDeliveryResumed: 'none', // Host notification.
+  onSubscribeFailed: 'none', // Host notification.
+  onReceiveEnded: 'none', // Host notification.
+} as const satisfies Record<keyof Params | keyof GroupPeerMLSParams, DurableWriterKind>
 
 export const anchorStoreHostMembers = {
   load: 'host',

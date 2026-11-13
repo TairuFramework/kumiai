@@ -3,6 +3,7 @@ import {
   AppFrameStorageError,
   appFrameIdempotencyKey,
   decodeAppEventPlaintext,
+  durableClockOf,
   FrameEpochError,
   type GroupCrypto,
   GroupSafetyHeldError,
@@ -19,6 +20,7 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import type { UnmanagedHandleAccess } from './access.js'
+import { propagateDurableClock } from './durable-clock.js'
 import type {
   OpenAppInput,
   OpenAppResult,
@@ -187,10 +189,16 @@ export function createGroupCrypto(params: GroupCryptoParams): GroupCrypto
 export function createGroupCrypto(
   params: GroupCryptoParams | RegistryGroupCryptoParams,
 ): GroupCrypto {
+  propagateDurableClock({}, [params.access, 'pending' in params ? params.pending : undefined])
   if ('openBatch' in params.access && typeof params.access.openBatch === 'function') {
-    return createRegistryGroupCrypto(params as RegistryGroupCryptoParams)
+    return propagateDurableClock(createRegistryGroupCrypto(params as RegistryGroupCryptoParams), [
+      params.access,
+    ])
   }
-  return createLegacyGroupCrypto(params as GroupCryptoParams)
+  return propagateDurableClock(createLegacyGroupCrypto(params as GroupCryptoParams), [
+    params.access,
+    (params as GroupCryptoParams).pending,
+  ])
 }
 
 function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
@@ -335,6 +343,7 @@ export function createGroupCryptoBase(
     assertCryptoSafety(access)
   }
   return {
+    durableClock: Reflect.get(access, durableClockOf),
     keyRetention: access.keyRetention,
     epoch: () => access.epoch(),
 

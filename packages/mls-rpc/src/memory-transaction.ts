@@ -180,6 +180,8 @@ function guardedMap(params: {
 
 export function createMemoryTransaction(params: { rows: MemoryStoreRows }): MemoryDatabase {
   const committed = cloneValue(params.rows)
+  const versions = new Map<string, number>()
+  const bump = (groupID: string) => versions.set(groupID, (versions.get(groupID) ?? 0) + 1)
   const acquireGroup = groupQueue()
   const acquireDevice = queue()
   const pending = new Set<{ scope: Scope; waiting(): void }>()
@@ -193,6 +195,7 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
     }
   }
   const db: MemoryDatabase = {
+    writeVersion: (groupID) => versions.get(groupID) ?? 0,
     snapshot(groupID) {
       if (groupID === undefined) return cloneValue(committed)
       const rows: MemoryStoreRows = {}
@@ -219,7 +222,10 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
           const rows = committed['group-owner'] ?? new Map<string, unknown>()
           committed['group-owner'] = rows
           const key = groupOwnerKey(scope.groupID)
-          if (!rows.has(key)) rows.set(key, { mutationID: null, revision: 0 })
+          if (!rows.has(key)) {
+            rows.set(key, { mutationID: null, revision: 0 })
+            bump(scope.groupID)
+          }
         }
         release()
         if (!failed) return
@@ -372,6 +378,12 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         },
       }
       const merge = () => {
+        if (
+          scope.groupID !== null &&
+          [...touched].some(([name, value]) => !deviceNamespaces.has(name) && value.keys.size !== 0)
+        )
+          bump(scope.groupID)
+
         for (const [name, { rows, keys }] of touched) {
           const target = committed[name] ?? new Map<string, unknown>()
           committed[name] = target
@@ -487,6 +499,10 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
     committed[namespace] = rows
     if (value === undefined) rows.delete(key)
     else rows.set(key, cloneValue(value))
+    if (groupNamespaces.has(namespace)) {
+      const address: unknown = JSON.parse(key)
+      if (Array.isArray(address) && typeof address[0] === 'string') bump(address[0])
+    }
   })
   return db
 }

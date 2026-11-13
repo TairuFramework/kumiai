@@ -8,7 +8,7 @@ import {
   type GroupHandle,
 } from '@kumiai/mls'
 import { openWelcome } from '@kumiai/mls-hub'
-import { createGroupPeer, type LogHub } from '@kumiai/rpc'
+import type { LogHub } from '@kumiai/rpc'
 import type { ConformanceWelcomeRestoreFixture } from '@kumiai/rpc-conformance'
 import { expect } from 'vitest'
 
@@ -29,6 +29,7 @@ import { registryHandle } from './registry-welcome.js'
 import { savedEntry } from './restore-quarantine.js'
 import { flushReady } from './source-executor.js'
 import { installSeed, makeStorageSeed } from './storage-seed.js'
+import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js'
 
 const { FakeHub } = (await import(
   new URL('../../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href

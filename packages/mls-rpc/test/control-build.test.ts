@@ -14,6 +14,7 @@ import {
   type AdoptionExpected,
   applyChanges,
   asLogPosition,
+  bindDurableClock,
   type ControlSlot,
   ControlWriteNotCommittedError,
   digestAppliedCommit,
@@ -31,6 +32,7 @@ import { simpleHandleAccess } from '../src/access.js'
 import { createControlBuildPort, createPersistenceBuildSaver } from '../src/control-build.js'
 import { controlCompatible } from '../src/control-compat.js'
 import { decodeControlJournal, encodeControlJournal } from '../src/control-journal.js'
+import { groupDurableVersion } from '../src/durable-clock.js'
 import { memoryFaults } from '../src/memory-faults.js'
 import { createMemoryGroupPersistence } from '../src/memory-group-persistence.js'
 import { createIncarnationStores } from '../src/memory-incarnation-stores.js'
@@ -141,16 +143,19 @@ async function setup(member?: RealMember, ownershipContext?: OwnershipContextPor
     { putOperations: [intent], cursor: { position: null, epoch: seed.state.epoch } },
     'intent',
   )
-  const access = simpleHandleAccess({
-    key,
-    handle: () => handle,
-    adopt: () => {},
-    stateVersion: async () => {
-      const state = await groups.loadState(key)
-      if (state === null) throw new Error('missing state row')
-      return state.version
-    },
-  })
+  const access = bindDurableClock(
+    groupDurableVersion(groups, key.groupID),
+    simpleHandleAccess({
+      key,
+      handle: () => handle,
+      adopt: () => {},
+      stateVersion: async () => {
+        const state = await groups.loadState(key)
+        if (state === null) throw new Error('missing state row')
+        return state.version
+      },
+    }),
+  )
   let nestedAccessCalls = 0
   let owned = false
   const read = access.read
@@ -224,7 +229,7 @@ async function setup(member?: RealMember, ownershipContext?: OwnershipContextPor
       access,
       control,
       build: builder,
-      saveBuilt,
+      saveBuilt: bindDurableClock(groupDurableVersion(groups, key.groupID), saveBuilt),
       now,
       newID: () => crypto.randomUUID(),
       runtime: sealRuntime,

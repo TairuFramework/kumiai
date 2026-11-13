@@ -4,7 +4,6 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
 import type { PendingAppFrame } from '../src/crypto.js'
-import { createGroupPeer } from '../src/peer.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -14,6 +13,7 @@ import { createFakeCrypto, createTestCompletion, fakeEpochSecret } from './fixtu
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { chat, memoryOperationHost } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 function deferred() {
   let resolve = () => {}

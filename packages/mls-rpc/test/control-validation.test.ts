@@ -40,7 +40,6 @@ import {
   type ControlValidationPort,
   commitTopic,
   controlBatch,
-  createGroupPeer,
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
@@ -105,6 +104,7 @@ import {
 } from './fixtures/sealed-memory-mls.js'
 import { createControlCrashHarness } from './fixtures/storage-persistence.js'
 import { installSeed, makeStorageSeed } from './fixtures/storage-seed.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 for (const mode of ['real-mls', 'double'] as const) {
   test(`ready control refuses an injected source version conflict (${mode})`, async () => {

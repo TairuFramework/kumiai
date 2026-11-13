@@ -2,11 +2,13 @@ import {
   type AppCompletionCoverage,
   type AppCompletionCoverageSource,
   type BatchBudget,
+  bindDurableClock,
   type HandlerCompletion,
   registerAppCompletionCoverage,
   sortPendingAppFrames,
 } from '@kumiai/rpc'
 
+import { groupDurableVersion } from './durable-clock.js'
 import {
   coordinatorBinding,
   type EntryCapability,
@@ -499,6 +501,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
       },
     }
   })
+  bindDurableClock(groupDurableVersion(capability, key.groupID), completion)
   cached.set(cacheKey, completion)
   return completion
 }

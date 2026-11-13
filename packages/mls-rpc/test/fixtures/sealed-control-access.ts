@@ -7,10 +7,12 @@ import {
   restrictCommitAuthoring,
 } from '@kumiai/mls'
 import type { AdoptionWrite, ControlStore } from '@kumiai/rpc'
+import { bindDurableClock } from '@kumiai/rpc'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
+import { groupDurableVersion } from '../../src/durable-clock.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
 import type { GroupKey, GroupPersistence, MemoryTransaction } from '../../src/persistence-types.js'
 import { nextChange, writeInstallationCheckpoint } from './storage-seed.js'
@@ -209,7 +211,10 @@ export async function createSealedControlAccess(
     },
   }
   return {
-    access,
+    access: bindDurableClock(
+      groupDurableVersion(groups, key.groupID),
+      access,
+    ) as UnmanagedHandleAccess,
     live: () => live,
     fault: (value: AdoptionFault) => {
       fault = value

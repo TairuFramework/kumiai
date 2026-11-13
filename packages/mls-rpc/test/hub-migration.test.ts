@@ -5,7 +5,6 @@ import {
   type CheckpointRecord,
   type ControlSnapshot,
   canMoveCurrent,
-  createGroupPeer,
   encodeAppAAD,
   type GroupKey,
   type LogHub,
@@ -32,6 +31,7 @@ import {
 } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const key = { groupID: 'hub-migration', incarnation: 1 }
 const binding = { targetID: 'registry-recovery-hub', commitTopicID: `commits/${key.groupID}` }

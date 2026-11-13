@@ -2,12 +2,18 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { normalizeDID } from '@kokuin/token'
 import { decodeClientState, decodeEpochRosterFact, type GroupHandle } from '@kumiai/mls'
 import type { MemoryStoreRows, MemoryTransaction, PendingAppFrame } from '@kumiai/mls-rpc'
-import type { AppCursorStore, HandlerCompletion } from '@kumiai/rpc'
+import {
+  type AppCursorStore,
+  bindDurableClock,
+  type DurableClock,
+  type HandlerCompletion,
+} from '@kumiai/rpc'
 
 import {
   currentCheckpointFact,
   prepareCheckpointInstallationFromTrust,
 } from '../../../packages/mls-rpc/src/checkpoint-capture.js'
+import { groupDurableVersion } from '../../../packages/mls-rpc/src/durable-clock.js'
 import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
 import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
 import {
@@ -64,6 +70,7 @@ export async function readMemberSnapshot(bytes: Uint8Array, key: StateStore['con
 }
 
 export type MemberPersistence = {
+  clock: DurableClock
   stateStore: StateStore
   completion: HandlerCompletion<MemoryTransaction>
   cursor: AppCursorStore & { stored: AppCursorStore['load'] }
@@ -288,7 +295,9 @@ export function createMemberPersistence(
         : { state: record.state, ledger: record.ledger }
     },
   }
+  const clock = groupDurableVersion(persistence, key.groupID)
   const member: MemberPersistence = {
+    clock,
     stateStore,
     completion,
     cursor: { ...cursor, stored: cursor.load },
@@ -303,6 +312,17 @@ export function createMemberPersistence(
       complete: (id: string) => completion.complete([id]),
     },
   }
+  for (const writer of [
+    stateStore,
+    stateStore.control,
+    stateStore.appOutbox,
+    stateStore.save,
+    stateStore.prepareApp,
+    stateStore.saveOpened,
+    member.pending,
+    member.cursor,
+  ])
+    bindDurableClock(clock, writer)
   members.set(base.database, member)
   members.set(database, member)
   backings.set(member, {

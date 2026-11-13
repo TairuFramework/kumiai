@@ -4,6 +4,7 @@ import {
   type ConformanceAppOutbox,
   type ConformanceCryptoMember,
   type ConformanceMLSMember,
+  createVersionedDoubles,
   testAnchorStoreConformance,
   testAppOutboxConformance,
   testForkRecoveryConformance,
@@ -110,18 +111,19 @@ testPendingGroupCryptoConformance({
       records: new Map<string, PendingAppFrame>(),
       fail: false,
     }
-    const pending = {
-      persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
+    const versioned = createVersionedDoubles()
+    const pending = versioned.bind({
+      persistOpened: versioned.write(async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
         if (store.fail) throw new Error('database unavailable')
         store.state = state.slice()
         store.records.set(record.frame.id, record)
-      },
+      }),
       list: async () => [...store.records.values()],
-      complete: async (recordID: string) => {
+      complete: versioned.write(async (recordID: string) => {
         store.records.delete(recordID)
-      },
-    }
+      }),
+    })
     const sender = createFakeCrypto({ epoch: 1, localDID: 'did:key:alice' })
     const receiver = createFakeCrypto({ epoch: 1, localDID: 'did:key:bob', pending })
     store.state = receiver.saveState()
@@ -137,6 +139,7 @@ testPendingGroupCryptoConformance({
       },
       saveHandle: async () => {
         store.state = receiver.saveState()
+        versioned.externalWrite()
       },
       liveContextOwned: () => true,
       liveState: () => receiver.saveState(),

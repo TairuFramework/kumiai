@@ -23,6 +23,7 @@ import type {
 import {
   applyResolved,
   assertOpenedDeliveryEntry,
+  bindDurableClock,
   controlSafetyHeld,
   isHardControlHold,
   type OpenedDeliveryContext,
@@ -32,6 +33,7 @@ import {
 
 import { createAutoRotationScheduler } from './auto-rotation.js'
 import { createRegistryCheckpointService } from './checkpoint.js'
+import { groupDurableVersion } from './durable-clock.js'
 import { handlerCompletionForEntry } from './handler-completion.js'
 import {
   type ManualRecoveryStore,
@@ -623,112 +625,120 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       const sourceWire = await registry.sourceWire(requested)
       if (disposed || generation !== retirementGeneration) return
       buildToken = token
-      creating = params.createPeer(
-        { ...requested },
-        {
-          mls,
-          sourceWire,
-          onSourceRevoked(error) {
-            if (disposed || generation !== retirementGeneration) return
-            revokedError = error
-            // Completion survives closure; teardown would cancel the closing entry and its drain.
-            status = statusWithPrecedence(status, { kind: 'source-revoked', error })
-            startingScheduler?.stop()
-            for (const scheduler of schedulers.values()) scheduler.stop()
-          },
-          onReceiveEnded(ended) {
-            if (disposed || buildToken !== token || token.ended !== undefined) return
-            token.ended = { ...ended }
-            status = statusWithPrecedence(status, { kind: 'receive-ended', ...token.ended })
-            try {
-              params.onReceiveEnded?.(ended)
-            } catch {
-              // Host diagnostics cannot interrupt the lane's terminal notice.
-            }
-          },
-          completion: handlerCompletionForEntry({
-            capability: capability.entry,
-            binding: capability.binding,
-            key: requested,
-          }),
-          openedDeliveryContext,
-          internalOperations: startingScheduler ?? undefined,
-          ...(authority === undefined
-            ? {}
-            : {
-                manualRecovery: authority,
-                control: manualStore?.manualRecoveryControl(authority.authorisationID),
-              }),
-          ...(selectedTarget === null
-            ? {}
-            : { hub: selectedTarget.hub, recoveryTarget: { ...target } }),
-          checkpoints: createRegistryCheckpointService(registry, requested),
-          recoveryOnly,
-          target: { ...target },
-          onConfirmedRecovery,
-          onRecovery,
-          onNotMember: async (input) => {
-            await track(
-              createNotMemberHandler({
-                registry,
-                key: requested,
-                recovery: params.recovery,
-                current: () =>
-                  !disposed &&
-                  generation === retirementGeneration &&
-                  sameStoredValue(key, requested),
-              })(input),
-            )
-            await refreshCondition()
-          },
-          settleAcceptedRecovery,
-          reconcileAcceptedRecovery: async (record, reply) => {
-            const saved = await coordinator.readRecoveryRecord(manual?.source ?? key, manualID())
-            if (
-              reconcileConfirmedRecovery !== record.id ||
-              record.stage !== 'confirmed' ||
-              !sameStoredValue(saved, record)
-            )
-              throw new GroupStateConflictError('Accepted recovery changed before recapture')
-            const resolved = await coordinator.resolveRecoverySwitch(record)
-            if (resolved.kind !== 'rolled-back') return { kind: 'retry' }
-            if (record.forkRecovery !== undefined) {
-              if (
-                !(await coordinator.checkForkRecoveryCapture(
-                  {
-                    attempt: {
-                      id: record.id,
-                      source: record.source.key,
-                      forkRecovery: record.forkRecovery,
-                    },
-                    reply,
-                  },
-                  params.recovery,
-                ))
-              )
-                return { kind: 'retry', reason: 'target-behind' }
-              return await coordinator.settleForkRecoveryCapture({ record, reply }, params.recovery)
-            }
-            const source = registrySourceExecutor(registry)
-            const binding = await source.control.admit(record.source.key, 'recovery')
-            return await reconcileRecoveryCapture({
-              executor: source.executor,
-              request: {
-                binding,
-                command: 'recovery.reconcile',
-                input: [record, reply],
-              },
-            })
-          },
-          reconcileConfirmedRecovery,
-          continuation,
-          recoveryCompletion:
-            continuation === null
-              ? null
-              : (input) =>
-                  params.continuation.finishRecoveryContinuation({ ...input, continuation }),
+      const options: RegistryPeerOptions<TTx> = {
+        mls,
+        sourceWire,
+        onSourceRevoked(error) {
+          if (disposed || generation !== retirementGeneration) return
+          revokedError = error
+          // Completion survives closure; teardown would cancel the closing entry and its drain.
+          status = statusWithPrecedence(status, { kind: 'source-revoked', error })
+          startingScheduler?.stop()
+          for (const scheduler of schedulers.values()) scheduler.stop()
         },
-      )
+        onReceiveEnded(ended) {
+          if (disposed || buildToken !== token || token.ended !== undefined) return
+          token.ended = { ...ended }
+          status = statusWithPrecedence(status, { kind: 'receive-ended', ...token.ended })
+          try {
+            params.onReceiveEnded?.(ended)
+          } catch {
+            // Host diagnostics cannot interrupt the lane's terminal notice.
+          }
+        },
+        completion: handlerCompletionForEntry({
+          capability: capability.entry,
+          binding: capability.binding,
+          key: requested,
+        }),
+        openedDeliveryContext,
+        internalOperations: startingScheduler ?? undefined,
+        ...(authority === undefined
+          ? {}
+          : {
+              manualRecovery: authority,
+              control: manualStore?.manualRecoveryControl(authority.authorisationID),
+            }),
+        ...(selectedTarget === null
+          ? {}
+          : { hub: selectedTarget.hub, recoveryTarget: { ...target } }),
+        checkpoints: createRegistryCheckpointService(registry, requested),
+        recoveryOnly,
+        target: { ...target },
+        onConfirmedRecovery,
+        onRecovery,
+        onNotMember: async (input) => {
+          await track(
+            createNotMemberHandler({
+              registry,
+              key: requested,
+              recovery: params.recovery,
+              current: () =>
+                !disposed && generation === retirementGeneration && sameStoredValue(key, requested),
+            })(input),
+          )
+          await refreshCondition()
+        },
+        settleAcceptedRecovery,
+        reconcileAcceptedRecovery: async (record, reply) => {
+          const saved = await coordinator.readRecoveryRecord(manual?.source ?? key, manualID())
+          if (
+            reconcileConfirmedRecovery !== record.id ||
+            record.stage !== 'confirmed' ||
+            !sameStoredValue(saved, record)
+          )
+            throw new GroupStateConflictError('Accepted recovery changed before recapture')
+          const resolved = await coordinator.resolveRecoverySwitch(record)
+          if (resolved.kind !== 'rolled-back') return { kind: 'retry' }
+          if (record.forkRecovery !== undefined) {
+            if (
+              !(await coordinator.checkForkRecoveryCapture(
+                {
+                  attempt: {
+                    id: record.id,
+                    source: record.source.key,
+                    forkRecovery: record.forkRecovery,
+                  },
+                  reply,
+                },
+                params.recovery,
+              ))
+            )
+              return { kind: 'retry', reason: 'target-behind' }
+            return await coordinator.settleForkRecoveryCapture({ record, reply }, params.recovery)
+          }
+          const source = registrySourceExecutor(registry)
+          const binding = await source.control.admit(record.source.key, 'recovery')
+          return await reconcileRecoveryCapture({
+            executor: source.executor,
+            request: {
+              binding,
+              command: 'recovery.reconcile',
+              input: [record, reply],
+            },
+          })
+        },
+        reconcileConfirmedRecovery,
+        continuation,
+        recoveryCompletion:
+          continuation === null
+            ? null
+            : (input) => params.continuation.finishRecoveryContinuation({ ...input, continuation }),
+      }
+      const clock = groupDurableVersion(capability.entry, requested.groupID)
+      for (const key of [
+        'completion',
+        'internalOperations',
+        'control',
+        'checkpoints',
+        'settleAcceptedRecovery',
+        'reconcileAcceptedRecovery',
+        'recoveryCompletion',
+      ] as const) {
+        const writer = options[key]
+        if (writer != null) bindDurableClock(clock, writer)
+      }
+      creating = params.createPeer({ ...requested }, options)
       try {
         peer = await creating
       } finally {

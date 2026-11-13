@@ -408,6 +408,7 @@ export type ConformancePrepared<T> = {
 }
 export type ConformanceEntryCapability<TTx extends ConformanceGroupTransaction> = {
   finaliseCertifiedApp(key: ConformanceGroupKey, seq: number): Promise<void>
+  writeVersion(groupID: string): number
   assertRoot(): void
   observe(
     groupID: string,
@@ -486,6 +487,7 @@ export type ConformanceMemoryTransaction = ConformanceGroupTransaction & {
 }
 
 export type ConformanceMemoryDatabase = {
+  writeVersion(groupID: string): number
   transact<TValue>(
     scope: { groupID: string | null; devicePackages: boolean },
     fn: (tx: ConformanceMemoryTransaction) => Promise<TValue>,
@@ -599,7 +601,7 @@ export type ConformancePersistenceFixture<TPorts> = {
         ? TTx
         : never
     >,
-    'read' | 'run'
+    'read' | 'run' | 'writeVersion'
   >
   constructPrepareStores(key: ConformanceGroupKey): ConformanceFixtureGroupStores<TPorts>
   ports: TPorts

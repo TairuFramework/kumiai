@@ -2,7 +2,6 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import {
-  createGroupPeer,
   DEFAULT_APP_LOG_RETENTION_SECONDS,
   DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
 } from '../src/peer.js'
@@ -21,6 +20,7 @@ import {
   memoryOperationHost,
   type Protocols,
 } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const flush = () => new Promise((r) => setTimeout(r, 30))
 

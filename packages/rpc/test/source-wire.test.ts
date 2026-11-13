@@ -5,7 +5,6 @@ import type { ControlChanges } from '../src/control/types.js'
 import { bindControlBatch, publicControlSnapshot } from '../src/control-batch.js'
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHubMux } from '../src/hub-mux.js'
-import { createGroupPeer } from '../src/peer.js'
 import { commitTopic } from '../src/topic.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -19,6 +18,7 @@ import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { makeMLSPeer, memoryOperationHost } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 function deferred() {
   let resolve!: () => void

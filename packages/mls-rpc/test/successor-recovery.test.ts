@@ -1,6 +1,5 @@
 import {
   type CheckpointRecord,
-  createGroupPeer,
   decodeHandshakeFrame,
   encodeHandshakeFrame,
   encodeRecoveryRequest,
@@ -30,6 +29,7 @@ import {
   registryFixtureMutateControl,
   registryFixtureSafetyParams,
 } from './fixtures/registry.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href

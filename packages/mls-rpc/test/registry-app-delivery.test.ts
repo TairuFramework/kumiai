@@ -1,7 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import {
   APP_TOPIC_LABEL,
-  createGroupPeer,
   encodeAppAAD,
   frameID,
   type GroupProcedureHandlers,
@@ -17,6 +16,7 @@ import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { restoreHost } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const chat = {
   'chat/posted': { type: 'event', retain: 'log', data: { type: 'object' } },

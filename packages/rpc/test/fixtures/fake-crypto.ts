@@ -1,3 +1,4 @@
+import { createVersionedDoubles } from '@kumiai/rpc-conformance'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { fromUTF, toUTF } from '@sozai/codec'
@@ -18,6 +19,7 @@ import {
   type PreOpenAppFrameRef,
   sortPendingAppFrames,
 } from '../../src/crypto.js'
+import { bindDurableClock, type DurableClock, durableClockOf } from '../../src/durable-clock.js'
 import type { GroupTransaction, HandlerCompletion } from '../../src/handler-completion.js'
 import { LedgerEntryRefusedError } from '../../src/ledger-entries.js'
 import { decodeMemoryCommit } from './memory-group-mls.js'
@@ -400,6 +402,15 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     })()
   }
   const pending = options.pending
+  let durableClock =
+    pending == null ? undefined : (Reflect.get(pending, durableClockOf) as DurableClock | undefined)
+  if (pending !== undefined && durableClock === undefined) {
+    const fixture = createVersionedDoubles()
+    pending.persistOpened = fixture.write(pending.persistOpened.bind(pending))
+    pending.complete = fixture.write(pending.complete.bind(pending))
+    fixture.bind(pending)
+    durableClock = fixture.clock
+  }
 
   /**
    * The ledger-entry seal, modelled as a keystream XOR under a key derived from the epoch's
@@ -474,7 +485,8 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     return entryStream(ciphertext, key)
   }
 
-  return {
+  const crypto: FakeCrypto = {
+    durableClock,
     get starts() {
       return { ...starts }
     },
@@ -516,13 +528,18 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       }
     },
   }
+  if (durableClock !== undefined) {
+    if (crypto.pending !== undefined) bindDurableClock(durableClock, crypto.pending)
+    return bindDurableClock(durableClock, crypto)
+  }
+  return crypto
 }
 
 export function createTestCompletion(
   key: GroupKey = { groupID: 'handler-test', incarnation: 1 },
   pending?: PendingAppFrames,
 ): HandlerCompletion<GroupTransaction> {
-  return {
+  const completion: HandlerCompletion<GroupTransaction> = {
     key,
     async complete(ids) {
       if (pending === undefined && ids.length !== 0) throw new Error('No pending frame store')
@@ -532,6 +549,9 @@ export function createTestCompletion(
       throw new Error('Transactional completion requires a persistence fixture')
     },
   }
+  const clock =
+    pending == null ? undefined : (Reflect.get(pending, durableClockOf) as DurableClock | undefined)
+  return clock === undefined ? completion : bindDurableClock(clock, completion)
 }
 
 export function completeTestRecord(

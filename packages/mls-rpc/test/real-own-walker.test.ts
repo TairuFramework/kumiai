@@ -8,7 +8,6 @@ import {
   HANDSHAKE_KIND,
   type Operation,
 } from '@kumiai/rpc'
-import { createGroupPeerWithControlWalk } from '@kumiai/rpc/testing'
 import { expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -25,6 +24,7 @@ import { createRealGroup, createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { requireValue } from './fixtures/require-value.js'
+import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href

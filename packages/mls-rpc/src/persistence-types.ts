@@ -199,6 +199,7 @@ export type MemoryStoreRows = Record<string, Map<string, unknown>>
 export type MemoryTransaction = GroupTransaction & { rows: MemoryStoreRows }
 
 export type MemoryDatabase = {
+  writeVersion(groupID: string): number
   transact<TValue>(
     scope: { groupID: string | null; devicePackages: boolean },
     fn: (tx: MemoryTransaction) => Promise<TValue>,
@@ -299,6 +300,7 @@ type FixtureEntryReads<TPorts> = Omit<EntryReads, 'control' | 'checkpoints'> & {
 
 export type PersistenceFixture<TPorts> = {
   entry(): {
+    writeVersion(groupID: string): number
     read<T>(groupID: string, fn: (reads: FixtureEntryReads<TPorts>) => Promise<T>): Promise<T>
     run<P, T>(
       request: Pick<GroupTransition, 'groupID' | 'mutationID'>,

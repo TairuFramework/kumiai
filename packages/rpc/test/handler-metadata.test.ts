@@ -7,7 +7,6 @@ import * as laneModule from '../src/app-lane.js'
 import * as boundaryModule from '../src/host-boundary.js'
 import * as openedModule from '../src/opened-delivery.js'
 import { bindOpenedDelivery } from '../src/opened-delivery.js'
-import { createGroupPeer } from '../src/peer.js'
 import {
   completeTestRecord,
   createFakeCrypto,
@@ -16,6 +15,7 @@ import {
 import { FakeHub } from './fixtures/fake-hub.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { makeMLSPeer } from './fixtures/peer.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 vi.mock('../src/app-lane.js', async (original) => {
   const module = await original<typeof laneModule>()

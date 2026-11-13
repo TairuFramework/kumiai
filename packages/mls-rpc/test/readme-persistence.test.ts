@@ -15,6 +15,7 @@ import type {
   ResyncProof,
   SourceWireGate,
 } from '@kumiai/rpc'
+import { bindDurableClock, durableClockOf } from '@kumiai/rpc'
 import ts from 'typescript'
 import { expect, expectTypeOf, test } from 'vitest'
 
@@ -343,14 +344,17 @@ test.each(mlsExamples)('documented MLS reads the stored identity (example %#)', 
   const member = group.members[0]
   if (member === undefined) throw new Error('Missing member')
   const stored = createTransactionalStore(member.handle)
-  const access = simpleHandleAccess({
-    key: stored.control.key,
-    handle: () => member.handle,
-    adopt: (next) => {
-      member.handle = next
-    },
-    stateVersion: () => stored.snapshot().revision,
-  })
+  const access = bindDurableClock(
+    Reflect.get(stored.control, durableClockOf),
+    simpleHandleAccess({
+      key: stored.control.key,
+      handle: () => member.handle,
+      adopt: (next) => {
+        member.handle = next
+      },
+      stateVersion: () => stored.snapshot().revision,
+    }),
+  )
   const mls = runInNewContext(`(${example})`, {
     createGroupMLS,
     access,
@@ -375,14 +379,17 @@ test.each([false, true])('ordinary source preserves nullable identity (%s)', asy
   const member = group.members[0]
   if (member === undefined) throw new Error('Missing member')
   const stored = createTransactionalStore(member.handle)
-  const access = simpleHandleAccess({
-    key: stored.control.key,
-    handle: () => member.handle,
-    adopt: (next) => {
-      member.handle = next
-    },
-    stateVersion: () => stored.snapshot().revision,
-  })
+  const access = bindDurableClock(
+    Reflect.get(stored.control, durableClockOf),
+    simpleHandleAccess({
+      key: stored.control.key,
+      handle: () => member.handle,
+      adopt: (next) => {
+        member.handle = next
+      },
+      stateVersion: () => stored.snapshot().revision,
+    }),
+  )
   const dependencies = testGroupMLSDependencies(access, stored.control)
   const expected = await dependencies.readRecoverySource()
   if (lost) expected.identity = null

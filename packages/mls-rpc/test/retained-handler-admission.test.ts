@@ -1,9 +1,10 @@
-import { createGroupPeer, type GroupPeer } from '@kumiai/rpc'
+import type { GroupPeer } from '@kumiai/rpc'
 import { expect, test } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
 import { createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 test.each(['real-mls', 'double'] as const)(
   'retained handlers require atomic pending storage at construction (%s)',

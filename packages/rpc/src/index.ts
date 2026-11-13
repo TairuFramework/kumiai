@@ -262,6 +262,12 @@ export {
   type LogPosition,
 } from './cursor.js'
 export {
+  bindDurableClock,
+  type DurableClock,
+  DurableClockError,
+  durableClockOf,
+} from './durable-clock.js'
+export {
   AppEntryTooLargeError,
   AppOutboxFullError,
   ControlSafetyImmutableError,

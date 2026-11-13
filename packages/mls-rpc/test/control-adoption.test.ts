@@ -10,6 +10,7 @@ import * as rpc from '@kumiai/rpc'
 import {
   type AdoptionWrite,
   asLogPosition,
+  bindDurableClock,
   type ControlSlot,
   decodeCommitFrame,
   decodeHandshakeFrame,
@@ -27,6 +28,7 @@ import { simpleHandleAccess } from '../src/access.js'
 import { createControlAdoptionPort } from '../src/control-adoption.js'
 import { createControlBuildPort, createPersistenceBuildSaver } from '../src/control-build.js'
 import { decodeControlJournal, encodeControlJournal } from '../src/control-journal.js'
+import { groupDurableVersion } from '../src/durable-clock.js'
 import { createMemoryGroupPersistence } from '../src/memory-group-persistence.js'
 import { createMemoryTransaction } from '../src/memory-transaction.js'
 import { createGroupMLS } from '../src/mls.js'
@@ -471,80 +473,83 @@ test('2.1 adoption rolls back and co-commits trust spent anchor and opaque side 
   let rollback = true
   let holdDuringPersist = false
   let holdInsideTransaction = false
-  const access = simpleHandleAccess({
-    handle: () => current,
-    adopt: (next) => {
-      current = next
-    },
-    key: seed.key,
-    stateVersion: async () => (await groups.loadState(seed.key))?.version ?? 0,
-    persist: async (next, write) => {
-      if (write === undefined) throw new Error('Missing adoption write')
-      if (holdDuringPersist)
-        await groups
-          .ports(seed.key)
-          .control.apply(
-            { controlHold: { reason: 'unsupported-version', position: asLogPosition('held') } },
-            'hold-in-persist',
-          )
-      await groups.transition(
-        await nextChange(groups, seed.key.groupID, write.mutationID),
-        async (stores) => {
-          const rows = stores.incarnation(1)
-          const state = await rows.state.load()
-          if (state === null || state.deleted || state.version !== write.expected?.stateVersion)
-            throw Object.assign(new Error('Stale state'), { name: 'ControlAdoptionMovedError' })
-          const trust = await stores.trust.load()
-          if (trust === null) throw new Error('Missing trust')
-          await stores.trust.save({
-            ...trust,
-            installed: {
-              ...seed.key,
-              epoch: Number(next.epoch),
-              authenticator: next.state.keySchedule.epochAuthenticator,
-            },
-            signerTree: next.state.ratchetTree,
-            registry: next.registry,
-            credential: next.credential,
-            ledger: next.ledgerTokens,
-          })
-          await writeInstallationCheckpoint(stores, {
-            key: seed.key,
-            handle: next,
-            mutationID: write.mutationID,
-            stateVersion: state.version + 1,
-          })
-          if (holdInsideTransaction)
-            await rows.control.apply(
-              {
-                controlHold: {
-                  reason: 'unsupported-version',
-                  position: asLogPosition('held-in-tx'),
-                },
-              },
-              write.mutationID,
+  const access = bindDurableClock(
+    groupDurableVersion(groups, seed.key.groupID),
+    simpleHandleAccess({
+      handle: () => current,
+      adopt: (next) => {
+        current = next
+      },
+      key: seed.key,
+      stateVersion: async () => (await groups.loadState(seed.key))?.version ?? 0,
+      persist: async (next, write) => {
+        if (write === undefined) throw new Error('Missing adoption write')
+        if (holdDuringPersist)
+          await groups
+            .ports(seed.key)
+            .control.apply(
+              { controlHold: { reason: 'unsupported-version', position: asLogPosition('held') } },
+              'hold-in-persist',
             )
-          await rows.state.save(
-            {
-              ...state,
-              version: state.version + 1,
-              epoch: Number(next.epoch),
-              epochAuthenticator: next.state.keySchedule.epochAuthenticator,
-              state: encodeClientState(next.state),
+        await groups.transition(
+          await nextChange(groups, seed.key.groupID, write.mutationID),
+          async (stores) => {
+            const rows = stores.incarnation(1)
+            const state = await rows.state.load()
+            if (state === null || state.deleted || state.version !== write.expected?.stateVersion)
+              throw Object.assign(new Error('Stale state'), { name: 'ControlAdoptionMovedError' })
+            const trust = await stores.trust.load()
+            if (trust === null) throw new Error('Missing trust')
+            await stores.trust.save({
+              ...trust,
+              installed: {
+                ...seed.key,
+                epoch: Number(next.epoch),
+                authenticator: next.state.keySchedule.epochAuthenticator,
+              },
+              signerTree: next.state.ratchetTree,
+              registry: next.registry,
+              credential: next.credential,
               ledger: next.ledgerTokens,
-            },
-            write.expected,
-          )
-          await rows.control.apply(write.changes, write.mutationID)
-          const anchor = await rows.anchor.load()
-          if (anchor?.pending !== undefined && anchor.pending.advance === write.anchorLanded)
-            await rows.anchor.save({ ...anchor, pending: { ...anchor.pending, landed: true } })
-          stores.tx.rows.side?.set('handler', new Uint8Array([7]))
-          if (rollback) throw new Error('coupled rollback')
-        },
-      )
-    },
-  })
+            })
+            await writeInstallationCheckpoint(stores, {
+              key: seed.key,
+              handle: next,
+              mutationID: write.mutationID,
+              stateVersion: state.version + 1,
+            })
+            if (holdInsideTransaction)
+              await rows.control.apply(
+                {
+                  controlHold: {
+                    reason: 'unsupported-version',
+                    position: asLogPosition('held-in-tx'),
+                  },
+                },
+                write.mutationID,
+              )
+            await rows.state.save(
+              {
+                ...state,
+                version: state.version + 1,
+                epoch: Number(next.epoch),
+                epochAuthenticator: next.state.keySchedule.epochAuthenticator,
+                state: encodeClientState(next.state),
+                ledger: next.ledgerTokens,
+              },
+              write.expected,
+            )
+            await rows.control.apply(write.changes, write.mutationID)
+            const anchor = await rows.anchor.load()
+            if (anchor?.pending !== undefined && anchor.pending.advance === write.anchorLanded)
+              await rows.anchor.save({ ...anchor, pending: { ...anchor.pending, landed: true } })
+            stores.tx.rows.side?.set('handler', new Uint8Array([7]))
+            if (rollback) throw new Error('coupled rollback')
+          },
+        )
+      },
+    }),
+  )
   const control = groups.ports(seed.key).control
   const intent: Operation & { stage: 'intent' } = {
     id: 'coupled',

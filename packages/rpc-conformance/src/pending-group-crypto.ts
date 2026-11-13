@@ -173,6 +173,45 @@ async function refuses(call: () => unknown): Promise<void> {
 export function testPendingGroupCryptoConformance(params: PendingCryptoConformanceParams): void {
   const { label, createFixture, isStorageError } = params
   describe(`GroupCrypto pending conformance — ${label}`, () => {
+    test('every durable open, completion and external host write moves the clock on commit; reads and rollback do not', async () => {
+      const fixture = await createFixture('durable-clock')
+      const clock = fixture.receiver.durableClock
+      expect(clock).toBeDefined()
+      if (clock === undefined) throw new Error('Missing durable clock')
+      const start = clock.current()
+      await fixture.receiver.pending.list()
+      expect(clock.current()).toBe(start)
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'clock') })
+      fixture.failPersist(true)
+      await expect(
+        Promise.resolve().then(() =>
+          fixture.receiver.unwrap({
+            bytes: sealed,
+            frame: reference(fixture, sealed, 'clock'),
+          }),
+        ),
+      ).rejects.toThrow()
+      expect(clock.current()).toBe(start)
+      fixture.failPersist(false)
+      await fixture.receiver.unwrap({ bytes: sealed, frame: reference(fixture, sealed, 'clock') })
+      expect(clock.current()).toBeGreaterThan(start)
+      const opened = clock.current()
+      const records = await fixture.receiver.pending.list()
+      expect(clock.current()).toBe(opened)
+      const restored = await fixture.restore()
+      const restoredClock = restored.durableClock
+      expect(restoredClock).toBeDefined()
+      if (restoredClock === undefined) throw new Error('Missing restored durable clock')
+      const beforeCompletion = restoredClock.current()
+      const id = records[0]?.frame.id
+      if (id === undefined) throw new Error('Missing opened record')
+      await restored.pending.complete(id)
+      expect(restoredClock.current()).toBeGreaterThan(beforeCompletion)
+      const completed = restoredClock.current()
+      await fixture.saveHandle()
+      expect(restoredClock.current()).toBeGreaterThan(completed)
+    })
+
     test.each(['{', '{"payload":{"typ":"request","prc":"posted"}}'])(
       'malformed authenticated plaintext is a dead-frame refusal, not a storage fault: %s',
       async (text) => {

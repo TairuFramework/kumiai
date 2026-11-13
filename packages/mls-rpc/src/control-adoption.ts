@@ -11,6 +11,7 @@ import {
 import type { HandleAccess, UnmanagedControlHandleAccess } from './access.js'
 import { controlCompatible } from './control-compat.js'
 import { decodeControlJournal } from './control-journal.js'
+import { propagateDurableClock } from './durable-clock.js'
 import { sameStoredValue } from './memory-incarnation-stores.js'
 import { controlCommands } from './registry/source-control-commands.js'
 import { assertNotTerminal } from './terminal-admission.js'
@@ -24,11 +25,17 @@ type StandaloneAdoptionParams = {
 export function createControlAdoptionPort(
   params: StandaloneAdoptionParams | { access: HandleAccess; control: ControlStore },
 ): ControlAdoptionPort {
+  const clocked = propagateDurableClock({}, [params.access, params.control])
+  const finish = (port: ControlAdoptionPort) => {
+    propagateDurableClock(port.adopt, [clocked])
+    return propagateDurableClock(port, [clocked])
+  }
   const commands = controlCommands(params.access)
-  if (commands !== undefined) return { adopt: (...args) => commands.execute('control.adopt', args) }
+  if (commands !== undefined)
+    return finish({ adopt: (...args) => commands.execute('control.adopt', args) })
   if (!('restoreCandidate' in params) || !('replace' in params.access))
     throw new TypeError('Standalone adoption requires unmanaged access')
-  return createStandaloneAdoptionPort(params as StandaloneAdoptionParams)
+  return finish(createStandaloneAdoptionPort(params as StandaloneAdoptionParams))
 }
 function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): ControlAdoptionPort {
   return {

@@ -58,6 +58,7 @@ export type ConformanceGroupCryptoUnwrapParams = {
 
 /** The `GroupCrypto` of `@kumiai/rpc`, re-declared structurally. */
 export type ConformanceGroupCrypto = {
+  durableClock?: { current(): number }
   readonly keyRetention: number
   epoch: () => number
   exportSecret: (

@@ -7,7 +7,6 @@ import {
 } from '@kumiai/mls'
 import {
   commitTopic,
-  createGroupPeer,
   type InternalOperations,
   type LogHub,
   OperationRejectedError,
@@ -45,6 +44,7 @@ import {
   nextChange,
   writeInstallationCheckpoint,
 } from './fixtures/storage-seed.js'
+import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href

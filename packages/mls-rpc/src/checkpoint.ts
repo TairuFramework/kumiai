@@ -15,13 +15,19 @@ import type {
   CheckpointStatement,
   ForkNoticeEvent,
 } from '@kumiai/rpc'
-import { foldForkNotices, forkNoticeEmissions, retainForkEvidence } from '@kumiai/rpc'
+import {
+  bindDurableClock,
+  foldForkNotices,
+  forkNoticeEmissions,
+  retainForkEvidence,
+} from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 
 import { projectBranchHistory } from './branch-history.js'
 import { copyBytes } from './bytes.js'
 import { provenCheckpointFacts, readCheckpointCoverage } from './checkpoint-store.js'
+import { groupDurableVersion } from './durable-clock.js'
 import type { EntryCapability } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import { GroupStateConflictError } from './persistence-errors.js'
@@ -134,7 +140,7 @@ export function createCheckpointPort(params: {
         row.epoch === epoch,
     )
   }
-  return {
+  return bindDurableClock(groupDurableVersion(entry, key.groupID), {
     signInstalled(factID) {
       return run(async () => {
         return (
@@ -175,7 +181,7 @@ export function createCheckpointPort(params: {
       read((records) =>
         copyStoredValue(readCheckpointCoverage(groupID, groupID === key.groupID ? records : [])),
       ),
-  }
+  })
 }
 
 type CheckpointServiceParams = {
@@ -500,7 +506,7 @@ export function createCheckpointService(params: CheckpointServiceParams): Checkp
       Math.min(2147483647, Math.max(0, delay)),
     )
   }
-  return {
+  return bindDurableClock(groupDurableVersion(entry, key.groupID), {
     ...port,
     importCheckpoint: async (requestedKey, input) => {
       await act({ kind: 'import', key: { ...requestedKey }, frame: copyBytes(input) })
@@ -532,5 +538,5 @@ export function createCheckpointService(params: CheckpointServiceParams): Checkp
         remove: [...(change.remove ?? [])],
       })
     },
-  }
+  })
 }

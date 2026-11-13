@@ -11,6 +11,7 @@ import {
   withCommitPermit,
 } from '@kumiai/mls'
 import {
+  bindDurableClock,
   type ControlBuildPort,
   type ControlSlot,
   type ControlStore,
@@ -42,6 +43,7 @@ import { controlCompatible } from './control-compat.js'
 import { decodeControlJournal, encodeControlJournal } from './control-journal.js'
 import { controlBuildContexts } from './control-write-context.js'
 import { deriveEntryKey, sealEntries } from './crypto.js'
+import { groupDurableVersion, propagateDurableClock } from './durable-clock.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import {
   DisplacedGroupHandleError,
@@ -98,7 +100,7 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
 }): SaveControlBuild {
   const key = { ...params.key }
   const persistence = params.persistence
-  return async (intent, built, expected, mutationID) => {
+  const saver: SaveControlBuild = async (intent, built, expected, mutationID) => {
     if (!sameStoredValue(key, expected.key)) return 'moved'
     const journal = decodeControlJournal(built.journal)
     const lifetime = await persistence.load(key.groupID)
@@ -227,6 +229,7 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
       }
     }
   }
+  return bindDurableClock(groupDurableVersion(persistence, key.groupID), saver)
 }
 
 export type StandaloneControlBuildParams = {
@@ -251,6 +254,7 @@ export type StandaloneControlBuildParams = {
 export function createStandaloneControlBuildPort(
   params: StandaloneControlBuildParams,
 ): ControlBuildPort {
+  const clocked = propagateDurableClock({}, [params.access, params.control, params.saveBuilt])
   const normalisedSources = new WeakSet<GroupHandle['state']>()
   const read = () =>
     params.access.readControl(async (scope) => ({
@@ -260,7 +264,7 @@ export function createStandaloneControlBuildPort(
       snapshot: await scope.loadControl(params.control),
     }))
   const safetyHeld = async () => controlSafetyHeld((await read()).snapshot)
-  return {
+  const port: ControlBuildPort = {
     async prepareBuild(op, frame) {
       const capture = () => {
         return params.access.readControl(async (scope) => {
@@ -533,6 +537,8 @@ export function createStandaloneControlBuildPort(
       }
     },
   }
+  propagateDurableClock(port.prepareBuild, [clocked])
+  return propagateDurableClock(port, [clocked])
 }
 
 export type ManagedControlBuildParams = {
@@ -547,7 +553,12 @@ export type ManagedControlBuildParams = {
 export function createControlBuildPort(
   params: StandaloneControlBuildParams | ManagedControlBuildParams,
 ): ControlBuildPort {
-  if ('resolveBuild' in params) return managedControlBuild(params)
+  if ('resolveBuild' in params) {
+    const clocked = propagateDurableClock({}, [params.access, params.control])
+    const port = managedControlBuild(params)
+    propagateDurableClock(port.prepareBuild, [clocked])
+    return propagateDurableClock(port, [clocked])
+  }
   if (controlCommands(params.access) !== undefined)
     throw new TypeError('Managed builders require resolveBuild')
   return createStandaloneControlBuildPort(params)
