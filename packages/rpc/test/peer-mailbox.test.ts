@@ -401,6 +401,160 @@ describe('peer mailbox', () => {
     },
   )
 
+  test('a public subscribe waits for the peer to resume its deferred request', async () => {
+    const hub = new DurableFakeHub()
+    const subscribe = vi.spyOn(hub, 'subscribe')
+    let allowed = true
+    const { mailbox, mux, member, onSubscribeFailed } = await setup(
+      hub,
+      'bob',
+      undefined,
+      () => allowed,
+    )
+    allowed = false
+    mux.retainTopic(topicID, { retention: 120 })
+    allowed = true
+    let settled = false
+    const subscribed = Promise.resolve(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 60 }),
+    ).then(() => {
+      settled = true
+    })
+    try {
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(
+        subscribe.mock.calls.filter(([request]) => request.topicID === topicID),
+        'a public caller cannot drive a deferred internal subscribe',
+      ).toEqual([])
+      expect(settled, 'only peer resume can restart its deferred request').toBe(false)
+    } finally {
+      mux.resume()
+      await subscribed
+    }
+    expect(subscribe.mock.calls.filter(([request]) => request.topicID === topicID)).toEqual([
+      [{ subscriberDID: 'bob', topicID, retention: 120 }],
+    ])
+    expect(onSubscribeFailed).not.toHaveBeenCalled()
+    await advance(hub, member)
+  })
+
+  test('a public subscribe cannot lift the peer refusal with a different retention', async () => {
+    const hub = new DurableFakeHub()
+    const subscribe = vi.spyOn(hub, 'subscribe')
+    const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
+    mux.retainTopic(topicID, { retention: 2_592_001 })
+    await expect.poll(() => onSubscribeFailed.mock.calls.length).toBe(1)
+    const failure = onSubscribeFailed.mock.calls[0]?.[0]
+    expect(failure).toMatchObject({ topicID, permanent: true })
+    expect(failure?.error).toBeInstanceOf(RetentionExceededError)
+    await expect(mux.fetchTopic({ topicID })).rejects.toBe(failure?.error)
+
+    await expect(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 60 }),
+      'a public request must reject with the peer refusal even when its window is admissible',
+    ).rejects.toBe(failure?.error)
+    expect(
+      subscribe.mock.calls.filter(([request]) => request.topicID === topicID),
+      'a public request cannot re-ask a peer refusal',
+    ).toEqual([[{ subscriberDID: 'bob', topicID, retention: 2_592_001 }]])
+    await expect(mux.fetchTopic({ topicID })).rejects.toBe(failure?.error)
+    await expect(
+      mux.publish({ topicID, payload: new Uint8Array([4]), retain: 'log' }),
+    ).rejects.toBe(failure?.error)
+    expect(onSubscribeFailed).toHaveBeenCalledTimes(1)
+    await advance(hub, member)
+  })
+
+  test.each(
+    (['held', 'asking'] as const).flatMap((state) =>
+      [undefined, 60].flatMap((retention) => [
+        { state, retention, nextRetention: 120 },
+        { state, retention, nextRetention: 2_592_001 },
+      ]),
+    ),
+  )(
+    'an internal-only $state admission at $retention ignores later retention $nextRetention',
+    async (row) => {
+      const inner = new DurableFakeHub()
+      const entered = Promise.withResolvers<void>()
+      const finish = Promise.withResolvers<void>()
+      const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
+        if (request.topicID === topicID && request.retention === row.retention) {
+          entered.resolve()
+          await finish.promise
+        }
+        inner.subscribe(request)
+      })
+      const hub: LogHub = {
+        ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+        subscribe,
+      }
+      const { mux, member, onSubscribeFailed } = await setup(hub)
+      mux.retainTopic(topicID, { retention: row.retention })
+      await entered.promise
+      try {
+        if (row.state === 'held') {
+          finish.resolve()
+          await mux.fetchTopic({ topicID })
+        }
+        mux.retainTopic(topicID, { retention: row.nextRetention })
+      } finally {
+        finish.resolve()
+      }
+      await mux.fetchTopic({ topicID })
+      // Drain continuations registered by the second retain before asserting their effects.
+      await mux.fetchTopic({ topicID })
+      expect(
+        subscribe.mock.calls.filter(([request]) => request.topicID === topicID),
+        'internal admission keeps the first retention without sending an upgrade',
+      ).toEqual([[{ subscriberDID: 'bob', topicID, retention: row.retention }]])
+      expect(
+        onSubscribeFailed,
+        'an ignored internal retain cannot notify the host',
+      ).not.toHaveBeenCalled()
+      await advance(hub, member)
+    },
+  )
+
+  test('an internal-only asking refusal ignores a later admissible retain', async () => {
+    const inner = new DurableFakeHub()
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
+      if (request.topicID === topicID && request.retention === 2_592_001) {
+        entered.resolve()
+        await finish.promise
+      }
+      inner.subscribe(request)
+    })
+    const hub: LogHub = {
+      ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+      subscribe,
+    }
+    const { mux, member, onSubscribeFailed } = await setup(hub)
+    mux.retainTopic(topicID, { retention: 2_592_001 })
+    await entered.promise
+    try {
+      mux.retainTopic(topicID, { retention: 60 })
+    } finally {
+      finish.resolve()
+    }
+    await expect.poll(() => onSubscribeFailed.mock.calls.length).toBe(1)
+    const failure = onSubscribeFailed.mock.calls[0]?.[0]
+    expect(failure).toMatchObject({ topicID, permanent: true })
+    expect(failure?.error).toBeInstanceOf(RetentionExceededError)
+    await expect(
+      mux.fetchTopic({ topicID }),
+      'a retain during internal admission cannot replace its eventual refusal',
+    ).rejects.toBe(failure?.error)
+    expect(
+      subscribe.mock.calls.filter(([request]) => request.topicID === topicID),
+      'an internal asking request has no post-admission continuation',
+    ).toEqual([[{ subscriberDID: 'bob', topicID, retention: 2_592_001 }]])
+    await advance(hub, member)
+  })
+
   test('a public refusal preserves the peer refusal and its host notification', async () => {
     const hub = new DurableFakeHub()
     const { mailbox, mux, member, onSubscribeFailed } = await setup(hub)
