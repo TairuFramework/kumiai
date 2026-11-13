@@ -14,6 +14,7 @@ export type GroupCryptoUnwrapParams = {
   frame?: PreOpenAppFrameRef
 }
 
+import type { AdmissionContext } from './admission.js'
 import type { SafetyHold } from './control/safety.js'
 import type {
   AdoptionExpected,
@@ -521,6 +522,7 @@ export type GroupMLSOpenRecoveryVerdictParams = {
 }
 
 export type GroupMLSProcessCommitParams = {
+  admission?: AdmissionContext
   commit: Uint8Array
   context: CommitContext
 }

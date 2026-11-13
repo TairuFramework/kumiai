@@ -109,6 +109,7 @@ import {
   decodeRecoveryCandidate,
   encodeRecoveryCandidate,
 } from './recovery-codec.js'
+import { setAdmission, transferAdmission } from './registry/admission-configuration.js'
 import {
   controlCandidateRestore,
   controlSourceRestore,
@@ -1196,7 +1197,7 @@ function createGroupMLSBase(
   }
   const commands = controlCommands(access)
   if (commands !== undefined) {
-    port.processCommit = ({ commit, context }) =>
+    port.processCommit = ({ commit, context, admission }) =>
       commands.execute(
         'control.processCommit',
         {
@@ -1208,6 +1209,7 @@ function createGroupMLSBase(
           },
         },
         {
+          admission,
           now: Date.now(),
           entrySlot,
           entryLabel: registryControlEntryLabels.get(
@@ -1242,10 +1244,12 @@ export function bindMLSControlBatch(
     bindControlBatch(port, {
       key: batch.key,
       run: (input) => {
+        const { admission, ...data } = input
+        if (admission !== undefined) setAdmission(input, admission)
         let notifications: Array<() => void> = []
-        const attempt = batch.run({
-          ...input,
-          prepare: async (local) => {
+        const request = {
+          ...data,
+          prepare: async (local: Parameters<Parameters<typeof batch.run>[0]['prepare']>[0]) => {
             const preparedNotifications: Array<() => void> = []
             notifications = preparedNotifications
             const source = await local.access.readControl(async (scope) => scope.source)
@@ -1301,7 +1305,9 @@ export function bindMLSControlBatch(
               scoped.release()
             }
           },
-        })
+        }
+        transferAdmission(input, request)
+        const attempt = batch.run(request)
         return attempt.then((proven) => {
           for (const notify of notifications) {
             try {

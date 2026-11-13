@@ -1,3 +1,4 @@
+import type { AdmissionContext } from './admission.js'
 import type { AnchorSlot } from './anchor.js'
 import type { ControlLogFrame, ControlValidationPort } from './control/search.js'
 import type { consumeOwnOccurrence } from './control/slot.js'
@@ -40,6 +41,7 @@ export type ReadyControlScope = {
 export type ControlBatchBinding = {
   key: GroupKey
   run<T>(input: {
+    admission?: AdmissionContext
     source: string
     signal?: AbortSignal
     prepare(scope: ReadyControlScope): Promise<T>

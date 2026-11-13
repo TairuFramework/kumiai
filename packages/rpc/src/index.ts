@@ -1,4 +1,11 @@
 export {
+  type AdmissionContext,
+  type AppDrainPrerequisite,
+  type CoverageToken,
+  EvictionRefused,
+  type EvictionReport,
+} from './admission.js'
+export {
   type AppCompletionCoverage,
   type AppCompletionCoverageBinding,
   type AppCompletionCoverageSource,

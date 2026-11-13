@@ -50,6 +50,7 @@ import {
   recoveryRequestKey,
   releaseRecoveryRequest,
 } from './recovery-request-keys.js'
+import { transferAdmission } from './registry/admission-configuration.js'
 import { bindRegistryControlBatch, registryControlBatch } from './registry/control-batch.js'
 import { committedNext } from './registry/live-send.js'
 import {
@@ -435,7 +436,9 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       async run(input) {
         const selected = registryControlBatch(await access())
         if (selected === undefined) throw new TypeError('Missing registry control batch')
-        return await selected.run({ ...input, binding: sourceBinding })
+        const request = { ...input, binding: sourceBinding }
+        transferAdmission(input, request)
+        return await selected.run(request)
       },
     }
     bindRegistryControlBatch(lazy, batch)
@@ -621,11 +624,12 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     isLedgerComplete: async () => (await lazy.read()).ledgerComplete,
     readCommitHeader: (...args) => commands.execute('control.header', args),
     validateRecoveryCommit: (...args) => commands.execute('control.validateRecoveryCommit', args),
-    processCommit: ({ commit, context }) =>
+    processCommit: ({ commit, context, admission }) =>
       commands.execute(
         'control.processCommit',
         { commit, context },
         {
+          admission,
           now: Date.now(),
           entrySlot: params.entrySlot,
           entryLabel: registryControlEntryLabels.get(sourceExecutor.executor),

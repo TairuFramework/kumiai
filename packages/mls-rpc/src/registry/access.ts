@@ -60,6 +60,7 @@ import { untilAbort } from '../runtime.js'
 import { clearGroupCondition } from '../safety-conditions.js'
 import { assertNotTerminal } from '../terminal-admission.js'
 import { scheduleRegistryAccounting } from './accounting.js'
+import { admissionOf } from './admission-configuration.js'
 import { createRegistryAppOpen } from './app-open.js'
 import { bindRegistryStreamingOpen } from './app-open-binding.js'
 import { createPublicationPreparation } from './app-publication.js'
@@ -957,6 +958,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   budget.begin()
                   if (!budget.take()) throw new RangeError('Control budget exhausted')
                   result = await input.prepare({
+                    execution: { admission: admissionOf(input) },
                     access: local,
                     control,
                     sourceScope,

@@ -51,6 +51,11 @@ import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from '../rec
 import { recoveryRecordKey } from '../recovery-request-keys.js'
 import { recoveryTrustDigest } from '../recovery-trust-digest.js'
 import { clearGroupCondition } from '../safety-conditions.js'
+import {
+  type AdmissionExecution,
+  setAdmission,
+  transferAdmission,
+} from './admission-configuration.js'
 import type { ColdEnvironment } from './cold.js'
 import {
   checkForkRecoveryCaptureInReads,
@@ -361,6 +366,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     const candidate = copyStoredValue(input)
     const automatic = automaticRegistrySwitches.delete(input)
     const request = copyStoredValue(params)
+    transferAdmission(params, request)
     await environment.start()
     const source = environment.source()
     const saved = managedCandidates.get(source.executor)?.get(candidate.id)
@@ -376,11 +382,13 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       throw new GroupStateConflictError('Recovery candidate binding is superseded')
     if (!sameStoredValue(binding, saved.binding)) saved.retryBinding = copyStoredValue(binding)
     saved.automatic = automatic
-    const completed = await source.executor.execute({
+    const executionRequest = {
       binding,
-      command: 'recovery.switch.prepare',
-      input: [candidate, request],
-    })
+      command: 'recovery.switch.prepare' as const,
+      input: [candidate, request] as RecoveryCommands['recovery.switch.prepare']['input'],
+    }
+    transferAdmission(request, executionRequest)
+    const completed = await source.executor.execute(executionRequest)
     const result = switchResults.get(completed.value)
     if (result === undefined) throw new GroupStateConflictError('Switch did not settle')
     switchResults.delete(completed.value)
@@ -444,10 +452,12 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     params: RegistrySwitchParams,
     binding: SourceBinding,
     signal: AbortSignal,
+    execution: AdmissionExecution,
   ): Promise<{
     result: { key: GroupKey; reservation: Reservation | null }
     closing: ClosingMutation
   }> {
+    if (execution.admission !== undefined) setAdmission(params, execution.admission)
     validateWrite(params.write)
     retirement.assertEntry(() => params.source.key)
     const automatic =
@@ -1014,9 +1024,9 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       replayEnvironments.set(executor, environment.cold)
       registerRecoveryEntryRunner(
         executor,
-        async (origin, _command, args, signal) => {
+        async (origin, _command, args, signal, execution) => {
           const [candidate, input] = args as RecoveryCommands['recovery.switch.prepare']['input']
-          const prepared = await switchOwned(candidate, input, origin, signal)
+          const prepared = await switchOwned(candidate, input, origin, signal, execution)
           switchResults.set(prepared.closing, prepared.result)
           return prepared.closing as never
         },

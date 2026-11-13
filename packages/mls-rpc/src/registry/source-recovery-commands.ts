@@ -35,6 +35,7 @@ import {
   retainRecoveryRequest,
   trackRecoveryCandidateRecord,
 } from '../recovery-request-keys.js'
+import type { AdmissionExecution } from './admission-configuration.js'
 import type { RegistryRecoveryCoordinator } from './recovery-coordinator.js'
 import { readRecoveryRecordInReads } from './recovery-coordinator.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
@@ -631,6 +632,7 @@ type RecoveryEntryRunner = <T extends RecoveryEntryCommand>(
   command: T,
   input: RecoveryCommands[T]['input'],
   signal: AbortSignal,
+  execution: AdmissionExecution,
 ) => Promise<RecoveryCommands[T]['output']>
 const entryRunners = new WeakMap<SourceExecutor, Map<RecoveryEntryCommand, RecoveryEntryRunner>>()
 export function registerRecoveryEntryRunner(
@@ -652,10 +654,11 @@ export function runRecoveryEntry<T extends RecoveryEntryCommand>(
   command: T,
   input: RecoveryCommands[T]['input'],
   signal: AbortSignal,
+  execution: AdmissionExecution,
 ): Promise<RecoveryCommands[T]['output']> {
   const run = entryRunners.get(executor)?.get(command)
   if (run === undefined) throw new GroupStateConflictError('Missing recovery entry runner')
-  return run(binding, command, input, signal)
+  return run(binding, command, input, signal, execution)
 }
 export function copyRecoveryInput<T>(command: string, input: T): T {
   if (!['recovery.authoriseFork', 'recovery.checkFork', 'recovery.settleFork'].includes(command))

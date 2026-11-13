@@ -19,6 +19,7 @@ import {
   sealLedger,
 } from '@kumiai/mls'
 import {
+  type AdmissionContext,
   type AdoptionExpected,
   type AdoptionWrite,
   type BuiltCommit,
@@ -70,6 +71,7 @@ import { DisplacedGroupHandleError, GroupStateConflictError } from '../persisten
 import type { GroupKey, GroupTransaction } from '../persistence-types.js'
 import { recoveryRequestKey } from '../recovery-request-keys.js'
 import { buildRevokeProofOnHandle } from '../revoke.js'
+import { type AdmissionExecution, setAdmission } from './admission-configuration.js'
 import type { RegistryControlBatchEntry } from './control-batch.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
@@ -211,6 +213,7 @@ export function restoreControlValidationSource(
   return (nativePrimitives.get(handle)?.restoreValidationSource ?? restoreGroup)(input)
 }
 type BuildConfiguration = {
+  admission?: AdmissionContext
   entrySlot?: LedgerEntrySlot
   now: number
   entryLabel?: string
@@ -307,6 +310,8 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
         }
         const request = { binding: origin, command, input: admittedInput }
         if (admittedConfiguration !== undefined) configurations.set(request, admittedConfiguration)
+        if (admittedConfiguration?.admission !== undefined)
+          setAdmission(request, admittedConfiguration.admission)
         return (await params.executor.execute(request)).value
       } catch (error) {
         await params.diagnoseFailure(error)
@@ -527,6 +532,7 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   command: TName
   input: ControlCommands[TName]['input']
   configuration?: BuildConfiguration
+  execution?: AdmissionExecution
   signal?: AbortSignal
 }): Promise<ControlCommands[TName]['output']> {
   const registration = registrationFor(params.coordinator, params.binding.key)
@@ -556,11 +562,11 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   const created = new Set<string>()
   let result: { value: ControlCommands[TName]['output'] }
   try {
-    result = await registration.batch.run({
+    const request = {
       signal: params.signal,
       source: params.command,
       binding: params.binding,
-      prepare: (local) =>
+      prepare: (local: Parameters<Parameters<RegistryControlBatchEntry['run']>[0]['prepare']>[0]) =>
         runOwned(
           registration,
           registration.context(local),
@@ -571,7 +577,9 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
           created,
           (notify) => notifications.push(notify),
         ),
-    })
+    }
+    if (params.execution?.admission !== undefined) setAdmission(request, params.execution.admission)
+    result = await registration.batch.run(request)
   } catch (error) {
     for (const id of created) discardBuild(registration, id)
     throw error

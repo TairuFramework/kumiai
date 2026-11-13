@@ -17,6 +17,7 @@ import {
 } from '../persistence-errors.js'
 import type { DevicePersistence, GroupKey, GroupTransaction } from '../persistence-types.js'
 import { anySignal } from '../runtime.js'
+import { admissionOf } from './admission-configuration.js'
 import { readRecoverySource } from './source.js'
 import { signInstalledCheckpoint } from './source-checkpoint-commands.js'
 import {
@@ -343,6 +344,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
         : copyControlInput(command, request.input)
       const configuration = sourceCryptoConfiguration(request)
       const controlConfiguration = sourceControlConfiguration(request)
+      const execution = { admission: admissionOf(request) }
       const recoveryConfiguration = recoveryRequestConfiguration(request)
       const recoveryRenewal = recoveryRequestRenewal(request)
       const recoveryExpectation = recoveryRequestExpectation(request)
@@ -407,6 +409,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
               command,
               input as never,
               signals.signal,
+              execution,
             )
             if (signals.signal.aborted) throw signals.signal.reason
             return { binding: copyStoredValue(binding), value }
@@ -423,6 +426,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
               command,
               input: input as never,
               configuration: controlConfiguration,
+              execution,
               signal: signals.signal,
             })
             return { binding: copyStoredValue(binding), value }
