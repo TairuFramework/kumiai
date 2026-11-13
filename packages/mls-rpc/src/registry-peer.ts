@@ -349,6 +349,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       record.candidate.fill(0)
     })
   let status: RegistryPeerStatus = { kind: 'starting' }
+  let revokedError: Error | undefined
   let failure: { error: unknown } | null = null
   let switchBlock: RegistrySwitchBlock | null = null
   const stopSwitchBlock = capability.onSwitchBlocked(key, (block) => {
@@ -470,14 +471,11 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     }
   }
   function fail(error: unknown, record = recoveryAttempt): void {
+    // Disposal replaces the status, but a revocation echo remains a closure signal.
+    if (revokedError !== undefined && error === revokedError) return
     // Manual selection already owns recovery; the superseded worker's failure is diagnostic only.
     if (!preparingManual) failure ??= { error }
-    if (
-      disposed ||
-      status.kind === 'failed' ||
-      (status.kind === 'source-revoked' && status.error === error)
-    )
-      return
+    if (disposed || status.kind === 'failed') return
     if (!preparingManual) {
       status = statusWithPrecedence(status, { kind: 'failed', error })
     }
@@ -631,6 +629,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           sourceWire,
           onSourceRevoked(error) {
             if (disposed || generation !== retirementGeneration) return
+            revokedError = error
             // Completion survives closure; teardown would cancel the closing entry and its drain.
             status = statusWithPrecedence(status, { kind: 'source-revoked', error })
             startingScheduler?.stop()

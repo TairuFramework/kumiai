@@ -442,6 +442,52 @@ describe('registry peer receive lane', () => {
     }
   })
 
+  test('a source revocation echo before dispose is not a coordinator failure', async () => {
+    const s = await setup(false)
+    const error = new PeerRemovedError('source closed during startup')
+    const owner = await s.start({
+      createPeer: async (_key, options) => {
+        options.onSourceRevoked(error)
+        throw error
+      },
+    })
+    try {
+      await expect(owner.ready).rejects.toBe(error)
+      expect(owner.status()).toEqual({ kind: 'source-revoked', error })
+      owner.dispose()
+      await expect(owner.drained()).resolves.toBeUndefined()
+      expect(owner.status()).toEqual({ kind: 'disposed' })
+    } finally {
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
+  test('a source revocation echo after dispose is not a coordinator failure', async () => {
+    const s = await setup(false)
+    const completion = deferred<void>()
+    const owner = await s.start()
+    const error = new Error('source closed before disposal')
+    try {
+      await owner.ready
+      const options = s.created[0]?.options
+      if (options === undefined) throw new Error('Missing source')
+      options.onConfirmedRecovery({ record: s.recovery.record, completion: completion.promise })
+      options.onSourceRevoked(error)
+      expect(owner.status()).toEqual({ kind: 'source-revoked', error })
+      owner.dispose()
+      completion.reject(error)
+      await expect(owner.drained()).resolves.toBeUndefined()
+      expect(owner.status()).toEqual({ kind: 'disposed' })
+    } finally {
+      completion.resolve()
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
   test('a coordinator failure after dispose is rethrown by drained', async () => {
     const s = await setup(false)
     const completion = deferred<void>()
