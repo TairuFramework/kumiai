@@ -1207,7 +1207,7 @@ A hub ignoring `limit` can exceed the soft bound. Its full relevant response is 
 The holder is in memory. Process restart falls back to hub bytes or reported gaps, an explicit residual.
 
 **Full fence and durable-version safety (2026-11-13 ruling, option A).** The durable-version fence is the only safety mechanism, with quiesce providing best-effort liveness.
-Quiesce is best-effort liveness. Missed routes cost a fence abort and retry, never unsafe adoption.
+Missed routes cost a fence abort and retry, never unsafe adoption.
 Admission captures `CoverageToken.durable = { writeVersion, retainedIngress }` synchronously, alongside observation health and occurrence coverage.
 The provider advances per-group `writeVersion` on every committed transaction that writes group rows, including journal, anchor, outbox, pending and cursor writes.
 Device writes touching the group use the same counter. StateVersion and lifetime revision cannot substitute for it.
@@ -1249,7 +1249,7 @@ Closing preparation still consumes its token, freezes domains and validates writ
 All fallible provider/host preparation, including simulated commit-outcome selection, finishes before the two synchronous phases.
 Phase 1 runs every validation. The first throw is a plain known-unsubmitted abort: zero closure actions, zero writes and ordinary rollback hooks.
 Phase 2 runs only non-throwing closure actions. Errors are caught and reported, never propagated. Backend submission follows immediately in the same tick.
-The source binding is revoked here, with today's synchronous `stopSourceWork()` latch calling `appLane.stopOpening()` before backend submission.
+The source binding is revoked here, with today's synchronous `stopSourceWork()` latch calling `appLane.stopOpening()` before backend submission (idempotent; the after-release cleanup ledger repeats it as a no-op).
 Closure remains throughout submission ambiguity. An already-issued write's relevant arrivals are concurrent with eviction, the remaining wire exposure without an epoch-closed fence.
 Portable host persistence invokes its synchronous fence after all asynchronous preparation, immediately before issuing the atomic write.
 The hook list is consumed at phase-1 entry and cleared on rollback/disposal. A retry registers fresh hooks.
@@ -1266,7 +1266,7 @@ Destination installation clears the mark and follows the new build. Removal reac
 
 Outcome settlement stays inside ownership. Full handoff, teardown hooks and peer disposal run only after proven commit and ownership release.
 Cleanup uses after-release callbacks, never commit hooks. Failures are reported and retried with the drain backoff, never classified as storage rollback.
-Teardown hooks no longer veto a durable switch. Any pre-submission veto must come from reversible preparation.
+Teardown hooks no longer veto a durable switch. Seed-replace and delete keep their terminal drain and hook veto. Any pre-submission veto must come from reversible preparation.
 The prior teardown-hook-veto assertions are superseded. The committed destination can start and remain installed while cleanup retries.
 At phase 2, cleanup captures the retiring key, source build token, source peer or creation promise, and that build's teardown callbacks.
 The source build retires once, fixing its retirement generation. Retries touch only captured resources, never mutable current/creating references or destination generations.
@@ -1294,8 +1294,8 @@ Every give-up is reported as abandoned, never delivered. Exemptions never invent
 Whole-source abandon/manual/successor actions imply unknown extent, cancel/fence automatic work and never await `ready` or a blocked worker.
 `abandon()` also works on recovery-only peers with empty control. `RegistryPeer.skipAppDrain` delegates to the installed peer or switch coordinator.
 **Seed-replace/delete ruling (2026-11-13): the explicit call itself is host give-up.**
-Each atomically records a durable unknown-extent source exemption and full notice in the same transaction as the lifecycle change, then proceeds without a fence.
-The causes are `seed-replace` and `delete`. No prior skip call is required. A failed notice write rejects and leaves lifetime/state unchanged.
+Each atomically records an unknown-extent source give-up, carried in a group-lifetime notice row (no separate exemption row; the same-transaction tombstone would erase it), in the same transaction as the lifecycle change, then proceeds without a fence.
+The causes are `replace` and `delete`. No prior skip call is required. A failed notice write rejects and leaves lifetime/state unchanged.
 Existing admission, spent-set, pending-record and unsettled-control rules still apply. Give-up never erases already staged plaintext or owed notices.
 
 **Coordinator, switches and status.** One coordinator runs outside the commit queue, scheduler turns and ordinary control ownership.
