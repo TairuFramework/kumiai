@@ -181,11 +181,12 @@ function statusWithPrecedence(
   current: RegistryPeerStatus,
   next: RegistryPeerStatus,
   installedBuild = false,
+  manualInstallation = false,
 ): RegistryPeerStatus {
   if (current.kind === 'disposed') return current
   if (next.kind === 'disposed') return next
   if (
-    current.kind === 'failed' ||
+    (current.kind === 'failed' && !manualInstallation) ||
     current.kind === 'source-revoked' ||
     (current.kind === 'receive-ended' && !installedBuild)
   )
@@ -580,7 +581,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       )
     })
   }
-  async function start(requested: GroupKey): Promise<void> {
+  async function start(requested: GroupKey, manualInstallation = false): Promise<void> {
     if (disposed) return
     const source = await registry.recoverySource(requested.groupID)
     if (!sameStoredValue(source.key, requested))
@@ -753,11 +754,14 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     }
     key = { ...requested }
     current = peer
+    // Explicit manual installation consumes the previous run's coordinator failure.
+    if (manualInstallation) failure = null
     // Only installation releases the previous lane's status, including synchronous factory notices.
     status = statusWithPrecedence(
       status,
       token.ended === undefined ? { kind: 'running' } : { kind: 'receive-ended', ...token.ended },
       true,
+      manualInstallation,
     )
     await refreshCondition()
   }
@@ -846,7 +850,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     // Routing goes live only after the completed move is proven.
     manual = null
     manualStore = null
-    await start(key)
+    await start(key, true)
     manualCompletion?.resolve({ ...key })
     manualCompletion = null
     return true
@@ -935,7 +939,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         if (disposed) return
         if (resolved.kind === 'committed') {
           if (current !== null) await stopPeer(current)
-          await start(resolved.destination)
+          await start(resolved.destination, manualCompletion !== null)
           manualCompletion?.resolve(resolved.destination)
           manualCompletion = null
           pendingReason = undefined

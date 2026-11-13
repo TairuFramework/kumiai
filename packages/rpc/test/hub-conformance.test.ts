@@ -7,9 +7,10 @@ import {
 } from '@kumiai/hub-conformance'
 import type { MailboxHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
-import { afterEach, beforeEach, expect, vi } from 'vitest'
+import { afterEach, beforeEach, vi } from 'vitest'
 
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
+import { createPeerMailbox } from '../src/peer-mailbox.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 
@@ -142,13 +143,6 @@ testMailboxAckConformance({
 // Route each test identity through its own fixed-DID public view. The shared clauses only use
 // this topic for unscoped receives, so supply it here without weakening the public scope guard.
 async function createPeerMailboxHub(options: { maxRetention: number; maxDepth: number }) {
-  const path = '../src/peer-mailbox.js'
-  const module = await import(path).catch(() => ({}))
-  expect(typeof module.createPeerMailbox).toBe('function')
-  const createPeerMailbox = module.createPeerMailbox as (params: {
-    mux: HubMux
-    localDID: string
-  }) => MailboxHub
   const inner = new DurableFakeHub(options)
   const views = new Map<string, MailboxHub>()
   const view = (localDID: string): MailboxHub => {

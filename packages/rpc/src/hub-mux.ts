@@ -221,9 +221,8 @@ export type HubMux = {
     options?: HubSubscribeOptions,
   ) => () => void
   /**
-   * Stop the drain and drop every local listener. It does NOT unsubscribe: see the note on
-   * {@link createHubMux}. The member stays a subscriber of everything it was subscribed to,
-   * and the hub keeps holding its mail.
+   * Stop the drain and drop every local listener. Peer-owned subscriptions stay durable;
+   * public-only session topics are unsubscribed best-effort.
    */
   dispose: () => Promise<void>
   /**
@@ -343,11 +342,9 @@ function isPermanentSubscribeFailure(error: unknown): boolean {
  * a convenience on top, for a pure reader that calls nothing that throws. A refused topic is not
  * held, so the next `retain` re-asks.
  *
- * **The refcount tracks LOCAL LISTENERS and never unsubscribes.** A subscription is a durable
- * member-topic relationship: the hub holds undelivered frames, and `unsubscribe` tells it to drop
- * them. So no local lifecycle event (dropping a listener, rotating an epoch, disposing) unsubscribes
- * — only an explicit leave-the-group would, and nothing here does. That outliving subscription is
- * what lets a returning member find its mail.
+ * Peer-owned subscriptions are durable: the hub holds undelivered frames across listener removal,
+ * rotation and disposal so a returning member can find its mail. Public-only topics belong to a
+ * session and are unsubscribed on final release or disposal.
  *
  * ## The init-race window
  *
@@ -485,7 +482,16 @@ export function createHubMux(params: HubMuxParams): HubMux {
           ? { retention: Math.max(retention, options?.retention ?? 0) }
           : options
       await invokeSubscribe({ subscriberDID: localDID, topicID, ...requestedOptions })
-      if (disposed) return
+      if (disposed) {
+        // Preserve late admissions so public release can clean them up after disposal.
+        if (!peerTopics.has(topicID)) {
+          heldAdmission.set(topicID, {
+            retention: requestedOptions?.retention ?? 'default',
+            admittedBy,
+          })
+        }
+        return
+      }
       heldAdmission.set(topicID, {
         retention: requestedOptions?.retention ?? 'default',
         admittedBy,
@@ -692,6 +698,39 @@ export function createHubMux(params: HubMuxParams): HubMux {
     } else refcount.set(topicID, next)
   }
 
+  const unsubscribeMailboxTopic = async (topicID: string): Promise<void> => {
+    if (peerTopics.has(topicID) || (refcount.get(topicID) ?? 0) > 0) return
+    if (subscriptions.get(topicID)?.kind === 'refused') {
+      subscriptions.delete(topicID)
+      return
+    }
+    if (!heldAdmission.has(topicID)) return
+    const unsubscribe = hub.unsubscribe
+    if (unsubscribe == null) return
+    // Block new admission until the old unsubscribe settles, including asynchronous hubs.
+    let settle: () => void = () => {}
+    const closing = new Promise<void>((resolve) => {
+      settle = resolve
+    })
+    subscriptions.set(topicID, { kind: 'asking', admittedBy: 'public', ready: closing })
+    heldAdmission.delete(topicID)
+    try {
+      // Session cleanup requires no source authority after displacement.
+      await Reflect.apply(unsubscribe, hub, [{ subscriberDID: localDID, topicID }])
+    } catch (error) {
+      if (!disposed) throw error
+      report(`hub failed to unsubscribe public session topic ${topicID}`, error)
+    } finally {
+      // A failed unsubscribe leaves retention uncached, so the next subscribe asks again.
+      if (!disposed && (refcount.get(topicID) ?? 0) > 0) {
+        // Keep the closing barrier until any replacement subscription has been answered.
+        const demand = demands.get(topicID)
+        await startSubscribe(topicID, demand?.options, { public: demand?.public }).ready
+      } else subscriptions.delete(topicID)
+      settle()
+    }
+  }
+
   const subscribeMailbox: HubMux['subscribeMailbox'] = (topicID, options) => {
     if (disposed) throw new PeerDisposedError('mux: subscribe after dispose')
     let asking = retainReference(topicID, options)
@@ -745,33 +784,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
         // Keep this hold through admission so cancellation cannot erase its result or retries.
         await ready.catch(() => {})
         release(topicID)
-        if (disposed || peerTopics.has(topicID) || (refcount.get(topicID) ?? 0) > 0) return
-        if (subscriptions.get(topicID)?.kind === 'refused') {
-          subscriptions.delete(topicID)
-          return
-        }
-        if (!heldAdmission.has(topicID)) return
-        const unsubscribe = hub.unsubscribe
-        if (unsubscribe == null) return
-        // Block new admission until the old unsubscribe settles, including asynchronous hubs.
-        let settle: () => void = () => {}
-        const closing = new Promise<void>((resolve) => {
-          settle = resolve
-        })
-        subscriptions.set(topicID, { kind: 'asking', admittedBy: 'public', ready: closing })
-        heldAdmission.delete(topicID)
-        try {
-          sourceWire.assertInvocation()
-          await Reflect.apply(unsubscribe, hub, [{ subscriberDID: localDID, topicID }])
-        } finally {
-          // A failed unsubscribe leaves retention uncached, so the next subscribe asks again.
-          if (!disposed && (refcount.get(topicID) ?? 0) > 0) {
-            // Keep the closing barrier until any replacement subscription has been answered.
-            const demand = demands.get(topicID)
-            await startSubscribe(topicID, demand?.options, { public: demand?.public }).ready
-          } else subscriptions.delete(topicID)
-          settle()
-        }
+        await unsubscribeMailboxTopic(topicID)
       },
     }
   }
@@ -1154,8 +1167,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
     // A fetch of a refused topic would die of `NotSubscribedError` — the SYMPTOM, naming the mux's
     // own failure to subscribe as if it were the caller's mistake. The latched refusal is raised
     // instead, so what reaches the host is the reason.
-    const state = subscriptions.get(params.topicID)
-    if (state?.kind === 'asking') await state.ready
+    let state = subscriptions.get(params.topicID)
+    while (!disposed && state?.kind === 'asking') {
+      await state.ready
+      state = subscriptions.get(params.topicID)
+    }
     assertSubscribable(params.topicID)
     const { signal } = params
     if (signal?.aborted) throw signal.reason
@@ -1291,9 +1307,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
           sink.close()
           sinks.delete(sink)
         }
-        // Listeners go, the drain stops, SUBSCRIPTIONS STAND. Disposing means "stopped reading",
-        // not "read everything, discard the rest". On mobile this is what backgrounding calls;
-        // unsubscribing here would delete the user's unread mail on every app switch.
+        // Peer topics retain unread mail; public-only session topics end with this mux.
         refcount.clear()
         demands.clear()
         listeners.clear()
@@ -1303,6 +1317,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
         // No-op catch keeps a late rejection off the unhandled-rejection path.
         const closed = iterator?.return?.()
         if (closed != null) void Promise.resolve(closed).catch(() => {})
+        await Promise.all([...heldAdmission.keys()].map(unsubscribeMailboxTopic))
       })()
       return disposePromise
     },

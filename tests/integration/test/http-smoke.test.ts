@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { OwnIdentity } from '@kokuin/token'
+import { NotSubscribedError } from '@kumiai/hub-protocol'
 import { decodeClientState } from '@kumiai/mls'
 import { judgeWelcomeAdmission } from '@kumiai/mls-hub'
 import * as mlsRPC from '@kumiai/mls-rpc'
@@ -289,9 +290,6 @@ test('directed tunnel survives sequential rotation over HTTP', async () => {
   const { inviter, joiner } = await joinedSetup()
   const owners = await Promise.all([inviter.start(groupID), joiner.start(groupID)])
   expect(owners.map((owner) => owner.status())).toEqual([{ kind: 'running' }, { kind: 'running' }])
-  expect(inviter.tunnel, 'HTTP member exposes the shared-lane tunnel assembly').toBeTypeOf(
-    'function',
-  )
   const tunnel = await inviter.tunnel(groupID, joiner)
   onTestFinished(() => tunnel.dispose())
   expect(await tunnel.client.request('echo', { param: 'before rotation' })).toBe('before rotation')
@@ -307,7 +305,7 @@ test('directed tunnel survives sequential rotation over HTTP', async () => {
 })
 
 test('tunnel is rebuilt across a peer replacement', async () => {
-  const { inviter, joiner } = await joinedSetup()
+  const { hub: originalHub, inviter, joiner } = await joinedSetup()
   const hub = await startHttpHub()
   onTestFinished(async () => {
     await Promise.all([inviter.dispose(), joiner.dispose()])
@@ -317,12 +315,22 @@ test('tunnel is rebuilt across a peer replacement', async () => {
     inviter.start(groupID),
     joiner.start(groupID),
   ])
-  expect(inviter.tunnel, 'HTTP member exposes the shared-lane tunnel assembly').toBeTypeOf(
-    'function',
-  )
   const oldPeer = joinerOwner.peer()
   if (oldPeer == null) throw new Error('Missing original joiner peer')
+  const inviterPeer = inviterOwner.peer()
+  if (inviterPeer == null) throw new Error('Missing original inviter peer')
+  const subscriptions = [inviterPeer, oldPeer].map((peer) => vi.spyOn(peer.mailbox, 'subscribe'))
   const oldTunnel = await inviter.tunnel(groupID, joiner)
+  const oldSessions = subscriptions.map((subscribe, index) => {
+    expect(subscribe).toHaveBeenCalledTimes(1)
+    const request = subscribe.mock.calls[0]?.[0]
+    if (request == null) throw new Error('Missing tunnel subscription')
+    const member = index === 0 ? inviter : joiner
+    return { request, reader: originalHub.connect(member.identity) }
+  })
+  for (const { reader, request } of oldSessions) {
+    await expect(reader.fetchTopic(request)).resolves.toHaveProperty('messages')
+  }
   onTestFinished(() => oldTunnel.dispose())
   expect(await oldTunnel.client.request('echo', { param: 'before replacement' })).toBe(
     'before replacement',
@@ -366,17 +374,26 @@ test('tunnel is rebuilt across a peer replacement', async () => {
     30_000,
   )
   expect(recovery).toEqual({ status: 'fulfilled', value: { groupID, incarnation: 2 } })
+  const epoch = (await inviter.registry.access(groupID)).epoch()
   await waitFor('the replacement peer installs and the old tunnel closes', async () => {
     expect(joinerOwner.status()).toEqual({ kind: 'running' })
     expect(joinerOwner.installedKey()).toEqual({ groupID, incarnation: 2 })
     expect(joinerOwner.peer()).not.toBeNull()
     expect(joinerOwner.peer()).not.toBe(oldPeer)
-    expect(oldTunnel.closeCounts()[1], 'the retired listener closes its tunnel once').toBe(1)
-    expect(await epochs([inviter, joiner])).toEqual([
-      (await inviter.registry.access(groupID)).epoch(),
-      (await inviter.registry.access(groupID)).epoch(),
-    ])
+    // The dialer only moves hubs with the same source; its removal watcher does not fire.
+    // Disposing its old peer still ends the transport's mailbox receive.
+    expect(
+      oldTunnel.closeCounts(),
+      'only the displaced listener fires its removal watcher',
+    ).toEqual([0, 1])
+    expect(await epochs([inviter, joiner])).toEqual([epoch, epoch])
   })
+  for (const { reader, request } of oldSessions) {
+    await expect(
+      reader.fetchTopic(request),
+      'the old tunnel session must release its durable hub subscription',
+    ).rejects.toBeInstanceOf(NotSubscribedError)
+  }
   expect(joinerOwner.peer()?.mailbox).not.toBe(oldPeer.mailbox)
   const tunnel = await inviter.tunnel(groupID, joiner)
   onTestFinished(() => tunnel.dispose())
@@ -422,15 +439,12 @@ test('hub eviction surfaces receive-ended', async () => {
       'hub eviction changes the registry peer status and reports one receive-ended notice',
       () => {
         expect(owner.status()).toEqual({ kind: 'receive-ended' })
-        expect(inviter.receiveEnded, 'HTTP member exposes receive-ended notices').toBeTypeOf(
-          'function',
-        )
         expect(inviter.receiveEnded(groupID)).toEqual([{}])
       },
       30_000,
     )
   } finally {
-    stream.return?.()
+    await stream.return?.()
     await evictor.disconnect()
     await consuming
   }

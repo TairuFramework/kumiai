@@ -594,10 +594,10 @@ export async function createHttpMember(params: {
           transport,
           closeCount: () => closes,
           async dispose() {
-            unwatch()
             await transport.dispose()
-            view.dispose()
+            unwatch()
             encryptor.clear()
+            view.dispose()
             await mailbox.unsubscribe?.(subscription)
           },
         }

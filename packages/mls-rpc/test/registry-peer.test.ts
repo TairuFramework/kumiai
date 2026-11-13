@@ -711,6 +711,60 @@ describe('registry peer receive lane', () => {
     }
   })
 
+  test('a successful manual recovery installation clears a held coordinator failure', async () => {
+    const s = await setup(false)
+    const candidate = await s.f.confirmedRecovery(source)
+    if (!('format' in candidate.record)) throw new Error('Missing captured recovery')
+    const candidateTarget = candidate.record.target
+    const owner = await s.start({
+      resolveTarget: async (id) => ({
+        id,
+        hub: new FakeHub(),
+        commitTopicID: candidateTarget.topicID,
+      }),
+      createMLS: (key, _handoff, options) =>
+        api.createRegistryGroupMLS({
+          registry: s.f.registry,
+          key,
+          recovery: s.f.environment,
+          identity: s.f.identity,
+          entrySlot: api.createLedgerEntrySlot(),
+          ...options,
+        }),
+    })
+    try {
+      await owner.ready
+      const error = new Error('old coordinator failed')
+      s.handoff()({ record: s.recovery.record, completion: Promise.reject(error) })
+      await vi.waitFor(() => {
+        expect(owner.status()).toEqual({ kind: 'failed', error })
+        expect(owner.peer()).toBeNull()
+      })
+      const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+        mode: 'resync',
+        targetID: candidate.record.target.targetID,
+        commitTopicID: candidate.record.target.topicID,
+        allowOpenFork: false,
+      })
+      await s.f
+        .manualRecovery()
+        .manualRecoveryControl(saved.id)
+        .apply(
+          { putRejoin: { ...candidate.record, trigger: 'manual', authorisationID: saved.id } },
+          'save-manual-choice',
+        )
+      await expect(owner.runManualRecovery(saved)).resolves.toEqual(destination)
+      expect(owner.installedKey()).toEqual(destination)
+      expect(owner.status()).toEqual({ kind: 'running' })
+      owner.dispose()
+      await expect(owner.drained()).resolves.toBeUndefined()
+    } finally {
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
   test.each(['startup', 'handoff'] as const)(
     'a superseded %s failure cannot latch the selected manual recovery as failed',
     async (phase) => {

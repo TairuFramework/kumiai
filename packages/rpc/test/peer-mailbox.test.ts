@@ -1,7 +1,9 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub, MailboxHubEvents } from '@kumiai/hub-tunnel'
 import { EventEmitter } from '@sozai/event'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { type LogRecord, reset, setup as setupLogging } from '@sozai/log'
+import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
 import type { HubMux, SubscribeFailure } from '../src/hub-mux.js'
@@ -688,6 +690,159 @@ describe('peer mailbox', () => {
       [{ subscriberDID: 'bob', topicID, retention: 120 }],
     ])
     await advance(hub, member)
+  })
+
+  test.each([false, true])(
+    'peer disposal unsubscribes only public topics, with late release=%s',
+    async (lateRelease) => {
+      const hub = new DurableFakeHub()
+      const unsubscribe = vi.spyOn(hub, 'unsubscribe')
+      const { mailbox, member } = await setup(hub)
+      const peerTopic = commitTopic(secret)
+      await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+      await mailbox.subscribe({ subscriberDID: 'bob', topicID: peerTopic })
+      expect(hub.subscriberCount(topicID)).toBe(1)
+      await member.peer.dispose()
+      if (lateRelease) {
+        await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+        await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID: peerTopic })
+        await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+        await member.peer.dispose()
+      }
+      expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob', topicID })
+      expect(hub.subscriberCount(topicID)).toBe(0)
+      expect(hub.subscriberCount(peerTopic)).toBe(1)
+    },
+  )
+
+  test('public admission finishing after disposal releases its session subscription', async () => {
+    const inner = new DurableFakeHub()
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const unsubscribe = vi.spyOn(inner, 'unsubscribe')
+    const hub: LogHub = {
+      ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+      subscribe: async (request) => {
+        if (request.topicID === topicID) {
+          entered.resolve()
+          await finish.promise
+        }
+        inner.subscribe(request)
+      },
+    }
+    const { mailbox, member } = await setup(hub)
+    const refused = expect(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID }),
+    ).rejects.toBeInstanceOf(PeerDisposedError)
+    await entered.promise
+    await member.peer.dispose()
+    finish.resolve()
+    await refused
+    await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+    expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob', topicID })
+    expect(inner.subscriberCount(topicID)).toBe(0)
+  })
+
+  test.each(['throw', 'reject'] as const)(
+    'disposal reports a public unsubscribe %s without failing or repeating it',
+    async (mode) => {
+      const records: Array<LogRecord> = []
+      setupLogging({
+        sinks: { capture: (record) => records.push(record) },
+        loggers: [
+          { category: ['logtape', 'meta'], lowestLevel: 'error', sinks: [] },
+          { category: ['kumiai'], lowestLevel: 'debug', sinks: ['capture'] },
+        ],
+      })
+      onTestFinished(() => reset())
+      const error = new Error('unsubscribe failed')
+      const hub = new DurableFakeHub()
+      const { mailbox, member, onSubscribeFailed } = await setup(hub)
+      const unsubscribe = vi.spyOn(hub, 'unsubscribe').mockImplementation(() => {
+        if (mode === 'throw') throw error
+        return Promise.reject(error)
+      })
+      await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+      await expect(member.peer.dispose()).resolves.toBeUndefined()
+      await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+      expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob', topicID })
+      expect(records.filter((record) => record.level === 'error')).toHaveLength(1)
+      expect(onSubscribeFailed).not.toHaveBeenCalled()
+    },
+  )
+
+  test('a disposed mux cancels a fetch without awaiting an abandoned admission', async () => {
+    const inner = new DurableFakeHub()
+    const entered = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    const hub: LogHub = {
+      ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+      subscribe: async (request) => {
+        if (request.topicID === topicID) {
+          entered.resolve()
+          await finish.promise
+        }
+        inner.subscribe(request)
+      },
+    }
+    const { mailbox, mux, member } = await setup(hub)
+    const subscribed = Promise.resolve(mailbox.subscribe({ subscriberDID: 'bob', topicID })).catch(
+      (error) => error,
+    )
+    await entered.promise
+    await member.peer.dispose()
+    const aborted = new Error('fetch cancelled at shutdown')
+    const outcome = mux
+      .fetchTopic({ topicID, signal: AbortSignal.abort(aborted) })
+      .catch((error: unknown) => error)
+    try {
+      expect(await Promise.race([outcome, nextTurn().then(() => 'still waiting')])).toBe(aborted)
+    } finally {
+      finish.resolve()
+      await subscribed
+    }
+  })
+
+  test('peer fetch awaits internal admission behind a public asking barrier', async () => {
+    const inner = new DurableFakeHub()
+    const publicEntered = Promise.withResolvers<void>()
+    const publicFinish = Promise.withResolvers<void>()
+    const internalEntered = Promise.withResolvers<void>()
+    const internalFinish = Promise.withResolvers<void>()
+    const refusal = new RetentionExceededError('public retention refused')
+    const hub: LogHub = {
+      ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
+      subscribe: async (request) => {
+        if (request.topicID === topicID) {
+          if (request.retention === 2_592_001) {
+            publicEntered.resolve()
+            await publicFinish.promise
+            throw refusal
+          }
+          internalEntered.resolve()
+          await internalFinish.promise
+        }
+        inner.subscribe(request)
+      },
+    }
+    const { mailbox, mux, onSubscribeFailed } = await setup(hub)
+    const rejected = expect(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID, retention: 2_592_001 }),
+    ).rejects.toBe(refusal)
+    await publicEntered.promise
+    mux.retainTopic(topicID, { retention: 120 })
+    const fetching = expect(mux.fetchTopic({ topicID })).resolves.toHaveProperty('messages')
+    try {
+      publicFinish.resolve()
+      await internalEntered.promise
+      await Promise.resolve()
+      await Promise.resolve()
+    } finally {
+      internalFinish.resolve()
+    }
+    await rejected
+    await fetching
+    expect(onSubscribeFailed).not.toHaveBeenCalled()
   })
 
   test('unsubscribe releases only the caller holds', async () => {

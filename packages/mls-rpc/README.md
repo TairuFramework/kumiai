@@ -905,6 +905,7 @@ await registryPeer.ready
 | `disposed` | The owner was disposed. |
 
 `disposed` takes precedence over every status. Otherwise, the first `failed`, `source-revoked` or `receive-ended` holds, including during blocked switches.
+A successful manual recovery installation clears `failed` and consumes the held coordinator failure, so the new run's `drained()` does not rethrow it.
 A newly installed build clears the previous build's `receive-ended`. Its own lane can report `receive-ended` again, including during construction.
 Notices from stopped or replaced builds are ignored. `drained()` still rethrows a held coordinator failure after disposal.
 Pass `onReceiveEnded` to handle lane loss and reconnect through a fresh peer. The callback receives `{ error?: unknown }` and cannot interrupt the registry by throwing.

@@ -19,7 +19,9 @@ Build `createBufferedPeerHubView` from `@kumiai/hub-client` with `hub: peer.mail
 Registry hosts use `registryPeer.peer()?.mailbox`. This shares one peer's lane, not a device-wide multiplexer across several `GroupPeer`s.
 
 Mailbox requests use the peer's own DID, and `receive` requires `topicID`.
-Subscriptions await hub admission. Unsubscribe releases only mailbox-owned holds, preserving the peer's subscriptions.
+Subscriptions await hub admission. An explicit retention request on a topic held at the hub default resolves without an upgrade request.
+Unsubscribe releases only mailbox-owned holds, preserving the peer's subscriptions.
+Peer disposal unsubscribes public-only session topics best-effort; later mailbox releases are idempotent.
 Each public receive sink queues at most 1000 messages. Upstream acknowledgement waits for all delivery holders, including the peer.
 Closing a sink abandons its unacknowledged deliveries for possible redelivery.
 Overflow abandons the shared delivery claim. On a peer topic, this can cause duplicate redelivery to the peer.
