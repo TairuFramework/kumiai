@@ -90,8 +90,10 @@ export type HubMuxParams = {
   localDID: string
   /** Leave receive idle until start. Default: eager. */
   deferredStart?: boolean
-  /** Checked before receive, retain and every subscribe attempt. */
+  /** Network policy, including disposed public-session cleanup. */
   networkAllowed?: () => boolean
+  /** Source lifecycle and safety policy, checked before receive, retain and subscribe attempts. */
+  sourceAllowed?: () => boolean
   /**
    * Called for an internal request the hub definitively refused. A refused upgrade keeps the
    * previously admitted window. Otherwise every publish and fetch on the refused topic throws (see
@@ -392,7 +394,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const peerTopics = new Set<string>()
   let disposed = false
   let started = false
-  const networkAllowed = (): boolean => !disposed && started && (params.networkAllowed?.() ?? true)
+  const admissionAllowed = (): boolean =>
+    (params.networkAllowed?.() ?? true) && (params.sourceAllowed?.() ?? true)
+  const networkAllowed = (): boolean => !disposed && started && admissionAllowed()
   let disposePromise: Promise<void> | undefined
   /**
    * A separate flag from `disposed`, set FIRST — before `peer.dispose()` awaits anything — by
@@ -705,6 +709,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
       return
     }
     if (!heldAdmission.has(topicID)) return
+    // Disposal still obeys network policy after source admission has closed.
+    if (disposed && !(params.networkAllowed?.() ?? true)) return
     const unsubscribe = hub.unsubscribe
     if (unsubscribe == null) return
     // Block new admission until the old unsubscribe settles, including asynchronous hubs.
@@ -715,7 +721,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     subscriptions.set(topicID, { kind: 'asking', admittedBy: 'public', ready: closing })
     heldAdmission.delete(topicID)
     try {
-      // Session cleanup requires no source authority after displacement.
+      // Disposed session cleanup requires no source authority after displacement.
+      if (!disposed) sourceWire.assertInvocation()
       await Reflect.apply(unsubscribe, hub, [{ subscriberDID: localDID, topicID }])
     } catch (error) {
       if (!disposed) throw error
@@ -997,7 +1004,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   const start = (): void => {
-    if (disposed || started || !(params.networkAllowed?.() ?? true)) return
+    if (disposed || started || !admissionAllowed()) return
     started = true
     subscription = hub.receive({ subscriberDID: localDID })
     iterator = subscription[Symbol.asyncIterator]()
@@ -1007,7 +1014,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   const resume = (): void => {
-    if (disposed || !(params.networkAllowed?.() ?? true)) return
+    if (disposed || !admissionAllowed()) return
     start()
     for (const [topicID, state] of [...subscriptions]) {
       if (state.kind !== 'deferred') continue
@@ -1317,7 +1324,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
         // No-op catch keeps a late rejection off the unhandled-rejection path.
         const closed = iterator?.return?.()
         if (closed != null) void Promise.resolve(closed).catch(() => {})
-        await Promise.all([...heldAdmission.keys()].map(unsubscribeMailboxTopic))
+        // An evicted connection may never answer unsubscribe. Each call reports its own failure.
+        for (const topicID of [...heldAdmission.keys()]) void unsubscribeMailboxTopic(topicID)
       })()
       return disposePromise
     },

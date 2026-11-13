@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub, MailboxHubEvents } from '@kumiai/hub-tunnel'
+import { createMemorySourceWireAuthority } from '@kumiai/rpc-conformance'
 import { EventEmitter } from '@sozai/event'
 import { type LogRecord, reset, setup as setupLogging } from '@sozai/log'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
@@ -14,6 +15,7 @@ import {
   DEFAULT_COMMIT_LOG_RETENTION_SECONDS,
 } from '../src/peer.js'
 import { createPeerMailbox } from '../src/peer-mailbox.js'
+import type { SourceWireGate } from '../src/source-wire.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
 import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -31,6 +33,7 @@ async function setup(
   localDID = 'bob',
   beforeStartup?: (mailbox: PeerMailbox) => void,
   networkAllowed?: () => boolean,
+  sourceWire?: SourceWireGate,
 ) {
   // Capture the real peer's mux for internal/public ownership interaction tests.
   const receive = vi.spyOn(hub, 'receive')
@@ -45,6 +48,7 @@ async function setup(
   const member = makeMLSPeer(hub, localDID, secret, {
     members: ['alice', localDID],
     onSubscribeFailed,
+    sourceWire,
   })
   members.push(member)
   const mux = createMux.mock.results.at(-1)?.value as HubMux
@@ -714,6 +718,125 @@ describe('peer mailbox', () => {
       expect(hub.subscriberCount(peerTopic)).toBe(1)
     },
   )
+
+  test('peer disposal does not await a stalled public unsubscribe', async () => {
+    const hub: LogHub = new DurableFakeHub()
+    const { mailbox, member } = await setup(hub)
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    const finish = Promise.withResolvers<void>()
+    const unsubscribe = vi.spyOn(hub, 'unsubscribe').mockReturnValue(finish.promise)
+    const disposal = member.peer.dispose()
+    try {
+      expect(
+        await Promise.race([
+          disposal.then(() => 'disposed'),
+          nextTurn().then(() => 'still waiting'),
+        ]),
+        'peer disposal must finish while the hub unsubscribe remains pending',
+      ).toBe('disposed')
+      expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob', topicID })
+    } finally {
+      // Release the fault after observation so even the RED run can finish teardown.
+      finish.resolve()
+      await disposal
+    }
+  })
+
+  test('public release on a live peer refuses a revoked source', async () => {
+    const hub = new DurableFakeHub()
+    const source = createMemorySourceWireAuthority({ groupID: 'mailbox-source', incarnation: 1 })
+    const { mailbox } = await setup(hub, 'bob', undefined, undefined, source.gate)
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    const unsubscribe = vi.spyOn(hub, 'unsubscribe')
+    const revoked = new Error('mailbox source revoked')
+    source.revoke(revoked)
+    await expect(mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })).rejects.toBe(revoked)
+    expect(unsubscribe, 'a live release cannot bypass source authority').not.toHaveBeenCalled()
+    expect(hub.subscriberCount(topicID)).toBe(1)
+  })
+
+  test('peer disposal releases public topics after source revocation', async () => {
+    const hub = new DurableFakeHub()
+    const source = createMemorySourceWireAuthority({ groupID: 'mailbox-source', incarnation: 1 })
+    const { mailbox, member } = await setup(hub, 'bob', undefined, undefined, source.gate)
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    const unsubscribe = vi.spyOn(hub, 'unsubscribe')
+    source.revoke(new Error('mailbox source revoked'))
+    await expect(member.peer.dispose()).resolves.toBeUndefined()
+    await expect(mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })).resolves.toBeUndefined()
+    expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob', topicID })
+    expect(hub.subscriberCount(topicID)).toBe(0)
+  })
+
+  test('peer disposal skips public unsubscribe while network is not allowed', async () => {
+    const hub = new DurableFakeHub()
+    let allowed = true
+    const { mailbox, member } = await setup(hub, 'bob', undefined, () => allowed)
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    const unsubscribe = vi.spyOn(hub, 'unsubscribe')
+    allowed = false
+    await member.peer.dispose()
+    await mailbox.unsubscribe?.({ subscriberDID: 'bob', topicID })
+    expect(unsubscribe, 'background disposal must send no unsubscribe').not.toHaveBeenCalled()
+    expect(hub.subscriberCount(topicID)).toBe(1)
+  })
+
+  test('a source safety hold blocks admission without blocking disposed session cleanup', async () => {
+    const hub = new DurableFakeHub()
+    const { mailbox, member, mux } = await setup(hub)
+    await mailbox.subscribe({ subscriberDID: 'bob', topicID })
+    const subscribe = vi.spyOn(hub, 'subscribe')
+    const unsubscribe = vi.spyOn(hub, 'unsubscribe')
+    vi.spyOn(member.mls, 'sendAdmission').mockReturnValue({
+      epoch: 1,
+      admissible: false,
+      reason: 'fork-halted',
+    })
+    mux.resume()
+    const admission = Promise.resolve(
+      mailbox.subscribe({ subscriberDID: 'bob', topicID: 'topic:source-held' }),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    try {
+      expect(subscribe, 'the source hold still blocks new wire admission').not.toHaveBeenCalled()
+      await member.peer.dispose()
+      expect(await admission).toBeInstanceOf(PeerDisposedError)
+      expect(unsubscribe).toHaveBeenCalledExactlyOnceWith({ subscriberDID: 'bob', topicID })
+      expect(hub.subscriberCount(topicID)).toBe(0)
+    } finally {
+      await member.peer.dispose()
+      await admission
+    }
+  })
+
+  test('standalone mux disposal obeys its network gate for public unsubscribe', async () => {
+    const hub = new DurableFakeHub()
+    const source = createMemorySourceWireAuthority({ groupID: 'mailbox-source', incarnation: 1 })
+    let allowed = true
+    const mux = muxModule.createHubMux({
+      hub,
+      localDID: 'bob',
+      sourceWire: source.gate,
+      networkAllowed: () => allowed,
+    })
+    try {
+      const hold = mux.subscribeMailbox(topicID)
+      await hold.ready
+      const unsubscribe = vi.spyOn(hub, 'unsubscribe')
+      allowed = false
+      await mux.dispose()
+      await hold.release()
+      expect(
+        unsubscribe,
+        'a standalone mux must also respect the network gate',
+      ).not.toHaveBeenCalled()
+      expect(hub.subscriberCount(topicID)).toBe(1)
+    } finally {
+      await mux.dispose()
+    }
+  })
 
   test('public admission finishing after disposal releases its session subscription', async () => {
     const inner = new DurableFakeHub()

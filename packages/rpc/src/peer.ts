@@ -666,7 +666,7 @@ export function createGroupPeerWithControlWalk<
     hub,
     localDID,
     deferredStart: true,
-    networkAllowed: () =>
+    sourceAllowed: () =>
       sourceRevocation === undefined &&
       !disposed &&
       initialSafetyLoaded &&

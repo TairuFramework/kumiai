@@ -22,6 +22,8 @@ Mailbox requests use the peer's own DID, and `receive` requires `topicID`.
 Subscriptions await hub admission. An explicit retention request on a topic held at the hub default resolves without an upgrade request.
 Unsubscribe releases only mailbox-owned holds, preserving the peer's subscriptions.
 Peer disposal unsubscribes public-only session topics best-effort; later mailbox releases are idempotent.
+Disposal starts unsubscribe calls without waiting for the hub, so a dead connection cannot block peer replacement.
+When the host network gate forbids calls, disposal skips unsubscribe and leaves those subscriptions for the hub's own expiry.
 Each public receive sink queues at most 1000 messages. Upstream acknowledgement waits for all delivery holders, including the peer.
 Closing a sink abandons its unacknowledged deliveries for possible redelivery.
 Overflow abandons the shared delivery claim. On a peer topic, this can cause duplicate redelivery to the peer.

@@ -388,12 +388,14 @@ test('tunnel is rebuilt across a peer replacement', async () => {
     ).toEqual([0, 1])
     expect(await epochs([inviter, joiner])).toEqual([epoch, epoch])
   })
-  for (const { reader, request } of oldSessions) {
-    await expect(
-      reader.fetchTopic(request),
-      'the old tunnel session must release its durable hub subscription',
-    ).rejects.toBeInstanceOf(NotSubscribedError)
-  }
+  await waitFor('the old tunnel sessions release their durable hub subscriptions', async () => {
+    for (const { reader, request } of oldSessions) {
+      await expect(
+        reader.fetchTopic(request),
+        'the old tunnel session must release its durable hub subscription',
+      ).rejects.toBeInstanceOf(NotSubscribedError)
+    }
+  })
   expect(joinerOwner.peer()?.mailbox).not.toBe(oldPeer.mailbox)
   const tunnel = await inviter.tunnel(groupID, joiner)
   onTestFinished(() => tunnel.dispose())
