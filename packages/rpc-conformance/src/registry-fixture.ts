@@ -60,6 +60,7 @@ export type ConformanceRecoveryPendingReason =
   | 'target-unresolved'
 export type ConformanceRegistryPeerStatus =
   | { kind: 'source-revoked'; error: Error }
+  | { kind: 'receive-ended'; error?: unknown }
   | { kind: 'starting' | 'running' | 'switching' | 'disposed' }
   | {
       kind: 'switch-blocked'

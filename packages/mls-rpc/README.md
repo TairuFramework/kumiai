@@ -888,8 +888,26 @@ const registryPeer = await createRegistryPeer({
 await registryPeer.ready
 ```
 
-`registryPeer.status()` reports `starting`, `running`, `switching`, `switch-blocked`, `pending`, `spent-set-corrupt`, `not-member`, `failed` or `disposed`.
-`failed` includes the terminal `error`, available without disposing the owner. `drained()` still rethrows that error after disposal.
+`registryPeer.status()` reports:
+
+| Kind | Meaning |
+| --- | --- |
+| `starting` | Initial build is being prepared. |
+| `running` | The current build is installed. |
+| `switching` | Recovery is switching the build. |
+| `switch-blocked` | Opened records or publication settlement must drain. |
+| `pending` | Recovery awaits proof or a target. |
+| `spent-set-corrupt` | Retained spent trust is corrupt. |
+| `not-member` | Authenticated roster absence was observed. |
+| `source-revoked` | Captured source admission closed, with an `error`. |
+| `receive-ended` | The current build's receive lane ended, with an optional `error`. |
+| `failed` | The coordinator failed, with its terminal `error`. |
+| `disposed` | The owner was disposed. |
+
+`disposed` takes precedence over every status. Otherwise, the first `failed`, `source-revoked` or `receive-ended` holds, including during blocked switches.
+A newly installed build clears the previous build's `receive-ended`. Its own lane can report `receive-ended` again, including during construction.
+Notices from stopped or replaced builds are ignored. `drained()` still rethrows a held coordinator failure after disposal.
+Pass `onReceiveEnded` to handle lane loss and reconnect through a fresh peer. The callback receives `{ error?: unknown }` and cannot interrupt the registry by throwing.
 Pass `onRecovery` to receive coordinator failures through the existing rpc `RecoveryEvent` shape (`phase: 'failed'`, `reason: 'error'`).
 The event identifies the saved attempt and uses `target.topicID` as `groupID`. Callback failures cannot replace the coordinator error.
 Use the same callback for the incarnation peer's `onRecovery` to observe both recovery stages.
@@ -898,9 +916,10 @@ Retries have no count or elapsed-time bound. Their backoff caps at 15 seconds, a
 
 The host's `createPeerForIncarnation(key, options)` supplies the actual incarnation's control, crypto, anchor, cursor, outbox and `appPublication` ports.
 It spreads `options` into `createGroupPeer`, preferring `options.hub` and `options.control` over its own.
-That forwards `completion`, `openedDeliveryContext`, `internalOperations`, `mls`, `checkpoints`, `manualRecovery`, `recoveryTarget`, `onNotMember`, `recoveryOnly`, `onConfirmedRecovery`, `settleAcceptedRecovery`,
+That forwards `sourceWire`, `onSourceRevoked`, `onReceiveEnded`, `completion`, `openedDeliveryContext`, `internalOperations`, `mls`, `checkpoints`, `manualRecovery`, `recoveryTarget`, `onNotMember`, `recoveryOnly`, `onConfirmedRecovery`, `settleAcceptedRecovery`,
 both reconciliation callbacks, `continuation` and `recoveryCompletion`.
 Forward `internalOperations` unchanged so the registry can bind its private rotation enqueue and consume internal outcomes.
+`options.onReceiveEnded` is always set. Forward it unchanged on every build, including recovery-only builds.
 `onConfirmedRecovery` requires `settleAcceptedRecovery`. Direct construction without the settlement callback throws `TypeError`.
 The coordinator supplies both callbacks and waits for source completion and drainage before restoring the raw candidate.
 It never retains the host-bound pending proxy.

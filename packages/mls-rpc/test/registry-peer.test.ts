@@ -15,6 +15,7 @@ import type {
   GroupPeer,
   GroupProtocolDefinition,
   LogHub,
+  ReceiveLaneEnded,
   RecoveryEvent,
 } from '@kumiai/rpc'
 import {
@@ -241,6 +242,512 @@ async function setup(
     },
   }
 }
+
+function endReceive(options: api.RegistryPeerOptions | undefined, ended: ReceiveLaneEnded = {}) {
+  expect(options?.onReceiveEnded).toBeTypeOf('function')
+  if (options === undefined) throw new Error('Missing peer options')
+  options.onReceiveEnded(ended)
+}
+
+describe('registry peer receive lane', () => {
+  test.each([undefined, new Error('connection lost')])(
+    'lane end sets receive-ended and calls the host once: %s',
+    async (error) => {
+      const s = await setup(false)
+      const notices: Array<ReceiveLaneEnded> = []
+      const owner = await s.start({ onReceiveEnded: (ended) => notices.push(ended) })
+      try {
+        await owner.ready
+        const ended = error === undefined ? {} : { error }
+        endReceive(s.created[0]?.options, ended)
+        endReceive(s.created[0]?.options, ended)
+        expect(owner.status()).toEqual({ kind: 'receive-ended', ...ended })
+        expect(notices).toEqual([ended])
+      } finally {
+        owner.dispose()
+        await owner.drained()
+        await s.f.close()
+      }
+    },
+  )
+
+  test('receive-ended beats a later pending-recovery write', async () => {
+    const s = await setup(false)
+    const owner = await s.start()
+    try {
+      await owner.ready
+      const options = s.created[0]?.options
+      const error = new Error('receive stopped')
+      endReceive(options, { error })
+      await options?.onRecovery?.({
+        groupID,
+        attemptID: 'pending-recovery',
+        trigger: 'automatic',
+        phase: 'failed',
+        reason: 'error',
+        pendingReason: 'no-reply',
+      })
+      expect(owner.status()).toEqual({ kind: 'receive-ended', error })
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test('receive-ended beats a condition refresh', async () => {
+    const f = await createNotMemberFixture()
+    let owner: api.RegistryPeer | undefined
+    let options: api.RegistryPeerOptions | undefined
+    try {
+      owner = await api.createRegistryPeer({
+        registry: f.local().registry,
+        key: f.key,
+        recovery: f.local().environment,
+        target: { targetID: 'diagnostic-hub', topicID: 'diagnostic-commits' },
+        continuation: api.createRecoveryContinuationPort({
+          registry: f.local().registry,
+          persistence: f.local().device.groups,
+        }),
+        createMLS: async () => f.mls(),
+        createPeer: async (_key, captured) => {
+          options = captured
+          return peerDouble()
+        },
+      })
+      await owner.ready
+      endReceive(options)
+      expect(options?.onNotMember).toBeTypeOf('function')
+      await options?.onNotMember?.(await f.proof())
+      expect(await f.local().safety().status(f.key)).toMatchObject({ condition: 'not-member' })
+      expect(owner.status()).toEqual({ kind: 'receive-ended' })
+    } finally {
+      owner?.dispose()
+      await owner?.drained()
+      await f.close()
+    }
+  })
+
+  test('the projection does not show switch-blocked over receive-ended', async () => {
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const s = await setup(false, async () => {
+      entered.resolve()
+      await release.promise
+    })
+    const owner = await s.start()
+    try {
+      await owner.ready
+      const options = s.created[0]?.options
+      expect(options?.onReceiveEnded).toBeTypeOf('function')
+      const entry = registrySafety(s.f.registry)?.entry
+      if (entry === undefined || options === undefined) throw new Error('Missing source')
+      await entry.run(
+        { groupID, mutationID: crypto.randomUUID() },
+        async (reads) => ({ expected: await reads.lifetime(), value: null }),
+        async (stores) => {
+          await stores.incarnation(1).pending.put([
+            {
+              frame: {
+                ...source,
+                id: 'receive-ended-drain',
+                protocol: 'chat',
+                procedure: 'posted',
+                topicID: 'original-topic',
+                segment: 1,
+                position: '1',
+              },
+              payload: encodeEventFrame({ prc: 'posted', data: {} }),
+              senderDID: randomIdentity().id,
+              epoch: 1,
+              idempotencyKey: 'receive-ended-drain',
+            },
+          ])
+        },
+      )
+      await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+      options.onConfirmedRecovery({ record: s.recovery.record, completion: Promise.resolve() })
+      await entered.promise
+      expect(owner.status()).toEqual({
+        kind: 'switch-blocked',
+        key: source,
+        reason: 'opened-records',
+        pending: 1,
+      })
+      endReceive(options)
+      expect(owner.status()).toEqual({ kind: 'receive-ended' })
+      release.resolve()
+      await vi.waitFor(() => {
+        expect(owner.installedKey()).toEqual(destination)
+        expect(owner.status()).toEqual({ kind: 'running' })
+      })
+    } finally {
+      release.resolve()
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test.each([
+    ['receive-ended', 'failed'],
+    ['failed', 'receive-ended'],
+    ['receive-ended', 'source-revoked'],
+    ['source-revoked', 'receive-ended'],
+    ['failed', 'source-revoked'],
+    ['source-revoked', 'failed'],
+  ] as const)('the first terminal holds: %s before %s', async (first, second) => {
+    const s = await setup(false)
+    const completion = deferred<void>()
+    const events: Array<RecoveryEvent> = []
+    const owner = await s.start({
+      onRecovery: (event) => {
+        events.push(event)
+      },
+    })
+    const error = new Error('coordinator failed')
+    const revoked = new Error('source closed')
+    try {
+      await owner.ready
+      const options = s.created[0]?.options
+      expect(options?.onReceiveEnded).toBeTypeOf('function')
+      if (options === undefined) throw new Error('Missing source')
+      if (first === 'failed' || second === 'failed')
+        options.onConfirmedRecovery({ record: s.recovery.record, completion: completion.promise })
+      const setTerminal = async (kind: typeof first | typeof second) => {
+        if (kind === 'receive-ended') endReceive(options)
+        else if (kind === 'source-revoked') options.onSourceRevoked(revoked)
+        else {
+          completion.reject(error)
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ error })))
+        }
+      }
+      await setTerminal(first)
+      await setTerminal(second)
+      expect(owner.status()).toEqual(
+        first === 'receive-ended'
+          ? { kind: first }
+          : { kind: first, error: first === 'failed' ? error : revoked },
+      )
+      owner.dispose()
+      expect(owner.status()).toEqual({ kind: 'disposed' })
+      if (first === 'failed') await expect(owner.drained()).rejects.toBe(error)
+      else await owner.drained()
+    } finally {
+      completion.resolve()
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
+  test.each(['same-key', 'recovery-only', 'during-factory'] as const)(
+    'a notice from a replaced build is ignored: %s',
+    async (path) => {
+      const s = await setup(false)
+      const notices: Array<ReceiveLaneEnded> = []
+      const owner = await s.start({
+        resolveTarget: async () => ({
+          id: target.targetID,
+          commitTopicID: target.topicID,
+          hub: new FakeHub(),
+        }),
+        onReceiveEnded: (ended) => {
+          notices.push(ended)
+        },
+        createPeer: async (key, options) => {
+          if (path === 'during-factory' && s.created.length === 1)
+            endReceive(s.created[0]?.options, { error: new Error('stale during replacement') })
+          s.created.push({ key, options })
+          return peerDouble()
+        },
+      })
+      try {
+        await owner.ready
+        const old = s.created[0]?.options
+        expect(old?.onReceiveEnded).toBeTypeOf('function')
+        if (old === undefined) throw new Error('Missing source')
+        if (path === 'recovery-only') {
+          // Rebuild through the manual path with a saved attempt, which cannot move current.
+          const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+            mode: 'resync',
+            targetID: target.targetID,
+            commitTopicID: target.topicID,
+            allowOpenFork: false,
+          })
+          await s.f.installRows({ key: source, control: { strand: { reason: 'retention-gap' } } })
+          const running = owner.runManualRecovery(saved)
+          void running.catch(() => {})
+          await vi.waitFor(() => {
+            expect(s.created).toHaveLength(2)
+            expect(s.created[1]?.options.recoveryOnly).toBe(true)
+            expect(owner.peer()).not.toBeNull()
+            expect(owner.status()).toEqual({ kind: 'running' })
+          })
+          // Stop the recovery-only build without changing incarnation.
+          const attempt = registryRetirement(s.f.registry).beginRetirement(source)
+          await attempt.drain()
+          attempt.settle('rolled-back')
+          endReceive(s.created[1]?.options)
+          expect(owner.status().kind).not.toBe('receive-ended')
+        } else {
+          const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+            mode: 'resync',
+            targetID: target.targetID,
+            commitTopicID: target.topicID,
+            allowOpenFork: false,
+          })
+          expect(await owner.runManualRecovery(saved)).toEqual(source)
+          expect(s.created).toHaveLength(2)
+          expect(owner.installedKey()).toEqual(source)
+          endReceive(old)
+          expect(owner.status()).toEqual({ kind: 'running' })
+        }
+        expect(notices).toEqual([])
+      } finally {
+        owner.dispose()
+        await owner.drained()
+        await s.f.close()
+      }
+    },
+  )
+
+  test.each([false, true])(
+    'a newly installed build clears receive-ended: ended new lane=%s',
+    async (endedNew) => {
+      const s = await setup(false)
+      const notices: Array<ReceiveLaneEnded> = []
+      const freshError = new Error('new lane ended during construction')
+      const owner = await s.start({
+        onReceiveEnded: (ended) => {
+          notices.push(ended)
+        },
+        createPeer: async (key, options) => {
+          if (key.incarnation === 2 && endedNew) endReceive(options, { error: freshError })
+          s.created.push({ key, options })
+          return peerDouble()
+        },
+      })
+      try {
+        await owner.ready
+        const old = s.created[0]?.options
+        endReceive(old, { error: new Error('old lane ended') })
+        await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+        old?.onConfirmedRecovery({ record: s.recovery.record, completion: Promise.resolve() })
+        await vi.waitFor(() => {
+          expect(owner.installedKey()).toEqual(destination)
+          expect(owner.status()).toEqual(
+            endedNew ? { kind: 'receive-ended', error: freshError } : { kind: 'running' },
+          )
+        })
+        expect(notices).toHaveLength(endedNew ? 2 : 1)
+        if (!endedNew) {
+          endReceive(s.created[1]?.options)
+          expect(owner.status()).toEqual({ kind: 'receive-ended' })
+          expect(notices).toHaveLength(2)
+        }
+      } finally {
+        owner.dispose()
+        await owner.drained()
+        await s.f.close()
+      }
+    },
+  )
+
+  test('a notice during the factory call belongs to that build', async () => {
+    const s = await setup(false)
+    const notices: Array<ReceiveLaneEnded> = []
+    const error = new Error('factory lane ended')
+    const owner = await s.start({
+      onReceiveEnded: (ended) => {
+        notices.push(ended)
+      },
+      createPeer: async (key, options) => {
+        s.created.push({ key, options })
+        if (typeof options.onReceiveEnded === 'function') endReceive(options, { error })
+        return peerDouble()
+      },
+    })
+    try {
+      await owner.ready
+      expect(s.created[0]?.options.onReceiveEnded).toBeTypeOf('function')
+      expect(owner.status()).toEqual({ kind: 'receive-ended', error })
+      expect(notices).toEqual([{ error }])
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test.each([false, true])('own dispose is silent: creating=%s', async (creating) => {
+    const s = await setup(false)
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    const notices: Array<ReceiveLaneEnded> = []
+    const owner = await s.start({
+      onReceiveEnded: (ended) => {
+        notices.push(ended)
+      },
+      createPeer: async (key, options) => {
+        s.created.push({ key, options })
+        entered.resolve()
+        if (creating) await release.promise
+        const peer = peerDouble()
+        return {
+          ...peer,
+          dispose: async () => {
+            endReceive(options)
+            await peer.dispose()
+          },
+        }
+      },
+    })
+    try {
+      await entered.promise
+      if (!creating) await owner.ready
+      expect(s.created[0]?.options.onReceiveEnded).toBeTypeOf('function')
+      owner.dispose()
+      endReceive(s.created[0]?.options)
+      release.resolve()
+      await owner.ready
+      await owner.drained()
+      expect(owner.status()).toEqual({ kind: 'disposed' })
+      expect(notices).toEqual([])
+    } finally {
+      release.resolve()
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
+  test('a throwing host callback does not break the registry', async () => {
+    const s = await setup(false)
+    const owner = await s.start({
+      onReceiveEnded: () => {
+        throw new Error('host failed')
+      },
+    })
+    try {
+      await owner.ready
+      expect(s.created[0]?.options.onReceiveEnded).toBeTypeOf('function')
+      expect(() => endReceive(s.created[0]?.options)).not.toThrow()
+      expect(owner.status()).toEqual({ kind: 'receive-ended' })
+      expect(owner.installedKey()).toEqual(source)
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test.each(['startup', 'handoff'] as const)(
+    'a superseded %s failure cannot latch the selected manual recovery as failed',
+    async (phase) => {
+      const f = await createRegistryFixture({ mode: 'real-mls', groupID, setup: 'seeded' })
+      const entered = deferred<void>()
+      const release = deferred<void>()
+      const selecting = deferred<void>()
+      const created: Array<api.RegistryPeerOptions> = []
+      let owner: api.RegistryPeer | undefined
+      const spies: Array<{ mockRestore(): void }> = []
+      try {
+        const ordinary = await f.confirmedRecovery(source, { confirm: phase === 'startup' })
+        const candidate = await f.confirmedRecovery(source)
+        if (!('format' in ordinary.record) || !('format' in candidate.record))
+          throw new Error('Missing captured recovery')
+        const candidateTarget = candidate.record.target
+        const coordinator = registryRecoveryCoordinator(f.registry)
+        const resolve = coordinator.resolveRecoverySwitch.bind(coordinator)
+        spies.push(
+          vi.spyOn(coordinator, 'resolveRecoverySwitch').mockImplementation(async (record) => {
+            if (record.id === ordinary.record.id) {
+              entered.resolve()
+              await release.promise
+            }
+            return await resolve(record)
+          }),
+        )
+        owner = await api.createRegistryPeer({
+          registry: f.registry,
+          key: source,
+          recovery: f.environment,
+          target: ordinary.record.target,
+          continuation: api.createRecoveryContinuationPort({
+            registry: f.registry,
+            persistence: f.device.groups,
+          }),
+          resolveTarget: async (id) => ({
+            id,
+            hub: new FakeHub(),
+            commitTopicID: candidateTarget.topicID,
+          }),
+          createMLS: (key, _handoff, options) =>
+            api.createRegistryGroupMLS({
+              registry: f.registry,
+              key,
+              recovery: f.environment,
+              identity: f.identity,
+              entrySlot: api.createLedgerEntrySlot(),
+              ...options,
+            }),
+          createPeer: async (_key, options) => {
+            created.push(options)
+            return peerDouble()
+          },
+        })
+        if (phase === 'handoff') {
+          await owner.ready
+          await f.installRows({ key: source, control: { putRejoin: ordinary.record } })
+          created[0]?.onConfirmedRecovery({
+            record: ordinary.record,
+            completion: Promise.resolve(),
+          })
+        }
+        await entered.promise
+        const saved = await f.manualRecovery().authoriseManualRecovery(source, {
+          mode: 'resync',
+          targetID: candidate.record.target.targetID,
+          commitTopicID: candidate.record.target.topicID,
+          allowOpenFork: false,
+        })
+        await f
+          .manualRecovery()
+          .manualRecoveryControl(saved.id)
+          .apply(
+            {
+              putRejoin: { ...candidate.record, trigger: 'manual', authorisationID: saved.id },
+            },
+            'save-manual-choice',
+          )
+        const retirement = registryRetirement(f.registry)
+        const assertEntry = retirement.assertEntry.bind(retirement)
+        spies.push(
+          vi.spyOn(retirement, 'assertEntry').mockImplementation((...args) => {
+            assertEntry(...args)
+            selecting.resolve()
+          }),
+        )
+        const running = owner.runManualRecovery(saved)
+        void running.catch(() => {})
+        await selecting.promise
+        release.resolve()
+        await expect(running).resolves.toEqual(destination)
+        expect(owner.installedKey()).toEqual(destination)
+        expect(owner.status()).toEqual({ kind: 'running' })
+        owner.dispose()
+        await expect(owner.drained()).resolves.toBeUndefined()
+      } finally {
+        release.resolve()
+        for (const spy of spies) spy.mockRestore()
+        owner?.dispose()
+        await owner?.drained().catch(() => {})
+        await f.close()
+      }
+    },
+  )
+})
 
 test('an ordinary registry peer receives a private rotation producer that stops with its owner', async () => {
   const f = await setup(false)

@@ -170,3 +170,5 @@ Retention-aware subscriptions run serially per topic and invalidate cached succe
 Disposal removes epoch and hub-event listeners. Hub-client now depends on `@kumiai/hub-tunnel` and uses `@kokuin/token` as a runtime dependency.
 
 `@kumiai/mls-rpc` recovery binding renewals apply only to the request they answered; registry load retries are branded and capped.
+
+`RegistryPeer` reports `receive-ended` and passes `onReceiveEnded` through to the host.

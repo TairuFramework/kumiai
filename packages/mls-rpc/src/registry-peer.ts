@@ -11,6 +11,7 @@ import type {
   InternalOperations,
   ManualRecoveryRecord,
   NotMemberEvidence,
+  ReceiveLaneEnded,
   RecoveryCompletion,
   RecoveryContinuation,
   RecoveryContinuationPort,
@@ -81,6 +82,7 @@ class AcceptedRecoveryOriginMovedError extends GroupStateConflictError {}
 
 type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
 type RotationProducer = InternalOperations & { stop(): void }
+type BuildToken = { ended?: ReceiveLaneEnded }
 export type RecoveryPendingReason =
   | 'no-reply'
   | 'no-eligible-responder'
@@ -89,6 +91,7 @@ export type RecoveryPendingReason =
 export type RegistryPeerOptions<TTx extends GroupTransaction = GroupTransaction> = {
   sourceWire: SourceWireGate
   onSourceRevoked(error: Error): void
+  onReceiveEnded: (ended: ReceiveLaneEnded) => void
   completion: HandlerCompletion<TTx>
   openedDeliveryContext?: OpenedDeliveryContext
   internalOperations?: InternalOperations
@@ -119,6 +122,7 @@ export type RegistryPeerOptions<TTx extends GroupTransaction = GroupTransaction>
 }
 export type RegistryPeerStatus =
   | { kind: 'source-revoked'; error: Error }
+  | { kind: 'receive-ended'; error?: unknown }
   | { kind: 'starting' | 'running' | 'switching' | 'disposed' }
   | {
       kind: 'switch-blocked'
@@ -155,6 +159,7 @@ export type RegistryPeerParams<TTx extends GroupTransaction = GroupTransaction> 
   target: RecoveryRouting
   continuation: RecoveryContinuationPort
   onRecovery?: (event: RecoveryEvent) => void | Promise<void>
+  onReceiveEnded?: (ended: ReceiveLaneEnded) => void
   settleAcceptedRecovery?: (
     record: CapturedRejoinRecord,
     epoch: number,
@@ -170,6 +175,22 @@ export type RegistryPeerParams<TTx extends GroupTransaction = GroupTransaction> 
     },
   ): GroupMLS | Promise<GroupMLS>
   createPeer(key: GroupKey, options: RegistryPeerOptions<TTx>): Promise<Peer>
+}
+
+function statusWithPrecedence(
+  current: RegistryPeerStatus,
+  next: RegistryPeerStatus,
+  installedBuild = false,
+): RegistryPeerStatus {
+  if (current.kind === 'disposed') return current
+  if (next.kind === 'disposed') return next
+  if (
+    current.kind === 'failed' ||
+    current.kind === 'source-revoked' ||
+    (current.kind === 'receive-ended' && !installedBuild)
+  )
+    return current
+  return next
 }
 
 export async function createRegistryPeer<TTx extends GroupTransaction = GroupTransaction>(
@@ -208,11 +229,13 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   let disposed = false
   let worker: Promise<void> | null = null
   let creating: Promise<Peer> | null = null
+  let buildToken: BuildToken | null = null
   let retirementGeneration = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let wake: (() => void) | undefined
   let unregister = () => {}
   const peers = new Set<Peer>()
+  const peerBuildTokens = new Map<Peer, BuildToken>()
   const schedulers = new Map<Peer, RotationProducer>()
   let startingScheduler: RotationProducer | null = null
   const pending = new Set<Promise<unknown>>()
@@ -326,6 +349,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       record.candidate.fill(0)
     })
   let status: RegistryPeerStatus = { kind: 'starting' }
+  let failure: { error: unknown } | null = null
   let switchBlock: RegistrySwitchBlock | null = null
   const stopSwitchBlock = capability.onSwitchBlocked(key, (block) => {
     if (disposed || status.kind === 'failed' || status.kind === 'source-revoked') return
@@ -374,7 +398,10 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         Math.max(0, Math.min(2147483647, Math.min(...deadlines) - Date.now())),
       )
     if (!hardHeld && observed.condition === 'spent-set-corrupt' && observed.eventID !== undefined) {
-      status = { kind: 'spent-set-corrupt', eventID: observed.eventID }
+      status = statusWithPrecedence(status, {
+        kind: 'spent-set-corrupt',
+        eventID: observed.eventID,
+      })
       return
     }
     if (
@@ -382,33 +409,35 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       observed.evidence !== null &&
       observed.eventID !== undefined
     )
-      status = {
+      status = statusWithPrecedence(status, {
         kind: 'not-member',
         eventID: observed.eventID,
         evidence: observed.evidence,
         retrying: true,
         ...(pendingReason === undefined ? {} : { pendingReason }),
         ...(manual === null ? {} : { authorisationID: manual.id }),
-      }
-    else if (status.kind === 'not-member') status = { kind: 'running' }
+      })
+    else if (status.kind === 'not-member')
+      status = statusWithPrecedence(status, { kind: 'running' })
   }
   function onRecovery(event: RecoveryEvent): void | Promise<void> {
     if (manual !== null && event.phase === 'failed' && event.reason === 'refused')
       manualCompletion?.reject(new RegistryResyncRefusedError({ reason: 'unaccepted' }))
     if (event.phase === 'failed' && event.pendingReason !== undefined) {
       pendingReason = event.pendingReason
-      if (status.kind === 'not-member') status = { ...status, pendingReason }
+      if (status.kind === 'not-member')
+        status = statusWithPrecedence(status, { ...status, pendingReason })
       else if (
         !disposed &&
         status.kind !== 'failed' &&
         status.kind !== 'source-revoked' &&
         status.kind !== 'spent-set-corrupt'
       )
-        status = {
+        status = statusWithPrecedence(status, {
           kind: 'pending',
           reason: pendingReason,
           ...(manual === null ? {} : { authorisationID: manual.id }),
-        }
+        })
     }
     return params.onRecovery?.(event)
   }
@@ -441,9 +470,17 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     }
   }
   function fail(error: unknown, record = recoveryAttempt): void {
-    if (status.kind === 'failed' || (status.kind === 'source-revoked' && status.error === error))
+    if (
+      disposed ||
+      status.kind === 'failed' ||
+      (status.kind === 'source-revoked' && status.error === error)
+    )
       return
-    status = { kind: 'failed', error }
+    // Manual selection already owns recovery; the superseded worker's failure is diagnostic only.
+    if (!preparingManual) {
+      status = statusWithPrecedence(status, { kind: 'failed', error })
+      if (status.kind === 'failed') failure = { error: status.error }
+    }
     if (current !== null) void track(stopPeer(current)).catch(() => {})
     if (!preparingManual) manualCompletion?.reject(error)
     if (!disposed && record !== undefined) {
@@ -469,6 +506,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     return value
   }
   async function stopPeer(peer: Peer): Promise<void> {
+    if (peerBuildTokens.get(peer) === buildToken) buildToken = null
+    peerBuildTokens.delete(peer)
     schedulers.get(peer)?.stop()
     schedulers.delete(peer)
     const results = await Promise.allSettled([peer.dispose(), peer.drained()])
@@ -533,6 +572,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     // Retirement waits source work only. A switch worker must never wait on itself.
     unregister = capability.onRetire(requested, async () => {
       retirementGeneration++
+      buildToken = null
       startingScheduler?.stop()
       await track(
         (async () => {
@@ -567,6 +607,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       ...(authority === undefined ? {} : { manualRecovery: authority }),
     })
     let peer: Peer | undefined
+    const token: BuildToken = {}
     let installed = false
     try {
       if (disposed || generation !== retirementGeneration) return
@@ -582,6 +623,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (disposed || generation !== retirementGeneration) return
       const sourceWire = await registry.sourceWire(requested)
       if (disposed || generation !== retirementGeneration) return
+      buildToken = token
       creating = params.createPeer(
         { ...requested },
         {
@@ -590,9 +632,19 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           onSourceRevoked(error) {
             if (disposed || generation !== retirementGeneration) return
             // Completion survives closure; teardown would cancel the closing entry and its drain.
-            status = { kind: 'source-revoked', error }
+            status = statusWithPrecedence(status, { kind: 'source-revoked', error })
             startingScheduler?.stop()
             for (const scheduler of schedulers.values()) scheduler.stop()
+          },
+          onReceiveEnded(ended) {
+            if (disposed || buildToken !== token || token.ended !== undefined) return
+            token.ended = { ...ended }
+            status = statusWithPrecedence(status, { kind: 'receive-ended', ...token.ended })
+            try {
+              params.onReceiveEnded?.(ended)
+            } catch {
+              // Host diagnostics cannot interrupt the lane's terminal notice.
+            }
           },
           completion: handlerCompletionForEntry({
             capability: capability.entry,
@@ -683,6 +735,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         creating = null
       }
       peers.add(peer)
+      peerBuildTokens.set(peer, token)
       if (startingScheduler !== null) schedulers.set(peer, startingScheduler)
       if (disposed || generation !== retirementGeneration) return
       installed = true
@@ -690,6 +743,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (!installed) startingScheduler?.stop()
       startingScheduler = null
       if (!installed) {
+        if (buildToken === token) buildToken = null
         try {
           if (peer !== undefined) await stopPeer(peer)
         } finally {
@@ -699,7 +753,12 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     }
     key = { ...requested }
     current = peer
-    if (status.kind !== 'source-revoked') status = { kind: 'running' }
+    // Only installation releases the previous lane's status, including synchronous factory notices.
+    status = statusWithPrecedence(
+      status,
+      token.ended === undefined ? { kind: 'running' } : { kind: 'receive-ended', ...token.ended },
+      true,
+    )
     await refreshCondition()
   }
   async function accept(
@@ -799,7 +858,11 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       selectedTarget = await manualStore.resolveManualRecoveryTarget(manual.id)
       if (selectedTarget === null) {
         pendingReason = 'target-unresolved'
-        status = { kind: 'pending', reason: pendingReason, authorisationID: manual.id }
+        status = statusWithPrecedence(status, {
+          kind: 'pending',
+          reason: pendingReason,
+          authorisationID: manual.id,
+        })
         await refreshCondition()
         timer = setTimeout(() => {
           if (!disposed) void track(resume()).catch((error: unknown) => fail(error))
@@ -881,7 +944,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           return
         }
         if (resolved.kind === 'rolled-back') {
-          status = { kind: 'switching' }
+          status = statusWithPrecedence(status, { kind: 'switching' })
           const control = await capability.entry.read(key.groupID, (reads) =>
             reads.control(key.incarnation),
           )
@@ -912,7 +975,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           }
           continue
         }
-        status = { kind: 'pending' }
+        status = statusWithPrecedence(status, { kind: 'pending' })
       } catch (error) {
         if (disposed) return
         if (error instanceof SpentSetCorruptError) {
@@ -958,7 +1021,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       !sameStoredValue(handoff.record.source.key, key)
     )
       return
-    status = { kind: 'switching' }
+    status = statusWithPrecedence(status, { kind: 'switching' })
     const completion = handoff.completion
     const running = Promise.resolve().then(async () => {
       await completion
@@ -1002,7 +1065,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       manual = copyStoredValue(record)
       manualStore = coordinator.manualStore(record.source, params.resolveTarget)
       key = { ...record.source }
-      status = { kind: 'switching' }
+      status = statusWithPrecedence(status, { kind: 'switching' })
       preparingManual = false
       if (timer !== undefined) clearTimeout(timer)
       await resume()
@@ -1030,24 +1093,25 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     peer: () => current,
     installedKey: () => ({ ...key }),
     status: () => {
-      if (
-        switchBlock !== null &&
-        !disposed &&
-        status.kind !== 'failed' &&
-        status.kind !== 'source-revoked'
-      )
-        return { kind: 'switch-blocked', ...copyStoredValue(switchBlock) }
-      return status.kind === 'not-member' ? copyStoredValue(status) : { ...status }
+      const projected =
+        switchBlock === null
+          ? status
+          : statusWithPrecedence(status, {
+              kind: 'switch-blocked',
+              ...copyStoredValue(switchBlock),
+            })
+      return projected.kind === 'not-member' ? copyStoredValue(projected) : { ...projected }
     },
     ready,
     dispose() {
       assertOpenedDeliveryEntry(openedDeliveryContext, { key })
       if (disposed) return
       disposed = true
+      buildToken = null
       startingScheduler?.stop()
       for (const scheduler of schedulers.values()) scheduler.stop()
       stopSwitchBlock()
-      if (status.kind !== 'failed') status = { kind: 'disposed' }
+      status = statusWithPrecedence(status, { kind: 'disposed' })
       if (timer !== undefined) clearTimeout(timer)
       wake?.()
       unregister()
@@ -1062,7 +1126,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (!disposed) throw new Error('Call dispose() before drained()')
       while (pending.size > 0) await Promise.allSettled([...pending])
       await Promise.all([...peers].map((peer) => peer.drained()))
-      if (status.kind === 'failed') throw status.error
+      if (failure !== null) throw failure.error
     },
   }
 }
