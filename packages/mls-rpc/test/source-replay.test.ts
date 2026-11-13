@@ -4,11 +4,14 @@ import { PeerRemovedError } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createLedgerEntrySlot } from '../src/mls.js'
+import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
+import type { RecoveryBindingRequest } from '../src/recovery.js'
 import * as Codec from '../src/recovery-codec.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { automaticRegistrySwitches } from '../src/registry/switch.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { deferred } from '../src/runtime.js'
+import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import { loadLifecyclePipelineFixture } from './fixtures/real-group.js'
 import { flushReady } from './fixtures/source-executor.js'
 import { sourceReplayFixture, sourceReplayModes } from './fixtures/source-replay.js'
@@ -230,130 +233,187 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
     }
   })
 
+  async function automaticSwitchRenewal(
+    lifecycleChange: 'live' | 'removed' | 'changed-source' | 'foreign-renewal',
+  ) {
+    const lifecycle = await loadLifecyclePipelineFixture()
+    const identity = lifecycle.agent(63)
+    const now = Math.floor(Date.now() / 1000)
+    const controller = await lifecycle.timedBinding({ identity, iat: now - 20, exp: now + 1000 })
+    const options = { controllerLog: { chain: controller.prefix, events: [] }, controller }
+    const base = (await Mls.createGroup({ identity, groupID: 'replay', ...options })).group
+    const companion = lifecycle.agent(83)
+    const bundle = await Mls.createKeyPackageBundle({
+      identity: companion,
+      controller: await lifecycle.timedBinding({
+        identity: companion,
+        iat: now - 20,
+        exp: now + 1000,
+      }),
+    })
+    const { invite } = await Mls.createInvite({
+      group: base,
+      identity,
+      recipientDID: companion.id,
+    })
+    const added = await Mls.commitInvite({
+      group: base,
+      keyPackage: bundle.publicPackage,
+      invite,
+    })
+    const joined = (
+      await Mls.processWelcome({
+        identity: companion,
+        invite,
+        welcome: added.welcomeMessage,
+        keyPackageBundle: bundle,
+        options,
+      })
+    ).group
+    const advanced = (await Mls.commitKeyRotation(joined)).newGroup
+    const retained = createRetainingOwnershipContext()
+    const callback = vi.fn<(request: RecoveryBindingRequest) => void>()
+    const s = await sourceReplayFixture({
+      ...mode,
+      identity,
+      options,
+      source: added.newGroup,
+      responder: { identity: companion, group: advanced },
+      recoveryBinding: async (request) => {
+        callback(request)
+        try {
+          s.entry.assertRoot()
+        } catch (error) {
+          rootFailure = error
+        }
+        entered.resolve()
+        await release.promise
+        if (rootFailure !== undefined) throw rootFailure
+        return controller
+      },
+    })
+    const entered = deferred<void>()
+    const release = deferred<void>()
+    let rootFailure: unknown
+    let work: Promise<unknown> | undefined
+    let probe: Promise<unknown> | undefined
+    if (lifecycleChange === 'foreign-renewal') {
+      const execute = s.source.executor.execute.bind(s.source.executor)
+      vi.spyOn(s.source.executor, 'execute').mockImplementation((request) =>
+        retained.port.run({}, () => execute(request)),
+      )
+    }
+    const inspect = vi.spyOn(Mls, 'inspectRecoveryGroupInfo')
+    const decode = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
+    try {
+      expect(s.recovery.source.trust.binding).not.toBeNull()
+      await s.f.acceptedOrdinary(await s.f.registry.access(s.key.groupID), { accepted: false })
+      expect((await s.f.device.groups.ports(s.key).control.load()).commitOnce).not.toBeNull()
+      s.params.source = await s.f.registry.recoverySource(s.key.groupID)
+      const candidate = await s.managed()
+      if (lifecycleChange === 'foreign-renewal') {
+        const port = await createRegistryGroupMLS({
+          registry: s.f.registry,
+          key: s.key,
+          identity,
+          recovery: { ...s.f.environment, recoveryBinding: async () => null },
+          target: { targetID: 'registry-recovery-hub', topicID: 'commits/replay' },
+          entrySlot: createLedgerEntrySlot(),
+        })
+        const held = await port.createRecoveryRequest({ requestID: 'retained-switch-renewal' })
+        const sealed = await Mls.sealCapturedGroupInfo({
+          group: advanced,
+          identity: companion,
+          request: new TextDecoder().decode(held.request),
+          captureHead: null,
+        })
+        inspect.mockRejectedValueOnce(new Mls.LeafBindingError('floating-refused'))
+        await port.capturedRecovery?.inspectCapture({
+          sealed,
+          requestID: 'retained-switch-renewal',
+          requestKey: held.requestKey,
+          epochFloor: null,
+        })
+        const replay = retained.retained('RecoveryBindingRenewal') as {
+          request: RecoveryBindingRequest
+        }
+        const own = replay.request
+        Object.defineProperty(replay, 'request', {
+          get: () => ({ ...own, controllerID: 'another-controller' }),
+        })
+        inspect.mockRejectedValueOnce(replay)
+      } else inspect.mockRejectedValueOnce(new Mls.LeafBindingError('floating-refused'))
+      automaticRegistrySwitches.add(candidate)
+      work = s.switchCandidate(candidate).catch((error: unknown) => error)
+      await Promise.race([
+        entered.promise,
+        work.then((result) => {
+          throw result
+        }),
+      ])
+      let read = false
+      probe = s.entry.read(s.key.groupID, async (reads) => {
+        await reads.control(s.key.incarnation)
+        read = true
+      })
+      await flushReady()
+      expect(rootFailure, 'host renewal can call entry.assertRoot outside G').toBeUndefined()
+      expect(read, 'a held renewal callback does not block G').toBe(true)
+      await probe
+      if (lifecycleChange === 'removed') await s.remove()
+      if (lifecycleChange === 'changed-source')
+        await s.f.device.groups.ports(s.key).control.apply(
+          {
+            putOutcomes: [{ id: 'renewal-source-changed', opID: null, kind: 'unknown', at: 1 }],
+          },
+          crypto.randomUUID(),
+        )
+      decode.mockClear()
+      release.resolve()
+      const result = await work
+      if (lifecycleChange === 'foreign-renewal') {
+        expect(callback, 'retained renewal reaches automatic switch catch').toHaveBeenCalledOnce()
+        expect(callback.mock.calls[0]?.[0].controllerID).toBe('another-controller')
+        expect(
+          result,
+          'automatic switch refuses a renewal answered for another request',
+        ).toBeInstanceOf(DisplacedGroupHandleError)
+        expect(result).toMatchObject({
+          message: 'Recovery binding renewal answered another request',
+        })
+        expect(await s.f.device.groups.loadState({ ...s.key, incarnation: 2 })).toBeNull()
+      } else if (lifecycleChange === 'live') {
+        expect(result, 'fresh inspection and preparation install the unchanged candidate').toEqual({
+          ...s.key,
+          incarnation: 2,
+        })
+        expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(2)
+        expect(decode).toHaveBeenCalled()
+      } else {
+        expect(result).toMatchObject({
+          name: lifecycleChange === 'removed' ? 'PeerRemovedError' : 'RegistrySourceMovedError',
+        })
+        expect(
+          decode,
+          'renewal revalidates the source before further candidate decoding',
+        ).not.toHaveBeenCalled()
+        expect(await s.f.device.groups.loadState({ ...s.key, incarnation: 2 })).toBeNull()
+      }
+    } finally {
+      release.resolve()
+      await work
+      await probe
+      vi.restoreAllMocks()
+      await s.f.close()
+    }
+  }
   test.each(['live', 'removed', 'changed-source'] as const)(
     'automatic switch renewal releases ownership before the host callback: %s',
-    async (lifecycleChange) => {
-      const lifecycle = await loadLifecyclePipelineFixture()
-      const identity = lifecycle.agent(63)
-      const now = Math.floor(Date.now() / 1000)
-      const controller = await lifecycle.timedBinding({ identity, iat: now - 20, exp: now + 1000 })
-      const options = { controllerLog: { chain: controller.prefix, events: [] }, controller }
-      const base = (await Mls.createGroup({ identity, groupID: 'replay', ...options })).group
-      const companion = lifecycle.agent(83)
-      const bundle = await Mls.createKeyPackageBundle({
-        identity: companion,
-        controller: await lifecycle.timedBinding({
-          identity: companion,
-          iat: now - 20,
-          exp: now + 1000,
-        }),
-      })
-      const { invite } = await Mls.createInvite({
-        group: base,
-        identity,
-        recipientDID: companion.id,
-      })
-      const added = await Mls.commitInvite({
-        group: base,
-        keyPackage: bundle.publicPackage,
-        invite,
-      })
-      const joined = (
-        await Mls.processWelcome({
-          identity: companion,
-          invite,
-          welcome: added.welcomeMessage,
-          keyPackageBundle: bundle,
-          options,
-        })
-      ).group
-      const advanced = (await Mls.commitKeyRotation(joined)).newGroup
-      const s = await sourceReplayFixture({
-        ...mode,
-        identity,
-        options,
-        source: added.newGroup,
-        responder: { identity: companion, group: advanced },
-        recoveryBinding: async () => {
-          try {
-            s.entry.assertRoot()
-          } catch (error) {
-            rootFailure = error
-          }
-          entered.resolve()
-          await release.promise
-          if (rootFailure !== undefined) throw rootFailure
-          return controller
-        },
-      })
-      const entered = deferred<void>()
-      const release = deferred<void>()
-      let rootFailure: unknown
-      let work: Promise<unknown> | undefined
-      let probe: Promise<unknown> | undefined
-      const inspect = vi.spyOn(Mls, 'inspectRecoveryGroupInfo')
-      const decode = vi.spyOn(Codec, 'decodeCapturedRecoveryCandidate')
-      try {
-        expect(s.recovery.source.trust.binding).not.toBeNull()
-        await s.f.acceptedOrdinary(await s.f.registry.access(s.key.groupID), { accepted: false })
-        expect((await s.f.device.groups.ports(s.key).control.load()).commitOnce).not.toBeNull()
-        s.params.source = await s.f.registry.recoverySource(s.key.groupID)
-        const candidate = await s.managed()
-        inspect.mockRejectedValueOnce(new Mls.LeafBindingError('floating-refused'))
-        automaticRegistrySwitches.add(candidate)
-        work = s.switchCandidate(candidate).catch((error: unknown) => error)
-        await Promise.race([
-          entered.promise,
-          work.then((result) => {
-            throw result
-          }),
-        ])
-        let read = false
-        probe = s.entry.read(s.key.groupID, async (reads) => {
-          await reads.control(s.key.incarnation)
-          read = true
-        })
-        await flushReady()
-        expect(rootFailure, 'host renewal can call entry.assertRoot outside G').toBeUndefined()
-        expect(read, 'a held renewal callback does not block G').toBe(true)
-        await probe
-        if (lifecycleChange === 'removed') await s.remove()
-        if (lifecycleChange === 'changed-source')
-          await s.f.device.groups.ports(s.key).control.apply(
-            {
-              putOutcomes: [{ id: 'renewal-source-changed', opID: null, kind: 'unknown', at: 1 }],
-            },
-            crypto.randomUUID(),
-          )
-        decode.mockClear()
-        release.resolve()
-        const result = await work
-        if (lifecycleChange === 'live') {
-          expect(
-            result,
-            'fresh inspection and preparation install the unchanged candidate',
-          ).toEqual({ ...s.key, incarnation: 2 })
-          expect(inspect.mock.calls.length).toBeGreaterThanOrEqual(2)
-          expect(decode).toHaveBeenCalled()
-        } else {
-          expect(result).toMatchObject({
-            name: lifecycleChange === 'removed' ? 'PeerRemovedError' : 'RegistrySourceMovedError',
-          })
-          expect(
-            decode,
-            'renewal revalidates the source before further candidate decoding',
-          ).not.toHaveBeenCalled()
-          expect(await s.f.device.groups.loadState({ ...s.key, incarnation: 2 })).toBeNull()
-        }
-      } finally {
-        release.resolve()
-        await work
-        await probe
-        vi.restoreAllMocks()
-        await s.f.close()
-      }
-    },
+    automaticSwitchRenewal,
   )
+  test('automatic switch refuses a renewal answered for another request', async () => {
+    await automaticSwitchRenewal('foreign-renewal')
+  })
 
   test('switch rollback retry survives a transient preparation failure', async () => {
     const s = await setup()

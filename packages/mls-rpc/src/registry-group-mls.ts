@@ -1,5 +1,4 @@
 import { isVerifiedToken, normalizeDID, verifyToken } from '@kokuin/token'
-import type { ControllerBinding } from '@kumiai/mls'
 import {
   decodeClientState,
   decodeGroupAnchor,
@@ -80,6 +79,7 @@ import {
   ownedRecoveryScope,
   RecoveryBindingRenewal,
   type RecoveryCommands,
+  type RecoveryRenewal,
   registerRecoveryCommands,
   scopedRecoveryEnvironment,
 } from './registry/source-recovery-commands.js'
@@ -721,22 +721,28 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       reads: EntryReads,
       source: RegistryRecoverySource,
       scope: SourceCryptoScope,
-      renewed?: ControllerBinding | null,
+      renewal?: RecoveryRenewal,
     ) {
       await checkManual(reads)
       assertKey(source)
       if (normalizeDID(source.trust.credential.id) !== normalizeDID(params.identity.id))
         throw new GroupUnavailableError({ reason: 'invalid' })
-      if (renewed !== undefined) {
-        const memory = recoveryBindingMemory(lazy)
-        memory.binding = renewed ?? undefined
-        memory.prepared = true
-      }
+      // A retry must produce its own request before the answer enters shared memory.
+      if (renewal !== undefined) recoveryBindingMemory(lazy).asked = false
       const environment: RecoveryEnvironment = {
         ...scopedRecoveryEnvironment({ ...params.recovery, identity: params.identity }, scope),
         recoveryBinding: async (request) => {
           scope.assertLive()
-          if (renewed !== undefined) return renewed
+          if (renewal !== undefined) {
+            if (!sameStoredValue(renewal.request, request))
+              throw new DisplacedGroupHandleError(
+                'Recovery binding renewal answered another request',
+              )
+            const memory = recoveryBindingMemory(lazy)
+            memory.binding = copyStoredValue(renewal.binding) ?? undefined
+            memory.prepared = true
+            return copyStoredValue(renewal.binding)
+          }
           throw new RecoveryBindingRenewal(copyStoredValue(request), source)
         },
       }
@@ -893,11 +899,11 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       capability.entry.assertRoot()
       const admitted = copyStoredValue(input)
       async function submit(
-        renewed?: ControllerBinding | null,
+        renewal?: RecoveryRenewal,
         expectedSource?: RecoveryBindingRenewal['expectedSource'],
       ) {
         const request = { binding: origin, command, input: admitted }
-        configureRecoveryRequest(request, registration, renewed, expectedSource)
+        configureRecoveryRequest(request, registration, renewal, expectedSource)
         return (await sourceExecutor.executor.execute(request)).value
       }
       try {
@@ -905,12 +911,13 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       } catch (error) {
         if (!(error instanceof RecoveryBindingRenewal)) throw error
         // Resolve only public binding data outside G, then re-admit the original exact generation.
+        const request = copyStoredValue(error.request)
         const replacement =
           (await (params.recovery.recoveryBinding ?? params.recoveryBinding)?.(
-            copyStoredValue(error.request),
+            copyStoredValue(request),
           )) ?? null
         registration.assertCurrent()
-        return await submit(replacement, error.expectedSource)
+        return await submit({ request, binding: replacement }, error.expectedSource)
       }
     },
   }

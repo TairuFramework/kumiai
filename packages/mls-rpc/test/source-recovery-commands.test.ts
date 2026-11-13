@@ -5,8 +5,10 @@ import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
+import { sameStoredValue } from '../src/memory-incarnation-stores.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
+import type { OwnershipContextPort } from '../src/persistence-types.js'
 import * as Recovery from '../src/recovery.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { RecoveryCommands } from '../src/registry/source-recovery-commands.js'
@@ -18,11 +20,15 @@ import {
   createForkRecoveryRealFixture,
 } from './fixtures/captured-recovery.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
-import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
+import {
+  createAsyncLocalOwnershipContext,
+  createRetainingOwnershipContext,
+} from './fixtures/ownership-context.js'
+import { loadLifecyclePipelineFixture } from './fixtures/real-group.js'
 import { createRegistryFixture, registryFixtureRemoveMetadata } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
 
-async function fixture(ownership: 'supplied' | 'absent' = 'absent') {
+async function fixture(ownership: 'supplied' | 'absent' | OwnershipContextPort = 'absent') {
   const s = await createCapturedFormerMember(true)
   const group = s.requester.handle
   const key = { groupID: group.groupID, incarnation: 1 }
@@ -32,7 +38,12 @@ async function fixture(ownership: 'supplied' | 'absent' = 'absent') {
     groupID: key.groupID,
     identity: s.requester.identity,
     backgroundMaintenance: 'gated',
-    ownershipContext: ownership === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
+    ownershipContext:
+      typeof ownership === 'object'
+        ? ownership
+        : ownership === 'supplied'
+          ? createAsyncLocalOwnershipContext()
+          : undefined,
   })
   await f.installRows({
     key,
@@ -53,12 +64,15 @@ async function fixture(ownership: 'supplied' | 'absent' = 'absent') {
   const registered = entryCapability(f.device.groups)
   if (registered === null) throw new Error('Missing entry')
   const entry = registered
-  let renew: (() => Promise<Mls.ControllerBinding | null>) | undefined
+  let renew: Recovery.RecoveryBinding | undefined
   const open = () =>
     createRegistryGroupMLS({
       registry: f.registry,
       key,
-      recovery: { ...f.environment, recoveryBinding: async () => (await renew?.()) ?? null },
+      recovery: {
+        ...f.environment,
+        recoveryBinding: async (request) => (await renew?.(request)) ?? null,
+      },
       identity: f.identity,
       entrySlot: createLedgerEntrySlot(),
       target: { targetID: 'hub', topicID: 'commits' },
@@ -104,6 +118,11 @@ async function fixture(ownership: 'supplied' | 'absent' = 'absent') {
     open,
     group,
     responder: s.responder,
+    async renewedBinding() {
+      const lifecycle = await loadLifecyclePipelineFixture()
+      const now = Math.floor(Date.now() / 1000)
+      return await lifecycle.timedBinding({ identity: f.identity, iat: now, exp: now + 1000 })
+    },
     renew: (fn: NonNullable<typeof renew>) => {
       renew = fn
     },
@@ -206,6 +225,141 @@ test('recovery derivation revokes before the next HKDF continuation', async () =
   } finally {
     release.resolve()
     await work
+    await s.f.close()
+  }
+})
+
+test('a replayed renewal under an unchanged source is never installed', async () => {
+  const retained = createRetainingOwnershipContext()
+  const s = await fixture(retained.port)
+  const memory = vi.spyOn(Recovery, 'recoveryBindingMemory')
+  const join = vi.spyOn(Mls, 'joinGroupExternal')
+  try {
+    const held = await s.mls.createRecoveryRequest({ requestID: 'legacy-renewal' })
+    const sealed = await Mls.sealGroupInfo({
+      group: s.responder.handle,
+      identity: s.responder.identity,
+      request: new TextDecoder().decode(held.request),
+    })
+    const first = await s.mls.applyRecovery({
+      sealed,
+      requestID: 'legacy-renewal',
+      requestKey: held.requestKey,
+    })
+    if (first === null || 'renewalRequired' in first) throw new Error('Missing legacy candidate')
+    first.markBindingUnusable()
+    const renew = vi.fn(async () => null)
+    s.renew(renew)
+    await s.mls.applyRecovery({ sealed, requestID: 'legacy-renewal', requestKey: held.requestKey })
+    const replay = retained.retained('RecoveryBindingRenewal') as {
+      request: Recovery.RecoveryBindingRequest
+    }
+    const ownRequest = replay.request
+    // Retained errors cross the host boundary and have publicly replaceable accessors.
+    Object.defineProperty(replay, 'request', {
+      get: () => ({ ...ownRequest, controllerID: 'another-controller' }),
+    })
+    const source = await s.f.registry.recoverySource(s.key.groupID)
+    const binding = source.trust.binding
+    if (binding === null) throw new Error('Missing binding')
+    const second = await s.mls.createRecoveryRequest({ requestID: 'second-renewal' })
+    const secondSealed = await Mls.sealGroupInfo({
+      group: s.responder.handle,
+      identity: s.responder.identity,
+      request: new TextDecoder().decode(second.request),
+    })
+    const apply = () =>
+      s.mls.applyRecovery({
+        sealed: secondSealed,
+        requestID: 'second-renewal',
+        requestKey: second.requestKey,
+      })
+    const renewed = await s.renewedBinding()
+    let answer: Mls.ControllerBinding | null = null
+    const callback = vi.fn(async (_request: Recovery.RecoveryBindingRequest) => answer)
+    s.renew(callback)
+
+    // Calibrate this host seam against the actual outer submit catch.
+    retained.throwOnNextRun(replay)
+    await apply().catch(() => {})
+    expect(callback, 'retained renewal reaches submit catch').toHaveBeenCalledOnce()
+    expect(callback.mock.calls[0]).toEqual([(replay as { request: unknown }).request])
+    expect((replay as { request: unknown }).request).not.toEqual({
+      groupID: source.key.groupID,
+      controllerID: binding.id,
+      current: binding,
+    })
+    expect(await s.f.registry.recoverySource(s.key.groupID)).toEqual(source)
+    callback.mockClear()
+    answer = renewed
+    join.mockClear()
+    const installed: Array<Mls.ControllerBinding | undefined> = []
+    const memories = [
+      ...new Set(
+        memory.mock.results.flatMap((result) => (result.type === 'return' ? [result.value] : [])),
+      ),
+    ]
+    for (const state of memories) {
+      let value = state.binding
+      Object.defineProperty(state, 'binding', {
+        configurable: true,
+        get: () => value,
+        set: (next: Mls.ControllerBinding | undefined) => {
+          installed.push(next)
+          value = next
+        },
+      })
+    }
+    retained.throwOnNextRun(replay)
+    const result = await apply().catch((error: unknown) => error)
+    expect
+      .soft(
+        installed.some((binding) => sameStoredValue(binding, renewed)),
+        'recovery memory never installs a foreign answer',
+      )
+      .toBe(false)
+    expect
+      .soft(
+        join.mock.calls.some(([params]) => sameStoredValue(params.controller, renewed)),
+        'recovery join never consumes the foreign answer',
+      )
+      .toBe(false)
+    expect.soft(result).toBeInstanceOf(DisplacedGroupHandleError)
+    expect(result).toMatchObject({ message: 'Recovery binding renewal answered another request' })
+  } finally {
+    vi.restoreAllMocks()
+    await s.f.close()
+  }
+})
+
+test("matching renewal completes and the callback saw the run's own request", async () => {
+  const retained = createRetainingOwnershipContext()
+  const s = await fixture(retained.port)
+  try {
+    const held = await s.mls.createRecoveryRequest({ requestID: 'matching-renewal' })
+    const sealed = await Mls.sealGroupInfo({
+      group: s.responder.handle,
+      identity: s.responder.identity,
+      request: new TextDecoder().decode(held.request),
+    })
+    const apply = () =>
+      s.mls.applyRecovery({ sealed, requestID: 'matching-renewal', requestKey: held.requestKey })
+    const pending = await apply()
+    if (pending === null || 'renewalRequired' in pending) throw new Error('Missing candidate')
+    pending.markBindingUnusable()
+    const renewed = await s.renewedBinding()
+    const callback = vi.fn(async (_request: Recovery.RecoveryBindingRequest) => renewed)
+    s.renew(callback)
+    await expect(apply()).resolves.toMatchObject({ epoch: Number(s.responder.handle.epoch) + 1 })
+    const renewal = retained.retained('RecoveryBindingRenewal') as { request: unknown }
+    const source = await s.f.registry.recoverySource(s.key.groupID)
+    expect(callback).toHaveBeenCalledExactlyOnceWith({
+      groupID: s.key.groupID,
+      controllerID: source.trust.binding?.id,
+      current: source.trust.binding,
+    })
+    expect(callback.mock.calls[0]).toEqual([renewal.request])
+  } finally {
     await s.f.close()
   }
 })

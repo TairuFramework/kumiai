@@ -120,7 +120,15 @@ function decodedState(bytes: Uint8Array) {
   if (state === undefined) throw new GroupUnavailableError({ reason: 'invalid' })
   return state
 }
-class StaleRegistryGeneration extends Error {}
+const REGISTRY_LOAD_RETRIES_MAX = 8
+// Host-retained errors must never expose a slot's private state.
+const staleRegistryGenerations = new WeakMap<object, { slot: object; generation: number }>()
+class StaleRegistryGeneration extends Error {
+  constructor(slot: object, generation: number) {
+    super('Registry load superseded')
+    staleRegistryGenerations.set(this, { slot, generation })
+  }
+}
 class DeleteDrainChanged extends Error {}
 
 export const registryHandoffReaders = new WeakMap<
@@ -850,7 +858,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       if (admittedOwner !== undefined) {
         if (slot.owner !== admittedOwner)
           throw new DisplacedGroupHandleError('Registry owner is no longer current')
-      } else if (slot.generation !== generation) throw new StaleRegistryGeneration()
+      } else if (slot.generation !== generation) throw new StaleRegistryGeneration(slot, generation)
     }
     assertLoadCurrent()
     let restoredLapsed: boolean | undefined
@@ -1306,6 +1314,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       if (slot.load !== null && slot.load.generation === slot.generation)
         return await slot.load.promise
       let generation = slot.generation
+      let retries = 0
       const retirementGeneration = slot.retirementGeneration
       const previous = slot.owner
       let promise!: Promise<RegistryHandleAccess>
@@ -1332,32 +1341,41 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
               if (access === null || access === undefined)
                 throw new GroupUnavailableError({ reason: 'invalid' })
               if (slot.generation !== generation || slot.owner?.access !== access)
-                throw new StaleRegistryGeneration()
+                throw new StaleRegistryGeneration(slot, generation)
               publish(slot, previous)
               assertOpen()
               retirement.assertGeneration(groupID, retirementGeneration)
               return access
-            } catch (error) {
+            } catch (cause) {
+              let error = cause
               await diagnoseFailure(error)
-              if (error instanceof DisplacedGroupHandleError && slot.generation !== generation) {
-                generation = slot.generation
-                continue
-              }
+              const stale =
+                error instanceof StaleRegistryGeneration
+                  ? staleRegistryGenerations.get(error)
+                  : undefined
+              const superseded =
+                (error instanceof DisplacedGroupHandleError && slot.generation !== generation) ||
+                (stale?.slot === slot && stale.generation === generation)
               retirement.assertGeneration(groupID, retirementGeneration)
               retirement.assertAvailable(groupID)
-              if (!(error instanceof StaleRegistryGeneration)) {
-                if (
-                  slot.generation === generation &&
-                  (error instanceof GroupUnavailableError ||
-                    error instanceof DisplacedGroupHandleError)
-                )
-                  invalidate(slot)
-                publish(slot, previous)
-                throw error
+              if (superseded) {
+                if (retries++ < REGISTRY_LOAD_RETRIES_MAX) {
+                  // Re-enter Read: the active lifetime must permit loading before restoration retries.
+                  generation = slot.generation
+                  if (slot.load?.promise === promise) slot.load.generation = generation
+                  continue
+                }
+                // Running out is a transient access failure, not corruption.
+                error = new DisplacedGroupHandleError('Registry load superseded too often')
               }
-              // Re-enter Read: the active lifetime must permit loading before restoration retries.
-              generation = slot.generation
-              if (slot.load?.promise === promise) slot.load.generation = generation
+              if (
+                slot.generation === generation &&
+                (error instanceof GroupUnavailableError ||
+                  error instanceof DisplacedGroupHandleError)
+              )
+                invalidate(slot)
+              publish(slot, previous)
+              throw error
             }
           }
         } finally {

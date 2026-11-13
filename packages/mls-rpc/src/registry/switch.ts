@@ -1,9 +1,4 @@
-import {
-  type ControllerBinding,
-  encodeClientState,
-  type GroupHandle,
-  relinquishSend,
-} from '@kumiai/mls'
+import { encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
 import {
   APP_TOPIC_LABEL,
   type CheckpointRecord,
@@ -38,6 +33,7 @@ import {
 } from '../manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import {
+  DisplacedGroupHandleError,
   GroupStateConflictError,
   GroupStateUncertainError,
   RegistryResyncRefusedError,
@@ -81,6 +77,7 @@ import {
   ownedRecoveryScope,
   RecoveryBindingRenewal,
   type RecoveryCommands,
+  type RecoveryRenewal,
   registerRecoveryEntryRunner,
   scopedRecoveryEnvironment,
 } from './source-recovery-commands.js'
@@ -532,7 +529,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     }))
     assertSafety(control)
     if (automatic && control.commitOnce !== null) {
-      let renewed: ControllerBinding | null | undefined
+      let renewal: RecoveryRenewal | undefined
       for (;;) {
         const inspected = await capability.read(groupID, async (reads) => {
           const scope = await ownedRecoveryScope(
@@ -557,6 +554,13 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             record.candidate,
             await recoveryRecordKey(reads, record),
           )
+          const request = {
+            groupID: current.key.groupID,
+            controllerID: current.trust.binding?.id,
+            current: current.trust.binding,
+          }
+          if (renewal !== undefined && !sameStoredValue(renewal.request, request))
+            throw new DisplacedGroupHandleError('Recovery binding renewal answered another request')
           let inspected: Awaited<ReturnType<typeof inspectRecoveryCapture>>
           try {
             inspected = await inspectRecoveryCapture({
@@ -571,7 +575,13 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 ...scopedRecoveryEnvironment(environment.recovery, scope),
                 recoveryBinding: async (request) => {
                   scope.assertLive()
-                  if (renewed !== undefined) return copyStoredValue(renewed)
+                  if (renewal !== undefined) {
+                    if (!sameStoredValue(renewal.request, request))
+                      throw new DisplacedGroupHandleError(
+                        'Recovery binding renewal answered another request',
+                      )
+                    return copyStoredValue(renewal.binding)
+                  }
                   throw new RecoveryBindingRenewal(request, current)
                 },
               },
@@ -591,9 +601,12 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
         })
         if (inspected === null) break
         // Public renewal runs after release. The next read revalidates the original binding and source.
-        renewed = copyStoredValue(
-          (await environment.recovery.recoveryBinding?.(inspected.renewal)) ?? null,
-        )
+        renewal = copyStoredValue({
+          request: inspected.renewal,
+          binding:
+            (await environment.recovery.recoveryBinding?.(copyStoredValue(inspected.renewal))) ??
+            null,
+        })
       }
     }
     // A losing attempt never obtains a settlement capable of lifting the winner's fence.

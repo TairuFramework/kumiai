@@ -60,9 +60,9 @@ import {
   copyRecoveryInput,
   isRecoveryCommand,
   isRecoveryEntryCommand,
-  recoveryRequestBinding,
   recoveryRequestConfiguration,
   recoveryRequestExpectation,
+  recoveryRequestRenewal,
   releaseRecoveryCommands,
   runRecoveryCommand,
   runRecoveryEntry,
@@ -344,7 +344,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       const configuration = sourceCryptoConfiguration(request)
       const controlConfiguration = sourceControlConfiguration(request)
       const recoveryConfiguration = recoveryRequestConfiguration(request)
-      const recoveryBinding = recoveryRequestBinding(request)
+      const recoveryRenewal = recoveryRequestRenewal(request)
       const recoveryExpectation = recoveryRequestExpectation(request)
       const expected =
         command === 'app.publication'
@@ -519,7 +519,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                     scope,
                     environment: params.environment,
                     configuration: recoveryConfiguration,
-                    renewal: recoveryBinding,
+                    renewal: recoveryRenewal,
                     expectedSource: recoveryExpectation,
                   })
                   scope.assertLive()

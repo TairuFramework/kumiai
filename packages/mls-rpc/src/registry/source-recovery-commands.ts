@@ -152,6 +152,10 @@ export class RecoveryBindingRenewal extends Error {
     return copyStoredValue(this.#request)
   }
 }
+export type RecoveryRenewal = {
+  request: RecoveryBindingRequest
+  binding: ControllerBinding | null
+}
 type RecoveryRegistration = {
   candidateSlot: string
   binding: SourceBinding
@@ -159,7 +163,7 @@ type RecoveryRegistration = {
     reads: EntryReads,
     source: RegistryRecoverySource,
     scope: SourceCryptoScope,
-    binding?: ControllerBinding | null,
+    renewal?: RecoveryRenewal,
   ): Promise<{
     port: GroupMLS
     restoreCandidate(bytes: Uint8Array, key: Uint8Array): Promise<CapturedPendingRecovery>
@@ -179,16 +183,16 @@ type RecoveryRegistration = {
 }
 const registrations = new WeakMap<SourceExecutor, Map<string, RecoveryRegistration>>()
 const requests = new WeakMap<object, RecoveryRegistration>()
-const renewals = new WeakMap<object, ControllerBinding | null>()
+const renewals = new WeakMap<object, RecoveryRenewal>()
 const expectations = new WeakMap<object, RecoveryExpectation>()
 export function configureRecoveryRequest(
   request: object,
   registration: RecoveryRegistration,
-  binding?: ControllerBinding | null,
+  renewal?: RecoveryRenewal,
   expectedSource?: RecoveryExpectation,
 ): void {
   requests.set(request, registration)
-  if (binding !== undefined) renewals.set(request, binding)
+  if (renewal !== undefined) renewals.set(request, copyStoredValue(renewal))
   if (expectedSource !== undefined) expectations.set(request, copyStoredValue(expectedSource))
 }
 export function recoveryRequestConfiguration(request: object) {
@@ -197,8 +201,8 @@ export function recoveryRequestConfiguration(request: object) {
 export function recoveryRequestExpectation(request: object) {
   return expectations.get(request)
 }
-export function recoveryRequestBinding(request: object) {
-  return renewals.get(request)
+export function recoveryRequestRenewal(request: object) {
+  return copyStoredValue(renewals.get(request))
 }
 export function registerRecoveryCommands(
   executor: SourceExecutor,
@@ -234,7 +238,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
   scope: SourceCryptoScope
   environment: RecoveryEnvironment
   configuration?: RecoveryRegistration
-  renewal?: ControllerBinding | null
+  renewal?: RecoveryRenewal
   expectedSource?: RecoveryExpectation
 }): Promise<RecoveryCommands[T]['output']> {
   const { scope, command, binding } = params
