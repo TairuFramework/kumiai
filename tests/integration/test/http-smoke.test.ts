@@ -285,6 +285,157 @@ async function epochs(members: Array<HttpMember>) {
   return Promise.all(members.map(async (member) => (await member.registry.access(groupID)).epoch()))
 }
 
+test('directed tunnel survives sequential rotation over HTTP', async () => {
+  const { inviter, joiner } = await joinedSetup()
+  const owners = await Promise.all([inviter.start(groupID), joiner.start(groupID)])
+  expect(owners.map((owner) => owner.status())).toEqual([{ kind: 'running' }, { kind: 'running' }])
+  expect(inviter.tunnel, 'HTTP member exposes the shared-lane tunnel assembly').toBeTypeOf(
+    'function',
+  )
+  const tunnel = await inviter.tunnel(groupID, joiner)
+  onTestFinished(() => tunnel.dispose())
+  expect(await tunnel.client.request('echo', { param: 'before rotation' })).toBe('before rotation')
+  const epoch = (await inviter.registry.access(groupID)).epoch()
+  await inviter.rotate(groupID)
+  await waitFor('the tunnel joiner applies the rotated epoch', async () => {
+    expect(await epochs([inviter, joiner])).toEqual([epoch + 1, epoch + 1])
+  })
+  expect(await tunnel.client.request('echo', { param: 'after rotation' })).toBe('after rotation')
+  expect(tunnel.closeCounts(), 'sequential rotation never calls either close callback').toEqual([
+    0, 0,
+  ])
+})
+
+test('tunnel is rebuilt across a peer replacement', async () => {
+  const { inviter, joiner } = await joinedSetup()
+  const hub = await startHttpHub()
+  onTestFinished(async () => {
+    await Promise.all([inviter.dispose(), joiner.dispose()])
+    await hub.dispose()
+  })
+  const [inviterOwner, joinerOwner] = await Promise.all([
+    inviter.start(groupID),
+    joiner.start(groupID),
+  ])
+  expect(inviter.tunnel, 'HTTP member exposes the shared-lane tunnel assembly').toBeTypeOf(
+    'function',
+  )
+  const oldPeer = joinerOwner.peer()
+  if (oldPeer == null) throw new Error('Missing original joiner peer')
+  const oldTunnel = await inviter.tunnel(groupID, joiner)
+  onTestFinished(() => oldTunnel.dispose())
+  expect(await oldTunnel.client.request('echo', { param: 'before replacement' })).toBe(
+    'before replacement',
+  )
+  const source = { groupID, incarnation: 1 }
+  const local = await joiner.safety.epochAuthenticator(source)
+  if (local == null) throw new Error('Missing joiner epoch authenticator')
+  const remote = local.authenticator.slice()
+  remote[0] = (remote[0] ?? 0) ^ 1
+  await joiner.safety.reportFork(source, {
+    kind: 'epoch-authenticator',
+    epoch: local.epoch,
+    local: local.authenticator,
+    remote,
+  })
+  const commitTopicID = createHash('sha256')
+    .update('tunnel-replacement-commits')
+    .digest('base64url')
+  const targetFor = (member: HttpMember) => ({
+    targetID: hub.serverDID,
+    commitTopicID,
+    hub: hub.connect(member.identity),
+  })
+  expect(
+    await inviter.safety.recover(source, { mode: 'resync', target: targetFor(inviter) }),
+  ).toEqual(source)
+  let recovery: PromiseSettledResult<mlsRPC.GroupKey> | undefined
+  void Promise.allSettled([
+    joiner.safety.recover(source, {
+      mode: 'resync',
+      target: targetFor(joiner),
+    }),
+  ]).then(([result]) => {
+    recovery = result
+  })
+  await waitFor(
+    'manual recovery completes the HTTP peer replacement',
+    () => {
+      expect(recovery, `recovery status: ${JSON.stringify(joinerOwner.status())}`).toBeDefined()
+    },
+    30_000,
+  )
+  expect(recovery).toEqual({ status: 'fulfilled', value: { groupID, incarnation: 2 } })
+  await waitFor('the replacement peer installs and the old tunnel closes', async () => {
+    expect(joinerOwner.status()).toEqual({ kind: 'running' })
+    expect(joinerOwner.installedKey()).toEqual({ groupID, incarnation: 2 })
+    expect(joinerOwner.peer()).not.toBeNull()
+    expect(joinerOwner.peer()).not.toBe(oldPeer)
+    expect(oldTunnel.closeCounts()[1], 'the retired listener closes its tunnel once').toBe(1)
+    expect(await epochs([inviter, joiner])).toEqual([
+      (await inviter.registry.access(groupID)).epoch(),
+      (await inviter.registry.access(groupID)).epoch(),
+    ])
+  })
+  expect(joinerOwner.peer()?.mailbox).not.toBe(oldPeer.mailbox)
+  const tunnel = await inviter.tunnel(groupID, joiner)
+  onTestFinished(() => tunnel.dispose())
+  expect(await tunnel.client.request('echo', { param: 'after replacement' })).toBe(
+    'after replacement',
+  )
+  expect(tunnel.closeCounts()).toEqual([0, 0])
+  expect(inviterOwner.status()).toEqual({ kind: 'running' })
+})
+
+test('hub eviction surfaces receive-ended', async () => {
+  const { hub, inviter, joiner } = await joinedSetup()
+  const [owner] = await Promise.all([inviter.start(groupID), joiner.start(groupID)])
+  expect(owner.status()).toEqual({ kind: 'running' })
+  await joiner.sendEphemeral(groupID, 'before eviction', 'pre-eviction')
+  await waitFor('the original peer HTTP receive lane is established', () => {
+    expect(inviter.received(groupID)).toContainEqual(
+      expect.objectContaining({ id: 'pre-eviction', senderDID: joiner.identity.id }),
+    )
+  })
+  const evictor = hub.connect(inviter.identity)
+  const topicID = createHash('sha256').update('receive-eviction-probe').digest('base64url')
+  await evictor.subscribe({ subscriberDID: inviter.identity.id, topicID })
+  const stream = evictor.receive({ subscriberDID: inviter.identity.id, topicID })
+  const received: Array<string> = []
+  const consuming = (async () => {
+    for await (const frame of stream) {
+      received.push(frame.sequenceID)
+      await stream.ack?.(frame.sequenceID)
+    }
+  })()
+  void consuming.catch(() => {})
+  try {
+    const published = await hub.connect(joiner.identity).publish({
+      senderDID: joiner.identity.id,
+      topicID,
+      payload: new Uint8Array([1]),
+    })
+    await waitFor('the evicting HTTP receive stream is established', () => {
+      expect(received).toContain(published.sequenceID)
+    })
+    await waitFor(
+      'hub eviction changes the registry peer status and reports one receive-ended notice',
+      () => {
+        expect(owner.status()).toEqual({ kind: 'receive-ended' })
+        expect(inviter.receiveEnded, 'HTTP member exposes receive-ended notices').toBeTypeOf(
+          'function',
+        )
+        expect(inviter.receiveEnded(groupID)).toEqual([{}])
+      },
+      30_000,
+    )
+  } finally {
+    stream.return?.()
+    await evictor.disconnect()
+    await consuming
+  }
+})
+
 test('rotation advances every member and keeps durable delivery', async () => {
   const { inviter, joiner } = await joinedSetup()
   const [epoch] = await epochs([inviter])

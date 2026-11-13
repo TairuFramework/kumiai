@@ -1,6 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
+import { Client } from '@enkaku/client'
+import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
+import { serve } from '@enkaku/server'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { createBufferedPeerHubView } from '@kumiai/hub-client'
+import { createEncryptedHubTunnelTransport } from '@kumiai/hub-tunnel'
 import {
   createGroup as createMLSGroup,
   decodeKeyPackage,
@@ -16,6 +21,7 @@ import {
 } from '@kumiai/mls-hub'
 import {
   type AtRestCodec,
+  createBufferedEpochInspection,
   createCheckpointService,
   createControlAdoptionPort,
   createControlBuildPort,
@@ -34,6 +40,7 @@ import {
   type GroupSafety,
   GroupUnavailableError,
   type MemoryStoreRows,
+  MLSEncryptor,
   type RegistryPeer,
 } from '@kumiai/mls-rpc'
 import {
@@ -43,13 +50,29 @@ import {
   createMemoryTransaction,
   memoryFaults,
 } from '@kumiai/mls-rpc/testing'
-import { createGroupPeer, type GroupCrypto, type GroupPeer } from '@kumiai/rpc'
+import {
+  createGroupPeer,
+  type GroupCrypto,
+  type GroupPeer,
+  type ReceiveLaneEnded,
+} from '@kumiai/rpc'
 
 import { createDeterministicAtRestCodec } from '../../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { HttpHub } from './http-hub.js'
 
 type Received = { id: string; text: string; epoch: number; incarnation: number; senderDID: string }
 type OutboxEvent = { kind: 'accepted' | 'published' | 'failed'; topicID?: string }
+const tunnelProtocol = {
+  echo: { type: 'request', param: { type: 'string' }, result: { type: 'string' } },
+} as const
+type TunnelProtocol = typeof tunnelProtocol
+type TunnelClientMessage = AnyClientMessageOf<TunnelProtocol>
+type TunnelServerMessage = AnyServerMessageOf<TunnelProtocol>
+type HttpTunnel = {
+  client: Client<TunnelProtocol>
+  closeCounts(): Array<number>
+  dispose(): Promise<void>
+}
 export type HttpMember = {
   identity: OwnIdentity
   registry: GroupHandleRegistry
@@ -58,6 +81,8 @@ export type HttpMember = {
   invite(groupID: string, invitee: HttpMember): Promise<void>
   acceptWelcomes(): Promise<Array<GroupKey>>
   start(groupID: string): Promise<RegistryPeer>
+  tunnel(groupID: string, peer: HttpMember): Promise<HttpTunnel>
+  receiveEnded(groupID: string): Array<ReceiveLaneEnded>
   send(groupID: string, text: string, id?: string): Promise<void>
   sendEphemeral(groupID: string, text: string, id?: string): Promise<void>
   rotate(groupID: string): Promise<void>
@@ -184,6 +209,8 @@ export async function createHttpMember(params: {
   })
   const peers = new Map<string, Promise<RegistryPeer>>()
   const owners = new Set<RegistryPeer>()
+  const tunnels = new Set<HttpTunnel>()
+  const receiveEnded = new Map<string, Array<ReceiveLaneEnded>>()
   const safetyServices = new Map<string, GroupSafety>()
   const messages = new Map<string, Array<Received>>()
   const invitations = new Map<string, { invite: Invite; mailbox: Mailbox }>()
@@ -247,6 +274,11 @@ export async function createHttpMember(params: {
       key,
       recovery,
       target,
+      onReceiveEnded: (ended) => {
+        const notices = receiveEnded.get(groupID) ?? []
+        notices.push(ended)
+        receiveEnded.set(groupID, notices)
+      },
       openedDeliveryContext,
       continuation: createRecoveryContinuationPort({ registry, persistence: device.groups }),
       createMLS: (current, _onConfirmedRecovery, context) =>
@@ -514,6 +546,101 @@ export async function createHttpMember(params: {
       return joined
     },
     start,
+    async tunnel(groupID, peer) {
+      const sessionID = crypto.randomUUID()
+      const replies = topic(`tunnel-replies:${sessionID}`)
+      const requests = topic(`tunnel-requests:${sessionID}`)
+      async function side<R, W>(
+        local: HttpMember,
+        remote: HttpMember,
+        role: 'dialer' | 'listener',
+        sendTopicID: string,
+        receiveTopicID: string,
+      ) {
+        const owner = await local.start(groupID)
+        const active = owner.peer()
+        if (active == null) throw new Error('Tunnel peer unavailable')
+        const access = await local.registry.access(groupID)
+        const mailbox = active.mailbox
+        const view = createBufferedPeerHubView({
+          hub: mailbox,
+          peerDID: remote.identity.id,
+          groupID,
+          epochs: createBufferedEpochInspection(access.runtime),
+        })
+        const encryptor = new MLSEncryptor({
+          access,
+          sourceWire: await local.registry.sourceWire(access.key),
+          peerDID: remote.identity.id,
+          role,
+        })
+        const transport = createEncryptedHubTunnelTransport<R, W>({
+          hub: encryptor.trackPublish(view),
+          encryptor,
+          groupID,
+          sessionID,
+          localDID: local.identity.id,
+          sendTopicID,
+          receiveTopicID,
+        })
+        let closes = 0
+        const unwatch = encryptor.watchPeerRemoval(() => {
+          closes++
+          return transport.dispose()
+        })
+        const subscription = { subscriberDID: local.identity.id, topicID: receiveTopicID }
+        await view.subscribe(subscription)
+        return {
+          transport,
+          closeCount: () => closes,
+          async dispose() {
+            unwatch()
+            await transport.dispose()
+            view.dispose()
+            encryptor.clear()
+            await mailbox.unsubscribe?.(subscription)
+          },
+        }
+      }
+      const local = await side<TunnelServerMessage, TunnelClientMessage>(
+        member,
+        peer,
+        'dialer',
+        requests,
+        replies,
+      )
+      const remote = await side<TunnelClientMessage, TunnelServerMessage>(
+        peer,
+        member,
+        'listener',
+        replies,
+        requests,
+      )
+      const server = serve<TunnelProtocol>({
+        transport: remote.transport,
+        requireAuth: false,
+        handlers: { echo: ({ param }) => param },
+      })
+      const client = new Client<TunnelProtocol>({ transport: local.transport })
+      let disposal: Promise<void> | undefined
+      const tunnel: HttpTunnel = {
+        client,
+        closeCounts: () => [local.closeCount(), remote.closeCount()],
+        dispose() {
+          disposal ??= (async () => {
+            await local.dispose()
+            await remote.dispose()
+            await client.dispose()
+            await server.dispose()
+            tunnels.delete(tunnel)
+          })()
+          return disposal
+        },
+      }
+      tunnels.add(tunnel)
+      return tunnel
+    },
+    receiveEnded: (groupID) => [...(receiveEnded.get(groupID) ?? [])],
     async send(groupID, text, id = crypto.randomUUID()) {
       const peer = (await start(groupID)).peer() as GroupPeer<typeof protocols> | null
       if (peer == null) throw new Error('Sender peer unavailable')
@@ -575,7 +702,8 @@ export async function createHttpMember(params: {
       disposal = (async () => {
         const initialized = await Promise.allSettled(peers.values())
         const drained = await Promise.allSettled([...owners].map(async (owner) => owner.drained()))
-        for (const result of [...initialized, ...drained]) {
+        const closed = await Promise.allSettled([...tunnels].map((tunnel) => tunnel.dispose()))
+        for (const result of [...initialized, ...drained, ...closed]) {
           if (result.status === 'rejected') failures.add(result.reason)
         }
         for (const cleanup of [() => registry.dispose(), () => connection.disconnect()]) {

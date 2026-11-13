@@ -27,19 +27,23 @@ Ephemeral: delete with the other phase-2 plans.
 8. Carry the earlier obligations in the 2.3e carry-forward, including its inherited 2.3d/2.3c obligations.
    The phase assignments above supersede older references placing provider faults or SIGKILL in 2.4.
 
-### Open user decisions
+### User decisions resolved by 2.4b
 
-- **U3:** past-retention catch-up loss policy (2.2a obligation 3) remains undecided. No policy is selected here.
-- **Decision 4:** `RecoveryBindingRenewal` can reuse a retained instance's stale `error.request` and resubmit an unchecked renewed binding.
-  `StaleRegistryGeneration` can cause an unbounded loop when a host replays the sentinel. Neither is fixed here.
-- **Decision 5:** GroupPeer and a directed MLS tunnel cannot share one member DID over a hub.
-  The hub keeps one receive channel per DID. Opening the tunnel can evict the peer's lane and hide rotation commits.
-  Shared peer mailbox access, separate DID policy and multiple hub receive channels remain alternatives for the user.
-- **Decision 6:** `createRegistryPeer` does not forward `onReceiveEnded`. `RegistryPeer.status()` can remain `running` after its receive lane is evicted.
-  A status or hook change remains undecided.
-- **Task 16:** the recovery responder catches exceptions silently (`packages/rpc/src/peer.ts`, captured responder path near line 2035).
-  Joiners see `no-responder` / `no-reply`. Logging versus a host callback remains undecided. No logging change is included.
-  Controller leaning: a warn-level log through the peer logger.
+- **U3:** the user selected a yielding walk for past-retention catch-up, with durable plaintext staging and pending-app-drain status.
+  Persistent failure holds owed work and retries with backoff. Only explicit host action permits giving up backlog.
+  The [U3 plan](2026-11-13-spec-p-u3-retention-drain.md) is READY, currently uncommitted, and lands next on this branch before merge.
+  Its fence validates coverage at the commit write. Quiesce supports liveness, rather than supplying safety.
+- **Decision 4 / D-1 resolved:** renewals carry their request and binding together, validated before installation and submission.
+  Stale-generation retries use per-load branding and one bounded retry budget (`6a26fe3d`, `5937fda8`).
+- **Decision 5 / D-2 resolved:** `GroupPeer.mailbox` exposes a fixed-identity mailbox over the peer's existing mux lane.
+  `22eb68d0` through `9f5c3289` implement the wrapper and review fixes. `f09be88b` exposes the accessor.
+  HTTP smoke now covers a shared-DID tunnel through sequential rotation and reconstruction after peer replacement.
+- **Decision 6 / D-3 resolved:** RegistryPeer forwards `onReceiveEnded` for every build and exposes terminal `receive-ended` status (`2bd972b8`).
+  Build tokens reject stale notices. A newly installed build clears the notice. `2e9249de` preserves coordinator failures through terminal status.
+  `12bb9daf` excludes revocation echoes from coordinator failures.
+  HTTP eviction coverage asserts the real status transition and exactly one host notice.
+- **Task 16 / D-4 resolved:** unexpected recovery responder failures use `getReporter`, with error-level reporting and console fallback (`434829c5`).
+  Deduplication uses error class and message, capped at 64 reports per peer. Safety refusals, disposal and group unavailability stay quiet.
 
 ## Rulings worth re-checking
 
@@ -51,8 +55,8 @@ Ephemeral: delete with the other phase-2 plans.
   Task 4d repairs directed-lane reconnect, known-behind hub migration, requester-20/responder-12 conditions, terminal-drain cancellation and uncertain auto-rotation rows.
   Task 4e repairs the 500-generation accepted-entry rotation row and ordinary gap recovery after evidence expiry.
 - Task 4c closes the 2.3e `NoCompletion`/`Noop` obligation using per-invocation sentinel identity, extending the repair across 18 sites.
-  `RetirementWorkChangedError`, `RecoveryBindingRenewal`, `StaleRegistryGeneration` and `AcceptedRecoveryOriginMovedError` remain class-recognised.
-  The accepted rationale was retry/failure rather than false success. The stale-request/unbounded-loop risks remain open decisions above.
+  `RetirementWorkChangedError`, `RecoveryBindingRenewal` and `AcceptedRecoveryOriginMovedError` remain class-recognised.
+  D-1 adds request-bound renewal validation and branded, bounded stale-generation retries, resolving the earlier risks.
   Mutation witnesses cover success-sensitive sites. Some false-failure/bounded-retry sites were waived and could regress without a dedicated mutation witness.
 - R3/R4 exercise mls-rpc's own `createGroupMLS` over `MemoryControlHandle`, rather than rerunning rpc's shared port double.
   Only recovery dry-run external refusals and pending exporter agreement use approved native-artifact fixtures, separately in direct and transactional runners.
@@ -71,7 +75,7 @@ Ephemeral: delete with the other phase-2 plans.
 - HttpMember derives `forkHalted` from fork halt alone. Its ACK timing remains compatible host policy, rather than a README requirement.
   Readiness, concurrent startup, coordinator-selected wiring and failed-drain cleanup have public-surface witnesses.
 - Task 14 accepts explicit `retryAppDelivery()` after a 429. Push reconnection belongs to the host.
-  **HttpMember automatic push-lane recovery remains untested.** Task 15's combined tunnel/peer row was dropped pending decision 5.
+  **HttpMember automatic push-lane recovery remains untested.** 2.4b restores the combined tunnel/peer row through `GroupPeer.mailbox`.
 - Task 14b repaired rpc startup reconciliation and `retryAppDelivery()` under control-fetch backoff.
   Startup remains retryable after reconcile failure. Explicit app retry cancels the armed control timer and attempts control/app fetches.
   Safety-refusal handling remains guarded. `.changeset/crash-safe-control-rpc.md` covers both changes.
@@ -89,6 +93,10 @@ Ephemeral: delete with the other phase-2 plans.
   Recovery rows await target-behind events and manual completion. App-topic rows await subscription, anchor, pending completion and sender settlement.
   The rpc `peer-app-topic.test.ts:130` row (`kloop @kumiai/rpc test/peer-app-topic.test.ts 10`) was a 50 ms flush plus a settlement race.
   These classifications do not classify the additional load rows listed below.
+- 2.4b Task 3 accepts T-3: public sink overflow on a peer topic abandons the shared claim, causing duplicate redelivery to the peer.
+  Commit-lane deduplication absorbs it. This is a documented exception to public/internal subscription isolation.
+- 2.4b Task 3 parks T-1: successful public upgrades can cause a later internal retain to raise the retention window again.
+  T-2 also remains parked: deferred state surviving peer release under a public hold can send one extra requested subscribe.
 - Accepted 2.3e seam rulings remain: no pristine precreated warm command, seed uses a drain witness without AbortSignal,
   `committedSender` is removed, and private accounting helpers have transitive coverage. A custom adapter wrapping transient failure in `GroupRestoreError` still rejects.
 
@@ -156,6 +164,15 @@ Task 4d also recorded 46 failure names under heavy overlap. Its inventory includ
 The b2 gate found none persisting, so the controller declined a Task 4f. That inventory is not a list of 46 established defects.
 
 ## Gates
+
+### 2.4b Task 6 worker evidence
+
+- Scoped integration dependency build passes. Integration and mls-rpc package typechecks pass.
+- HTTP smoke passes 23/23. Both five-run loops pass 5/5. The final loop uses continuous focused registry-peer load.
+- The concurrent mls-rpc suite passes 10826 tests, with two existing skips, across 169 files.
+- The continuous registry-peer load passes 17 runs of 120/120 tests.
+- Raw-lane, missing-close and missing-notice mutations fail their named assertions. Each restored row passes.
+- The controller still owns the complete 2.4b gates and whole-branch review. These scoped results do not replace them.
 
 ### Phase-end controller gate (GREEN at `60eccccd`, quiet machine, `CI=true`)
 
