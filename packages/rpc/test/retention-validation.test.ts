@@ -33,8 +33,8 @@ function peerParams(keyRetention: number) {
   }
 }
 
-test('createGroupPeer rejects keyRetention 33', async () => {
-  const { params, calls, sourceInvocation } = peerParams(33)
+test.each([33, Number.NaN, -1, 1.5])('createGroupPeer rejects keyRetention %s', async (value) => {
+  const { params, calls, sourceInvocation } = peerParams(value)
   let peer: ReturnType<typeof createGroupPeer> | undefined
   let error: unknown
   try {
@@ -50,6 +50,22 @@ test('createGroupPeer rejects keyRetention 33', async () => {
   } finally {
     await peer?.dispose()
     await peer?.drained()
+  }
+})
+
+test('createGroupPeer snapshots a changing keyRetention getter once', async () => {
+  const { params } = peerParams(4)
+  let reads = 0
+  Object.defineProperty(params.crypto, 'keyRetention', {
+    get: () => (++reads === 1 ? 4 : 40),
+  })
+  const peer = createGroupPeer(params)
+  try {
+    await peer.resync()
+    expect(reads).toBe(1)
+  } finally {
+    await peer.dispose()
+    await peer.drained()
   }
 })
 
