@@ -69,7 +69,7 @@ test.each(['hold', 'coverage', 'group-key', 'incarnation'] as const)(
         current = next
       },
       stateVersion: () => db.loadVersion(key.groupID),
-      persist: async (next, write) => {
+      persist: async (next, write, context) => {
         let persistedWrite = write
         if (changed === 'hold' || changed === 'coverage') {
           await control.apply(
@@ -98,7 +98,7 @@ test.each(['hold', 'coverage', 'group-key', 'incarnation'] as const)(
         }
         const before = await db.snapshot(key.groupID)
         try {
-          await db.saveState(key.groupID, encodeClientState(next.state), persistedWrite)
+          await db.saveState(key.groupID, encodeClientState(next.state), persistedWrite, context)
         } finally {
           expect(await db.snapshot(key.groupID)).toEqual(before)
         }
@@ -170,7 +170,8 @@ test.each(['framing poison', 'transient candidate storage failure'] as const)(
         current = next
       },
       stateVersion: () => db.loadVersion(key.groupID),
-      persist: (next, write) => db.saveState(key.groupID, encodeClientState(next.state), write),
+      persist: (next, write, context) =>
+        db.saveState(key.groupID, encodeClientState(next.state), write, context),
     })
     const source = await access.readControl(async (scope) => scope.source)
     expect(

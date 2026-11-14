@@ -55,3 +55,5 @@ Require one host-owned DurableClock across obligated peers and every durable wri
 
 Received commit processing can yield an `app-drain` prerequisite without consuming the occurrence.
 Buffered preparation restores tentative anchor state and preserves the control cursor on refusal.
+
+Require root submission hooks with validation before closure and a starting write version captured under the group lock. Admission validation receives that submission context.

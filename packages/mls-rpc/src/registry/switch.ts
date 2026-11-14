@@ -912,6 +912,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               return frozen
             },
             async (stores, prepared) => {
+              if (execution.submit !== undefined) stores.tx.onSubmit(execution.submit)
               assertChoice(await stores.checkpoints.list())
               assertSafety(await stores.incarnation(source.key.incarnation).control.load())
               const lifetime = await stores.lifetime.load()

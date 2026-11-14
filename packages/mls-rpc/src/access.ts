@@ -12,18 +12,22 @@ import {
   type ControlSnapshot,
   type ControlStore,
   ControlWriteNotCommittedError,
+  type DurableClock,
+  durableClockOf,
   type GroupKey,
   type PendingAppFrame,
   type PublicControlSnapshot,
   type RosterEntry,
   type SendAdmission,
+  type SubmitHook,
 } from '@kumiai/rpc'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { propagateDurableClock } from './durable-clock.js'
 import { DisplacedGroupHandleError } from './persistence-errors.js'
+import { runSubmitHooks } from './submit-hooks.js'
 
-export type PersistContext = { holding?: HoldingToken }
+export type PersistContext = { holding?: HoldingToken; submit?: SubmitHook }
 
 type PersistOpened = (stagedState: Uint8Array, record: PendingAppFrame) => Promise<void>
 
@@ -108,7 +112,12 @@ export type SimpleHandleAccessParams = {
   stateVersion: () => number | Promise<number>
   handle: () => GroupHandle
   adopt: (next: GroupHandle) => void | Promise<void>
-  persist?: (handle: GroupHandle, write?: AdoptionWrite) => void | Promise<void>
+  /** Call fence synchronously immediately before the atomic write, with no intervening group commit. */
+  persist?: (
+    handle: GroupHandle,
+    write: AdoptionWrite | undefined,
+    context: { fence: () => void },
+  ) => void | Promise<void>
 }
 
 export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedHandleAccess {
@@ -151,6 +160,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
     handle: GroupHandle,
     adoption?: AdoptionWriteFactory,
     current?: GroupHandle,
+    context?: PersistContext,
   ): Promise<void> => {
     const write = adoption?.({
       incarnation: key.incarnation,
@@ -166,7 +176,18 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       write.expected.occurrence !== undefined
     )
       await current.carryReceiveProgress(handle)
-    await params.persist?.(handle, write)
+    const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
+    await params.persist?.(handle, write, {
+      fence() {
+        runSubmitHooks(context?.submit === undefined ? [] : [context.submit], {
+          startVersion(groupID) {
+            if (groupID !== key.groupID || clock === undefined)
+              throw new TypeError('Submission requires the group durable clock')
+            return clock.current()
+          },
+        })
+      },
+    })
   }
 
   const access: UnmanagedHandleAccess = {
@@ -205,8 +226,8 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         }
         const handle = restrictCommitAuthoring(params.handle())
         let saved = false
-        const persist = async (current: GroupHandle, _ctx?: PersistContext): Promise<void> => {
-          await save(current, adoption)
+        const persist = async (current: GroupHandle, ctx?: PersistContext): Promise<void> => {
+          await save(current, adoption, undefined, ctx)
           saved = true
         }
         const result = await fn(handle, persist)

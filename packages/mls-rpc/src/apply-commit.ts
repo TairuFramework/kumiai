@@ -321,9 +321,16 @@ export async function processOwnedCommit(params: {
             candidate,
             removal: candidate.state.groupActiveState.kind === 'removedFromGroup',
           })
+          let submit: PersistContext['submit']
           if (report.removal || report.evicted.length !== 0) {
             const admission = requireAdmission(request, report, source.mode)
-            if (admission.admit(report) === null) throw new EvictionRefused(report)
+            const token = admission.admit(report)
+            if (token === null) throw new EvictionRefused(report)
+            submit = {
+              validate(context) {
+                if (!admission.validate(token, context)) throw new EvictionRefused(report)
+              },
+            }
           }
           return persist(
             candidate,
@@ -332,7 +339,7 @@ export async function processOwnedCommit(params: {
               before,
               candidate,
               commit,
-              ctx,
+              { ...ctx, submit },
               eligible.bindResult || candidate.state.groupActiveState.kind === 'removedFromGroup',
             ),
           )

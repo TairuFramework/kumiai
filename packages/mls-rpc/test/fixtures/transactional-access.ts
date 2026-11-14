@@ -32,6 +32,7 @@ import { controlCompatible } from '../../src/control-compat.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
 import { sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
+import { runSubmitHooks } from '../../src/submit-hooks.js'
 import type { RealMember } from './real-group.js'
 import { registryHandle } from './registry-welcome.js'
 import { MemoryControlHandle, restoreMemoryControlHandle } from './sealed-memory-mls.js'
@@ -70,6 +71,7 @@ export type TransactionalStore = {
     ledger: Array<string>,
     record?: PendingAppFrame,
     write?: AdoptionWrite,
+    fence?: () => void,
   ): Promise<void>
   records: Map<string, PendingAppFrame>
   /** Resolves once every write issued so far has settled: a read after it sees them. */
@@ -323,7 +325,7 @@ function storeOver(
         counter,
       )
     },
-    save: (expected, state, ledger, record, write) => {
+    save: (expected, state, ledger, record, write, fence) => {
       const saving = tail.then(async () => {
         await store.beforeWrite?.()
         if (row.revision !== expected) throw new RevisionConflictError(expected, row.revision)
@@ -400,6 +402,7 @@ function storeOver(
         ) {
           next.anchorSlot.pending.landed = true
         }
+        fence?.()
         row = next
         counter.version++
         if (record != null && !store.records.has(record.frame.id)) {
@@ -545,7 +548,7 @@ export async function createTransactionalAccess(
         await store.settled()
         const row = store.snapshot()
         const working = await restore(row)
-        const save = async (current: GroupHandle, _ctx?: PersistContext) => {
+        const save = async (current: GroupHandle, ctx?: PersistContext) => {
           const write = adoption?.({
             incarnation: 1,
             epochAfter: Number(current.epoch),
@@ -560,6 +563,14 @@ export async function createTransactionalAccess(
             current.ledgerTokens,
             undefined,
             write,
+            () =>
+              runSubmitHooks(ctx?.submit === undefined ? [] : [ctx.submit], {
+                startVersion(groupID) {
+                  if (groupID !== store.control.key.groupID)
+                    throw new Error('Transaction group mismatch')
+                  return Reflect.get(store, durableClockOf).current()
+                },
+              }),
           )
         }
         let saved = false

@@ -293,7 +293,7 @@ test('unobligated requireAdmission without configuration admits', () => {
     observationHealth: 0,
     durable: { writeVersion: 0, retainedIngress: 0 },
   })
-  expect(admission.validate(token as CoverageToken)).toBe(true)
+  expect(admission.validate(token as CoverageToken, { startVersion: () => 0 })).toBe(true)
 })
 
 test.each(['managed', 'portable-obligated', 'unobligated'] as const)(

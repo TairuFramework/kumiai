@@ -347,6 +347,12 @@ function policyFixture() {
     groupID: record.frame.groupID,
     onCommit() {},
     onRollback() {},
+    onSubmit() {
+      throw new Error('Policy fixture does not submit hooks')
+    },
+    startWriteVersion() {
+      throw new Error('Policy fixture has no durable clock')
+    },
   }
   let saved: PendingAppFrame | undefined = structuredClone(record)
   const complete = vi.fn(async (_ids: Array<string>) => {

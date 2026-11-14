@@ -1,4 +1,5 @@
 import type { GroupKey } from './control/types.js'
+import type { SubmitContext } from './handler-completion.js'
 
 export type EvictionReport = {
   key: GroupKey
@@ -23,7 +24,7 @@ export type CoverageToken = {
 
 export type AdmissionContext = {
   admit(report: EvictionReport): CoverageToken | null
-  validate(token: CoverageToken): boolean
+  validate(token: CoverageToken, context: SubmitContext): boolean
 }
 
 export type AppDrainPrerequisite = { kind: 'app-drain'; report: EvictionReport }

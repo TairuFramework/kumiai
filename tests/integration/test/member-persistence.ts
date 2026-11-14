@@ -106,6 +106,7 @@ export function createMemberPersistence(
   const transact = async (work: Parameters<MemoryHostTransaction>[1]) => {
     const mutationID = crypto.randomUUID()
     let publish: (() => void) | undefined
+    let submission: { fence(): void } | undefined
     return await entry.run(
       { groupID: key.groupID, mutationID },
       async (reads, closing) => {
@@ -130,7 +131,8 @@ export function createMemberPersistence(
           journal: null,
           pending: null,
         }
-        const result = await work(async (journal, publication) => {
+        const result = await work(async (journal, publication, persistContext) => {
+          submission = persistContext
           const saved =
             journal.state === null
               ? null
@@ -207,6 +209,7 @@ export function createMemberPersistence(
           : prepared
       },
       async (stores, plan) => {
+        if (submission !== undefined) stores.tx.onSubmit({ validate: submission.fence })
         const rows = stores.incarnation(key.incarnation)
         if (plan.record !== null) {
           if ((await stores.lifetime.load()) === null)
@@ -273,9 +276,9 @@ export function createMemberPersistence(
   const stateStore: StateStore = {
     ...base,
     database,
-    async save(handle, write) {
+    async save(handle, write, context) {
       await ready
-      await writes.run({ handle }, () => base.save(handle, write))
+      await writes.run({ handle }, () => base.save(handle, write, context))
     },
     async prepareApp(...args) {
       await ready

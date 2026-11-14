@@ -1,3 +1,5 @@
+import type { SubmitHook } from '@kumiai/rpc'
+
 import {
   GroupStateConflictError,
   PersistencePhaseError,
@@ -52,6 +54,7 @@ export type OwnerEntry = {
   release(): void
   assertWrite(target: WriteTarget): void
   afterRelease(fn: () => void): void
+  onSubmit(hook: SubmitHook): void
   onCommit(fn: () => void): void
   onRollback(fn: () => void): void
   settle(outcome: ProofOutcome): void
@@ -88,6 +91,12 @@ export function ownerAttemptCallback<T>(attempt: OwnerAttempt, fn: () => T): T {
 }
 
 const failureSignals = new WeakMap<OwnerEntry, AbortSignal>()
+
+const submissionHooks = new WeakMap<OwnerEntry, Array<SubmitHook>>()
+
+export function takeOwnerSubmitHooks(entry: OwnerEntry): Array<SubmitHook> {
+  return submissionHooks.get(entry)?.splice(0) ?? []
+}
 
 export function ownerEntryFailureSignal(entry: OwnerEntry): AbortSignal | undefined {
   return failureSignals.get(entry)
@@ -283,6 +292,7 @@ export function createOwnerQueues(options?: {
       let closing: Promise<void> | null = null
       let bodyFinished = false
       const afterRelease: Array<() => void> = []
+      const submitHooks: Array<SubmitHook> = []
       const commits: Array<() => void> = []
       const rollbacks: Array<() => void> = []
       const token = Object.freeze({})
@@ -340,6 +350,7 @@ export function createOwnerQueues(options?: {
           if (afterRelease.length !== 0) dispatchRelease()
         }
         afterRelease.length = 0
+        submitHooks.length = 0
       }
 
       function releaseSettled(): void {
@@ -351,7 +362,7 @@ export function createOwnerQueues(options?: {
         if (phase === 'released') throw new PersistencePhaseError('Owner entry released')
       }
 
-      function register(hooks: Array<() => void>, hook: () => void): void {
+      function register<THook>(hooks: Array<THook>, hook: THook): void {
         assertLive()
         if (
           phase === 'outcome' ||
@@ -502,6 +513,7 @@ export function createOwnerQueues(options?: {
               currentAttempt.attempt.revoke(new PersistencePhaseError('Owner attempt retried'))
               currentAttempt = newAttempt()
               fatal = false
+              submitHooks.length = 0
             }
             phase = next
             closing = null
@@ -520,6 +532,9 @@ export function createOwnerQueues(options?: {
         },
         afterRelease(fn) {
           register(afterRelease, fn)
+        },
+        onSubmit(hook) {
+          register(submitHooks, hook)
         },
         onCommit(fn) {
           register(commits, fn)
@@ -541,6 +556,7 @@ export function createOwnerQueues(options?: {
             throw new PersistencePhaseError(`Cannot settle in ${phase}`)
           }
           outcome = next
+          submitHooks.length = 0
           phase = 'settled'
           if (kind === 'command')
             currentAttempt.attempt.revoke(new PersistencePhaseError('Command settled'))
@@ -578,6 +594,7 @@ export function createOwnerQueues(options?: {
           outcome = null
           owned.proof = null
           afterRelease.length = 0
+          submitHooks.length = 0
           phase = 'work'
         },
         retain(proof) {
@@ -614,6 +631,7 @@ export function createOwnerQueues(options?: {
           return owned.proof
         },
       }
+      submissionHooks.set(entry, submitHooks)
       contextEntries.set(token, entry)
       failureSignals.set(entry, stopped.signal)
       const owned: Owned = {
@@ -621,6 +639,7 @@ export function createOwnerQueues(options?: {
         active: false,
         proof: null,
         drop(error) {
+          submitHooks.length = 0
           commits.length = 0
           rollbacks.length = 0
           afterRelease.length = 0

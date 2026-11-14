@@ -3,9 +3,10 @@ import {
   type DurableClock,
   durableClockOf,
   type EvictionReport,
+  type SubmitHook,
 } from '@kumiai/rpc'
 
-export type AdmissionExecution = { admission?: AdmissionContext }
+export type AdmissionExecution = { admission?: AdmissionContext; submit?: SubmitHook }
 
 const admissions = new WeakMap<object, AdmissionContext>()
 

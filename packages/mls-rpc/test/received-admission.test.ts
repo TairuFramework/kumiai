@@ -897,3 +897,57 @@ test('pending-backed portable peer admits received retention eviction and remova
     await peer.drained()
   }
 })
+
+test('received admission is revalidated after portable asynchronous write preparation', async () => {
+  const f = await portable(true)
+  const before = structuredClone(f.store.snapshot())
+  let observing = true
+  const admission = admitting()
+  admission.validate = vi.fn((_token, context) => {
+    expect(context.startVersion(f.member.handle.groupID)).toBe(
+      Reflect.get(f.store, durableClockOf).current(),
+    )
+    return observing
+  })
+  f.store.beforeWrite = () => {
+    observing = false
+  }
+  const result = await f.mls
+    .processCommit({ commit: f.commit, context: {}, admission })
+    .catch((error: unknown) => error)
+  expect(result).toMatchObject({
+    applied: false,
+    advanced: false,
+    prerequisite: { kind: 'app-drain' },
+  })
+  expect(admission.validate).toHaveBeenCalledTimes(1)
+  expect(f.store.snapshot()).toEqual(before)
+})
+
+for (const ownership of ['supplied', 'absent'] as const) {
+  test(`registry fence observes asynchronous preparation (${ownership})`, async () => {
+    const f = await managed(ownership)
+    try {
+      const before = await f.f.inspectRows()
+      let observing = true
+      const admission = admitting()
+      admission.validate = vi.fn((_token, context) => {
+        expect(context.startVersion(f.group.key.groupID)).toBe(
+          Reflect.get(f.group.access(), durableClockOf).current(),
+        )
+        return observing
+      })
+      f.f.onPhase('effects', () => {
+        observing = false
+      })
+      const outcome = await f.mls
+        .processCommit({ ...f.input, admission })
+        .catch((error: unknown) => error)
+      expect(outcome).toMatchObject({ name: 'EvictionRefused' })
+      expect(admission.validate).toHaveBeenCalledTimes(1)
+      expect(await f.f.inspectRows()).toEqual(before)
+    } finally {
+      await f.group.close()
+    }
+  })
+}

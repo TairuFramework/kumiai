@@ -2140,6 +2140,12 @@ test.each([
       groupID,
       onCommit: vi.fn(),
       onRollback: vi.fn(),
+      onSubmit() {
+        throw new Error('Read-only codec fixture')
+      },
+      startWriteVersion() {
+        throw new Error('Read-only codec fixture')
+      },
       rows: { checkpoints: new Map([[id, bytes]]) },
     },
     groupID,
@@ -2162,6 +2168,12 @@ test('checkpoint list rejects a sealed null record', async () => {
       groupID,
       onCommit: vi.fn(),
       onRollback: vi.fn(),
+      onSubmit() {
+        throw new Error('Read-only codec fixture')
+      },
+      startWriteVersion() {
+        throw new Error('Read-only codec fixture')
+      },
       rows: { checkpoints: new Map([[physicalRecordKey(address), bytes]]) },
     },
     groupID,
@@ -2190,6 +2202,12 @@ test('checkpoint authentication opens supplied bytes despite an existing canonic
     groupID,
     onCommit: vi.fn(),
     onRollback: vi.fn(),
+    onSubmit() {
+      throw new Error('Read-only codec fixture')
+    },
+    startWriteVersion() {
+      throw new Error('Read-only codec fixture')
+    },
     rows: { checkpoints: new Map([[id, bytes]]) },
   }
   await expect(openCheckpointRow({ tx, groupID, atRest }, id, new Uint8Array([0]))).rejects.toThrow(

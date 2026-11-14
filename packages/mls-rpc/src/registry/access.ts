@@ -29,6 +29,7 @@ import {
   type SafetyHold,
   SavedControlCompatibilityError,
   type SendAdmission,
+  type SubmitHook,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
@@ -708,12 +709,14 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         kind: 'control',
         signal: input.signal,
         run: async (budget) => {
+          const submitHooks: Array<SubmitHook> = []
           let preparedResult: { value: Awaited<ReturnType<typeof input.prepare>> } | undefined
           let readResult: ControlReadResult<unknown> | undefined
           try {
             return await live.run(
               { groupID: owner.key.groupID, mutationID: null },
               async (reads) => {
+                submitHooks.length = 0
                 params.assertAvailable()
                 assertSafety()
                 if (input.signal?.aborted) throw input.signal.reason
@@ -770,6 +773,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 ) => {
                   assertActive()
                   assertMutationID(proposed)
+                  if (ctx?.submit !== undefined) submitHooks.push(ctx.submit)
                   const captured = await relinquishSend(next, ctx)
                   const candidate = sourceScope.protect(
                     await sourceScope.call(() =>
@@ -1090,6 +1094,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 }
               },
               async (stores, prepared) => {
+                for (const hook of submitHooks) stores.tx.onSubmit(hook)
                 params.assertCurrent()
                 if (input.signal?.aborted) throw input.signal.reason
                 await assertWorkSafety(stores)

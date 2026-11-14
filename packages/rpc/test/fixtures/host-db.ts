@@ -61,6 +61,8 @@ type GroupRecord = {
   appEvents: Map<string, AppStatusEvent>
 }
 
+export type HostPersistContext = { fence(): void }
+
 type SeedOptions = { replace?: false } | { replace: true; expectedVersion: number }
 
 type WritePoint = 'apply' | 'save' | 'anchor' | 'seed'
@@ -68,7 +70,13 @@ type FailurePoint = 'mid-apply' | 'mid-save' | 'mid-anchor' | 'mid-seed'
 
 export type MemoryHostTransaction = (
   groupID: string,
-  work: (commit: (record: GroupRecord, publish: () => void) => Promise<void>) => Promise<boolean>,
+  work: (
+    commit: (
+      record: GroupRecord,
+      publish: () => void,
+      context?: HostPersistContext,
+    ) => Promise<void>,
+  ) => Promise<boolean>,
 ) => Promise<boolean>
 
 export type MemoryHostDatabase = {
@@ -98,7 +106,12 @@ export type MemoryHostDatabase = {
     expected: AppSettlementExpected,
   ): Promise<void>
   anchorStore(groupID: string): AnchorStore
-  saveState(groupID: string, state: Uint8Array, write?: AdoptionWrite): Promise<void>
+  saveState(
+    groupID: string,
+    state: Uint8Array,
+    write?: AdoptionWrite,
+    context?: HostPersistContext,
+  ): Promise<void>
   seed(groupID: string, state: Uint8Array, options?: SeedOptions): Promise<void>
   currentVersion(groupID: string): number
   terminal(groupID: string): boolean
@@ -218,6 +231,7 @@ export function createMemoryHostDatabase(
     groupID: string,
     point: WritePoint,
     mutate: (next: GroupRecord) => undefined | false,
+    context?: HostPersistContext,
   ) => {
     await runSeam(`before-${point}`)
     const work: Parameters<MemoryHostTransaction>[1] = async (commit) => {
@@ -228,15 +242,22 @@ export function createMemoryHostDatabase(
         throw new Error('Injected transaction failure')
       }
       if (point === 'save' || point === 'seed') next.version = ++version
-      await commit(next, () => {
-        groups.set(groupID, next)
-        groupClock(groupID).externalWrite()
-      })
+      await commit(
+        next,
+        () => {
+          groups.set(groupID, next)
+          groupClock(groupID).externalWrite()
+        },
+        context,
+      )
       return true
     }
     const committed =
       transaction === undefined
-        ? await work(async (_record, publish) => publish())
+        ? await work(async (_record, publish, context) => {
+            context?.fence()
+            publish()
+          })
         : await transaction(groupID, work)
     if (!committed) return
     if (ambiguous === point) {
@@ -620,7 +641,7 @@ export function createMemoryHostDatabase(
         }
       })
     },
-    saveState: async (groupID, state, write) => {
+    saveState: async (groupID, state, write, context) => {
       await activate(groupID)
       const ownedState = state.slice()
       const proof = write === undefined ? undefined : inboundStates.get(write)
@@ -631,79 +652,86 @@ export function createMemoryHostDatabase(
         proof.every((byte, index) => byte === state[index])
       const terminal = terminalState(state)
       const ownedWrite = structuredClone(write)
-      await transact(groupID, 'save', (next) => {
-        const slot = next.control.commitOnce
-        const key =
-          keys.get(groupID) ?? (slot == null ? null : { groupID, incarnation: slot.incarnation })
-        const before =
-          next.state === null || key === null ? null : readIdentity(groupID, next.state, key)
-        const expected = ownedWrite?.expected
-        if (
-          controlSafetyHeld(next.control) !== null ||
-          (ownedWrite !== undefined && next.control.controlHold !== null)
-        ) {
-          throw Object.assign(new Error('Adoption is held'), { name: 'ControlAdoptionMovedError' })
-        }
-        if (
-          expected !== undefined &&
-          (key === null ||
-            !controlAdoptionAllowed(
-              next.control,
-              { key, identity: before, stateVersion: next.version },
-              expected,
-              undefined,
-              ownedWrite?.changes,
-            ))
-        ) {
-          const error = new Error('Adoption source or control proof moved')
-          error.name = 'ControlAdoptionMovedError'
-          throw error
-        }
-        const after = key === null ? null : readIdentity(groupID, ownedState, key)
-        if (next.state === null) next.initialState = ownedState.slice()
-        next.state = ownedState
-        next.terminal = terminalState(ownedState)
-        if (ownedWrite != null) {
-          next.control = applyChanges(
-            next.control,
-            ownedWrite.changes,
-            before === null
-              ? null
-              : after !== null &&
-                  after.groupID === before.groupID &&
-                  after.incarnation > before.incarnation
-                ? {
-                    kind: 'retirement',
-                    key: { groupID: before.groupID, incarnation: before.incarnation },
-                  }
-                : {
-                    kind: 'adoption',
-                    before,
-                    after,
-                    ...(terminal && (authenticated || options.isTerminal !== undefined)
-                      ? { removed: true as const }
-                      : {}),
-                  },
-            key,
-          )
-          next.mutationID = ownedWrite.mutationID
+      await transact(
+        groupID,
+        'save',
+        (next) => {
+          const slot = next.control.commitOnce
+          const key =
+            keys.get(groupID) ?? (slot == null ? null : { groupID, incarnation: slot.incarnation })
+          const before =
+            next.state === null || key === null ? null : readIdentity(groupID, next.state, key)
+          const expected = ownedWrite?.expected
           if (
-            ownedWrite.anchorLanded != null &&
-            next.anchorSlot?.pending?.advance === ownedWrite.anchorLanded
+            controlSafetyHeld(next.control) !== null ||
+            (ownedWrite !== undefined && next.control.controlHold !== null)
           ) {
-            next.anchorSlot.pending.landed = true
+            throw Object.assign(new Error('Adoption is held'), {
+              name: 'ControlAdoptionMovedError',
+            })
           }
-        }
-        if (
-          before !== null &&
-          (((terminal ||
-            (after !== null &&
-              (after.incarnation !== before.incarnation || after.epoch > before.epoch))) &&
-            next.control.commitOnce !== null) ||
-            (terminal && (next.control.operations.length !== 0 || next.control.rejoin !== null)))
-        )
-          throw new Error('Source consumption requires atomic control closure')
-      })
+          if (
+            expected !== undefined &&
+            (key === null ||
+              !controlAdoptionAllowed(
+                next.control,
+                { key, identity: before, stateVersion: next.version },
+                expected,
+                undefined,
+                ownedWrite?.changes,
+              ))
+          ) {
+            const error = new Error('Adoption source or control proof moved')
+            error.name = 'ControlAdoptionMovedError'
+            throw error
+          }
+          const after = key === null ? null : readIdentity(groupID, ownedState, key)
+          if (next.state === null) next.initialState = ownedState.slice()
+          next.state = ownedState
+          next.terminal = terminalState(ownedState)
+          if (ownedWrite != null) {
+            next.control = applyChanges(
+              next.control,
+              ownedWrite.changes,
+              before === null
+                ? null
+                : after !== null &&
+                    after.groupID === before.groupID &&
+                    after.incarnation > before.incarnation
+                  ? {
+                      kind: 'retirement',
+                      key: { groupID: before.groupID, incarnation: before.incarnation },
+                    }
+                  : {
+                      kind: 'adoption',
+                      before,
+                      after,
+                      ...(terminal && (authenticated || options.isTerminal !== undefined)
+                        ? { removed: true as const }
+                        : {}),
+                    },
+              key,
+            )
+            next.mutationID = ownedWrite.mutationID
+            if (
+              ownedWrite.anchorLanded != null &&
+              next.anchorSlot?.pending?.advance === ownedWrite.anchorLanded
+            ) {
+              next.anchorSlot.pending.landed = true
+            }
+          }
+          if (
+            before !== null &&
+            (((terminal ||
+              (after !== null &&
+                (after.incarnation !== before.incarnation || after.epoch > before.epoch))) &&
+              next.control.commitOnce !== null) ||
+              (terminal && (next.control.operations.length !== 0 || next.control.rejoin !== null)))
+          )
+            throw new Error('Source consumption requires atomic control closure')
+        },
+        context,
+      )
     },
     delete: async (groupID) => {
       await activate(groupID)

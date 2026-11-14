@@ -259,6 +259,12 @@ export function createMemoryPrepareTransaction(params: {
     providerID,
     groupID,
     rows,
+    startWriteVersion() {
+      throw new PersistencePhaseError('Prepare reads have no submission version')
+    },
+    onSubmit() {
+      throw new PersistencePhaseError('Prepare reads cannot register hooks')
+    },
     onCommit() {
       throw new PersistencePhaseError('Prepare reads cannot register hooks')
     },

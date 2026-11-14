@@ -647,13 +647,14 @@ export function persistedTestAccess(
     key: { groupID: params.handle().groupID, incarnation: 1 },
     ...params,
     stateVersion: () => store.snapshot().revision,
-    persist: (handle, write) =>
+    persist: (handle, write, context) =>
       store.save(
         store.snapshot().revision,
         encodeClientState(handle.state),
         handle.ledgerTokens,
         undefined,
         write,
+        context.fence,
       ),
   })
   controls.set(access, store.control)
@@ -684,8 +685,8 @@ export function testHandleAccess(
     persist:
       params.persist == null
         ? undefined
-        : async (handle, write) => {
-            await params.persist?.(handle, write)
+        : async (handle, write, context) => {
+            await params.persist?.(handle, write, context)
             version += 1
           },
   })

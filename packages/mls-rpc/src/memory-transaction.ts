@@ -1,3 +1,5 @@
+import type { SubmitHook } from '@kumiai/rpc'
+
 import { registerMemoryFaults } from './memory-faults.js'
 import {
   assertMemoryAccess,
@@ -15,7 +17,7 @@ import {
   groupNamespaces,
   type Scope,
 } from './memory-rows.js'
-import { ownerEntryFailureSignal } from './owner-queue.js'
+import { ownerEntryFailureSignal, takeOwnerSubmitHooks } from './owner-queue.js'
 import { PersistencePhaseError, StorageOutcomeUnknownError } from './persistence-errors.js'
 import type {
   MemoryDatabase,
@@ -24,6 +26,7 @@ import type {
   TransactionHookSettlement,
 } from './persistence-types.js'
 import { deferred } from './runtime.js'
+import { runSubmitHooks } from './submit-hooks.js'
 
 type Owner = { active: boolean }
 let invoking = false
@@ -239,6 +242,13 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
       assertRoot()
       const scope = { ...requestedScope }
       const release = await acquire(scope)
+      const startVersion = scope.groupID === null ? undefined : db.writeVersion(scope.groupID)
+      const startWriteVersion = (groupID: string): number => {
+        if (groupID !== scope.groupID || startVersion === undefined)
+          throw new Error('Write version outside transaction scope')
+        return startVersion
+      }
+      const submitHooks: Array<SubmitHook> = []
       const owner: Owner = { active: true }
       const commits: Array<() => void> = []
       const rollbacks: Array<() => void> = []
@@ -343,6 +353,13 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         providerID: 'memory',
         groupID: scope.groupID,
         rows,
+        startWriteVersion,
+        onSubmit(hook) {
+          assertActive()
+          const entry = memoryTransactionEntry(rows)
+          if (entry === undefined) submitHooks.push(hook)
+          else entry.onSubmit(hook)
+        },
         onCommit(hook) {
           assertActive()
           const entry = memoryTransactionEntry(rows)
@@ -413,6 +430,9 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         owner.active = false
         commits.length = 0
         rollbacks.length = 0
+        submitHooks.length = 0
+        const entry = memoryTransactionEntry(rows)
+        if (entry !== undefined) takeOwnerSubmitHooks(entry)
         touched.clear()
         backendOutcome = 'rolled-back'
         if (backendOwner !== undefined) pending.delete(backendOwner)
@@ -444,6 +464,10 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         if (writeFailure !== undefined) throw writeFailure
         if (faults.take('before-commit', tx)) throw new Error('Injected before-commit failure')
         const fault = faults.takeCommit(tx)
+        const entry = memoryTransactionEntry(rows)
+        const hooks = submitHooks.splice(0)
+        if (entry !== undefined) hooks.push(...takeOwnerSubmitHooks(entry))
+        runSubmitHooks(hooks, { startVersion: startWriteVersion })
         if (fault !== undefined) {
           retained = true
           if (fault === 'reject') {
@@ -476,6 +500,9 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
       } catch (error) {
         owner.active = false
         if (!retained && !disposed) {
+          submitHooks.length = 0
+          const entry = memoryTransactionEntry(rows)
+          if (entry !== undefined) takeOwnerSubmitHooks(entry)
           backendOutcome = 'rolled-back'
           settlement.settle('rolled-back')
         }

@@ -281,7 +281,7 @@ test('one access instance serves both ports and publishes replacement after save
   await buildRealCommit(group)
   const next = group.committer.handle
   await access.replace(next)
-  expect(saved).toHaveBeenCalledWith(next, undefined)
+  expect(saved).toHaveBeenCalledWith(next, undefined, { fence: expect.any(Function) })
   expect(member.handle).toBe(next)
   expect(crypto.epoch()).toBe(Number(next.epoch))
 })

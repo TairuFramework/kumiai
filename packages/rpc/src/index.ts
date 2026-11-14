@@ -296,7 +296,12 @@ export {
   type ReportCoverage,
 } from './fork-notice.js'
 export { assertFrameFits, FrameTooLargeError } from './frame-size.js'
-export type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
+export type {
+  GroupTransaction,
+  HandlerCompletion,
+  SubmitContext,
+  SubmitHook,
+} from './handler-completion.js'
 export {
   combineDurableHandlers,
   type DurableHandler,

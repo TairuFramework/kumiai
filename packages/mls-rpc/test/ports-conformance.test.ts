@@ -411,13 +411,14 @@ for (const mode of ['real-mls', 'double'] as const) {
                   adopt: (next) => {
                     member.handle = next
                   },
-                  persist: (handle, write) =>
+                  persist: (handle, write, context) =>
                     store.save(
                       store.snapshot().revision,
                       encodeClientState(handle.state),
                       handle.ledgerTokens,
                       undefined,
                       write,
+                      context.fence,
                     ),
                 })
                 return { ...portAccess(base, groupMode), epoch: () => base.epoch() + hintOffset }

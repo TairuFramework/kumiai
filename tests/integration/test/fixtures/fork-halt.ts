@@ -79,9 +79,9 @@ import {
   type RegistryFixture,
   registryFixtureRestore,
 } from '../../../../packages/mls-rpc/test/fixtures/registry.js'
-import * as muxModule from '../../../../packages/rpc/src/hub-mux.js'
+import * as muxModule from '../../../../packages/rpc/lib/hub-mux.js'
+import * as epochModule from '../../../../packages/rpc/lib/peer-epoch.js'
 import type { EpochRuntime, EpochRuntimeParams } from '../../../../packages/rpc/src/peer-epoch.js'
-import * as epochModule from '../../../../packages/rpc/src/peer-epoch.js'
 import { FakeHub } from '../../../../packages/rpc/test/fixtures/fake-hub.js'
 import { chat, type Protocols } from '../app-lane-e2e.js'
 import { openedDeliveryContext } from './opened-delivery.js'
@@ -424,7 +424,7 @@ export async function makeCheckpointPeer(
     adopt: (next) => {
       handle = next
     },
-    persist: async (next, write) => {
+    persist: async (next, write, context) => {
       const mutationID = write?.mutationID ?? crypto.randomUUID()
       await entry.run(
         { groupID: key.groupID, mutationID },
@@ -472,6 +472,7 @@ export async function makeCheckpointPeer(
             : prepared
         },
         async (stores, prepared) => {
+          stores.tx.onSubmit({ validate: context.fence })
           const target = stores.incarnation(key.incarnation)
           await target.state.save(prepared.record, write?.expected)
           await stores.trust.save(prepared.trust)

@@ -181,3 +181,5 @@ Expose groupDurableVersion and propagate the provider clock through durable adap
 
 Admit received epoch eviction at the MLS persist boundary. Refusal rolls back candidate state without saving or zeroing source secrets.
 Managed access and portable access paired with pending storage require admission for evicting commits. Unobligated portable access remains compatible.
+
+Run root submission in two phases after asynchronous preparation and fault selection. Forward participant hooks, report closure failures, and pass portable hosts an atomic-write fence.

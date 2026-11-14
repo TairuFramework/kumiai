@@ -26,3 +26,5 @@ Require durable clocks to advance on every mutating store method, captured callb
 
 Add received-admission clauses covering admission before persistence, side-effect-free refusal, restart evidence and invalid commits.
 Run these clauses against standalone and registry implementations, including doubles and both ownership-context modes.
+
+Verify ordered, once-only submission hooks, validation rollback, non-vetoing closure and starting write versions for group and device transactions.

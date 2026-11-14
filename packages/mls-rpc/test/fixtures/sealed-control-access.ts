@@ -81,12 +81,13 @@ export async function createSealedControlAccess(
       latch.resolve()
     }
   }
-  const persist = async (next: GroupHandle, write?: AdoptionWrite) => {
+  const persist = async (next: GroupHandle, write?: AdoptionWrite, ctx?: PersistContext) => {
     const change = await nextChange(groups, key.groupID, write?.mutationID ?? crypto.randomUUID())
     if (fault.staleLifetime && change.expected !== null)
       change.expected = { ...change.expected, revision: change.expected.revision - 1 }
     if (fault.absentLifetime) change.expected = null
     await groups.transition(change, async (stores) => {
+      if (ctx?.submit !== undefined) stores.tx.onSubmit(ctx.submit)
       const rows = stores.incarnation(key.incarnation)
       const state = await rows.state.load()
       const trust = await stores.trust.load()
@@ -191,14 +192,14 @@ export async function createSealedControlAccess(
       serial(async () => {
         const current = await read()
         let saved = false
-        const save = async (handle: GroupHandle, _ctx?: PersistContext) => {
+        const save = async (handle: GroupHandle, ctx?: PersistContext) => {
           const write = adoption?.({
             incarnation: key.incarnation,
             epochAfter: Number(handle.epoch),
             epochAuthenticator: handle.state.keySchedule.epochAuthenticator.slice(),
             removed: false,
           })
-          await persist(handle, write)
+          await persist(handle, write, ctx)
           saved = true
         }
         const result = await fn(current.handle, save)

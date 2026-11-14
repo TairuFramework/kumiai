@@ -97,6 +97,161 @@ function runOwnershipPhasesConformance<TTx extends ConformanceGroupTransaction>(
     testCommitObservation(params)
     testPreparedOwnership(params)
     testOperationOwnership(params)
+    for (const family of ['group', 'device'] as const)
+      describe(`submission hooks (${family})`, () => {
+        async function run(
+          fixture: Fixture,
+          mutationID: string,
+          work: (stores: ConformanceGroupStores<TTx>) => Promise<void>,
+        ) {
+          if (family === 'group') {
+            return fixture.entry().run(
+              { groupID, mutationID },
+              async (reads) => ({
+                expected: await reads.lifetime(),
+                value: null,
+              }),
+              work,
+            )
+          }
+          const device = fixture.ports.device
+          return device.transition(
+            {
+              mutationID,
+              expectedRevision: (await device.load()).revision,
+              group: await storageChange(device.groups, groupID, mutationID),
+            },
+            async (stores) => {
+              if (stores.group === null) throw new Error('Missing participating group')
+              await work(stores.group)
+            },
+          )
+        }
+        const submit = (
+          tx: ConformanceGroupTransaction,
+          hook: Parameters<ConformanceGroupTransaction['onSubmit']>[0],
+        ) => tx.onSubmit(hook)
+        test('submit hooks run once after every await', async () => {
+          const fixture = await params.createFixture(groupID)
+          const calls: Array<string> = []
+          let accounted = false
+          fixture.onPhase('account', async () => {
+            await Promise.resolve()
+            accounted = true
+          })
+          try {
+            await run(fixture, 'submit-order', async (stores) => {
+              submit(stores.tx, {
+                validate: () => {
+                  expect(accounted).toBe(true)
+                  calls.push('v1')
+                },
+                close: () => {
+                  calls.push('c1')
+                },
+              })
+              await params.writeSideRow(stores.tx, 'submit-order', utf8('committed'))
+              expect(calls).toEqual([])
+              await Promise.resolve()
+              submit(stores.tx, {
+                validate: () => {
+                  calls.push('v2')
+                },
+                close: () => {
+                  calls.push('c2')
+                },
+              })
+              stores.tx.onCommit(() => {
+                calls.push('commit')
+              })
+              expect(calls).toEqual([])
+            })
+            expect(calls).toEqual(['v1', 'v2', 'c1', 'c2', 'commit'])
+            expect(await fixture.inspectSideRow('submit-order')).toEqual(utf8('committed'))
+          } finally {
+            await fixture.close()
+          }
+        })
+        test('validate throw writes nothing', async () => {
+          const fixture = await params.createFixture(groupID)
+          const before = await fixture.inspectRows()
+          const calls: Array<string> = []
+          const refusal = new Error('submission refused')
+          try {
+            const outcome = await run(fixture, 'submit-refusal', async (stores) => {
+              submit(stores.tx, {
+                close: () => {
+                  calls.push('close')
+                },
+              })
+              await params.writeSideRow(stores.tx, 'submit-refusal', utf8('uncommitted'))
+              submit(stores.tx, {
+                validate: () => {
+                  throw refusal
+                },
+              })
+              stores.tx.onRollback(() => {
+                calls.push('rolled-back')
+              })
+            }).catch((error: unknown) => error)
+            expect(outcome).toBe(refusal)
+            expect(calls).toEqual(['rolled-back'])
+            expect(await fixture.inspectRows()).toEqual(before)
+            expect(await fixture.inspectSideRow('submit-refusal')).toBeNull()
+          } finally {
+            await fixture.close()
+          }
+        })
+        test('close never vetoes', async () => {
+          const fixture = await params.createFixture(groupID)
+          const calls: Array<string> = []
+          try {
+            await run(fixture, 'submit-close', async (stores) => {
+              submit(stores.tx, {
+                close: () => {
+                  calls.push('throw')
+                  throw new Error('closure failed')
+                },
+              })
+              submit(stores.tx, {
+                close: () => {
+                  calls.push('next')
+                },
+              })
+              await params.writeSideRow(stores.tx, 'submit-close', utf8('committed'))
+            })
+            expect(calls).toEqual(['throw', 'next'])
+            expect(await fixture.inspectSideRow('submit-close')).toEqual(utf8('committed'))
+          } finally {
+            await fixture.close()
+          }
+        })
+        test('startWriteVersion equals the committed version at submission', async () => {
+          const fixture = await params.createFixture(groupID)
+          const capability = fixture.entry()
+          let start: number | undefined
+          let submitted: number | undefined
+          let current: number | undefined
+          try {
+            await run(fixture, 'submit-version', async (stores) => {
+              start = stores.tx.startWriteVersion(groupID)
+              await params.writeSideRow(stores.tx, 'submit-version', utf8('committed'))
+              submit(stores.tx, {
+                validate(context) {
+                  submitted = context.startVersion(groupID)
+                  current = capability.writeVersion(groupID)
+                },
+              })
+            })
+            expect(start).toBeTypeOf('number')
+            expect(submitted).toBe(start)
+            expect(current).toBe(start)
+          } finally {
+            await fixture.close()
+          }
+        })
+      })
+
     describe('phase capabilities', () => {
       for (const access of ['supplied', 'constructed'] as const) {
         test.each(['state', 'trust', 'lifetime'] as const)(

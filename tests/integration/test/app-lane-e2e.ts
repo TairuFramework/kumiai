@@ -181,7 +181,7 @@ export type StateStore = {
     handle: GroupHandle,
     expected: AppSettlementExpected,
   ): Promise<void>
-  save: (handle: GroupHandle, write?: AdoptionWrite) => Promise<void>
+  save: (handle: GroupHandle, write?: AdoptionWrite, context?: { fence(): void }) => Promise<void>
   saveOpened: (state: Uint8Array, ledger: Array<string>) => Promise<void>
   readEvidence(): Promise<ControlEvidenceSnapshot>
   saved: () => Promise<{ state: Uint8Array; ledger: Array<string> } | null>
@@ -226,7 +226,7 @@ export function createMemoryStateStore(
     },
     database,
     control,
-    save: async (handle, write) => {
+    save: async (handle, write, context) => {
       const bytes = encodeJournal(handle)
       if (
         write === undefined &&
@@ -236,11 +236,12 @@ export function createMemoryStateStore(
         bytes.every((byte, index) => byte === prepared?.bytes[index])
       ) {
         prepared = null
+        context?.fence()
         return
       }
       prepared = null
       try {
-        await database.saveState('state', encodeJournal(handle), write)
+        await database.saveState('state', encodeJournal(handle), write, context)
       } catch (error) {
         if (
           !(error instanceof Error) ||
@@ -380,8 +381,10 @@ export function makeMember(params: MakeMemberParams): Member {
     handle: getHandle,
     stateVersion: () => stateStore.database.loadVersion('state'),
     adopt: bindDurableClock(clock, adoptHandle),
-    persist: bindDurableClock(clock, (next: GroupHandle, write?: AdoptionWrite) =>
-      stateStore.save(next, write),
+    persist: bindDurableClock(
+      clock,
+      (next: GroupHandle, write: AdoptionWrite | undefined, context: { fence(): void }) =>
+        stateStore.save(next, write, context),
     ),
   })
   operationStores.set(access, stateStore)

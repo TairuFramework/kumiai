@@ -44,6 +44,7 @@
     "@kumiai/rpc": "workspace:^",
     "@noble/ciphers": "catalog:",
     "@sozai/codec": "catalog:",
+    "@sozai/log": "catalog:",
     "@sozai/runtime": "catalog:",
     "ts-mls": "catalog:"
   },

@@ -195,6 +195,12 @@ describe('durable retained drain', () => {
               hooks.push(hook)
             },
             onRollback() {},
+            onSubmit() {
+              throw new Error('Handler fixture does not submit hooks')
+            },
+            startWriteVersion() {
+              throw new Error('Handler fixture has no durable clock')
+            },
           },
           records,
         )

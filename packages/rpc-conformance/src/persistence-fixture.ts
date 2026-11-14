@@ -265,9 +265,17 @@ export type ConformanceGroupRecoveryTrust = {
   spentEpochAuthenticators: Array<Uint8Array>
 }
 
+export type ConformanceSubmitContext = { startVersion(groupID: string): number }
+export type ConformanceSubmitHook = {
+  validate?: (context: ConformanceSubmitContext) => void
+  close?: () => void
+}
+
 export type ConformanceGroupTransaction = {
   providerID: string
   groupID: string | null
+  startWriteVersion(groupID: string): number
+  onSubmit(hook: ConformanceSubmitHook): void
   onCommit(fn: () => void): void
   onRollback(fn: () => void): void
 }
