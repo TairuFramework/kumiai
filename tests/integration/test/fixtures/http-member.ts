@@ -39,6 +39,7 @@ import {
   type GroupKey,
   type GroupSafety,
   GroupUnavailableError,
+  groupDurableVersion,
   type MemoryStoreRows,
   MLSEncryptor,
   type RegistryPeer,
@@ -51,6 +52,8 @@ import {
   memoryFaults,
 } from '@kumiai/mls-rpc/testing'
 import {
+  bindDurableClock,
+  type ControlStore,
   type GroupCrypto,
   type GroupPeer,
   RETAINED_EPOCHS_DEFAULT,
@@ -90,6 +93,7 @@ export type HttpMember = {
   received(groupID: string): Array<Received>
   outboxEvents(groupID: string): Promise<Array<OutboxEvent>>
   outboxEntries(groupID: string): Promise<Array<{ seq: number; status: string }>>
+  controlStore(key: GroupKey): ControlStore
   rows(): MemoryStoreRows
   dropPublishResponses(): void
   loseState(groupID: string): void
@@ -321,12 +325,14 @@ export async function createHttpMember(params: {
                   return { kind: 'invite', keyPackage, invite: invitation.invite }
                 },
               })
-        const unavailable = async (): Promise<never> => {
+        const clock = groupDurableVersion(device.groups, current.groupID)
+        const unavailable = bindDurableClock(clock, async (): Promise<never> => {
           throw new GroupUnavailableError({ reason: 'state-unreadable' })
-        }
+        })
         const groupCrypto: GroupCrypto =
           access == null
-            ? {
+            ? bindDurableClock(clock, {
+                durableClock: clock,
                 keyRetention: RETAINED_EPOCHS_DEFAULT,
                 epoch: () => peerOptions.mls.sendAdmission().epoch,
                 exportSecret: unavailable,
@@ -339,14 +345,14 @@ export async function createHttpMember(params: {
                   const epoch = readMessageEpoch(bytes)
                   return epoch == null ? null : Number(epoch)
                 },
-                pending: {
+                pending: bindDurableClock(clock, {
                   list: () =>
                     db.transact({ groupID: current.groupID, devicePackages: false }, async (tx) =>
                       createIncarnationStores({ tx, key: current, atRest }).pending.list(),
                     ),
-                  complete: (id) => peerOptions.completion.complete([id]),
-                },
-              }
+                  complete: (id: string) => peerOptions.completion.complete([id]),
+                }),
+              })
             : createGroupCrypto({ access })
         return createGroupPeer({
           ...peerOptions,
@@ -401,13 +407,13 @@ export async function createHttpMember(params: {
           appOutbox: ports.outbox,
           appPublication:
             access == null
-              ? {
+              ? bindDurableClock(clock, {
                   assertRoot() {
                     throw new GroupUnavailableError({ reason: 'state-unreadable' })
                   },
                   prepare: unavailable,
                   snapshot: unavailable,
-                }
+                })
               : createRegistryAppPublication(access),
           appOutboxLimit: 128,
           deliverWelcome: async (obligation) => {
@@ -677,6 +683,7 @@ export async function createHttpMember(params: {
         ({ seq, status }) => ({ seq, status }),
       )
     },
+    controlStore: (key) => device.groups.ports(key).control,
     rows: () => db.snapshot(),
     dropPublishResponses() {
       losePublishResponses = true

@@ -17,6 +17,7 @@ import { expect, test, vi } from 'vitest'
 import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
 import { createLedgerEntrySlot } from '../../../packages/mls-rpc/src/mls.js'
 import { createRegistryGroupMLS } from '../../../packages/mls-rpc/src/registry-group-mls.js'
+import { testAdmission } from '../../../packages/mls-rpc/test/fixtures/admission.js'
 import { createDevicePackages } from '../../../packages/mls-rpc/test/fixtures/device-packages.js'
 import { createRealGroup } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import { createRegistryCryptoGroup } from '../../../packages/mls-rpc/test/fixtures/registry-crypto.js'
@@ -308,6 +309,7 @@ test('delayed terminal proof excludes source wire and queues saved completion', 
       prepare: async (scope) => {
         const epoch = await scope.readEpoch()
         return scope.prepareCommit({
+          admission: testAdmission,
           commit,
           context: {
             adoption: (staged) => ({

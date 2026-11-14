@@ -949,18 +949,20 @@ async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer'
     credential: { id: identity.id, groupID: s.aliceGroup().groupID },
   })
   await handle.bootstrapLedger({ tokens: s.aliceGroup().ledgerTokens })
-  return createGroupMLS({
-    identity,
-    entrySlot: createLedgerEntrySlot(),
-    ...groupMLSDependencies(
-      await createDurableHandleAccess({
-        handle: () => handle,
-        adopt: () => {
-          throw new Error('Unexpected adoption')
-        },
-      }),
-    ),
+  const access = await createDurableHandleAccess({
+    handle: () => handle,
+    adopt: () => {
+      throw new Error('Unexpected adoption')
+    },
   })
+  return {
+    access,
+    mls: createGroupMLS({
+      identity,
+      entrySlot: createLedgerEntrySlot(),
+      ...groupMLSDependencies(access),
+    }),
+  }
 }
 
 test.each(['leafless', 'revoked', 'issuer'] as const)(
@@ -974,7 +976,7 @@ test.each(['leafless', 'revoked', 'issuer'] as const)(
       requestID: 'ineligible-binding',
     })
     const result = await s.mls.applyRecovery({
-      sealed: await responder.sealGroupInfo(request),
+      sealed: await responder.mls.sealGroupInfo(request),
       requestID: 'ineligible-binding',
       requestKey,
     })
@@ -1010,9 +1012,9 @@ test('an ineligible attestation cannot impose a renewal-required peer hold', asy
   const alicePeer = recoveryPeer({
     hub,
     identity: s.alice,
-    mls: responder,
+    mls: responder.mls,
     deadlineMs: 100,
-    access: s.aliceAccess,
+    access: responder.access,
   })
   const bobPeer = recoveryPeer({
     hub,

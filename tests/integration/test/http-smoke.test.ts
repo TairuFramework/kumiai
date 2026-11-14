@@ -980,6 +980,7 @@ test('coordinator-selected hub and control reach the peer and control adapters',
   const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
   if (original == null) throw new Error('Missing public registry peer implementation')
   let selectedControl: ControlStore | undefined
+  let construction: { status: 'fulfilled' } | { status: 'rejected'; reason: unknown } | undefined
   const selectedOutcome: Outcome = {
     id: 'selected-control-outcome',
     opID: 'selected-control-operation',
@@ -991,24 +992,54 @@ test('coordinator-selected hub and control reach the peer and control adapters',
     original({
       ...params,
       createPeer: async (key, options) => {
-        // A separate real control store makes the selected port's result distinguishable.
-        selectedControl = inspect(inviter, 'inviter').groups.ports(key).control
+        // Keep a distinct port on the same durable owner as the peer's other writers.
+        selectedControl = inviter.controlStore(key)
+        vi.spyOn(selectedControl, 'load')
+        vi.spyOn(selectedControl, 'apply')
         await selectedControl.apply({ putOutcomes: [selectedOutcome] }, crypto.randomUUID())
-        return params.createPeer(key, { ...options, hub: selectedHub, control: selectedControl })
+        try {
+          const peer = await params.createPeer(key, {
+            ...options,
+            hub: selectedHub,
+            control: selectedControl,
+          })
+          construction = { status: 'fulfilled' }
+          return peer
+        } catch (reason) {
+          construction = { status: 'rejected', reason }
+          throw reason
+        }
       },
     }),
   )
   onTestFinished(() => factory.mockRestore())
-  const owner = await inviter.start(groupID)
+  const starting = inviter.start(groupID)
+  void starting.catch(() => {})
+  await waitFor('selected-control peer construction', () => expect(construction).toBeDefined())
+  expect(
+    construction,
+    construction?.status === 'rejected' ? String(construction.reason) : undefined,
+  ).toMatchObject({ status: 'fulfilled' })
+  const owner = await starting
   expect(owner.status()).toEqual({ kind: 'running' })
   const active = owner.peer()
   if (active == null || selectedControl == null)
     throw new Error('Missing selected-control peer or store')
+  const reads = vi.mocked(selectedControl.load).mock.calls.length
   expect(
     await active.outcomes(),
     'public outcomes come from the coordinator-selected control',
   ).toContainEqual(selectedOutcome)
+  expect(
+    vi.mocked(selectedControl.load).mock.calls.length,
+    'outcomes read through the selected control',
+  ).toBeGreaterThan(reads)
+  const writes = vi.mocked(selectedControl.apply).mock.calls.length
   await active.ack(selectedOutcome.id)
+  expect(
+    vi.mocked(selectedControl.apply).mock.calls.length,
+    'acknowledgement writes through the selected control',
+  ).toBeGreaterThan(writes)
   expect(
     await active.outcomes(),
     'public acknowledgement removes the selected outcome',
@@ -1325,7 +1356,32 @@ test('lost local state resyncs automatically from retained trust over HTTP', asy
     await inspect(restarted, 'joiner').groups.loadTrust(groupID),
     'reconstructed host keeps recovery trust for automatic resync',
   ).toEqual(trust)
-  const [startup] = await Promise.allSettled([restarted.start(groupID)])
+  const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
+  if (original == null) throw new Error('Missing public registry peer implementation')
+  let construction: { status: 'fulfilled' } | { status: 'rejected'; reason: unknown } | undefined
+  const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementationOnce((params) =>
+    original({
+      ...params,
+      createPeer: async (key, options) => {
+        try {
+          const peer = await params.createPeer(key, options)
+          construction = { status: 'fulfilled' }
+          return peer
+        } catch (reason) {
+          construction = { status: 'rejected', reason }
+          throw reason
+        }
+      },
+    }),
+  )
+  onTestFinished(() => factory.mockRestore())
+  const starting = Promise.allSettled([restarted.start(groupID)])
+  await waitFor('recovery-only peer construction', () => expect(construction).toBeDefined())
+  expect(
+    construction,
+    construction?.status === 'rejected' ? String(construction.reason) : undefined,
+  ).toMatchObject({ status: 'fulfilled' })
+  const [startup] = await starting
   const owner = startup?.status === 'fulfilled' ? startup.value : null
   await waitFor(
     'automatic HTTP resync to a fresh incarnation at the inviter epoch',
