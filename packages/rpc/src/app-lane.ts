@@ -165,7 +165,8 @@ export type HeldAppFrame = {
   topicID: string
   position: string
   bytes: Uint8Array
-  segment: number
+  /** Null keeps sealed bytes whose segment identity is in doubt. */
+  segment: number | null
 }
 
 export type AppLane = {
@@ -1725,8 +1726,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       }
       const held: Array<HeldAppFrame> = []
       const add = (topicID: string, frame: AppFrame): void => {
-        const epoch = cursors.get(topicID)?.anchorEpoch ?? epochs.get(topicID)
-        if (frame.sealed.state !== 'sealed' || epoch == null) return
+        const epoch = cursors.get(topicID)?.anchorEpoch ?? epochs.get(topicID) ?? null
+        if (frame.sealed.state !== 'sealed') return
         held.push({ topicID, position: frame.position, bytes: frame.sealed.bytes, segment: epoch })
       }
       for (const [topicID, frames] of segment) {
