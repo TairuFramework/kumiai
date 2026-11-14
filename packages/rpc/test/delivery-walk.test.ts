@@ -586,7 +586,7 @@ test('terminal plaintext dispatch starts while a cancelled pull still loads its 
   const pulling = f.lane.deliver()
   try {
     await entered.promise
-    f.lane.stopOpening()
+    f.lane.stopOpening({ committed: true })
     await f.workers()
     expect(f.seen).toEqual([position(10)])
   } finally {
@@ -594,6 +594,19 @@ test('terminal plaintext dispatch starts while a cancelled pull still loads its 
     await pulling
     await f.lane.idle()
   }
+})
+
+test('stopping opening without commit proof keeps saved plaintext held', async () => {
+  const f = fixture()
+  await f.stage(await f.make(10))
+  f.lane.stopOpening()
+  await f.workers()
+  expect(f.seen, 'stopOpening has no default plaintext-only grant').toEqual([])
+  expect(f.rows.size).toBe(1)
+  f.lane.stopOpening({ committed: true })
+  await f.workers()
+  expect(f.seen).toEqual([position(10)])
+  expect(f.rows.size).toBe(0)
 })
 
 test('an anchor replaced after construction cannot strand a later segment', async () => {

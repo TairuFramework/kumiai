@@ -878,7 +878,7 @@ export function createGroupPeerWithControlWalk<
       return Promise.reject(error)
     }
     if (openedDrain !== undefined) return openedDrain
-    appLane.stopOpening()
+    appLane.stopOpening({ handoff: true })
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
     openedDrain = (async () => {
@@ -3898,8 +3898,7 @@ export function createGroupPeerWithControlWalk<
     recoveryWaiters.clear()
     for (const timer of recoveryTimers.values()) clearTimeout(timer)
     recoveryTimers.clear()
-    // Before restoration, no source occurrence can be selected. Saved plaintext hands off directly.
-    appLane.stopOpening({ committed: locallyRemoved, handoff: !pendingRestored })
+    appLane.stopOpening({ committed: locallyRemoved })
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
     appPullNeeded = false

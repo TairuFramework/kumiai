@@ -412,14 +412,25 @@ test.each([
     1,
   )
   const pending = mode === 'terminal empty pending' ? [] : [record]
+  const provisional =
+    mode === 'saved plaintext' ||
+    mode === 'retry before anchor settles' ||
+    mode === 'initial source read'
+  if (provisional)
+    pending.push({ ...record, frame: { ...record.frame, id: 'saved-earlier', position: 'Y' } })
   const list = vi.fn(async () => [...pending])
   crypto.pending = {
     list,
-    complete: async () => {
-      pending.length = 0
+    complete: async (id) => {
+      const index = pending.findIndex((record) => record.frame.id === id)
+      if (index !== -1) pending.splice(index, 1)
     },
   }
-  const handler = vi.fn(async () => {})
+  const seen: Array<string> = []
+  const handler = vi.fn(async (ctx: { frame?: { position: string } }) => {
+    if (ctx.frame === undefined) throw new Error('Missing saved frame reference')
+    seen.push(ctx.frame.position)
+  })
   await application.appOutbox.put({
     seq: 1,
     protocol: 'chat',
@@ -471,10 +482,11 @@ test.each([
     a.close(closure)
     if (mode === 'retry before anchor settles') {
       await peer.retryAppDelivery()
-      await vi.advanceTimersByTimeAsync(1000)
+      await vi.advanceTimersByTimeAsync(0)
       expect(list, 'retry restores without waiting for source startup').toHaveBeenCalledOnce()
-      expect(handler, 'retry delivers while source startup remains parked').toHaveBeenCalledOnce()
-      expect(pending).toEqual([])
+      // user ruling 2026-11-14: a retry cannot grant plaintext-only order before commit.
+      expect(handler, 'parked startup keeps unproven plaintext held').not.toHaveBeenCalled()
+      expect(pending).toHaveLength(2)
     }
     release.resolve()
     await peer.outcomes()
@@ -483,34 +495,36 @@ test.each([
       'revoked readiness restores records before a retry can help',
     ).toHaveBeenCalledOnce()
     await peer.retryAppDelivery()
-    await vi.advanceTimersByTimeAsync(1000)
-    if (
-      mode === 'saved plaintext' ||
-      mode === 'retry before anchor settles' ||
-      mode === 'initial source read'
-    ) {
+    await vi.advanceTimersByTimeAsync(0)
+    if (provisional) {
       expect(list, 'revoked startup restores saved records').toHaveBeenCalled()
-      expect(handler, 'saved plaintext remains deliverable').toHaveBeenCalledOnce()
-      expect(pending).toEqual([])
+      // user ruling 2026-11-14: all three parked-startup rows wait for committed terminal proof.
+      expect(handler, 'uncommitted startup keeps saved plaintext held').not.toHaveBeenCalled()
+      expect(pending).toHaveLength(2)
       expect(
         await application.appOutbox.list(),
         'provisional closure retains acceptance',
       ).toHaveLength(1)
-    } else {
-      vi.spyOn(mls, 'sendAdmission').mockReturnValue({
-        epoch: 1,
-        admissible: false,
-        reason: 'terminal',
-      })
-      await vi.advanceTimersByTimeAsync(120000)
-      expect(
-        await application.appOutbox.list(),
-        'terminal completion starts after revoked startup',
-      ).toEqual([])
-      expect(handler, 'saved plaintext drains before terminal clearing').toHaveBeenCalledTimes(
-        mode === 'terminal empty pending' ? 0 : 1,
-      )
     }
+    vi.spyOn(mls, 'sendAdmission').mockReturnValue({
+      epoch: 1,
+      admissible: false,
+      reason: 'terminal',
+    })
+    await vi.waitFor(
+      async () => {
+        expect(
+          await application.appOutbox.list(),
+          'terminal completion starts after revoked startup',
+        ).toEqual([])
+      },
+      { timeout: 120000 },
+    )
+    expect(handler, 'saved plaintext drains before terminal clearing').toHaveBeenCalledTimes(
+      mode === 'terminal empty pending' ? 0 : provisional ? 2 : 1,
+    )
+    expect(pending).toEqual([])
+    if (provisional) expect(seen, 'committed plaintext uses position order').toEqual(['Y', 'Z'])
     expect(reads).not.toHaveBeenCalled()
     expect(exports).not.toHaveBeenCalled()
     expect(publish).not.toHaveBeenCalled()

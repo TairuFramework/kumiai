@@ -735,16 +735,21 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     anchor(),
   ]
 
-  const deliverySegments = (includeEligibleStaged = false): Array<DeliverySegment> => {
-    const identities = new Map<string, { identity: DeliverySegment }>()
+  const activeTopics = (): Map<string, { identity: DeliverySegment }> => {
+    const topics = new Map<string, { identity: DeliverySegment }>()
     for (const at of activeAnchors()) {
       for (const protocol of Object.keys(protocols)) {
         const topicID = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol })
-        identities.set(topicID, {
+        topics.set(topicID, {
           identity: { ...params.groupKey, topicID, protocol, anchorEpoch: at.epoch },
         })
       }
     }
+    return topics
+  }
+
+  const deliverySegments = (includeEligibleStaged = false): Array<DeliverySegment> => {
+    const identities = activeTopics()
     // Active topics need no scan of their saved backlog on ingress or completion.
     for (const [topicID, records] of pendingByTopic) {
       if (identities.has(topicID)) continue
@@ -1891,7 +1896,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   }
 
   const stopOpening = ({
-    committed = true,
+    committed = false,
     handoff = false,
   }: {
     committed?: boolean
@@ -1911,25 +1916,17 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   return {
     deliveryWalk: () => deliveryWalk,
     stagedOnlySegments: () => {
-      const active = new Set<string>()
-      for (const at of activeAnchors()) {
-        for (const protocol of Object.keys(protocols))
-          active.add(protocolTopic({ secret: at.secret, epoch: at.epoch, protocol }))
-      }
+      const active = activeTopics()
       return deliverySegments(true)
         .filter(({ topicID }) => !active.has(topicID))
         .map(({ incarnation, anchorEpoch, topicID }) => ({ incarnation, anchorEpoch, topicID }))
     },
     heldFrames: () => {
-      const epochs = new Map<string, number>()
-      for (const at of [...departing().map(({ anchor }) => anchor), anchor()]) {
-        for (const protocol of Object.keys(protocols)) {
-          epochs.set(protocolTopic({ secret: at.secret, epoch: at.epoch, protocol }), at.epoch)
-        }
-      }
+      const active = activeTopics()
       const held: Array<HeldAppFrame> = []
       const add = (topicID: string, frame: AppFrame): void => {
-        const epoch = cursors.get(topicID)?.anchorEpoch ?? epochs.get(topicID) ?? null
+        const epoch =
+          cursors.get(topicID)?.anchorEpoch ?? active.get(topicID)?.identity.anchorEpoch ?? null
         if (frame.sealed.state !== 'sealed') return
         held.push({
           protocol: frame.protocol,
@@ -2027,7 +2024,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     },
     handoffOpened: async () => {
       deliveryHandedOff = true
-      stopOpening()
+      stopOpening({ handoff: true })
       await Promise.allSettled([...pageDrains])
       while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])
       await runAppLane(async () => {})
@@ -2035,7 +2032,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (openedFailure !== undefined) throw openedFailure
     },
     completeOpened: async () => {
-      stopOpening()
+      stopOpening({ committed: true })
       await Promise.allSettled([...pageDrains])
       // An open can have committed plaintext before returning its record to the lane.
       while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])

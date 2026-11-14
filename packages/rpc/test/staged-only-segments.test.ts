@@ -74,12 +74,12 @@ async function fixture(epoch = 34) {
   const members: Array<TestPeer> = []
   const key = { groupID: 'memory-group', incarnation: 1 }
   const authority = createMemorySourceWireAuthority(key)
-  const start = async (restartOf?: TestPeer) => {
+  const start = async (restartOf?: TestPeer, sourceWire = authority.gate) => {
     reader.setEpoch(epoch)
     const member = makeMLSPeer(hub, 'bob', secret, {
       epoch,
       crypto: restartOf === undefined ? reader : reader.restart(),
-      sourceWire: authority.gate,
+      sourceWire,
       anchorStore,
       appCursorStore: cursor,
       ...(restartOf === undefined ? {} : { restartOf }),
@@ -97,7 +97,7 @@ async function fixture(epoch = 34) {
     return { member, lane }
   }
   const senders = new Map<number, ReturnType<typeof createFakeCrypto>>()
-  const stage = async (at: number, n: number) => {
+  const stage = async (at: number, n: number, opened = true) => {
     const topicID = topicAt(at)
     let sender = senders.get(at)
     if (sender === undefined) {
@@ -122,8 +122,10 @@ async function fixture(epoch = 34) {
       segment: at,
       position: published.sequenceID,
     }
-    reader.setEpoch(Math.max(reader.epoch(), at))
-    await reader.unwrap({ bytes, expectedAAD: encodeAppAAD({ topicID, intent: 'log' }), frame })
+    if (opened) {
+      reader.setEpoch(Math.max(reader.epoch(), at))
+      await reader.unwrap({ bytes, expectedAAD: encodeAppAAD({ topicID, intent: 'log' }), frame })
+    }
     return frame
   }
   const workers = async () => {
@@ -291,4 +293,73 @@ test('removal straight after staging delivers in position order only after commi
   expect(member.database.terminal('bob')).toBe(true)
   expect(f.seen).toEqual([first.position, second.position])
   expect(f.rows.size).toBe(0)
+})
+
+test('a provisional startup closure resumes walk delivery with earlier sealed bytes first', async () => {
+  const f = await fixture(1)
+  const q = await f.stage(1, 1, false)
+  const p = await f.stage(1, 2)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const load = f.anchorStore.load.bind(f.anchorStore)
+  vi.spyOn(f.anchorStore, 'load').mockImplementationOnce(async () => {
+    entered.resolve()
+    await release.promise
+    return load()
+  })
+  onTestFinished(() => release.resolve())
+  const starting = f.start()
+  await entered.promise
+  f.authority.revoke(new Error('Provisional closure without a terminal commit'))
+  release.resolve()
+  const original = await starting
+  await original.member.peer.retryAppDelivery()
+  await f.workers()
+  expect(original.member.database.terminal('bob')).toBe(false)
+  expect(f.seen, 'user ruling 2026-11-14: provisional closure holds p without walk proof').toEqual(
+    [],
+  )
+  expect([...f.rows.keys()]).toEqual([p.id])
+  expect(await f.cursor.load(topicAt(1))).toBeNull()
+
+  await original.member.peer.dispose()
+  const fresh = createMemorySourceWireAuthority({ groupID: 'memory-group', incarnation: 1 })
+  const { lane } = await f.start(original.member, fresh.gate)
+  f.allowed.add(topicAt(1))
+  await lane.deliver()
+  await f.workers()
+  expect(f.seen, 'fresh authority proves q before delivering saved p').toEqual([
+    q.position,
+    p.position,
+  ])
+  expect(f.rows.size).toBe(0)
+})
+
+test('a running-source revocation whose terminal write rolls back keeps records held', async () => {
+  const f = await fixture(2)
+  const frame = await f.stage(1, 1)
+  const { member, lane } = await f.start()
+  const rejected = new Error('Terminal write rolled back')
+  const save = vi.spyOn(member.database, 'saveState').mockImplementation(async () => {
+    f.authority.revoke(new Error('Removal source closed at submission'))
+    throw rejected
+  })
+  await publishCommit({
+    hub: f.hub,
+    senderDID: 'alice',
+    recoverySecret: f.secret,
+    epoch: 2,
+    authenticator: member.mls.authenticator(),
+    removes: ['bob'],
+  })
+  await member.peer.resync().catch(() => {})
+  expect(save).toHaveBeenCalled()
+  expect(member.database.terminal('bob')).toBe(false)
+  expect(member.mls.sendAdmission()).toMatchObject({ admissible: true, epoch: 2 })
+  await member.peer.retryAppDelivery()
+  await lane.deliver()
+  await f.workers()
+  await lane.idle()
+  expect(f.seen, 'a rolled-back terminal write grants no plaintext-only order').toEqual([])
+  expect([...f.rows.keys()]).toEqual([frame.id])
 })
