@@ -6,6 +6,7 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
+import * as appFrame from '../src/app-frame.js'
 import { createAppLane, frameID } from '../src/app-lane.js'
 import type { SafetyHold } from '../src/control/safety.js'
 import type { PendingAppFrame } from '../src/crypto.js'
@@ -849,20 +850,25 @@ test('a stale claim waits for a worker wake when earlier saved plaintext arrives
   expect(f.rows.size).toBe(0)
 })
 
-test('an empty fetch without a gap does not prove a missing saved position', async () => {
-  const f = fixture()
-  await f.stage(await f.make(10))
-  await f.lane.deliver()
-  await f.workers()
-  expect(f.seen).toEqual([])
-  expect(f.rows.size).toBe(1)
-  f.heads.set(f.topic(1), position(10))
-  f.gaps.add(f.topic(1))
-  await f.lane.deliver()
-  await f.workers()
-  expect(f.seen).toEqual([position(10)])
-  expect(f.rows.size).toBe(0)
-})
+test.each([null, position(10)])(
+  'an empty hub with head %s traverses saved plaintext and releases later segments',
+  async (head) => {
+    const f = fixture({ segments: true })
+    await f.cursor.save({ topicID: f.topic(1), position: position(0) })
+    const p20 = await f.stage(await f.make(20))
+    const q5 = await f.make(5, 2)
+    await f.stage(q5, 2)
+    if (head !== null) f.heads.set(f.topic(1), head)
+    f.messages.set(f.topic(2), [q5])
+    await f.lane.deliver()
+    expect(f.walk.eligible(p20)).toBe(true)
+    expect(f.cursor.history(f.topic(1))).toEqual([position(0)])
+    await f.workers()
+    expect(f.seen).toEqual([position(20), position(5)])
+    expect(f.rows.size).toBe(0)
+    expect(f.cursor.history(f.topic(1))).toEqual([position(0)])
+  },
+)
 
 test('unknown-protocol restored records remain pending without registering a walk segment', async () => {
   const f = fixture()
@@ -943,5 +949,140 @@ test('completion after disposal does not reevaluate source anchors', async () =>
   await f.workers()
   await f.lane.idle()
   expect(readsAfterClose).toBe(0)
+  expect(f.rows.size).toBe(0)
+})
+
+test.each(['fork-halted', 'recovery-unavailable'] as const)(
+  'restored plaintext under %s still waits for earlier sealed bytes',
+  async (reason) => {
+    let hold: SafetyHold = null
+    const f = fixture({ safetyHold: () => hold })
+    const p10 = await f.make(10, 1, 3)
+    const p20 = await f.make(20)
+    await f.stage(p20)
+    f.messages.set(f.topic(1), [p10, p20])
+    await f.lane.deliver()
+    await f.workers()
+    expect(f.seen).toEqual([])
+    expect(f.lane.heldFrames().map((frame) => frame.position)).toEqual([position(10)])
+    hold = reason
+    f.lane.retryDelivery()
+    await f.workers()
+    expect(f.seen).toEqual([])
+    expect(f.rows.size).toBe(1)
+    hold = null
+    f.reader.setEpoch(3)
+    await f.lane.deliver()
+    await f.workers()
+    expect(f.seen).toEqual([position(10), position(20)])
+    expect(f.rows.size).toBe(0)
+  },
+)
+
+test('a late restore retry does not exempt a live pending record under a hold', async () => {
+  let hold: SafetyHold = null
+  const f = fixture({ segments: true, safetyHold: () => hold })
+  const p20 = await f.make(20)
+  const q5 = await f.make(5, 2)
+  f.heads.set(f.topic(1), position(20))
+  f.messages.set(f.topic(2), [q5])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([])
+  const record = f.lane.pendingRecords()[0]
+  expect(record?.frame.id).toBe(frameID(q5.topicID, q5.payload))
+  if (record === undefined) throw new Error('Missing live pending record')
+  await f.lane.restore([record])
+  hold = 'fork-halted'
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(f.seen).toEqual([])
+  expect(f.rows.size).toBe(1)
+  hold = null
+  f.messages.set(f.topic(1), [p20])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(20), position(5)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('restore classifies fixed exemptions once without rescanning active pending segments on ingress', async () => {
+  const f = fixture()
+  const log = await Promise.all(Array.from({ length: 32 }, (_, i) => f.make(i + 1)))
+  const records = []
+  for (const message of log) records.push(await f.stage(message))
+  const decode = vi.spyOn(appFrame, 'decodeAppEventPlaintext')
+  const eligible = vi.spyOn(f.walk, 'eligible')
+  try {
+    // Retrying restoration and receiving fresh traffic must reuse the saved classification.
+    await f.lane.restore(records)
+    for (let i = 0; i < 16; i++) f.observe(await f.make(100 + i))
+    expect(decode.mock.calls.length).toBe(0)
+    expect(eligible).not.toHaveBeenCalled()
+    expect(f.lane.pendingRecords()).toHaveLength(32)
+    f.messages.set(f.topic(1), log)
+    await f.lane.deliver()
+    await f.workers()
+    expect(f.seen).toEqual(log.map((message) => message.sequenceID))
+    expect(f.rows.size).toBe(0)
+    // Completion must not reintroduce backlog-wide classification scans.
+    expect(decode.mock.calls.length).toBeLessThanOrEqual(records.length)
+  } finally {
+    decode.mockRestore()
+    eligible.mockRestore()
+  }
+})
+
+test('restored plaintext classification is reused outside the active anchor window', async () => {
+  const f = fixture()
+  const log = await Promise.all(Array.from({ length: 16 }, (_, i) => f.make(i + 1)))
+  for (const message of log) await f.stage(message)
+  f.setAnchor({ epoch: 34, secret: fakeEpochSecret(34, APP_TOPIC_LABEL) })
+  f.reader.setEpoch(34)
+  f.lane.reset()
+  const decode = vi.spyOn(appFrame, 'decodeAppEventPlaintext')
+  try {
+    for (let i = 0; i < 16; i++) f.observe(await f.make(100 + i, 34))
+    expect(decode.mock.calls.length).toBe(0)
+    f.messages.set(f.topic(1), log)
+    await f.lane.deliver()
+    await f.workers()
+    expect(f.seen).toEqual(log.map((message) => message.sequenceID))
+    expect(f.rows.size).toBe(0)
+    expect(decode.mock.calls.length).toBeLessThanOrEqual(log.length)
+  } finally {
+    decode.mockRestore()
+  }
+})
+
+test('unusable restored plaintext still waits for earlier sealed bytes', async () => {
+  const f = fixture()
+  const p10 = await f.make(10, 1, 3)
+  f.messages.set(f.topic(1), [p10])
+  await f.lane.deliver()
+  const record = completeTestRecord(
+    {
+      frame: {
+        id: 'unusable-after-sealed',
+        topicID: f.topic(1),
+        protocol: 'chat',
+        segment: 1,
+        position: position(20),
+      },
+      payload: new Uint8Array([123]),
+      senderDID: 'alice',
+    },
+    { groupID: 'delivery-walk', incarnation: 1 },
+    'chat/posted',
+    1,
+  )
+  await f.restore(record)
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(f.rows.has(record.frame.id)).toBe(true)
+  f.reader.setEpoch(3)
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(10), position(20)])
   expect(f.rows.size).toBe(0)
 })

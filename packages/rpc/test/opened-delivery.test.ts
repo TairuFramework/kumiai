@@ -45,18 +45,6 @@ const record: PendingAppFrame = completeTestRecord(
   'posted',
   4,
 )
-// These saved records predate this process. Their original ciphertext has been pruned.
-function prunedOpenedHub(): FakeHub {
-  const hub = new FakeHub()
-  const fetch = hub.fetchTopic.bind(hub)
-  vi.spyOn(hub, 'fetchTopic').mockImplementation((request) =>
-    request.topicID === record.frame.topicID
-      ? Promise.resolve({ messages: [], head: 'Z', oldest: null, gap: true })
-      : fetch(request),
-  )
-  return hub
-}
-
 function observe(promise: Promise<void>) {
   let state = 'pending'
   void promise.then(
@@ -194,7 +182,7 @@ describe('opened delivery', () => {
       ],
       complete,
     }
-    const peer = makeMLSPeer(prunedOpenedHub(), 'bob', new Uint8Array(32).fill(88), {
+    const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
       crypto,
       handlers: {
         'chat/posted': async () => {
@@ -256,7 +244,7 @@ describe('opened delivery', () => {
       },
     }
     const seen: Array<string> = []
-    const peer = makeMLSPeer(prunedOpenedHub(), 'bob', new Uint8Array(32).fill(88), {
+    const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
       crypto,
       handlers: {
         'chat/posted': async ({ frame }: { frame?: PendingAppFrame['frame'] }) => {
@@ -320,7 +308,7 @@ describe('opened delivery', () => {
       const entered = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
       let result: unknown
-      const peer = makeMLSPeer(prunedOpenedHub(), 'bob', new Uint8Array(32).fill(88), {
+      const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
         crypto,
         handlers: {
           'chat/posted': async () => {

@@ -306,6 +306,28 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   let openCancellation = new AbortController()
   const pendingRecords: Array<PendingAppFrame> = []
   const restoredIDs = new Set<string>()
+  const fixedWalkExemptIDs = new Set<string>()
+  const pendingByTopic = new Map<string, Set<PendingAppFrame>>()
+  const addPendingRecord = (record: PendingAppFrame): void => {
+    pendingRecords.push(record)
+    let records = pendingByTopic.get(record.frame.topicID)
+    if (records === undefined) {
+      records = new Set()
+      pendingByTopic.set(record.frame.topicID, records)
+    }
+    records.add(record)
+  }
+  const removePendingRecord = (record: PendingAppFrame): void => {
+    const index = pendingRecords.findIndex((item) => item.frame.id === record.frame.id)
+    if (index !== -1) {
+      const [pending] = pendingRecords.splice(index, 1)
+      const records = pendingByTopic.get(record.frame.topicID)
+      if (pending !== undefined) records?.delete(pending)
+      if (records?.size === 0) pendingByTopic.delete(record.frame.topicID)
+    }
+    restoredIDs.delete(record.frame.id)
+    fixedWalkExemptIDs.delete(record.frame.id)
+  }
   const isWalkExemptRestoredPlaintext = (record: PendingAppFrame): boolean => {
     // User ruling 2026-11-14: delivered while halted, exempt from the walk.
     const hold = safetyHold()
@@ -314,21 +336,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       (hold === 'fork-halted' || hold === 'recovery-unavailable')
     )
   }
-  const isWalkExempt = (record: PendingAppFrame): boolean => {
-    if (isWalkExemptRestoredPlaintext(record)) return true
-    if (!restoredIDs.has(record.frame.id)) return false
-    if (
-      !Object.hasOwn(protocols, record.frame.protocol) ||
-      decodeAppEventPlaintext(record.payload) === null
-    )
-      return true
-    try {
-      assertLogPosition(record.frame.position)
-      return false
-    } catch {
-      return true
-    }
-  }
+  const isWalkExempt = (record: PendingAppFrame): boolean =>
+    fixedWalkExemptIDs.has(record.frame.id) || isWalkExemptRestoredPlaintext(record)
   // Buffer resets must not reopen consumed frames whose saved records still need reloading.
   const openedFrameIDs = new Set<string>()
   const finishingRecords = new Set<Promise<void>>()
@@ -591,8 +600,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       void runAppLane(async () => {
         for (const record of [...pendingRecords]) {
           if (!completed.has(record.frame.id) && !completedIDs.has(record.frame.id)) continue
-          pendingRecords.splice(pendingRecords.indexOf(record), 1)
-          restoredIDs.delete(record.frame.id)
+          removePendingRecord(record)
           resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
           resumeUnknown(record)
         }
@@ -692,7 +700,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     for (const push of staged.get(topicID) ?? []) caughtUpTimes.delete(push.frame)
     segment.delete(topicID)
     cursors.delete(topicID)
-    if (!pendingRecords.some((record) => record.frame.topicID === topicID && !isWalkExempt(record)))
+    if (![...(pendingByTopic.get(topicID) ?? [])].some((record) => !isWalkExempt(record)))
       deliveryWalk.forget(topicID)
     coverage.delete(topicID)
     provenThrough.delete(topicID)
@@ -733,18 +741,17 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         })
       }
     }
-    // Saved plaintext outlives the anchor window and still needs its own bounded prefix proof.
-    for (const record of pendingRecords) {
-      if (
-        isWalkExempt(record) ||
-        identities.has(record.frame.topicID) ||
-        deliveryWalk.eligible(record)
-      )
-        continue
-      const { groupID, incarnation, topicID, protocol, segment } = record.frame
-      identities.set(topicID, {
-        identity: { groupID, incarnation, topicID, protocol, anchorEpoch: segment },
-      })
+    // Active topics need no scan of their saved backlog on ingress or completion.
+    for (const [topicID, records] of pendingByTopic) {
+      if (identities.has(topicID)) continue
+      for (const record of records) {
+        if (isWalkExempt(record) || deliveryWalk.eligible(record)) continue
+        const { groupID, incarnation, protocol, segment } = record.frame
+        identities.set(topicID, {
+          identity: { groupID, incarnation, topicID, protocol, anchorEpoch: segment },
+        })
+        break
+      }
     }
     return [...identities.values()].map(({ identity }) => identity)
   }
@@ -984,8 +991,18 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               if (restored != null || oversized || normalizeDID(message.senderDID) === localDID)
                 deliveryWalk.settled(topic.topicID, frameID(topic.topicID, message.payload))
             }
-            if (result.gap && result.messages.length === 0 && result.head !== null)
-              traverseDelivery(topic.topicID, result.head)
+            if (result.messages.length === 0) {
+              if (result.gap && result.head !== null) traverseDelivery(topic.topicID, result.head)
+              // A reset hub asserts an empty prefix through locally saved positions too.
+              for (const record of pendingByTopic.get(topic.topicID) ?? []) {
+                if (
+                  !isWalkExempt(record) &&
+                  (result.head === null ||
+                    compareLogPositions(result.head, record.frame.position) < 0)
+                )
+                  traverseDelivery(topic.topicID, record.frame.position)
+              }
+            }
             deliveryWalk.fetched(topic.topicID, result.head)
             return {
               ...topic,
@@ -1090,8 +1107,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       )
 
   const blockedByEarlierSealed = (record: PendingAppFrame): boolean => {
-    if (isWalkExempt(record)) return false
-    if (!deliveryWalk.eligible(record)) return true
+    if (!isWalkExempt(record) && !deliveryWalk.eligible(record)) return true
     for (const [topicID, cursor] of cursors) {
       if (cursor.protocol !== record.frame.protocol) continue
       if (
@@ -1115,9 +1131,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         .get(record.frame.topicID)
         ?.find((frame) => frame.position === record.frame.position)
       if (buffered !== undefined) completedIDs.add(record.frame.id)
-      const index = pendingRecords.findIndex((item) => item.frame.id === record.frame.id)
-      if (index !== -1) pendingRecords.splice(index, 1)
-      restoredIDs.delete(record.frame.id)
+      removePendingRecord(record)
       resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
       resumeUnknown(record)
       if (buffered?.sealed.state === 'pending' && buffered.sealed.id === record.frame.id)
@@ -1557,7 +1571,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                 result.kind === 'opened' &&
                 !pendingRecords.some((record) => record.frame.id === result.record.frame.id)
               )
-                pendingRecords.push(result.record)
+                addPendingRecord(result.record)
             }
             if (generation !== segmentGeneration) return
             for (let i = 0; i < consumed; i++) {
@@ -1828,10 +1842,19 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const restoreRecords = (records: Array<PendingAppFrame>): void => {
     for (const record of records) {
       openedFrameIDs.delete(record.frame.id)
-      restoredIDs.add(record.frame.id)
       reportUnknown(record)
       if (!pendingRecords.some((item) => item.frame.id === record.frame.id)) {
-        pendingRecords.push(record)
+        restoredIDs.add(record.frame.id)
+        let exempt =
+          !Object.hasOwn(protocols, record.frame.protocol) ||
+          decodeAppEventPlaintext(record.payload) === null
+        try {
+          assertLogPosition(record.frame.position)
+        } catch {
+          exempt = true
+        }
+        if (exempt) fixedWalkExemptIDs.add(record.frame.id)
+        addPendingRecord(record)
         if (!isWalkExempt(record)) {
           deliveryWalk.register({
             groupID: record.frame.groupID,
@@ -1965,7 +1988,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       }
       if (record !== undefined) {
         if (openedReleased) {
-          pendingRecords.splice(pendingRecords.indexOf(record), 1)
+          removePendingRecord(record)
           notifyOpened()
           return
         }

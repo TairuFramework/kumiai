@@ -1,7 +1,6 @@
 import { decodeClientState, encodeClientState, type GroupHandle, restoreGroup } from '@kumiai/mls'
 import {
   type AppOutbox,
-  compareLogPositions,
   decodeAppAAD,
   type GroupMLS,
   type GroupPeerParams,
@@ -83,25 +82,6 @@ export async function startLeaseRotationPeer(params: {
   }
   const rawAccess = await fixture.registry.access(key.groupID)
   const groupCrypto = api.createGroupCrypto({ access: rawAccess })
-  // Planted plaintext predates this hub. Model its missing ciphertext as an explicit pruned gap.
-  const prunedHeads = new Map<string, string>()
-  for (const record of (await groupCrypto.pending?.list()) ?? []) {
-    const previous = prunedHeads.get(record.frame.topicID)
-    if (previous === undefined || compareLogPositions(record.frame.position, previous) > 0)
-      prunedHeads.set(record.frame.topicID, record.frame.position)
-  }
-  const fetch = hub.fetchTopic.bind(hub)
-  hub.fetchTopic = async (request) => {
-    const result = await fetch(request)
-    const head = prunedHeads.get(request.topicID)
-    return head !== undefined && result.head === null && result.messages.length === 0
-      ? {
-          ...result,
-          head,
-          gap: request.after == null || compareLogPositions(request.after, head) < 0,
-        }
-      : result
-  }
   const owner = await api.createRegistryPeer<MemoryTransaction>({
     registry: fixture.registry,
     key,

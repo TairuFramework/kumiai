@@ -417,7 +417,7 @@ describe('durable pending restoration', () => {
           mux: {
             retainTopic() {},
             async fetchTopic() {
-              return { messages: [], head: record.frame.position, oldest: null, gap: true }
+              return { messages: [], head: null, oldest: null }
             },
           } as never,
           appliedEpoch: () => 2,
