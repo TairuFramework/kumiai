@@ -763,14 +763,17 @@ async function validateInOrder(
   expect(await store.saveBuilt(intent, { ...f.built, opID: intent.id }, f.source, 'built')).toBe(
     'saved',
   )
-  const persisted = vi.fn(async (handle: GroupHandle, write?: AdoptionWrite) =>
-    store.save(
-      store.snapshot().revision,
-      encodeClientState(handle.state),
-      handle.ledgerTokens,
-      undefined,
-      write,
-    ),
+  const persisted = vi.fn(
+    async (handle: GroupHandle, write: AdoptionWrite | undefined, context: { fence(): void }) => {
+      await store.save(
+        store.snapshot().revision,
+        encodeClientState(handle.state),
+        handle.ledgerTokens,
+        undefined,
+        write,
+        context.fence,
+      )
+    },
   )
   const access = testHandleAccess({
     handle: () => f.member.handle,

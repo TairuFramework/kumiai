@@ -1,4 +1,5 @@
 import type { ConformanceCheckpointRecord } from './checkpoint.js'
+import type { ConformanceSubmitContext } from './persistence-fixture.js'
 /**
  * Conformance suite for the `GroupMLS` consumer port of `@kumiai/rpc`.
  *
@@ -150,7 +151,10 @@ export type ConformanceAdmissionContext = {
     observationHealth: number
     durable: { writeVersion: number; retainedIngress: number }
   } | null
-  validate(token: NonNullable<ReturnType<ConformanceAdmissionContext['admit']>>): boolean
+  validate(
+    token: NonNullable<ReturnType<ConformanceAdmissionContext['admit']>>,
+    context: ConformanceSubmitContext,
+  ): boolean
 }
 
 export type ConformanceProcessCommitResult =

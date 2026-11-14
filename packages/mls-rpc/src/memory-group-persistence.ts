@@ -20,6 +20,7 @@ import {
 import {
   assertClosingWrites,
   createClosingPreparation,
+  hasClosingPreparation,
   revalidateClosingSource,
 } from './closing-preparation.js'
 import { controlCompatible } from './control-compat.js'
@@ -1461,8 +1462,10 @@ export function createMemoryGroupCoordinator(params: {
                   .stateMetadata(incarnation)
                   .save({ ...metadata, version: state.version + 1 })
               }
-              const submission = { ...tx, rows: snapshot(tx) }
-              entry.onSubmit({ validate: () => assertClosingWrites(entry, submission) })
+              if (hasClosingPreparation(entry)) {
+                const submission = { ...tx, rows: snapshot(tx) }
+                entry.onSubmit({ validate: () => assertClosingWrites(entry, submission) })
+              }
             })
             if (entry.rollbackOnly)
               throw new GroupStateConflictError('Transaction is rollback-only')

@@ -37,6 +37,8 @@ import {
 } from '../src/recovery-codec.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
 import * as retirementPreparation from '../src/registry/retired.js'
+import { registryRetirement } from '../src/registry/retirement.js'
+import * as recoveryEntry from '../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
 import { verifyRegistryResync } from '../src/registry/verdict.js'
@@ -320,6 +322,69 @@ function retainedBytes(value: unknown): Array<Uint8Array> {
 
 for (const mode of ['real-mls', 'double'] as const) {
   describe(`captured restricted switch -- ${mode}`, () => {
+    test.each(['refuse', 'commit'] as const)(
+      'switch submission hook fences the real write (%s)',
+      async (outcome) => {
+        const s = await setup(mode)
+        const before = await s.fixture.inspectRows()
+        const calls: Array<string> = []
+        const refusal = new Error('switch fence refused')
+        const settlements = new Set<'committed' | 'rolled-back'>()
+        const retirement = registryRetirement(s.owner)
+        const begin = retirement.beginRetirement.bind(retirement)
+        const settlement = vi.spyOn(retirement, 'beginRetirement').mockImplementation((key) => {
+          const attempt = begin(key)
+          const settle = attempt.settle.bind(attempt)
+          attempt.settle = (outcome) => {
+            settlements.add(outcome)
+            settle(outcome)
+          }
+          return attempt
+        })
+        const run = recoveryEntry.runRecoveryEntry
+        const execution = vi
+          .spyOn(recoveryEntry, 'runRecoveryEntry')
+          .mockImplementation((executor, binding, command, input, signal, context) => {
+            if (command === 'recovery.switch.prepare')
+              context.submit = {
+                validate() {
+                  calls.push('validate')
+                  if (outcome === 'refuse') throw refusal
+                },
+                close() {
+                  calls.push('close')
+                },
+              }
+            return run(executor, binding, command, input, signal, context)
+          })
+        try {
+          const result = await s.run().catch((error: unknown) => error)
+          if (outcome === 'refuse') {
+            expect(result).toBe(refusal)
+            expect(settlements).toEqual(new Set(['rolled-back']))
+            expect(calls).toEqual(['validate'])
+            expect(await s.fixture.inspectRows()).toEqual(before)
+            expect(await s.fixture.device.groups.loadState(destination)).toBeNull()
+            await expect(
+              s.fixture.device.groups.resolve(groupID, s.write.mutationID),
+            ).rejects.toBeInstanceOf(GroupStateUncertainError)
+          } else {
+            expect(result).toEqual(destination)
+            expect(settlements).toEqual(new Set(['committed']))
+            expect(calls).toEqual(['validate', 'close'])
+            expect(await s.fixture.device.groups.loadState(destination)).not.toBeNull()
+            expect(await s.fixture.device.groups.resolve(groupID, s.write.mutationID)).toBe(
+              'committed',
+            )
+          }
+        } finally {
+          execution.mockRestore()
+          settlement.mockRestore()
+          await s.fixture.close()
+        }
+      },
+    )
+
     test.each(['member', 'non-member'] as const)(
       'controller-less confirmed %s proof switches with a bound tag',
       async (signer) => {

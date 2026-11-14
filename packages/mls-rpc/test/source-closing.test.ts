@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { retirementDomain } from '../src/closing-preparation.js'
 import { type DeviceEntryReads, deviceEntryCapability } from '../src/device-entry-capability.js'
 import type { ClosingPreparation, EntryReads, Prepared } from '../src/entry-capability.js'
+import * as memoryState from '../src/memory-group-state.js'
 import { createGroupStateStores } from '../src/memory-group-state.js'
 import { physicalRecordKey, sealRecord } from '../src/persistence-codec.js'
 import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
@@ -654,6 +655,60 @@ for (const context of [false, true]) {
         expect(f.db.snapshot(), 'final domain mismatch rolls back every row').toEqual(before)
       },
     )
+
+    test('closing submission refuses frozen rows rewritten by an effect', async () => {
+      const f = await fixture()
+      const before = f.db.snapshot()
+      const calls: Array<string> = []
+      let tampering = false
+      const assertWrite = memoryState.assertMemoryWrite
+      // Bypass only the effect phase guard to isolate the frozen-row submission defence.
+      const phaseGuard = vi
+        .spyOn(memoryState, 'assertMemoryWrite')
+        .mockImplementation((tx, target) => {
+          if (!tampering) assertWrite(tx, target)
+        })
+      const result = await f.entry
+        .run(
+          { groupID: f.seed.key.groupID, mutationID: 'effect-domain' },
+          (reads, closing) => terminal(f, reads, closing),
+          async (stores, value) => {
+            stores.tx.onSubmit({
+              close() {
+                calls.push('close')
+              },
+            })
+            stores.tx.onCommit(() => {
+              calls.push('committed')
+            })
+            stores.tx.onRollback(() => {
+              calls.push('rolled-back')
+            })
+            await stores.incarnation(1).state.save(value.state)
+          },
+          async (stores, value) => {
+            const address = { ...f.seed.key, namespace: 'state', recordID: 'current' }
+            const changed = await sealRecord(f.codec, address, {
+              ...value.state,
+              senderHWM: value.state.senderHWM + 1,
+            })
+            tampering = true
+            try {
+              stores.tx.rows.state?.set(physicalRecordKey(address), changed)
+            } finally {
+              tampering = false
+            }
+            calls.push('effect')
+          },
+        )
+        .catch((error: unknown) => error)
+        .finally(() => phaseGuard.mockRestore())
+      expect(result).toMatchObject({
+        message: 'Persisted state differs from frozen closing domain',
+      })
+      expect(calls).toEqual(['effect', 'rolled-back'])
+      expect(f.db.snapshot()).toEqual(before)
+    })
 
     test('rollback retry retains the complete frozen persistence payload', async () => {
       const f = await fixture()

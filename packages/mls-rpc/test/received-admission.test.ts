@@ -25,9 +25,11 @@ import {
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { prepareControlOccurrence } from '../../rpc/lib/control-prepare.js'
+import { simpleHandleAccess } from '../src/access.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto } from '../src/crypto.js'
+import { SubmissionFenceError } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
   AdmissionMissingError,
@@ -951,3 +953,70 @@ for (const ownership of ['supplied', 'absent'] as const) {
     }
   })
 }
+
+test('obligated portable access without persist revalidates before accepting eviction', async () => {
+  const f = await portable(true)
+  const clock = Reflect.get(f.access, durableClockOf)
+  const access = simpleHandleAccess({
+    key: { groupID: f.member.handle.groupID, incarnation: 1 },
+    stateVersion: () => f.store.snapshot().revision,
+    handle: () => f.member.handle,
+    adopt: bindDurableClock(clock, (next) => {
+      f.member.handle = next
+    }),
+  })
+  const mls = createGroupMLS({
+    ...testGroupMLSDependencies(access, f.store.control),
+    identity: f.member.identity,
+    entrySlot: f.member.slot,
+  })
+  const before = encodeClientState(f.member.handle.state)
+  const beforeRows = structuredClone(f.store.snapshot())
+  const admission = admitting()
+  admission.validate = vi.fn((_token, context) => {
+    expect(context.startVersion(f.member.handle.groupID)).toBe(clock.current())
+    return false
+  })
+  const result = await mls.processCommit({ commit: f.commit, context: {}, admission })
+  expect(result).toMatchObject({
+    applied: false,
+    advanced: false,
+    prerequisite: { kind: 'app-drain' },
+  })
+  expect(admission.validate).toHaveBeenCalledTimes(1)
+  expect(encodeClientState(f.member.handle.state)).toEqual(before)
+  expect(f.store.snapshot()).toEqual(beforeRows)
+})
+
+test('portable persist resolving without its fence fails through persist rollback', async () => {
+  const f = await portable(true)
+  const clock = Reflect.get(f.access, durableClockOf)
+  const persistHost = vi.fn(async () => {})
+  const access = simpleHandleAccess({
+    key: { groupID: f.member.handle.groupID, incarnation: 1 },
+    stateVersion: () => f.store.snapshot().revision,
+    handle: () => f.member.handle,
+    adopt: bindDurableClock(clock, (next) => {
+      f.member.handle = next
+    }),
+    persist: bindDurableClock(clock, persistHost),
+  })
+  const mls = createGroupMLS({
+    ...testGroupMLSDependencies(access, f.store.control),
+    identity: f.member.identity,
+    entrySlot: f.member.slot,
+  })
+  const before = encodeClientState(f.member.handle.state)
+  const beforeRows = structuredClone(f.store.snapshot())
+  const admission = admitting()
+  admission.validate = vi.fn(() => true)
+  const result = await mls
+    .processCommit({ commit: f.commit, context: {}, admission })
+    .catch((error: unknown) => error)
+  expect(result).toBeInstanceOf(SubmissionFenceError)
+  expect(result).toMatchObject({ name: 'SubmissionFenceError' })
+  expect(persistHost).toHaveBeenCalledTimes(1)
+  expect(admission.validate).not.toHaveBeenCalled()
+  expect(encodeClientState(f.member.handle.state)).toEqual(before)
+  expect(f.store.snapshot()).toEqual(beforeRows)
+})

@@ -35,9 +35,11 @@ async function fixture(id: string) {
     adopt: (next) => {
       member.handle = next
     },
-    persist: (handle, write) => {
+    persist: (handle, write, context) => {
       if (failSave) throw new Error('save failed')
-      saves.push({ state: encodeClientState(handle.state), write })
+      const state = encodeClientState(handle.state)
+      context.fence()
+      saves.push({ state, write })
     },
   })
   return {
@@ -72,8 +74,21 @@ test.each(['mutate', 'replace'] as const)(
         if (groupID !== member.handle.groupID) throw new Error('wrong group')
         return store.snapshot().revision
       },
-      saveState: async (_groupID: string, state: Uint8Array, write?: AdoptionWrite) =>
-        store.save(store.snapshot().revision, state, member.handle.ledgerTokens, undefined, write),
+      saveState: async (
+        _groupID: string,
+        state: Uint8Array,
+        write?: AdoptionWrite,
+        fence?: () => void,
+      ) => {
+        await store.save(
+          store.snapshot().revision,
+          state,
+          member.handle.ledgerTokens,
+          undefined,
+          write,
+          fence,
+        )
+      },
     }
     await db.saveState('group-A', encodeClientState(member.handle.state))
     const key = { groupID: 'group-A', incarnation: 7 }
@@ -84,7 +99,8 @@ test.each(['mutate', 'replace'] as const)(
       adopt: (next) => {
         member.handle = next
       },
-      persist: (handle, write) => db.saveState('group-A', encodeClientState(handle.state), write),
+      persist: (handle, write, context) =>
+        db.saveState('group-A', encodeClientState(handle.state), write, context.fence),
     })
     const mls = createGroupMLS({
       ...testGroupMLSDependencies(access, createMemoryControlStore(key)),

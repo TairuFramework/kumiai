@@ -396,6 +396,10 @@ export function captureClosingWrite(
   frozen?.sealed.set(JSON.stringify([namespace, incarnation]), copyBytes(bytes))
 }
 
+export function hasClosingPreparation(entry: OwnerEntry): boolean {
+  return active.has(entry.attempt())
+}
+
 export function assertClosingWrites(entry: OwnerEntry, tx: MemoryTransaction): void {
   const frozen = active.get(entry.attempt())
   if (frozen === undefined) return

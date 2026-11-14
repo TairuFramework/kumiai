@@ -7,6 +7,10 @@ export {
   StorageOutcomeUnknownError,
 } from '@kumiai/rpc'
 
+export class SubmissionFenceError extends Error {
+  override name = 'SubmissionFenceError'
+}
+
 export class GroupStateConflictError extends Error {
   override name = 'GroupStateConflictError'
 }

@@ -150,6 +150,7 @@ export {
   SeedAdmissionRefusedError,
   SpentSetCorruptError,
   StorageOutcomeUnknownError,
+  SubmissionFenceError,
 } from './persistence-errors.js'
 export type {
   AppAttempt,

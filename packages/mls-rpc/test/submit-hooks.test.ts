@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
+import type { SimpleHandleAccessParams } from '../src/access.js'
 import { bindMemoryOwner } from '../src/memory-group-state.js'
 import { createOwnerQueues } from '../src/owner-queue.js'
 import type { MemoryTransaction, TransactionHookSettlement } from '../src/persistence-types.js'
@@ -479,4 +480,115 @@ test('a caught write failure runs no submission hooks', async () => {
   expect(result).toBeInstanceOf(Error)
   expect(calls).toEqual([])
   expect(db.snapshot()).toEqual(before)
+})
+
+test('portable fence is single-use within each persist attempt', async () => {
+  const { bindDurableClock } = await import('@kumiai/rpc')
+  const { simpleHandleAccess } = await import('../src/access.js')
+  const { createRealGroup } = await import('./fixtures/real-group.js')
+  const group = await createRealGroup(1, crypto.randomUUID())
+  const calls: Array<string> = []
+  const clock = { current: () => 0 }
+  const access = simpleHandleAccess({
+    key: { groupID: group.committer.handle.groupID, incarnation: 1 },
+    stateVersion: () => 0,
+    handle: () => group.committer.handle,
+    adopt: bindDurableClock(clock, () => {}),
+    persist: bindDurableClock(
+      clock,
+      (...args: Parameters<NonNullable<SimpleHandleAccessParams['persist']>>) => {
+        const context = args[2]
+        context.fence()
+        context.fence()
+        calls.push('write')
+      },
+    ),
+  })
+  for (let attempt = 0; attempt < 2; attempt++)
+    await access.mutate(async (handle, persist) => {
+      await persist(handle, {
+        submit: {
+          validate() {
+            calls.push('validate')
+          },
+          close() {
+            calls.push('close')
+          },
+        },
+      })
+    })
+  expect(calls).toEqual(['validate', 'close', 'write', 'validate', 'close', 'write'])
+})
+
+test('portable access without persist validates then closes before returning', async () => {
+  const { bindDurableClock } = await import('@kumiai/rpc')
+  const { simpleHandleAccess } = await import('../src/access.js')
+  const { createRealGroup } = await import('./fixtures/real-group.js')
+  const group = await createRealGroup(1, crypto.randomUUID())
+  const calls: Array<string> = []
+  const access = simpleHandleAccess({
+    key: { groupID: group.committer.handle.groupID, incarnation: 1 },
+    stateVersion: () => 0,
+    handle: () => group.committer.handle,
+    adopt: bindDurableClock({ current: () => 0 }, () => {}),
+  })
+  await access.mutate(async (handle, persist) => {
+    await persist(handle, {
+      submit: {
+        validate() {
+          calls.push('validate')
+        },
+        close() {
+          calls.push('close')
+        },
+      },
+    })
+    calls.push('returned')
+  })
+  expect(calls).toEqual(['validate', 'close', 'returned'])
+})
+
+test('portable host cannot swallow a fence refusal and report success', async () => {
+  const { bindDurableClock } = await import('@kumiai/rpc')
+  const { simpleHandleAccess } = await import('../src/access.js')
+  const { createRealGroup } = await import('./fixtures/real-group.js')
+  const group = await createRealGroup(1, crypto.randomUUID())
+  const clock = { current: () => 0 }
+  const refusal = new Error('refused portable submission')
+  const calls: Array<string> = []
+  const access = simpleHandleAccess({
+    key: { groupID: group.committer.handle.groupID, incarnation: 1 },
+    stateVersion: () => 0,
+    handle: () => group.committer.handle,
+    adopt: bindDurableClock(clock, () => {}),
+    persist: bindDurableClock(
+      clock,
+      (...args: Parameters<NonNullable<SimpleHandleAccessParams['persist']>>) => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            args[2].fence()
+          } catch {
+            /* Host mistakenly ignores the refusal. */
+          }
+        }
+      },
+    ),
+  })
+  const result = await access
+    .mutate(async (handle, persist) => {
+      await persist(handle, {
+        submit: {
+          validate() {
+            calls.push('validate')
+            throw refusal
+          },
+          close() {
+            calls.push('close')
+          },
+        },
+      })
+    })
+    .catch((error: unknown) => error)
+  expect(result).toBe(refusal)
+  expect(calls).toEqual(['validate'])
 })

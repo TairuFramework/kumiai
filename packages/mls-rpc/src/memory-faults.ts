@@ -83,6 +83,7 @@ export function registerMemoryFaults(
       if (select !== undefined && (tx === undefined || !select(tx))) return false
       return points.delete(point)
     },
+    // Selection consumes the fault, including when a later submission validate refuses.
     takeCommit(tx) {
       const index = commits.findIndex(({ select }) => select === undefined || select(tx))
       if (index === -1) return undefined

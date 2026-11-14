@@ -24,7 +24,7 @@ import {
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { propagateDurableClock } from './durable-clock.js'
-import { DisplacedGroupHandleError } from './persistence-errors.js'
+import { DisplacedGroupHandleError, SubmissionFenceError } from './persistence-errors.js'
 import { runSubmitHooks } from './submit-hooks.js'
 
 export type PersistContext = { holding?: HoldingToken; submit?: SubmitHook }
@@ -112,7 +112,11 @@ export type SimpleHandleAccessParams = {
   stateVersion: () => number | Promise<number>
   handle: () => GroupHandle
   adopt: (next: GroupHandle) => void | Promise<void>
-  /** Call fence synchronously immediately before the atomic write, with no intervening group commit. */
+  /**
+   * Call fence synchronously immediately before the atomic write, with no intervening group commit.
+   * It runs validation and closure together. A two-phase host must finish every other root
+   * validation first: a later refusal cannot undo a portable closure.
+   */
   persist?: (
     handle: GroupHandle,
     write: AdoptionWrite | undefined,
@@ -177,8 +181,15 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
     )
       await current.carryReceiveProgress(handle)
     const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
-    await params.persist?.(handle, write, {
-      fence() {
+    let fenced = false
+    let refusal: { error: unknown } | undefined
+    const fence = () => {
+      if (fenced) {
+        if (refusal !== undefined) throw refusal.error
+        return
+      }
+      fenced = true
+      try {
         runSubmitHooks(context?.submit === undefined ? [] : [context.submit], {
           startVersion(groupID) {
             if (groupID !== key.groupID || clock === undefined)
@@ -186,8 +197,18 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
             return clock.current()
           },
         })
-      },
-    })
+      } catch (error) {
+        refusal = { error }
+        throw error
+      }
+    }
+    if (params.persist === undefined) fence()
+    else {
+      await params.persist(handle, write, { fence })
+      if (refusal !== undefined) throw refusal.error
+      if (context?.submit !== undefined && !fenced)
+        throw new SubmissionFenceError('Persist resolved without calling its submission fence')
+    }
   }
 
   const access: UnmanagedHandleAccess = {
