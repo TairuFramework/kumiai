@@ -174,3 +174,5 @@ Disposal removes epoch and hub-event listeners. Hub-client now depends on `@kumi
 `RegistryPeer` reports `receive-ended` and passes `onReceiveEnded` through to the host.
 
 `HandleAccess.keyRetention` and `UnmanagedHandleAccess.keyRetention` are required snapshots of the configured receive-key window. Crypto copies the snapshot; replacements with different retention are refused before installation. Peers reject retention above 32.
+
+Expose groupDurableVersion and propagate the provider clock through durable adapters. Count every committed group write independently of state CAS.

@@ -19,3 +19,5 @@ Breaking changes from 0.10:
   for speculative identity, confirmation and adoption-persistence checks.
 
 Crypto conformance requires `keyRetention` and verifies the advertised past-epoch window across adoption.
+
+Require durable clocks to advance on every mutating store method, captured callback and external host commit. Add strict test-only peer instrumentation.

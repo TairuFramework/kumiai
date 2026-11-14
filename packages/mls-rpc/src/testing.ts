@@ -106,3 +106,17 @@ export function armLiveEncryptFault(
 ) {
   return live(access).armEncryptFault(when)
 }
+
+export {
+  currentCheckpointFact,
+  prepareCheckpointInstallationFromTrust,
+} from './checkpoint-capture.js'
+export { entryCapability } from './entry-capability.js'
+export {
+  decodeStoredValue,
+  encodeStoredValue,
+  physicalRecordKey,
+  recordAAD,
+  sealRecord,
+} from './persistence-codec.js'
+export { recoveryTrustFor } from './registry/trust.js'

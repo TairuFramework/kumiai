@@ -240,7 +240,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         return result
       }),
   }
-  return propagateDurableClock(access, [params.persist])
+  return propagateDurableClock(access, [params.persist, params.adopt])
 }
 
 export type GroupReadSnapshot = {

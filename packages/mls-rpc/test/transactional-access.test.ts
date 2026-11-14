@@ -11,10 +11,13 @@ import {
 import {
   type AppFrameRef,
   AppFrameStorageError,
+  bindDurableClock,
   type ControlSnapshot,
   type ControlStore,
   digestAppliedCommit,
+  durableClockOf,
   type Operation,
+  type PendingAppFrame,
 } from '@kumiai/rpc'
 import { describe, expect, test } from 'vitest'
 
@@ -119,14 +122,14 @@ describe('transactional access: atomic durable open', () => {
     const release = deferred()
     const crypto = createGroupCrypto({
       access: host.access,
-      pending: {
+      pending: bindDurableClock(Reflect.get(host.pending, durableClockOf), {
         ...host.pending,
-        persistOpened: async (state, record) => {
+        persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
           await host.pending.persistOpened(state, record)
           committed.resolve()
           await release.promise
         },
-      },
+      }),
     })
     const before = encodeClientState(host.live().state)
     const opening = crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') })
@@ -356,7 +359,10 @@ describe('adapter faults around a durable open', () => {
         throw new Error('restore failed')
       },
     }
-    const crypto = createGroupCrypto({ access: failing, pending: host.pending })
+    const crypto = createGroupCrypto({
+      access: bindDurableClock(Reflect.get(host.access, durableClockOf), failing),
+      pending: host.pending,
+    })
     const failure = await failureOf(() =>
       crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') }),
     )
@@ -380,7 +386,10 @@ describe('adapter faults around a durable open', () => {
           persistOpened,
         }),
     }
-    const crypto = createGroupCrypto({ access: staging, pending: host.pending })
+    const crypto = createGroupCrypto({
+      access: bindDurableClock(Reflect.get(host.access, durableClockOf), staging),
+      pending: host.pending,
+    })
     const failure = await failureOf(() =>
       crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') }),
     )
@@ -519,14 +528,14 @@ test('transactional build uses committed open state before delayed publication',
   const release = deferred()
   const crypto = createGroupCrypto({
     access: host.access,
-    pending: {
+    pending: bindDurableClock(Reflect.get(host.pending, durableClockOf), {
       ...host.pending,
-      persistOpened: async (state, record) => {
+      persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         await host.pending.persistOpened(state, record)
         committed.resolve()
         await release.promise
       },
-    },
+    }),
   })
   const opening = crypto.unwrap({
     bytes: sealed,

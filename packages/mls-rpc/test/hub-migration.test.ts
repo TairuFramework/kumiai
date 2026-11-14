@@ -2,9 +2,11 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import {
   APP_TOPIC_LABEL,
   appBatch,
+  bindDurableClock,
   type CheckpointRecord,
   type ControlSnapshot,
   canMoveCurrent,
+  durableClockOf,
   encodeAppAAD,
   type GroupKey,
   type LogHub,
@@ -199,12 +201,12 @@ for (const mode of ['real-mls', 'double'] as const) {
                 },
               },
               readEvidence: () => fixture.device.groups.readEvidence(current),
-              prepareBuild: async () => {
+              prepareBuild: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
                 throw new Error('Unexpected control build')
-              },
-              adopt: async () => {
+              }),
+              adopt: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
                 throw new Error('Unexpected adoption')
-              },
+              }),
               deliverWelcome: async () => {},
             })
           },

@@ -1080,6 +1080,8 @@ Startup continues refusing `GroupUnavailableError({ reason: 'restore-pending' })
 Package invalidation/rotation and restored-group resynchronisation remain phase-4 work. Undeclared backup restoration remains outside the supported model.
 
 Durable adapters propagate their underlying store's `DurableClock` and reject mixed clocks with `DurableClockError`.
+Partly branded constructor inputs also throw, even without pending storage.
+`groupDurableVersion(persistence, groupID)` returns the provider's memoized clock independently of state CAS.
 Registry stores, access, MLS, crypto, completion, control builders, publication and checkpoints share the provider's per-group clock.
 Every committed group transaction advances it, including device transactions touching group rows.
 Portable hosts bind access, pending storage, control stores and captured write callbacks with `bindDurableClock` from `@kumiai/rpc`.

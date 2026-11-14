@@ -1,4 +1,5 @@
 import { createVersionedDoubles } from '@kumiai/rpc-conformance'
+import { versionedDoublesFor } from '@kumiai/rpc-conformance/testing'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { fromUTF, toUTF } from '@sozai/codec'
@@ -25,6 +26,7 @@ import { LedgerEntryRefusedError } from '../../src/ledger-entries.js'
 import { decodeMemoryCommit } from './memory-group-mls.js'
 
 export type FakeCryptoOptions = {
+  durableClock?: DurableClock
   epoch?: number
   retainedEpochs?: number
   /** The base `exportSecret` is derived from, per epoch AND per label. Defaults to {@link FAKE_BASE_SECRET}. */
@@ -405,7 +407,11 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
   let durableClock =
     pending == null ? undefined : (Reflect.get(pending, durableClockOf) as DurableClock | undefined)
   if (pending !== undefined && durableClock === undefined) {
-    const fixture = createVersionedDoubles()
+    const fixture =
+      options.durableClock === undefined
+        ? createVersionedDoubles()
+        : versionedDoublesFor(options.durableClock)
+    if (fixture === undefined) throw new Error('Fake crypto requires a fixture clock')
     pending.persistOpened = fixture.write(pending.persistOpened.bind(pending))
     pending.complete = fixture.write(pending.complete.bind(pending))
     fixture.bind(pending)

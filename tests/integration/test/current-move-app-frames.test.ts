@@ -1,5 +1,13 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
-import { APP_TOPIC_LABEL, appBatch, encodeAppAAD, type LogHub, protocolTopic } from '@kumiai/rpc'
+import {
+  APP_TOPIC_LABEL,
+  appBatch,
+  bindDurableClock,
+  durableClockOf,
+  encodeAppAAD,
+  type LogHub,
+  protocolTopic,
+} from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import * as api from '../../../packages/mls-rpc/src/index.js'
@@ -118,12 +126,12 @@ test('current move over real hub-server wire delivers real MLS app frames', asyn
             },
           },
           readEvidence: () => fixture.device.groups.readEvidence(current),
-          prepareBuild: async () => {
+          prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
             throw new Error('Unexpected control build')
-          },
-          adopt: async () => {
+          }),
+          adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
             throw new Error('Unexpected adoption')
-          },
+          }),
           deliverWelcome: async () => {},
         })
       },

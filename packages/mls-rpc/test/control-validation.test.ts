@@ -35,6 +35,7 @@ import {
   type AppOutbox,
   asLogPosition,
   type BuiltCommit,
+  bindDurableClock,
   type ControlHold,
   type ControlLogFrame,
   type ControlValidationPort,
@@ -43,6 +44,7 @@ import {
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -1869,12 +1871,12 @@ async function expectPolicyPoison(
     crypto: createGroupCrypto({ access }),
     mls: live,
     control: store.control,
-    prepareBuild: async () => {
+    prepareBuild: bindDurableClock(Reflect.get(store.control, durableClockOf), async () => {
       throw new Error('No pending operation')
-    },
+    }),
     validation: f.port,
     readEvidence: store.readEvidence,
-    adopt: async () => 'moved',
+    adopt: bindDurableClock(Reflect.get(store.control, durableClockOf), async () => 'moved'),
     deliverWelcome: async () => {},
     anchorStore: createMemoryAnchorStore(),
     appCursorStore: createMemoryAppCursorStore(),
@@ -2387,12 +2389,12 @@ test.each(['outer', 'inner'] as const)(
       crypto: createGroupCrypto({ access }),
       mls,
       control: store.control,
-      prepareBuild: async () => {
+      prepareBuild: bindDurableClock(Reflect.get(store.control, durableClockOf), async () => {
         throw new Error('must retain the saved slot')
-      },
+      }),
       validation: f.port,
       readEvidence: store.readEvidence,
-      adopt: async () => 'moved',
+      adopt: bindDurableClock(Reflect.get(store.control, durableClockOf), async () => 'moved'),
       deliverWelcome,
       anchorStore: createMemoryAnchorStore(),
       appCursorStore: createMemoryAppCursorStore(),

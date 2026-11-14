@@ -354,6 +354,7 @@ export function createGroupPeerWithControlWalk<
   input: GroupPeerParams<Protocols, TTx>,
 ): {
   peer: GroupPeer<Protocols>
+  durableClock: DurableClock | undefined
   controlWalk: {
     reconcileCommitPrefix(): Promise<CommitPrefix>
     replyWithCapturedGroupInfo(request: {
@@ -368,8 +369,11 @@ export function createGroupPeerWithControlWalk<
   }
 } {
   const keyRetention = input.crypto.keyRetention
-  if (!Number.isInteger(keyRetention) || keyRetention < 0 || keyRetention > RETAINED_EPOCHS_MAX)
+  if (!Number.isInteger(keyRetention) || keyRetention < 0)
+    throw new TypeError('Key retention must be a non-negative integer')
+  if (keyRetention > RETAINED_EPOCHS_MAX)
     throw new TypeError('Key retention exceeds the departing-topic window')
+  let durableClock: DurableClock | undefined
   if (input.crypto.pending != null) {
     let clock: DurableClock | undefined
     for (const [key, kind] of Object.entries(peerDurableWriters)) {
@@ -383,6 +387,9 @@ export function createGroupPeerWithControlWalk<
         throw new DurableClockError(`Missing or mixed durable clock: ${key}`)
       clock = branded
     }
+    if (Reflect.get(input.crypto.pending, durableClockOf) !== clock)
+      throw new DurableClockError('Pending store differs from its crypto clock')
+    durableClock = clock
     if (input.durableVersion !== undefined && input.durableVersion !== clock)
       throw new DurableClockError('Peer durableVersion differs from its writers')
     if (input.crypto.durableClock !== undefined && input.crypto.durableClock !== clock)
@@ -6901,6 +6908,7 @@ export function createGroupPeerWithControlWalk<
   }
   return {
     peer,
+    durableClock,
     controlWalk: {
       reconcileCommitPrefix,
       replyWithCapturedGroupInfo,

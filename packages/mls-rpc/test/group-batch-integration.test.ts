@@ -6,9 +6,11 @@ import {
   type BatchKind,
   bindAppCompletionCoverage,
   bindControlBatch,
+  bindDurableClock,
   type ControlBatchBinding,
   commitTopic,
   controlBatch,
+  durableClockOf,
   encodeAppAAD,
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -152,12 +154,12 @@ async function setup(
         throw new Error('No own build')
       },
     }),
-    prepareBuild: async () => {
+    prepareBuild: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
       throw new Error('No own build')
-    },
-    adopt: async () => {
+    }),
+    adopt: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
       throw new Error('No own adoption')
-    },
+    }),
     deliverWelcome: async () => {},
   })
   await peer.replay()

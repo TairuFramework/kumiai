@@ -1,5 +1,6 @@
 import type { createGroupPeer as CreateGroupPeer, LogHub } from '@kumiai/rpc'
-import { versionedPeerFactory } from '@kumiai/rpc-conformance'
+import { bindDurableClock, durableClockOf } from '@kumiai/rpc'
+import { versionedPeerFactory } from '@kumiai/rpc-conformance/testing'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -96,12 +97,12 @@ test.each([
               options: f.environment.options,
             }),
             readEvidence: () => f.device.groups.readEvidence(key),
-            prepareBuild: async () => {
+            prepareBuild: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
               throw new Error('Unexpected control build')
-            },
-            adopt: async () => {
+            }),
+            adopt: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
               throw new Error('Unexpected control adoption')
-            },
+            }),
             deliverWelcome: async () => {},
             onSubscribeFailed: () => {},
           })

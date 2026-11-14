@@ -190,15 +190,17 @@ export function createGroupCrypto(
   params: GroupCryptoParams | RegistryGroupCryptoParams,
 ): GroupCrypto {
   propagateDurableClock({}, [params.access, 'pending' in params ? params.pending : undefined])
-  if ('openBatch' in params.access && typeof params.access.openBatch === 'function') {
-    return propagateDurableClock(createRegistryGroupCrypto(params as RegistryGroupCryptoParams), [
-      params.access,
-    ])
-  }
-  return propagateDurableClock(createLegacyGroupCrypto(params as GroupCryptoParams), [
-    params.access,
-    (params as GroupCryptoParams).pending,
-  ])
+  const crypto =
+    'openBatch' in params.access && typeof params.access.openBatch === 'function'
+      ? propagateDurableClock(createRegistryGroupCrypto(params as RegistryGroupCryptoParams), [
+          params.access,
+        ])
+      : propagateDurableClock(createLegacyGroupCrypto(params as GroupCryptoParams), [
+          params.access,
+          (params as GroupCryptoParams).pending,
+        ])
+  if (crypto.pending !== undefined) propagateDurableClock(crypto.pending, [crypto])
+  return crypto
 }
 
 function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {

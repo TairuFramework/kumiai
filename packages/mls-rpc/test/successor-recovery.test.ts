@@ -1,6 +1,8 @@
 import {
+  bindDurableClock,
   type CheckpointRecord,
   decodeHandshakeFrame,
+  durableClockOf,
   encodeHandshakeFrame,
   encodeRecoveryRequest,
   type GroupKey,
@@ -476,12 +478,18 @@ async function heldPeer(
             throw new Error('No ordinary candidate expected')
           },
         }),
-        prepareBuild: async () => {
-          throw new Error('No ordinary builds expected')
-        },
-        adopt: async () => {
-          throw new Error('No ordinary adoption expected')
-        },
+        prepareBuild: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No ordinary builds expected')
+          },
+        ),
+        adopt: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No ordinary adoption expected')
+          },
+        ),
         deliverWelcome: async () => {},
       })
     },

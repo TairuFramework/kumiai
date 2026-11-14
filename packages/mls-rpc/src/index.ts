@@ -93,6 +93,7 @@ export {
   openEntries,
   sealEntries,
 } from './crypto.js'
+export { groupDurableVersion } from './durable-clock.js'
 export { createGroupBatchScheduler } from './group-batch.js'
 export { bindGroupBatchOptions, groupBatchFor } from './group-batch-binding.js'
 export { createHandlerCompletion, handlerCompletionForEntry } from './handler-completion.js'

@@ -21,8 +21,11 @@ import {
   sealEntries,
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
+import type { PendingAppFrame } from '@kumiai/rpc'
 import {
+  bindDurableClock,
   commitTopic,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -244,6 +247,9 @@ export async function createCapturedRecoveryFixture(
               },
             },
           }
+          const clock = Reflect.get(ports.control, durableClockOf)
+          bindDurableClock(clock, access)
+          bindDurableClock(clock, access.pending)
           let releaseBuild: ((id: string) => void) | undefined
           bindControlCommands(access, {
             releaseBuild: (id) => releaseBuild?.(id),
@@ -491,11 +497,13 @@ export async function makeCheckpointPeer(
       )
     },
   })
+  const clock = Reflect.get(ports.control, durableClockOf)
+  bindDurableClock(clock, access)
   const completion = createHandlerCompletion({ persistence: groups, key })
   const cryptoPort = createGroupCrypto({
     access,
-    pending: {
-      async persistOpened(state, record) {
+    pending: bindDurableClock(clock, {
+      async persistOpened(state: Uint8Array, record: PendingAppFrame) {
         await entry.run(
           { groupID: key.groupID, mutationID: crypto.randomUUID() },
           async (reads) => ({
@@ -511,8 +519,8 @@ export async function makeCheckpointPeer(
         )
       },
       list: () => entry.read(key.groupID, (reads) => reads.pendingFrames(key.incarnation)),
-      complete: (id) => completion.complete([id]),
-    },
+      complete: (id: string) => completion.complete([id]),
+    }),
   })
   const mls = createGroupMLS({
     ...testGroupMLSDependencies(access, ports.control),
@@ -886,7 +894,9 @@ export function createRecoveryOnlyCrypto(
   const unavailable = async (): Promise<never> => {
     throw new GroupUnavailableError({ reason: 'state-unreadable' })
   }
-  return {
+  const clock = Reflect.get(pending, durableClockOf)
+  return bindDurableClock(clock, {
+    durableClock: clock,
     keyRetention,
     epoch: () => mls.sendAdmission().epoch,
     exportSecret: unavailable,
@@ -900,5 +910,5 @@ export function createRecoveryOnlyCrypto(
       return epoch == null ? null : Number(epoch)
     },
     pending,
-  }
+  })
 }

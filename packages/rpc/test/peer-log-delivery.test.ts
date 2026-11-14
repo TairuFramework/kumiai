@@ -159,6 +159,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     if (row === undefined) throw new Error('Missing applied baseline commit')
     const providerCrypto = createDurableTestCrypto({ epoch: epoch - 1, localDID: 'alice' })
     const mls = createMemoryGroupMLS({
+      durableClock: providerCrypto.durableClock,
       storageID: 'alice',
       localDID: 'alice',
       recoverySecret: secret,

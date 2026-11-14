@@ -44,7 +44,12 @@ test.each([33, Number.NaN, -1, 1.5])('createGroupPeer rejects keyRetention %s', 
       error = caught
     }
     expect(error).toBeInstanceOf(TypeError)
-    expect(error).toHaveProperty('message', 'Key retention exceeds the departing-topic window')
+    expect(error).toHaveProperty(
+      'message',
+      value > 32
+        ? 'Key retention exceeds the departing-topic window'
+        : 'Key retention must be a non-negative integer',
+    )
     for (const call of calls) expect(call).not.toHaveBeenCalled()
     expect(sourceInvocation).not.toHaveBeenCalled()
   } finally {

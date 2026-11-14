@@ -237,5 +237,4 @@ export {
   createMemorySourceWireAuthority,
 } from './source-wire.js'
 export { type ConformanceDurableClock, createVersionedDoubles } from './versioned-doubles.js'
-export { versionedPeerFactory } from './versioned-peer.js'
 export { testWelcomeRestoreConformance } from './welcome-restore.js'

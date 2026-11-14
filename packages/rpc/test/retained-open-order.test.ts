@@ -92,6 +92,7 @@ describe('retained pushes precede later group opens', () => {
       'chat/echo': () => ({}),
     }
     const mls = createMemoryGroupMLS({
+      durableClock: crypto.durableClock,
       recoverySecret: new Uint8Array(32).fill(0x91),
       localDID: 'bob',
       onAdvance: crypto.setEpoch,

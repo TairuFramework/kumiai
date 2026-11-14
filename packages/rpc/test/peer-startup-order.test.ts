@@ -365,6 +365,7 @@ test('terminal clearing requires pending restoration when safety latches just af
     return [...records.values()]
   })
   const crypto = createFakeCrypto({
+    durableClock: seed.database.clock('bob'),
     localDID: 'bob',
     pending: {
       persistOpened: async (_state, opened) => {
@@ -611,6 +612,7 @@ test.each(['handler', 'transaction'] as const)(
     )
     const records = new Map([[record.frame.id, record]])
     const crypto = createFakeCrypto({
+      durableClock: seed.database.clock('bob'),
       localDID: 'bob',
       pending: {
         persistOpened: async (_state, opened) => {

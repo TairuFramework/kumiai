@@ -1,6 +1,7 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import type { CommitOnceEvidence, CommitOnceScenario } from '@kumiai/rpc-conformance'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { versionedDoublesFor } from '@kumiai/rpc-conformance/testing'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import { expect, vi } from 'vitest'
@@ -32,6 +33,7 @@ import { executableOperations } from '../../src/control/types.js'
 import type { GroupMLS } from '../../src/crypto.js'
 import type { LogPosition } from '../../src/cursor.js'
 import { asLogPosition } from '../../src/cursor.js'
+import { bindDurableClock, durableClockOf } from '../../src/durable-clock.js'
 import { OperationRejectedError } from '../../src/errors.js'
 import type { GroupTransaction, HandlerCompletion } from '../../src/handler-completion.js'
 import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../../src/handshake.js'
@@ -40,7 +42,11 @@ import { DeliveredEntryCopyError, encodeLedgerEntries } from '../../src/ledger-e
 import type { AppOutboxCleared } from '../../src/log-delivery.js'
 import type { OpenedDeliveryContext } from '../../src/opened-delivery.js'
 import type { GroupPeer, RecoveryEvent, StrandObservation } from '../../src/peer.js'
-import type { GroupPeerMLSParams, InternalOperations } from '../../src/peer-types.js'
+import type {
+  GroupPeerMLSParams,
+  GroupPeerParams,
+  InternalOperations,
+} from '../../src/peer-types.js'
 import type { GroupProtocolDefinition } from '../../src/protocol.js'
 import { settleRecovery } from '../../src/recovery-reconcile.js'
 import type {
@@ -218,20 +224,33 @@ export function makeMLSPeer(
     restartOf?.database ??
     options.mls?.database() ??
     createMemoryHostDatabase({
+      ...(options.crypto?.durableClock === undefined
+        ? {}
+        : {
+            durableClock: { storageID: localDID, clock: options.crypto.durableClock },
+          }),
       readIdentity: (state, key) => decodeMemoryGroupIdentity(state, key, recoverySecret),
     })
+  const peerClock =
+    (options.mls === undefined ? undefined : Reflect.get(options.mls, durableClockOf)) ??
+    database.clock(localDID)
   const restoredCrypto =
     restartOf === undefined
       ? undefined
       : options.handlers?.['chat/posted'] !== undefined && restartOf.crypto.pending == null
-        ? createDurableTestCrypto({ epoch, localDID, state: restartOf.crypto.saveState() })
+        ? createDurableTestCrypto({
+            epoch,
+            localDID,
+            state: restartOf.crypto.saveState(),
+            durableClock: peerClock,
+          })
         : restartOf.crypto.restart()
   const crypto =
     options.crypto ??
     restoredCrypto ??
     (options.handlers?.['chat/posted'] === undefined
       ? createFakeCrypto({ epoch, localDID })
-      : createDurableTestCrypto({ epoch, localDID }))
+      : createDurableTestCrypto({ epoch, localDID, durableClock: peerClock }))
   const mls =
     options.mls ??
     createMemoryGroupMLS({
@@ -294,9 +313,30 @@ export function makeMLSPeer(
   const appOutbox = application.appOutbox
   const welcomes = options.welcomes ?? restartOf?.welcomes ?? []
   const ports = memoryControlPorts(mls, crypto, options.build ?? buildOperation, recoverySecret)
-  const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
+  const clock = Reflect.get(mls, durableClockOf) ?? peerClock
+  const peerParams: GroupPeerParams<Protocols> = {
     sourceWire: options.sourceWire ?? createMemorySourceWire(),
-    completion: options.completion ?? createTestCompletion(control.key, crypto.pending),
+    completion:
+      options.completion === undefined
+        ? createTestCompletion(control.key, crypto.pending)
+        : (() => {
+            const completion = options.completion
+            if (Reflect.get(completion, durableClockOf) !== undefined) return completion
+            const counter = versionedDoublesFor(peerClock)
+            if (counter === undefined) throw new Error('Missing completion fixture clock')
+            for (const key of ['complete', 'transact'] as const) {
+              const method = completion[key]
+              if (vi.isMockFunction(method)) {
+                const implementation = method.getMockImplementation() ?? (() => undefined)
+                method.mockImplementation(
+                  counter.write((...args: Array<unknown>) =>
+                    Reflect.apply(implementation, completion, args),
+                  ),
+                )
+              } else Reflect.set(completion, key, counter.write(method))
+            }
+            return counter.bind(completion)
+          })(),
     openedDeliveryContext:
       'openedDeliveryContext' in options ? options.openedDeliveryContext : openedDeliveryContext,
     hub,
@@ -374,7 +414,25 @@ export function makeMLSPeer(
       ? { operationTimeoutMs: options.operationTimeoutMs }
       : {}),
     ...(options.recovery != null ? { recovery: options.recovery } : {}),
-  })
+  }
+  for (const key of [
+    'prepareBuild',
+    'adopt',
+    'settleAcceptedRecovery',
+    'reconcileAcceptedRecovery',
+    'recoveryCompletion',
+  ] as const) {
+    const callback = Reflect.get(peerParams, key)
+    if (typeof callback === 'function')
+      Reflect.set(
+        peerParams,
+        key,
+        bindDurableClock(clock, (...args: Array<unknown>) =>
+          Reflect.apply(callback, undefined, args),
+        ),
+      )
+  }
+  const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>(peerParams)
   return {
     validation: ports.validation,
     controlWalk,
@@ -629,79 +687,83 @@ export function memoryControlPorts(
   return {
     validation,
     readEvidence: mls.readEvidence,
-    prepareBuild: async (op: Operation, frame: FrameControlBuild) => {
-      await mls.persistInitialState()
-      const snapshot = await control.load()
-      if (op.stage !== 'intent' || executableOperations(snapshot)[0]?.id !== op.id)
-        return { kind: 'moved' as const, operation: op }
-      if (Date.now() >= op.deadline) return { kind: 'expired' as const, operation: op }
-      if (controlSafetyHeld(snapshot) !== null) return { kind: 'occupied' as const, operation: op }
-      const source = await mls.readRecoverySource()
-      if (source.identity === null) return { kind: 'moved' as const, operation: op }
-      const identity = source.identity
-      if (
-        controlSafetyHeld(await control.load()) !== null ||
-        snapshot.controlHold !== null ||
-        snapshot.commitOnce !== null ||
-        snapshot.spentSource?.epoch === identity.epoch ||
-        snapshot.cursor?.incomplete === true ||
-        snapshot.cursor?.stranded === true
-      )
-        return { kind: 'occupied' as const, operation: op }
-      const sourceState = mls.serializeState()
-      const retainedCrypto = crypto.restart()
-      retainedCrypto.setEpoch(identity.epoch)
-      try {
-        const host = await build(op)
-        const sameSource = async () => {
-          if (controlSafetyHeld(await control.load()) !== null) return false
-          const current = await mls.readRecoverySource()
-          return (
-            current.key.groupID === source.key.groupID &&
-            current.key.incarnation === source.key.incarnation &&
-            current.identity !== null &&
-            current.identity.epoch === identity.epoch &&
-            toB64U(current.identity.authenticator) === toB64U(identity.authenticator)
-          )
-        }
-        if (
-          host.epoch !== identity.epoch ||
-          host.incarnation !== source.key.incarnation ||
-          toB64U(host.authenticatorBefore) !== toB64U(identity.authenticator) ||
-          !(await sameSource())
-        )
+    prepareBuild: bindDurableClock(
+      Reflect.get(mls, durableClockOf),
+      async (op: Operation, frame: FrameControlBuild) => {
+        await mls.persistInitialState()
+        const snapshot = await control.load()
+        if (op.stage !== 'intent' || executableOperations(snapshot)[0]?.id !== op.id)
           return { kind: 'moved' as const, operation: op }
-        const { journal: _journal, ...publicBuilt } = host
-        const entries = await retainedCrypto.sealEntries(encodeLedgerEntries(host.bodies))
-        const framed = await frame(publicBuilt, entries)
         if (Date.now() >= op.deadline) return { kind: 'expired' as const, operation: op }
-        if (!(await sameSource())) return { kind: 'moved' as const, operation: op }
-        const slot: ControlSlot = {
-          ...host,
-          ...framed,
-          opID: op.id,
-          head: snapshot.cursor?.position ?? null,
-          kind: op.kind,
-          revokes: op.revokes,
-          enqueuedAt: op.enqueuedAt,
-          deadline: op.deadline,
-          payloadDigest: toB64U(sha256(framed.payload)),
-          journal: encodeMemoryControlJournal({ source, sourceState, candidate: host.journal }),
-        }
-        const result = await mls.saveBuilt(op, slot, source, globalThis.crypto.randomUUID())
-        return {
-          kind: result,
-          operation: op,
-        }
-      } catch (error) {
+        if (controlSafetyHeld(snapshot) !== null)
+          return { kind: 'occupied' as const, operation: op }
+        const source = await mls.readRecoverySource()
+        if (source.identity === null) return { kind: 'moved' as const, operation: op }
+        const identity = source.identity
         if (
-          error instanceof OperationRejectedError ||
-          (error instanceof Error && error.name === 'FrameTooLargeError')
+          controlSafetyHeld(await control.load()) !== null ||
+          snapshot.controlHold !== null ||
+          snapshot.commitOnce !== null ||
+          snapshot.spentSource?.epoch === identity.epoch ||
+          snapshot.cursor?.incomplete === true ||
+          snapshot.cursor?.stranded === true
         )
-          return { kind: 'rejected' as const, operation: op, reason: error.message }
-        throw error
-      }
-    },
+          return { kind: 'occupied' as const, operation: op }
+        const sourceState = mls.serializeState()
+        const retainedCrypto = crypto.restart()
+        retainedCrypto.setEpoch(identity.epoch)
+        try {
+          const host = await build(op)
+          const sameSource = async () => {
+            if (controlSafetyHeld(await control.load()) !== null) return false
+            const current = await mls.readRecoverySource()
+            return (
+              current.key.groupID === source.key.groupID &&
+              current.key.incarnation === source.key.incarnation &&
+              current.identity !== null &&
+              current.identity.epoch === identity.epoch &&
+              toB64U(current.identity.authenticator) === toB64U(identity.authenticator)
+            )
+          }
+          if (
+            host.epoch !== identity.epoch ||
+            host.incarnation !== source.key.incarnation ||
+            toB64U(host.authenticatorBefore) !== toB64U(identity.authenticator) ||
+            !(await sameSource())
+          )
+            return { kind: 'moved' as const, operation: op }
+          const { journal: _journal, ...publicBuilt } = host
+          const entries = await retainedCrypto.sealEntries(encodeLedgerEntries(host.bodies))
+          const framed = await frame(publicBuilt, entries)
+          if (Date.now() >= op.deadline) return { kind: 'expired' as const, operation: op }
+          if (!(await sameSource())) return { kind: 'moved' as const, operation: op }
+          const slot: ControlSlot = {
+            ...host,
+            ...framed,
+            opID: op.id,
+            head: snapshot.cursor?.position ?? null,
+            kind: op.kind,
+            revokes: op.revokes,
+            enqueuedAt: op.enqueuedAt,
+            deadline: op.deadline,
+            payloadDigest: toB64U(sha256(framed.payload)),
+            journal: encodeMemoryControlJournal({ source, sourceState, candidate: host.journal }),
+          }
+          const result = await mls.saveBuilt(op, slot, source, globalThis.crypto.randomUUID())
+          return {
+            kind: result,
+            operation: op,
+          }
+        } catch (error) {
+          if (
+            error instanceof OperationRejectedError ||
+            (error instanceof Error && error.name === 'FrameTooLargeError')
+          )
+            return { kind: 'rejected' as const, operation: op, reason: error.message }
+          throw error
+        }
+      },
+    ),
   }
 }
 
@@ -717,7 +779,7 @@ export function memoryOperationHost(mls: MemoryGroupMLS) {
     deliverWelcome: async (obligation: WelcomeObligation) => {
       welcomes.push(structuredClone(obligation))
     },
-    adopt: mls.adoptOperation,
+    adopt: bindDurableClock(Reflect.get(mls, durableClockOf), mls.adoptOperation),
   }
   return host
 }

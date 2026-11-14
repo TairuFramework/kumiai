@@ -379,7 +379,7 @@ export function makeMember(params: MakeMemberParams): Member {
     key: stateStore.control.key,
     handle: getHandle,
     stateVersion: () => stateStore.database.loadVersion('state'),
-    adopt: adoptHandle,
+    adopt: bindDurableClock(clock, adoptHandle),
     persist: bindDurableClock(clock, (next: GroupHandle, write?: AdoptionWrite) =>
       stateStore.save(next, write),
     ),
@@ -544,7 +544,7 @@ export function makeMember(params: MakeMemberParams): Member {
     localDID: identity.id,
     protocols: { chat },
     handlers: { chat: params.handlers ?? {} } as never,
-    adopt: adoptControl,
+    adopt: bindDurableClock(clock, adoptControl),
     operationTimeoutMs: params.operationTimeoutMs,
     deliverWelcome:
       params.deliverWelcome ??
@@ -787,6 +787,7 @@ export async function createDurableHandleAccess(
   const access = simpleHandleAccess({
     key: store.control.key,
     ...params,
+    adopt: bindDurableClock(persistence.clock, params.adopt),
     persist: store.save,
     stateVersion: () => store.database.loadVersion('state'),
   })

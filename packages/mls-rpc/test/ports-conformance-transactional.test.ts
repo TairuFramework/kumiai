@@ -2,7 +2,9 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import { confirmationTag, decodeClientState, encodeClientState } from '@kumiai/mls'
 import {
   type AuthenticatedRosterAbsence,
+  bindDurableClock,
   type CapturedRecoveryPort,
+  durableClockOf,
   type GroupMLS,
   isAppFrameStorageError,
   type LogPosition,
@@ -125,13 +127,14 @@ testPendingGroupCryptoConformance({
     if (member == null) throw new Error('missing real group member')
     const store = createTransactionalStore(member.handle)
     let persistCalls = 0
-    const counted = (host: TransactionalAccess) => ({
-      ...host.pending,
-      persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
-        persistCalls++
-        await host.pending.persistOpened(state, record)
-      },
-    })
+    const counted = (host: TransactionalAccess) =>
+      bindDurableClock(Reflect.get(host.pending, durableClockOf), {
+        ...host.pending,
+        persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
+          persistCalls++
+          await host.pending.persistOpened(state, record)
+        },
+      })
     const host = await createTransactionalAccess(member, store)
     let latestStore = store
     let latestHost = host

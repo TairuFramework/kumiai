@@ -1,3 +1,6 @@
+import { createVersionedDoubles } from '@kumiai/rpc-conformance'
+import { versionedDoublesFor } from '@kumiai/rpc-conformance/testing'
+
 import type { MigrationFixture } from '../../../rpc-conformance/src/control-migration.js'
 import { migrateMemoryControl } from '../../../rpc-conformance/src/memory-control-migration.js'
 import type { MemoryMigrationBackend } from '../../../rpc-conformance/src/memory-migration-backend.js'
@@ -145,6 +148,7 @@ function emptyRecord(): GroupRecord {
 
 export function createMemoryHostDatabase(
   options: {
+    durableClock?: { storageID: string; clock: DurableClock }
     legacy?: MigrationFixture
     migration?: MemoryMigrationBackend
     readIdentity?: (state: Uint8Array, key: GroupKey) => EpochIdentity | null
@@ -152,8 +156,20 @@ export function createMemoryHostDatabase(
     committed?: Array<[string, GroupRecord]>
   } = {},
 ): MemoryHostDatabase {
-  const versions = new Map<string, number>()
-  const clocks = new Map<string, DurableClock>()
+  const clocks = new Map<string, ReturnType<typeof createVersionedDoubles>>()
+  if (options.durableClock !== undefined) {
+    const fixture = versionedDoublesFor(options.durableClock.clock)
+    if (fixture === undefined) throw new Error('Host double requires a fixture clock')
+    clocks.set(options.durableClock.storageID, fixture)
+  }
+  const groupClock = (groupID: string) => {
+    let fixture = clocks.get(groupID)
+    if (fixture === undefined) {
+      fixture = createVersionedDoubles()
+      clocks.set(groupID, fixture)
+    }
+    return fixture
+  }
   let version = Math.max(0, ...(options.committed ?? []).map(([, row]) => row.version))
   const readers = new Map<string, (state: Uint8Array, key: GroupKey) => EpochIdentity | null>()
   const readIdentity = (storageID: string, state: Uint8Array, key: GroupKey) =>
@@ -177,12 +193,14 @@ export function createMemoryHostDatabase(
       const next = groups.get(storageID) ?? emptyRecord()
       next.control = structuredClone(await migration.activate()) as unknown as ControlSnapshot
       groups.set(storageID, next)
+      groupClock(storageID).externalWrite()
       migration = undefined
     }
     if (legacy === undefined || legacy.source.key.groupID !== storageID) return
     const next = groups.get(storageID) ?? emptyRecord()
     next.control = structuredClone(migrateMemoryControl(legacy)) as unknown as ControlSnapshot
     groups.set(storageID, next)
+    groupClock(storageID).externalWrite()
     legacy = undefined
   }
   const keys = new Map<string, GroupKey>()
@@ -212,7 +230,7 @@ export function createMemoryHostDatabase(
       if (point === 'save' || point === 'seed') next.version = ++version
       await commit(next, () => {
         groups.set(groupID, next)
-        versions.set(groupID, (versions.get(groupID) ?? 0) + 1)
+        groupClock(groupID).externalWrite()
       })
       return true
     }
@@ -229,15 +247,8 @@ export function createMemoryHostDatabase(
   }
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   return {
-    writeVersion: (groupID) => versions.get(groupID) ?? 0,
-    clock(groupID) {
-      let clock = clocks.get(groupID)
-      if (clock === undefined) {
-        clock = { current: () => versions.get(groupID) ?? 0 }
-        clocks.set(groupID, clock)
-      }
-      return clock
-    },
+    writeVersion: (groupID) => groupClock(groupID).clock.current(),
+    clock: (groupID) => groupClock(groupID).clock,
     bindTransactions(run) {
       if (transaction !== undefined) throw new Error('Host transaction already bound')
       transaction = run
@@ -699,7 +710,7 @@ export function createMemoryHostDatabase(
       if (!controlSettled(read(groupID).control)) {
         throw new GroupControlUnsettledError('Group has unsettled control records')
       }
-      if (groups.delete(groupID)) versions.set(groupID, (versions.get(groupID) ?? 0) + 1)
+      if (groups.delete(groupID)) groupClock(groupID).externalWrite()
     },
     failNext: (point) => {
       failure = point

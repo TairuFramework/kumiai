@@ -5,10 +5,12 @@ import { createKeyPackageBundle, GroupHandle } from '@kumiai/mls'
 import type { LogHub } from '@kumiai/rpc'
 import {
   asLogPosition,
+  bindDurableClock,
   type CommitContext,
   ControlWriteNotCommittedError,
   controlBatch,
   digestAppliedCommit,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -1331,7 +1333,7 @@ test.each(
       )) as { FakeHub: new () => LogHub }
       const hub = new FakeHub()
       const ports = f.device.groups.ports(group.key)
-      const port = buffered ? mls : { ...mls }
+      const port = buffered ? mls : bindDurableClock(Reflect.get(mls, durableClockOf), { ...mls })
       const created = createGroupPeerWithControlWalk({
         sourceWire: await f.registry.sourceWire(group.key),
         hub,
@@ -1357,12 +1359,12 @@ test.each(
           },
         }),
         readEvidence: () => f.device.groups.readEvidence(group.key),
-        prepareBuild: async () => {
+        prepareBuild: bindDurableClock(Reflect.get(group.access(), durableClockOf), async () => {
           throw new Error('No own build')
-        },
-        adopt: async () => {
+        }),
+        adopt: bindDurableClock(Reflect.get(group.access(), durableClockOf), async () => {
           throw new Error('No own adoption')
-        },
+        }),
         deliverWelcome: async () => {},
       })
       peer = created.peer

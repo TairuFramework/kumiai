@@ -8,8 +8,10 @@ import {
 } from '@kumiai/mls'
 import { InvalidCandidateError } from '@kumiai/mls-rpc'
 import {
+  bindDurableClock,
   checkpointTopic,
   commitTopic,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -110,12 +112,18 @@ async function start(
             throw new Error('No ordinary candidate expected')
           },
         }),
-        prepareBuild: async () => {
-          throw new Error('No ordinary build expected')
-        },
-        adopt: async () => {
-          throw new Error('No ordinary adoption expected')
-        },
+        prepareBuild: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No ordinary build expected')
+          },
+        ),
+        adopt: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No ordinary adoption expected')
+          },
+        ),
         deliverWelcome: async () => {},
       })
     },
@@ -330,6 +338,9 @@ async function liveOwner(
           },
         },
       }
+      const clock = Reflect.get(ports.control, durableClockOf)
+      bindDurableClock(clock, access)
+      bindDurableClock(clock, access.pending)
       let releaseBuild: ((id: string) => void) | undefined
       bindControlCommands(access, {
         releaseBuild: (id) => releaseBuild?.(id),
@@ -379,9 +390,12 @@ async function liveOwner(
           ? createRecoveryOnlyCrypto(options.mls, access.pending, access.keyRetention)
           : api.createGroupCrypto({ access }),
         control: options.control ?? ports.control,
-        prepareBuild: async () => {
-          throw new Error('No operations are queued')
-        },
+        prepareBuild: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No operations are queued')
+          },
+        ),
         validation: api.createControlValidationPort({
           access,
           identity: fixture.identity,

@@ -1,6 +1,8 @@
 import { commitKeyRotation, decodeClientState, GroupHandle, restoreGroup } from '@kumiai/mls'
 import {
+  bindDurableClock,
   controlBatch,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
@@ -98,7 +100,7 @@ async function fixture() {
   })
   const running = createGroupPeerWithControlWalk({
     sourceWire: await f.registry.sourceWire(key),
-    completion: createTestCompletion(key),
+    completion: createTestCompletion(key, access.pending),
     openedDeliveryContext,
     hub,
     recoveryTarget: target,
@@ -113,9 +115,9 @@ async function fixture() {
     appOutbox: ports.outbox,
     appPublication: createRegistryAppPublication(await f.registry.access(key.groupID)),
     appOutboxLimit: 16,
-    prepareBuild: async () => {
+    prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
       throw new Error('Saved work must not rebuild')
-    },
+    }),
     validation,
     readEvidence: () => f.device.groups.readEvidence(key),
     adopt: createControlAdoptionPort({ access, control: ports.control, restoreCandidate }).adopt,

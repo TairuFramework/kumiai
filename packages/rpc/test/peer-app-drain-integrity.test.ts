@@ -323,7 +323,11 @@ describe('the drain retains unread frames and advances only completed positions'
 
     // Inject during the consuming open, before deferred host delivery can outlive the walk.
     let injected = false
-    const receiver = createDurableTestCrypto({ localDID: 'bob', state: bob.crypto.saveState() })
+    const receiver = createDurableTestCrypto({
+      localDID: 'bob',
+      state: bob.crypto.saveState(),
+      durableClock: bob.database.clock('bob'),
+    })
     const unwrap = receiver.unwrap
     receiver.unwrap = async (...args) => {
       const opened = await unwrap(...args)

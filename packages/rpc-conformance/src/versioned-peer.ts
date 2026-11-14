@@ -1,22 +1,11 @@
-import { vi } from 'vitest'
-
-import { type ConformanceDurableClock, createVersionedDoubles } from './versioned-doubles.js'
+import {
+  type ConformanceDurableClock,
+  createVersionedDoubles,
+  DurableClockError,
+  versionedDoublesFor,
+} from './versioned-doubles.js'
 
 const durableClockOf = Symbol.for('@kumiai/rpc/durableClock')
-
-const instrumented = new WeakSet<object>()
-const methods: Record<string, Array<string>> = {
-  crypto: ['wrap', 'unwrap', 'unwrapBatch'],
-  mls: ['processCommit', 'applyRecovery', 'bootstrapLedger'],
-  control: ['apply'],
-  completion: ['complete', 'transact'],
-  anchorStore: ['save'],
-  appCursorStore: ['save'],
-  appOutbox: ['put', 'remove', 'clear', 'recordSettlement', 'ackEvent'],
-  appPublication: ['prepare'],
-  checkpoints: ['importCheckpoint', 'ackForkNotice', 'updateRecords'],
-}
-
 const writerKeys = [
   'crypto',
   'mls',
@@ -34,94 +23,112 @@ const writerKeys = [
   'reconcileAcceptedRecovery',
   'recoveryCompletion',
 ]
-const baseClocks = new WeakMap<object, ConformanceDurableClock>()
-const composites: Array<{ inputs: Set<ConformanceDurableClock>; clock: ConformanceDurableClock }> =
-  []
 
+/** Instruments unbranded object doubles. Captured callbacks must declare their owner explicitly. */
 export function versionedPeerParams<TParams extends object>(params: TParams): TParams {
   const crypto = Reflect.get(params, 'crypto') as object | undefined
   if (crypto === undefined || Reflect.get(crypto, 'pending') == null) return params
-  const fixture = createVersionedDoubles()
   const writers: Array<[string, object]> = []
   const clocks = new Set<ConformanceDurableClock>()
   for (const key of writerKeys) {
     const owner: unknown = Reflect.get(params, key)
     if (owner == null || (typeof owner !== 'object' && typeof owner !== 'function')) continue
-    writers.push([key, owner])
-    let clock = baseClocks.get(owner)
-    if (clock === undefined) {
-      clock = Reflect.get(owner, durableClockOf) as ConformanceDurableClock | undefined
-      if (clock !== undefined) baseClocks.set(owner, clock)
-    }
+    const clock = Reflect.get(owner, durableClockOf) as ConformanceDurableClock | undefined
     if (clock !== undefined) clocks.add(clock)
+    if (typeof owner === 'function' && clock === undefined)
+      throw new DurableClockError(`Captured function requires explicit durable binding: ${key}`)
+    writers.push([key, owner])
   }
-  for (const [key, owner] of writers) {
-    if (baseClocks.has(owner)) continue
-    if (typeof owner === 'function' && clocks.size !== 0) {
-      const captured = [...clocks][0]
-      if (captured !== undefined) {
-        baseClocks.set(owner, captured)
-        continue
-      }
+  const pending = Reflect.get(crypto, 'pending') as object
+  const pendingClock = Reflect.get(pending, durableClockOf) as ConformanceDurableClock | undefined
+  if (pendingClock !== undefined) clocks.add(pendingClock)
+  if (clocks.size > 1) throw new DurableClockError('Mixed durable clocks')
+  const clock = [...clocks][0]
+  const fixture = clock === undefined ? createVersionedDoubles() : versionedDoublesFor(clock)
+  const views = new WeakMap<object, object>()
+  const returned = (value: unknown, label: string): unknown => {
+    if (typeof value === 'function')
+      return Reflect.get(instrument({ invoke: value }, label), 'invoke')
+    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value)) return value
+    if (typeof Reflect.get(value, 'then') === 'function')
+      return Promise.resolve(value).then((result) => returned(result, label))
+    let prototype: object | null = value
+    while (prototype !== null && prototype !== Object.prototype) {
+      if (
+        Object.values(Object.getOwnPropertyDescriptors(prototype)).some(
+          (descriptor) => typeof descriptor.value === 'function',
+        )
+      )
+        return instrument(value, label)
+      prototype = Reflect.getPrototypeOf(prototype)
     }
-    baseClocks.set(owner, fixture.clock)
-    clocks.add(fixture.clock)
-    if (!instrumented.has(owner) && typeof owner !== 'function') {
-      for (const method of methods[key] ?? []) {
-        const fn: unknown = Reflect.get(owner, method)
-        if (typeof fn !== 'function') continue
-        if (vi.isMockFunction(fn)) {
-          const implementation = fn.getMockImplementation() ?? (() => undefined)
-          fn.mockImplementation(
-            fixture.write((...args: Array<unknown>) => Reflect.apply(implementation, owner, args)),
-          )
-        } else
-          Reflect.set(
-            owner,
-            method,
-            fixture.write((...args: Array<unknown>) => Reflect.apply(fn, owner, args)),
-          )
-      }
-      const database = Reflect.get(owner, 'database')
-      if (key === 'mls' && typeof database === 'function') {
-        const store = Reflect.apply(database, owner, []) as object
-        if (!instrumented.has(store)) {
-          for (const method of ['saveBuilt', 'savePreparedApp', 'saveState', 'seed', 'delete']) {
-            const fn = Reflect.get(store, method)
-            if (typeof fn === 'function')
-              Reflect.set(
-                store,
-                method,
-                fixture.write((...args: Array<unknown>) => Reflect.apply(fn, store, args)),
+    return value
+  }
+  const instrument = (owner: object, label: string): object => {
+    const previous = Reflect.get(owner, durableClockOf)
+    if (previous !== undefined) {
+      if (previous !== (clock ?? fixture?.clock))
+        throw new DurableClockError('Mixed durable clocks')
+      return owner
+    }
+    if (fixture === undefined)
+      throw new DurableClockError(
+        `Object writer requires explicit binding to its persistence clock: ${label}`,
+      )
+    const cached = views.get(owner)
+    if (cached !== undefined) return cached
+    const methods = new Map<PropertyKey, { original: object; wrapped: object }>()
+    const view = new Proxy(owner, {
+      get(target, key) {
+        if (key === durableClockOf || key === 'durableClock') return fixture.clock
+        const value: unknown = Reflect.get(target, key, target)
+        if (typeof value === 'function') {
+          const cached = methods.get(key)
+          if (cached?.original === value) return cached.wrapped
+          const wrapped = fixture.write((...args: Array<unknown>) => {
+            try {
+              const result: unknown = Reflect.apply(value, target, args)
+              if (
+                result !== null &&
+                typeof result === 'object' &&
+                typeof Reflect.get(result, 'then') === 'function'
               )
-          }
-          instrumented.add(store)
+                return Promise.resolve(result).then(
+                  (result) => returned(result, `${label}.${String(key)}`),
+                  (error: unknown) => {
+                    fixture.externalWrite()
+                    throw error
+                  },
+                )
+              return returned(result, `${label}.${String(key)}`)
+            } catch (error) {
+              fixture.externalWrite()
+              throw error
+            }
+          })
+          methods.set(key, { original: value, wrapped })
+          return wrapped
         }
-      }
-      instrumented.add(owner)
-    }
-  }
-  let clock = [...clocks][0]
-  if (clock === undefined) throw new Error('Missing fixture clock')
-  if (clocks.size > 1) {
-    const cached = composites.find(
-      (item) =>
-        item.inputs.size === clocks.size && [...clocks].every((clock) => item.inputs.has(clock)),
-    )
-    if (cached !== undefined) clock = cached.clock
-    else {
-      clock = { current: () => [...clocks].reduce((sum, item) => sum + item.current(), 0) }
-      composites.push({ inputs: clocks, clock })
-    }
-  }
-  for (const [, owner] of writers)
-    Object.defineProperty(owner, durableClockOf, {
-      value: clock,
-      enumerable: true,
-      configurable: true,
+        return value !== null && typeof value === 'object'
+          ? instrument(value, `${label}.${String(key)}`)
+          : value
+      },
+      getOwnPropertyDescriptor(target, key) {
+        if (key === durableClockOf)
+          return { value: fixture.clock, enumerable: false, configurable: true }
+        return Reflect.getOwnPropertyDescriptor(target, key)
+      },
     })
-  Reflect.set(crypto, 'durableClock', clock)
-  return params
+    views.set(owner, view)
+    return view
+  }
+  const result = { ...params }
+  for (const [key, owner] of writers) Reflect.set(result, key, instrument(owner, key))
+  const cryptoView = Reflect.get(result, 'crypto') as object
+  // Crypto doubles expose the selected provider clock without changing the original brands.
+  if (Reflect.get(cryptoView, 'durableClock') === undefined)
+    Reflect.set(cryptoView, 'durableClock', clock ?? fixture?.clock)
+  return result
 }
 
 export function versionedPeerFactory<TFactory extends object>(factory: TFactory): TFactory {

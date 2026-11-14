@@ -154,21 +154,23 @@ testPendingGroupCryptoConformance({
     const store = {
       state: encodeClientState(member.handle.state),
       revision: 0,
+      commits: 0,
       records: new Map<string, PendingAppFrame>(),
       fail: false,
     }
-    const clock = { current: () => store.revision }
+    const clock = { current: () => store.commits }
     const pending = bindDurableClock(clock, {
       persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
         if (store.fail) throw new Error('database unavailable')
         store.state = state.slice()
         store.revision += 1
+        store.commits++
         store.records.set(record.frame.id, record)
       },
       list: async () => [...store.records.values()],
       complete: async (recordID: string) => {
-        if (store.records.delete(recordID)) store.revision++
+        if (store.records.delete(recordID)) store.commits++
       },
     })
     const receiver = createGroupCrypto({
@@ -222,6 +224,7 @@ testPendingGroupCryptoConformance({
       saveHandle: async () => {
         store.state = encodeClientState(member.handle.state)
         store.revision += 1
+        store.commits++
       },
       liveContextOwned: () => member.handle === originalHandle,
       liveState: () => encodeClientState(member.handle.state),

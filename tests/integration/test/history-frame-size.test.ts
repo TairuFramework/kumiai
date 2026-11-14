@@ -3,8 +3,10 @@ import { commitLedgerEntries, createGroup, signLedgerEntry } from '@kumiai/mls'
 import { createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
   assertFrameFits,
+  bindDurableClock,
   commitTopic,
   digestAppliedCommit,
+  durableClockOf,
   OperationOutcomeError,
 } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
@@ -98,12 +100,13 @@ test('a final frame one byte above the hub cap settles rejected before publishin
     mls,
     localDID: identity.id,
     ...host,
-    prepareBuild: (op, frame) =>
+    prepareBuild: bindDurableClock(Reflect.get(mls, durableClockOf), (op, frame) =>
       host.prepareBuild(op, (built, entries) => {
         const sealed = new Uint8Array(786433 - built.commit.length - 9)
         sealed.set(entries.sealed)
         return frame(built, { ...entries, sealed })
       }),
+    ),
     protocols: { chat },
     handlers: {
       chat: { 'chat/changed': () => {}, 'chat/posted': () => {}, 'chat/double': () => ({}) },

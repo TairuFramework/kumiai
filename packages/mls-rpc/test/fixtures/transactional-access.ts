@@ -19,6 +19,7 @@ import {
   type ControlStore,
   controlAdoptionAllowed,
   controlSafetyHeld,
+  type DurableClock,
   durableClockOf,
   type PendingAppFrame,
 } from '@kumiai/rpc'
@@ -76,6 +77,7 @@ export type TransactionalStore = {
   readEvidence(): Promise<ControlEvidenceSnapshot>
   /** Another connection's commit to the row: same state, next revision. */
   bump(): void
+  complete(id: string): Promise<void>
   /**
    * Once queued writes settle, a store over a copy of the row and the same pending table: a
    * restarted process reads what was committed, and its writes stay its own.
@@ -121,8 +123,14 @@ export function createTransactionalStore(
   )
 }
 
-function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): TransactionalStore {
+function storeOver(
+  initial: StoredRow,
+  records: Map<string, PendingAppFrame>,
+  counter: { version: number; clock?: DurableClock } = { version: 0 },
+): TransactionalStore {
   let row = initial
+  counter.clock ??= { current: () => counter.version }
+  const clock = counter.clock
   let tail: Promise<void> = Promise.resolve()
   const identityOf = (state: Uint8Array) => {
     const decoded = decodeClientState(state)
@@ -169,6 +177,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
           if (index === -1) records.push(owned)
           else records[index] = owned
           row = { ...row, checkpoints: records }
+          counter.version++
         })
       },
       remove(ids) {
@@ -179,6 +188,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
             ...row,
             checkpoints: row.checkpoints.filter((record) => !owned.includes(record.id)),
           }
+          counter.version++
         })
       },
     },
@@ -235,6 +245,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
             ),
             mutationID,
           }
+          counter.version++
         })
       },
     },
@@ -283,6 +294,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
           key,
         )
         row = { ...row, revision: row.revision + 1, control, mutationID }
+        counter.version++
         return 'saved'
       })
     },
@@ -291,7 +303,13 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
     settled: () => tail,
     bump: () => {
       row = { ...row, revision: row.revision + 1 }
+      counter.version++
     },
+    complete: (id) =>
+      queue(async () => {
+        await store.beforeWrite?.()
+        if (records.delete(id)) counter.version++
+      }),
     fork: async () => {
       await tail
       return storeOver(
@@ -302,6 +320,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
           checkpoints: structuredClone(row.checkpoints),
         },
         records,
+        counter,
       )
     },
     save: (expected, state, ledger, record, write) => {
@@ -382,6 +401,7 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
           next.anchorSlot.pending.landed = true
         }
         row = next
+        counter.version++
         if (record != null && !store.records.has(record.frame.id)) {
           store.records.set(record.frame.id, record)
         }
@@ -390,7 +410,6 @@ function storeOver(initial: StoredRow, records: Map<string, PendingAppFrame>): T
       return saving
     },
   }
-  const clock = { current: () => row.revision }
   for (const owner of [store, store.control, store.checkpoints, store.saveBuilt])
     bindDurableClock(clock, owner)
   return store
@@ -645,9 +664,7 @@ export async function createTransactionalAccess(
       persistOpened: (state, record) =>
         store.save(openRevision, state, store.snapshot().ledger, record),
       list: async () => [...store.records.values()],
-      complete: async (id) => {
-        if (store.records.delete(id)) store.bump()
-      },
+      complete: (id) => store.complete(id),
     }),
     live: () => live,
   }

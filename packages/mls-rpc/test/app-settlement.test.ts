@@ -2,7 +2,9 @@ import { randomIdentity } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import {
   asLogPosition,
+  bindDurableClock,
   type ControlChanges,
+  durableClockOf,
   encodeAppAAD,
   forkEventID,
   PeerRemovedError,
@@ -1054,7 +1056,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           mode,
           fixture,
           key,
-          outbox: {
+          outbox: bindDurableClock(Reflect.get(outbox, durableClockOf), {
             ...outbox,
             recordSettlement: (...args) => {
               if (phase === 'certification') arm()
@@ -1064,7 +1066,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               if (phase === 'finalisation') arm()
               return outbox.remove(...args)
             },
-          },
+          }),
         })
         await running.owner.ready
         const peer = running.owner.peer()
@@ -1454,7 +1456,7 @@ for (const phase of ['certification', 'finalisation'] as const) {
         mode: 'double',
         fixture,
         key,
-        outbox: {
+        outbox: bindDurableClock(Reflect.get(outbox, durableClockOf), {
           ...outbox,
           recordSettlement: (...args) => {
             if (phase === 'certification') arm()
@@ -1464,7 +1466,7 @@ for (const phase of ['certification', 'finalisation'] as const) {
             if (phase === 'finalisation') arm()
             return outbox.remove(...args)
           },
-        },
+        }),
       })
       await running.owner.ready
       const peer = running.owner.peer()

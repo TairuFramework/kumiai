@@ -1,5 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { createMemorySourceWire, createVersionedDoubles } from '@kumiai/rpc-conformance'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { bindAppBatch } from '../src/app-batch.js'
@@ -51,8 +51,13 @@ test('peer captures original coordination before host wrapping', async () => {
   const complete = vi.fn(async () => {
     pending = false
   })
-  const crypto = createFakeCrypto({ localDID: 'bob' })
-  crypto.pending = { list: async () => (pending ? [record] : []), complete }
+  const writes = createVersionedDoubles()
+  const crypto = writes.bind(createFakeCrypto({ localDID: 'bob' }))
+  crypto.durableClock = writes.clock
+  crypto.pending = writes.bind({
+    list: async () => (pending ? [record] : []),
+    complete: writes.write(complete),
+  })
   const batch = {
     key: { groupID: 'memory-group', incarnation: 1 },
     scheduler: { schedule: vi.fn(), close() {} },
@@ -95,11 +100,13 @@ test('peer captures original coordination before host wrapping', async () => {
 
 describe('peer coordination key validation', () => {
   test.each(['opened', 'batch'] as const)('wrong %s key rejects before registration', (kind) => {
-    const crypto = createFakeCrypto({ localDID: 'bob' })
+    const writes = createVersionedDoubles()
+    const crypto = writes.bind(createFakeCrypto({ localDID: 'bob' }))
+    crypto.durableClock = writes.clock
     const key = { groupID: 'wrong-origin', incarnation: 3 }
     const untouched = vi.fn()
     if (kind === 'opened') {
-      crypto.pending = { list: async () => [], complete: async () => {} }
+      crypto.pending = writes.bind({ list: async () => [], complete: writes.write(async () => {}) })
       bindOpenedDelivery(crypto.pending, {
         key,
         list: async () => [],

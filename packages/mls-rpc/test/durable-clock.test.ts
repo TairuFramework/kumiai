@@ -11,6 +11,7 @@ import { createControlBuildPort } from '../src/control-build.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { groupDurableVersion } from '../src/durable-clock.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
+import * as publicMLS from '../src/index.js'
 import { memoryFaults } from '../src/memory-faults.js'
 import { createMemoryTransaction } from '../src/memory-transaction.js'
 import { createGroupMLS } from '../src/mls.js'
@@ -29,7 +30,10 @@ import {
   writeSideRow,
 } from './fixtures/storage-persistence.js'
 import { nextChange } from './fixtures/storage-seed.js'
-import { createTransactionalStore } from './fixtures/transactional-access.js'
+import {
+  createTransactionalAccess,
+  createTransactionalStore,
+} from './fixtures/transactional-access.js'
 
 test('writeVersion moves on every committed group write and never on a read-only or rolled-back transaction', async () => {
   const db = createMemoryTransaction({ rows: {} })
@@ -219,6 +223,7 @@ test.each(['real-mls', 'double'] as const)(
       expect(Reflect.get(access, durableClockOf)).toBe(clock)
       const crypto = createGroupCrypto({ access })
       expect(crypto.durableClock).toBe(clock)
+      expect(Reflect.get(crypto.pending, durableClockOf)).toBe(clock)
       expect(Reflect.get(crypto, durableClockOf)).toBe(clock)
       const ports = fixture.device.groups.ports(key)
       await ports.anchor.save({
@@ -288,9 +293,9 @@ test('simple access propagates the captured persist callback clock', async () =>
     key: store.control.key,
     handle: () => member.handle,
     stateVersion: () => store.snapshot().revision,
-    adopt: (next) => {
+    adopt: bindDurableClock(clock, (next: GroupHandle) => {
       member.handle = next
-    },
+    }),
     persist: bindDurableClock(clock, (handle: GroupHandle) =>
       store.save(store.snapshot().revision, encodeClientState(handle.state), handle.ledgerTokens),
     ),
@@ -301,6 +306,64 @@ test('simple access propagates the captured persist callback clock', async () =>
     await handle.encrypt({ plaintext: new Uint8Array([1]) })
   })
   expect(clock.current()).toBeGreaterThan(before)
+})
+
+test('simple access propagates adopt alone and rejects mixed or partly branded callbacks', async () => {
+  const group = await createRealGroup(1, 'adopt-clock')
+  const member = group.members[0]
+  if (member === undefined) throw new Error('Missing member')
+  const clock = { current: () => 0 }
+  const adopt = bindDurableClock(clock, (next: GroupHandle) => {
+    member.handle = next
+  })
+  const params = {
+    key: { groupID: member.handle.groupID, incarnation: 1 },
+    handle: () => member.handle,
+    stateVersion: () => 0,
+    adopt,
+  }
+  expect(Reflect.get(simpleHandleAccess(params), durableClockOf)).toBe(clock)
+  for (const persist of [() => {}, bindDurableClock({ current: () => 0 }, () => {})]) {
+    expect(() => simpleHandleAccess({ ...params, persist })).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+  }
+})
+
+test('transactional checkpoint writes move a commit clock independently of state CAS', async () => {
+  const group = await createRealGroup(1, 'checkpoint-clock')
+  const member = group.members[0]
+  if (member === undefined) throw new Error('Missing member')
+  const store = createTransactionalStore(member.handle)
+  const clock = Reflect.get(store, durableClockOf)
+  const revision = store.snapshot().revision
+  const record = {
+    kind: 'fact' as const,
+    id: 'clock-fact',
+    key: store.control.key,
+    epoch: 0,
+    canonical: new Uint8Array([1]),
+    supersededAt: null,
+  }
+  for (const write of [
+    () => store.checkpoints.put(record),
+    () => store.checkpoints.remove([record.id]),
+  ]) {
+    const before = clock.current()
+    await write()
+    expect(clock.current()).toBeGreaterThan(before)
+    expect(store.snapshot().revision).toBe(revision)
+  }
+  const before = clock.current()
+  store.beforeWrite = () => {
+    throw new Error('abort checkpoint')
+  }
+  await expect(store.checkpoints.put(record)).rejects.toThrow('abort checkpoint')
+  expect(clock.current()).toBe(before)
+})
+
+test('groupDurableVersion is available through the public package', () => {
+  expect(Reflect.get(publicMLS, 'groupDurableVersion')).toBe(groupDurableVersion)
 })
 
 test('external committed row writes move only their group clock', () => {
@@ -343,4 +406,69 @@ test('control ports preserve the clock on captured prepareBuild and adopt callba
   })
   for (const writer of [build, build.prepareBuild, adoption, adoption.adopt, store.saveBuilt])
     expect(Reflect.get(writer, durableClockOf)).toBe(clock)
+})
+
+test('portable crypto propagates the pending store clock to its facade', async () => {
+  const group = await createRealGroup(1, 'portable-pending-clock')
+  const member = group.members[0]
+  if (member === undefined) throw new Error('Missing member')
+  const store = createTransactionalStore(member.handle)
+  const host = await createTransactionalAccess(member, store)
+  const crypto = createGroupCrypto({ access: host.access, pending: host.pending })
+  expect(Reflect.get(crypto.pending, durableClockOf)).toBe(Reflect.get(store, durableClockOf))
+})
+
+test('transactional reconstructions share their pending table owner clock', async () => {
+  const group = await createRealGroup(1, 'reconstructed-clock')
+  const member = group.members[0]
+  if (member === undefined) throw new Error('Missing member')
+  const store = createTransactionalStore(member.handle)
+  const reopened = await store.fork()
+  const clock = Reflect.get(store, durableClockOf)
+  expect(Reflect.get(reopened, durableClockOf)).toBe(clock)
+  let before = clock.current()
+  store.bump()
+  expect(Reflect.get(reopened, durableClockOf).current()).toBeGreaterThan(before)
+  before = clock.current()
+  reopened.bump()
+  expect(clock.current()).toBeGreaterThan(before)
+})
+
+test('portable committed open, pending completion, control and host writes advance the commit clock', async () => {
+  const group = await createRealGroup(1, 'portable-all-writes')
+  const member = group.members[0]
+  if (member === undefined) throw new Error('Missing member')
+  const store = createTransactionalStore(member.handle)
+  const host = await createTransactionalAccess(member, store)
+  const receiver = createGroupCrypto({ access: host.access, pending: host.pending })
+  const sender = createGroupCrypto({
+    access: testHandleAccess({ handle: () => group.committer.handle, adopt: () => {} }),
+  })
+  const clock = Reflect.get(store, durableClockOf)
+  let before = clock.current()
+  await receiver.unwrap({
+    bytes: await sender.wrap({ bytes: encodeEventFrame({ prc: 'posted', data: {} }) }),
+    frame: {
+      ...store.control.key,
+      id: 'opened',
+      protocol: 'chat',
+      topicID: 'clock-topic',
+      segment: 1,
+      position: '1',
+    },
+  })
+  expect(clock.current()).toBeGreaterThan(before)
+  before = clock.current()
+  const revision = store.snapshot().revision
+  expect(await receiver.pending.list()).toHaveLength(1)
+  expect(clock.current()).toBe(before)
+  await receiver.pending.complete('opened')
+  expect(clock.current()).toBeGreaterThan(before)
+  expect(store.snapshot().revision).toBe(revision)
+  before = clock.current()
+  await store.control.apply({}, 'clock-control')
+  expect(clock.current()).toBeGreaterThan(before)
+  before = clock.current()
+  store.bump()
+  expect(clock.current()).toBeGreaterThan(before)
 })

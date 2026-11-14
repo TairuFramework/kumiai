@@ -459,6 +459,177 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
           await write()
           expect(entry.writeVersion(groupID)).toBeGreaterThan(before)
         }
+        const outbox = groups.ports(key).outbox
+        const seed = await storageSeed(fixture.ports)
+        await outbox.put({
+          seq: 91,
+          protocol: 'chat',
+          prc: 'posted',
+          data: utf8('clock'),
+          status: 'accepted',
+          lastAttempt: {
+            incarnation: 1,
+            epoch: seed.state.epoch,
+            floor: null,
+            attempts: 1,
+            publishID: 'clock-attempt',
+            segment: seed.state.epoch,
+            topicID: 'clock-topic',
+          },
+        })
+        const evidence = await groups.readEvidence(key)
+        if (evidence.source.identity === null) throw new Error('Missing clock source')
+        let before = entry.writeVersion(groupID)
+        expect(
+          await outbox.recordSettlement(
+            91,
+            {
+              sequenceID: 'clock-position',
+              attemptID: 'clock-attempt',
+              topicID: 'clock-topic',
+              outcome: 'published',
+            },
+            {
+              identity: evidence.source.identity,
+              stateVersion: evidence.source.stateVersion,
+              attemptID: 'clock-attempt',
+            },
+          ),
+        ).toEqual({ recorded: true })
+        expect(entry.writeVersion(groupID), 'outbox.recordSettlement').toBeGreaterThan(before)
+        before = entry.writeVersion(groupID)
+        await groups.transition(
+          await storageChange(groups, groupID, 'clock-event'),
+          async (stores) => {
+            await stores.incarnation(1).meta.putEvents([
+              {
+                ...key,
+                kind: 'accepted',
+                id: 'clock-event',
+                entry: {
+                  seq: 91,
+                  protocol: 'chat',
+                  prc: 'posted',
+                  data: utf8('clock'),
+                  status: 'accepted',
+                  lastAttempt: null,
+                },
+              },
+            ])
+          },
+        )
+        expect(entry.writeVersion(groupID), 'meta.putEvents').toBeGreaterThan(before)
+        before = entry.writeVersion(groupID)
+        await outbox.ackEvent('clock-event')
+        expect(entry.writeVersion(groupID), 'outbox.ackEvent').toBeGreaterThan(before)
+        before = entry.writeVersion(groupID)
+        await outbox.remove(91, {
+          incarnation: 1,
+          segment: seed.state.epoch,
+          topicID: 'clock-topic',
+          position: 'clock-position',
+        })
+        expect(entry.writeVersion(groupID), 'outbox.remove certified').toBeGreaterThan(before)
+        const checkpoint = {
+          kind: 'cursor' as const,
+          id: 'clock-checkpoint',
+          key,
+          topicID: 'clock-topic',
+          position: '10',
+        }
+        const storeWrites: Array<[string, (stores: ConformanceGroupStores<TTx>) => Promise<void>]> =
+          [
+            ['checkpoints.put', (stores) => stores.checkpoints.put(checkpoint)],
+            ['checkpoints.remove', (stores) => stores.checkpoints.remove([checkpoint.id])],
+            [
+              'state.save',
+              async (stores) => {
+                const state = await stores.incarnation(1).state.load()
+                if (state === null || state.deleted) throw new Error('Missing clock state')
+                await stores.incarnation(1).state.save({ ...state, version: state.version + 1 })
+              },
+            ],
+            [
+              'trust.save',
+              async (stores) => {
+                const trust = await stores.trust.load()
+                if (trust === null) throw new Error('Missing clock trust')
+                await stores.trust.save(trust)
+              },
+            ],
+            [
+              'lifetime.save',
+              async (stores) => {
+                const lifetime = await stores.lifetime.load()
+                if (lifetime === null) throw new Error('Missing clock lifetime')
+                await stores.lifetime.save({
+                  ...lifetime,
+                  revision: lifetime.revision + 1,
+                  mutationID: 'clock-lifetime.save',
+                })
+              },
+            ],
+            [
+              'pending.put',
+              (stores) =>
+                stores.incarnation(1).pending.put([
+                  {
+                    frame: {
+                      ...key,
+                      id: 'clock-frame',
+                      protocol: 'chat',
+                      procedure: 'posted',
+                      topicID: 'clock-topic',
+                      segment: 1,
+                      position: '10',
+                    },
+                    payload: utf8('clock'),
+                    senderDID: seed.state.credential.id,
+                    epoch: seed.state.epoch,
+                    idempotencyKey: 'clock-frame',
+                  },
+                ]),
+            ],
+            [
+              'pending.poison',
+              (stores) =>
+                stores.incarnation(1).pending.poison([
+                  {
+                    frame: {
+                      ...key,
+                      id: 'clock-poison',
+                      protocol: 'chat',
+                      topicID: 'clock-topic',
+                      segment: 1,
+                      position: '11',
+                    },
+                    reason: 'invalid frame',
+                    keyConsumed: false,
+                  },
+                ]),
+            ],
+            [
+              'pending.complete',
+              (stores) => stores.incarnation(1).pending.complete(['clock-frame', 'clock-poison']),
+            ],
+            [
+              'meta.putSettlement',
+              (stores) =>
+                stores.incarnation(1).meta.putSettlement(92, {
+                  sequenceID: 'clock-host',
+                  attemptID: 'clock-host',
+                  topicID: 'clock-topic',
+                  outcome: 'published',
+                }),
+            ],
+            ['meta.ackEvent', (stores) => stores.incarnation(1).meta.ackEvent('clock-event')],
+            ['cursor.clear', (stores) => stores.incarnation(1).cursor.clear()],
+          ]
+        for (const [method, write] of storeWrites) {
+          const before = entry.writeVersion(groupID)
+          await groups.transition(await storageChange(groups, groupID, `clock-${method}`), write)
+          expect(entry.writeVersion(groupID), method).toBeGreaterThan(before)
+        }
         const independent = { groupID: 'group-B', incarnation: 1 }
         const independentOutbox = groups.ports(independent).outbox
         await independentOutbox.put({
@@ -1060,6 +1231,7 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
               'meta',
               JSON.stringify([groupID, 1, JSON.stringify(['settlement', 7])]),
             )
+          const writeVersion = fixture.entry().writeVersion(groupID)
           await preparedStorageTransition(
             fixture.entry(),
             await storageChange(groups, groupID, 'preserve-safety'),
@@ -1104,6 +1276,7 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
               }
             },
           )
+          expect(fixture.entry().writeVersion(groupID), action).toBeGreaterThan(writeVersion)
           await fixture.reopen()
           expect(await fixture.ports.device.groups.ports(key).control.load()).toMatchObject({
             forkHalt,

@@ -54,6 +54,7 @@ function safetySource(initial: SafetyHold = null) {
 
 function member(hub: FakeHub | DurableFakeHub, source = safetySource(), crypto?: FakeCrypto) {
   const mls = createMemoryGroupMLS({
+    durableClock: crypto?.durableClock,
     epoch: 1,
     localDID: 'alice',
     members: ['alice', 'bob'],

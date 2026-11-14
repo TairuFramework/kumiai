@@ -1,10 +1,12 @@
 import { verifyRecoveryRequest } from '@kumiai/mls'
 import {
+  bindDurableClock,
   type ControlValidationPort,
   checkpointTopic,
   commitTopic,
   decodeHandshakeFrame,
   decodeRecoveryRequest,
+  durableClockOf,
   encodeHandshakeFrame,
   encodeRecoveryReply,
   encodeRecoveryRequest,
@@ -126,12 +128,12 @@ async function start(
         handlers: {},
         validation,
         readEvidence: () => f.device.groups.readEvidence(current),
-        prepareBuild: async () => {
+        prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
           throw new Error('No control build expected')
-        },
-        adopt: async () => {
+        }),
+        adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
           throw new Error('No control adoption expected')
-        },
+        }),
         deliverWelcome: async () => {},
         recovery,
       })

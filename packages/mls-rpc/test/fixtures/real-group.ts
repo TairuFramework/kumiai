@@ -718,7 +718,7 @@ export function createTestCompletion(
   key: GroupKey,
   pending?: PendingAppFrames,
 ): HandlerCompletion<GroupTransaction> {
-  return {
+  const completion: HandlerCompletion<GroupTransaction> = {
     key,
     async complete(ids) {
       if (pending === undefined && ids.length !== 0) throw new Error('No pending frame store')
@@ -728,4 +728,6 @@ export function createTestCompletion(
       throw new Error('Transactional completion requires a persistence fixture')
     },
   }
+  const clock = pending === undefined ? undefined : Reflect.get(pending, durableClockOf)
+  return clock === undefined ? completion : bindDurableClock(clock, completion)
 }

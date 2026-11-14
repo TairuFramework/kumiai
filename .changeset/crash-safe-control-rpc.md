@@ -50,3 +50,5 @@ Breaking changes from 0.10:
   from `advanced` and persist `CommitContext.adoption` with the staged MLS state.
 
 `GroupCrypto.keyRetention` is required; peers reject retention above 32 before any effect.
+
+Require one host-owned DurableClock across obligated peers and every durable writer, including pending storage and captured callbacks.

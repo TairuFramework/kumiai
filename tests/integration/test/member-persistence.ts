@@ -2,6 +2,22 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { normalizeDID } from '@kokuin/token'
 import { decodeClientState, decodeEpochRosterFact, type GroupHandle } from '@kumiai/mls'
 import type { MemoryStoreRows, MemoryTransaction, PendingAppFrame } from '@kumiai/mls-rpc'
+import { createHandlerCompletion, groupDurableVersion } from '@kumiai/mls-rpc'
+import {
+  createMemoryGroupPersistence,
+  createMemoryTransaction,
+  createOwnerQueues,
+  currentCheckpointFact,
+  decodeStoredValue,
+  encodeStoredValue,
+  entryCapability,
+  memoryFaults,
+  physicalRecordKey,
+  prepareCheckpointInstallationFromTrust,
+  recordAAD,
+  recoveryTrustFor,
+  sealRecord,
+} from '@kumiai/mls-rpc/testing'
 import {
   type AppCursorStore,
   bindDurableClock,
@@ -9,27 +25,6 @@ import {
   type HandlerCompletion,
 } from '@kumiai/rpc'
 
-import {
-  currentCheckpointFact,
-  prepareCheckpointInstallationFromTrust,
-} from '../../../packages/mls-rpc/src/checkpoint-capture.js'
-import { groupDurableVersion } from '../../../packages/mls-rpc/src/durable-clock.js'
-import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
-import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
-import {
-  decodeStoredValue,
-  encodeStoredValue,
-  physicalRecordKey,
-  recordAAD,
-  sealRecord,
-} from '../../../packages/mls-rpc/src/persistence-codec.js'
-import { recoveryTrustFor } from '../../../packages/mls-rpc/src/registry/trust.js'
-import {
-  createMemoryGroupPersistence,
-  createMemoryTransaction,
-  createOwnerQueues,
-  memoryFaults,
-} from '../../../packages/mls-rpc/src/testing.js'
 import { createDeterministicAtRestCodec } from '../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { MemoryHostTransaction } from '../../../packages/rpc/test/fixtures/host-db.js'
 import type { StateStore } from './app-lane-e2e.js'

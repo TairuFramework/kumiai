@@ -164,6 +164,8 @@ These peers require one host-owned `DurableClock` shared by every durable writer
 The synchronous `clock.current()` must advance after every committed group write, including external host writes.
 Reads and rolled-back transactions leave it unchanged.
 Missing or mixed clocks throw `DurableClockError` during peer construction.
+Adapters reject partly branded constructor inputs even without pending storage.
+
 `crypto.durableClock` exposes the same clock. An optional `durableVersion` must identify that clock too.
 
 For a conforming hub that appends and retains the frame until it is durably opened, the peer

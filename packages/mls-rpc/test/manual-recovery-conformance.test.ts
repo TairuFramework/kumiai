@@ -8,9 +8,11 @@ import {
 } from '@kumiai/mls'
 import {
   asLogPosition,
+  bindDurableClock,
   type CheckpointRecord,
   checkpointTopic,
   decodeHandshakeFrame,
+  durableClockOf,
   encodeHandshakeFrame,
   encodeRecoveryRequest,
   type GroupCrypto,
@@ -828,12 +830,18 @@ async function liveManualPeer(
             throw new Error('No ordinary candidate expected')
           },
         }),
-        prepareBuild: async () => {
-          throw new Error('No ordinary builds expected')
-        },
-        adopt: async () => {
-          throw new Error('No ordinary adoption expected')
-        },
+        prepareBuild: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No ordinary builds expected')
+          },
+        ),
+        adopt: bindDurableClock(
+          Reflect.get(options.control ?? ports.control, durableClockOf),
+          async () => {
+            throw new Error('No ordinary adoption expected')
+          },
+        ),
         deliverWelcome: async () => {},
       })
     },

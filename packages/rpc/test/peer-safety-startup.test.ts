@@ -236,6 +236,7 @@ test('reauthorize throws before ready after persisted safety latches', async () 
   const release = Promise.withResolvers<void>()
   let restoring = false
   const crypto = createFakeCrypto({
+    durableClock: Reflect.get(mls, Symbol.for('@kumiai/rpc/durableClock')),
     localDID: 'alice',
     pending: {
       persistOpened: async () => {},
@@ -290,6 +291,7 @@ test.each(['enqueue', 'request', 'gather', 'to', 'resync'] as const)(
     }
     const release = Promise.withResolvers<void>()
     const crypto = createFakeCrypto({
+      durableClock: Reflect.get(mls, Symbol.for('@kumiai/rpc/durableClock')),
       localDID: 'alice',
       pending: {
         persistOpened: async () => {},

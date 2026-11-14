@@ -1,23 +1,17 @@
 import { createFullIdentity, randomIdentity } from '@kokuin/token'
-import {
-  commitKeyRotation,
-  computeHead,
-  decodeClientState,
-  encodeClientState,
-  ledgerEntryDigest,
-  restoreGroup,
-} from '@kumiai/mls'
+import { commitKeyRotation, decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
 import {
   asLogPosition,
+  bindDurableClock,
   type ControlSlot,
   commitTopic,
   controlBatch,
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
-  type GroupMLS,
   type GroupPeerParams,
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
@@ -48,20 +42,6 @@ import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWa
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
 )) as { FakeHub: new () => GroupPeerParams<Record<string, never>>['hub'] }
-const { createMemoryGroupMLS } = (await import(
-  new URL('../../rpc/test/fixtures/memory-group-mls.ts', import.meta.url).href
-)) as {
-  createMemoryGroupMLS(params: {
-    groupID: string
-    epoch: number
-    localDID: string
-    members: Array<string>
-    recoverySecret: Uint8Array
-    entryDigest: typeof ledgerEntryDigest
-    computeLedgerHead(ids: Array<string>): string
-    onSafetyHold: NonNullable<GroupMLS['onSafetyHold']>
-  }): GroupMLS & { restoreState(bytes: Uint8Array): void }
-}
 
 const frame = (commit: Uint8Array) =>
   encodeHandshakeFrame({
@@ -453,29 +433,17 @@ for (const mode of ['real-mls', 'double'] as const) {
           const ports = f.device.groups.ports(key)
           const control = ports.control
           const crypto = createGroupCrypto({ access: await f.registry.access(key.groupID) })
-          const mls =
-            mode === 'real-mls'
-              ? new Proxy(
-                  await createRegistryGroupMLS({
-                    registry: f.registry,
-                    key,
-                    recovery: f.environment,
-                    target: { targetID: 'hub', topicID: 'commits' },
-                    identity: f.identity,
-                    entrySlot: createLedgerEntrySlot(),
-                  }),
-                  {},
-                )
-              : createMemoryGroupMLS({
-                  groupID,
-                  epoch: Number(handle.epoch),
-                  localDID: f.identity.id,
-                  members: [f.identity.id],
-                  recoverySecret: handle.state.keySchedule.exporterSecret,
-                  entryDigest: ledgerEntryDigest,
-                  computeLedgerHead: (ids) => toB64U(computeHead({ groupID, entryIDs: ids })),
-                  onSafetyHold: (latch) => capability.onSafetyHold(key, latch),
-                })
+          const mls = new Proxy(
+            await createRegistryGroupMLS({
+              registry: f.registry,
+              key,
+              recovery: f.environment,
+              target: { targetID: 'hub', topicID: 'commits' },
+              identity: f.identity,
+              entrySlot: createLedgerEntrySlot(),
+            }),
+            {},
+          )
           if ('restoreState' in mls && typeof mls.restoreState === 'function')
             mls.restoreState(memoryModel(handle).serializeState())
           const validation = createControlValidationPort({
@@ -512,12 +480,12 @@ for (const mode of ['real-mls', 'double'] as const) {
             control,
             validation,
             readEvidence: () => f.device.groups.readEvidence(key),
-            prepareBuild: async () => {
+            prepareBuild: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
               throw new Error('Saved work must not rebuild')
-            },
-            adopt: async () => {
+            }),
+            adopt: bindDurableClock(Reflect.get(access, durableClockOf), async () => {
               throw new Error('Delivery poison must not adopt')
-            },
+            }),
             deliverWelcome: async () => {},
             anchorStore: ports.anchor,
             appCursorStore: ports.cursor,

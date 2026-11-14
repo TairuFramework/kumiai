@@ -1,6 +1,8 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import {
   APP_TOPIC_LABEL,
+  bindDurableClock,
+  durableClockOf,
   encodeAppAAD,
   frameID,
   type GroupProcedureHandlers,
@@ -94,12 +96,12 @@ async function setup(mode: 'real-mls' | 'double', name: string) {
             restoreCandidate: (bytes) => restoreHost(f, bytes),
           }),
           readEvidence: () => f.device.groups.readEvidence(key),
-          prepareBuild: async () => {
+          prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
             throw new Error('Unexpected control build')
-          },
-          adopt: async () => {
+          }),
+          adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
             throw new Error('Unexpected peer adoption')
-          },
+          }),
           deliverWelcome: async () => {},
         })
       },

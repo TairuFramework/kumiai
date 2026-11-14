@@ -143,7 +143,14 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
       await seedBuiltOperation(first, buildLedgerCommit(first, ['token']))
       const second = makeMLSPeer(hub, 'alice', secret, {
         restartOf: first,
-        crypto: lie(createDurableTestCrypto({ epoch: 1, localDID: 'alice' }), offset),
+        crypto: lie(
+          createDurableTestCrypto({
+            epoch: 1,
+            localDID: 'alice',
+            durableClock: first.database.clock('alice'),
+          }),
+          offset,
+        ),
       })
       await flush(200)
 

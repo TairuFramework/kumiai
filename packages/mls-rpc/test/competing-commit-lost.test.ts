@@ -326,6 +326,20 @@ async function setup(
     const current = fixture.device.groups.ports(key)
     const registryAccess = await fixture.registry.access(key.groupID)
     const controlAccess = registryAccess
+    const currentBuild =
+      Reflect.get(build, durableClockOf) === Reflect.get(registryAccess, durableClockOf)
+        ? build
+        : createControlBuildPort({
+            access: registryAccess,
+            control: current.control,
+            resolveBuild: async () => {
+              builds++
+              if (material !== undefined) return { kind: 'invite', ...material }
+              return { kind: 'rotation' }
+            },
+            now: Date.now,
+            newID: () => crypto.randomUUID(),
+          })
     const mls = await makeMLS()
     const binding = controlBatch(mls)
     expect(binding).toBeDefined()
@@ -356,7 +370,7 @@ async function setup(
       appOutbox: current.outbox,
       appPublication: createRegistryAppPublication(registryAccess),
       appOutboxLimit: 16,
-      prepareBuild: build.prepareBuild,
+      prepareBuild: currentBuild.prepareBuild,
       validation: createControlValidationPort({
         access: controlAccess,
         identity: local.identity,

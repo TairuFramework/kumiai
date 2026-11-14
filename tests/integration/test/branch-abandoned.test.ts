@@ -1,10 +1,12 @@
 import { decodeClientState, type GroupHandle, restoreGroup } from '@kumiai/mls'
 import { InvalidCandidateError } from '@kumiai/mls-rpc'
 import {
+  bindDurableClock,
   checkpointTopic,
   decodeCommitFrame,
   decodeHandshakeFrame,
   digestAppliedCommit,
+  durableClockOf,
   RETAINED_EPOCHS_DEFAULT,
   rendezvousTopic,
 } from '@kumiai/rpc'
@@ -221,6 +223,9 @@ async function startPeerOwner(
           },
         },
       }
+      const clock = Reflect.get(ports.control, durableClockOf)
+      bindDurableClock(clock, access)
+      bindDurableClock(clock, access.pending)
       let releaseBuild: ((id: string) => void) | undefined
       bindControlCommands(access, {
         releaseBuild: (id) => releaseBuild?.(id),
@@ -266,9 +271,9 @@ async function startPeerOwner(
           ? createRecoveryOnlyCrypto(options.mls, access.pending, access.keyRetention)
           : createGroupCrypto({ access }),
         control: ports.control,
-        prepareBuild: async () => {
+        prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
           throw new Error('No operations are queued')
-        },
+        }),
         validation: createControlValidationPort({
           access,
           identity: fixture.identity,

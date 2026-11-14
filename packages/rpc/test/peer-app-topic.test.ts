@@ -73,6 +73,7 @@ function makeRoomPeer(
   const epoch = options.epoch ?? 1
   const crypto = createDurableTestCrypto({ epoch, localDID })
   const mls = createMemoryGroupMLS({
+    durableClock: crypto.durableClock,
     recoverySecret,
     epoch,
     localDID,

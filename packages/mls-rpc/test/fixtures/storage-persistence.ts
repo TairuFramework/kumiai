@@ -99,7 +99,6 @@ import { requireValue } from './require-value.js'
 import { createSealedControlAccess } from './sealed-control-access.js'
 import {
   buildSealedMemoryOperation,
-  memoryModel,
   restoreMemoryControlHandle,
   restoreMemoryControlSource,
   sealedMemoryValidation,
@@ -1378,24 +1377,11 @@ export async function createControlCrashHarness(
             identity,
             entrySlot,
           })
-        : mode === 'double'
-          ? new Proxy(memoryModel(initialHandle), {
-              get(_target, property) {
-                if (property === 'readRecoverySource')
-                  return async () => {
-                    const value = await source()
-                    return value
-                  }
-                const current = memoryModel(host.live())
-                const value = Reflect.get(current, property)
-                return typeof value === 'function' ? value.bind(current) : value
-              },
-            })
-          : createGroupMLS({
-              ...testGroupMLSDependencies(host.access, control),
-              identity,
-              entrySlot,
-            })
+        : createGroupMLS({
+            ...testGroupMLSDependencies(host.access, control),
+            identity,
+            entrySlot,
+          })
     const validation = registryBound
       ? createControlValidationPort({ access, identity, restoreCandidate, options })
       : mode === 'double'
@@ -1425,19 +1411,17 @@ export async function createControlCrashHarness(
           validation,
           adopt: bindDurableClock(groupDurableVersion(groups, key.groupID), adoptControl),
           appOutbox: groups.ports(key).outbox,
-          appPublication: {
+          appPublication: bindDurableClock(groupDurableVersion(groups, key.groupID), {
             assertRoot: () => {},
             snapshot: async () => null,
             prepare: async () => {
               throw new Error('This control fixture has no application publisher')
             },
-          },
+          }),
           appOutboxLimit: 128,
           appCursorStore: groups.ports(key).cursor,
           readEvidence: () => groups.readEvidence(key),
-          // Anchor staging has its own durable owner; it must not move the guarded MLS row.
-          anchorStore: groups.ports(registryBound ? key : { groupID: 'group-B', incarnation: 1 })
-            .anchor,
+          anchorStore: groups.ports(key).anchor,
           localDID: identity.id,
           protocols: {},
           handlers: {},
@@ -1509,8 +1493,8 @@ export async function createControlCrashHarness(
       let slot: ControlSlot | undefined
       let expected: AdoptionExpected | undefined
       const preparation = createControlBuildPort({
-        access: host.access,
-        control,
+        access: { ...host.access },
+        control: { ...control },
         build: buildHost,
         rotate: mode === 'double' ? buildSealedMemoryOperation : undefined,
         restoreCandidate,
@@ -1523,14 +1507,11 @@ export async function createControlCrashHarness(
             ledgerEntries,
           })
         },
-        saveBuilt: bindDurableClock(
-          groupDurableVersion(groups, key.groupID),
-          async (_intent, value, source) => {
-            slot = value
-            expected = source
-            return 'saved'
-          },
-        ),
+        saveBuilt: async (_intent, value, source) => {
+          slot = value
+          expected = source
+          return 'saved'
+        },
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })

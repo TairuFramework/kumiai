@@ -19,9 +19,11 @@ import type {
   RecoveryEvent,
 } from '@kumiai/rpc'
 import {
+  bindDurableClock,
   commitTopic,
   decodeCommitFrame,
   decodeHandshakeFrame,
+  durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
@@ -1309,12 +1311,15 @@ describe('registry peer recovery coordination', () => {
                 },
               }),
               readEvidence: () => f.device.groups.readEvidence(key),
-              prepareBuild: async () => {
-                throw new Error('No own build expected')
-              },
-              adopt: async () => {
+              prepareBuild: bindDurableClock(
+                Reflect.get(ports.control, durableClockOf),
+                async () => {
+                  throw new Error('No own build expected')
+                },
+              ),
+              adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
                 throw new Error('No own adoption expected')
-              },
+              }),
               deliverWelcome: async () => {},
             })
           },

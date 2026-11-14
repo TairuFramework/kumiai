@@ -7,7 +7,13 @@ import {
   ownApplicationGeneration,
   restoreGroup,
 } from '@kumiai/mls'
-import { forkEventID, type GroupPeer, type LogHub } from '@kumiai/rpc'
+import {
+  bindDurableClock,
+  durableClockOf,
+  forkEventID,
+  type GroupPeer,
+  type LogHub,
+} from '@kumiai/rpc'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { AppOutboxAcceptance, AppOutboxAcceptanceParams } from '../../rpc/lib/app-outbox.js'
@@ -1362,12 +1368,12 @@ test.each([
           },
         }),
         readEvidence: async () => base.device.groups.readEvidence(key),
-        prepareBuild: async () => {
+        prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
           throw new Error('No build expected')
-        },
-        adopt: async () => {
+        }),
+        adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
           throw new Error('No adoption expected')
-        },
+        }),
         deliverWelcome: async () => {},
       })
       return typedPeer

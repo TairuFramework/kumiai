@@ -1,4 +1,5 @@
 import type { LogHub } from '@kumiai/rpc'
+import { bindDurableClock, durableClockOf } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
@@ -102,18 +103,18 @@ for (const mode of ['real-mls', 'double'] as const) {
       appOutbox: ports.outbox,
       appPublication: createRegistryAppPublication(access),
       appOutboxLimit: 16,
-      prepareBuild: async () => {
+      prepareBuild: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
         throw new Error('Unexpected control work')
-      },
+      }),
       validation: {
         restoreValidation: async () => {
           throw new Error('Unexpected validation')
         },
       },
       readEvidence: () => fixture.device.groups.readEvidence(group.key),
-      adopt: async () => {
+      adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
         throw new Error('Unexpected adoption')
-      },
+      }),
       deliverWelcome: async () => {},
     })
     const sender = createGroupPeer({

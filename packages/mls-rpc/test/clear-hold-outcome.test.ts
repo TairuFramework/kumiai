@@ -1,6 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import {
   APP_TOPIC_LABEL,
+  bindDurableClock,
   encodeAppAAD,
   type GroupCrypto,
   type LogHub,
@@ -11,6 +12,7 @@ import { describe, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlValidationPort } from '../src/control-validation.js'
+import { groupDurableVersion } from '../src/durable-clock.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
 import { StorageOutcomeUnknownError } from '../src/persistence-errors.js'
 import { registrySafety } from '../src/registry/safety.js'
@@ -21,6 +23,7 @@ import {
 } from './fixtures/ownership-context.js'
 import { createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture } from './fixtures/registry.js'
+import { nextChange } from './fixtures/storage-seed.js'
 import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const { FakeHub } = (await import(
@@ -108,19 +111,25 @@ for (const context of ['supplied', 'absent'] as const) {
           entrySlot: createLedgerEntrySlot(),
         })
         const epoch = (await f.registry.access(key.groupID)).epoch()
-        const pending = new Map<string, PendingAppFrame>()
+        const clock = groupDurableVersion(f.device.groups, key.groupID)
         const reader = createFakeCrypto({
           epoch,
           localDID: f.identity.id,
-          pending: {
-            persistOpened: async (_state, record) => {
-              pending.set(record.frame.id, record)
+          pending: bindDurableClock(clock, {
+            persistOpened: async (_state: Uint8Array, record: PendingAppFrame) => {
+              await f.device.groups.transition(
+                await nextChange(f.device.groups, key.groupID, crypto.randomUUID()),
+                (stores) => stores.incarnation(1).pending.put([record]),
+              )
             },
-            list: async () => [...pending.values()],
-            complete: async (id) => {
-              pending.delete(id)
+            list: () => capability.entry.read(key.groupID, (reads) => reads.pendingFrames(1)),
+            complete: async (id: string) => {
+              await f.device.groups.transition(
+                await nextChange(f.device.groups, key.groupID, crypto.randomUUID()),
+                (stores) => stores.incarnation(1).pending.complete([id]),
+              )
             },
-          },
+          }),
         })
         const sender = createFakeCrypto({ epoch, localDID: randomIdentity().id })
         const hub = new FakeHub()
@@ -159,8 +168,8 @@ for (const context of ['supplied', 'absent'] as const) {
             options: f.environment.options,
             restoreCandidate: unexpected,
           }),
-          prepareBuild: unexpected,
-          adopt: unexpected,
+          prepareBuild: bindDurableClock(clock, unexpected),
+          adopt: bindDurableClock(clock, unexpected),
           deliverWelcome: unexpected,
           readEvidence: () => f.device.groups.readEvidence(key),
         })

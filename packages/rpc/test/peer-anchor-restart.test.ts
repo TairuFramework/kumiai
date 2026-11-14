@@ -74,6 +74,7 @@ function makeRoomPeer(
   const mls =
     options.mls ??
     createMemoryGroupMLS({
+      durableClock: crypto.durableClock,
       recoverySecret,
       epoch: 1,
       localDID,

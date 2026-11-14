@@ -6,7 +6,9 @@ import {
   withCommitPermit,
 } from '@kumiai/mls'
 import {
+  bindDurableClock,
   commitTopic,
+  durableClockOf,
   type InternalOperations,
   type LogHub,
   OperationRejectedError,
@@ -97,16 +99,19 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
       localDID: fixture.identity.id,
       protocols: {},
       handlers: {},
-      prepareBuild: async (operation) => ({
-        kind: 'rejected',
-        operation,
-        reason: 'No host candidate',
-      }),
+      prepareBuild: bindDurableClock(
+        Reflect.get(ports.control, durableClockOf),
+        async (operation) => ({
+          kind: 'rejected',
+          operation,
+          reason: 'No host candidate',
+        }),
+      ),
       validation: { restoreValidation: async () => null },
       readEvidence: async () => fixture.device.groups.readEvidence(f.key),
-      adopt: async () => {
+      adopt: bindDurableClock(Reflect.get(ports.control, durableClockOf), async () => {
         throw new Error('No candidate to adopt')
-      },
+      }),
       deliverWelcome: async () => {},
     })
     try {
@@ -415,23 +420,26 @@ describe.each(['real-mls', 'double'] as const)('%s auto-rotation', (mode) => {
             handlers: {},
             onOutcome,
             onControlPublishError: publishErrors,
-            prepareBuild: async (...args) => {
-              const result = await buildPort.prepareBuild(...args)
-              preparations.push(result.kind)
-              if (uncertain && result.kind === 'saved') {
-                // r28h: unreadable occurrence before the first rotation handoff.
-                rotationTopic =
-                  options.recoveryTarget?.topicID ??
-                  commitTopic(await options.mls.exportRecoverySecret())
-                await publish({
-                  topicID: rotationTopic,
-                  senderDID: 'hub-copy',
-                  retain: 'log',
-                  payload: new Uint8Array([255]),
-                })
-              }
-              return result
-            },
+            prepareBuild: bindDurableClock(
+              Reflect.get(ports.control, durableClockOf),
+              async (...args) => {
+                const result = await buildPort.prepareBuild(...args)
+                preparations.push(result.kind)
+                if (uncertain && result.kind === 'saved') {
+                  // r28h: unreadable occurrence before the first rotation handoff.
+                  rotationTopic =
+                    options.recoveryTarget?.topicID ??
+                    commitTopic(await options.mls.exportRecoverySecret())
+                  await publish({
+                    topicID: rotationTopic,
+                    senderDID: 'hub-copy',
+                    retain: 'log',
+                    payload: new Uint8Array([255]),
+                  })
+                }
+                return result
+              },
+            ),
             validation: api.createControlValidationPort({
               access,
               identity: fixture.identity,

@@ -32,6 +32,12 @@ say there that implementing them obliges running this suite. If you arrived here
 Further suites cover anchor, outbox, checkpoint, recovery, safety, ownership and device storage contracts.
 See the exported harness types in `src/index.ts` for each adapter's required members.
 
+`createVersionedDoubles()` supplies a shared clock for portable doubles.
+Peer instrumentation lives at `@kumiai/rpc-conformance/testing`.
+It rejects mixed brands and requires explicit function bindings.
+It instruments object methods, nested writer ports and returned callbacks.
+Unfinished opaque calls conservatively invalidate every clock snapshot.
+
 For the two consumer-port suites, `label` prefixes the describe block and names the implementation.
 `createGroup(size, id)` is called once per case, with a unique `id` so an implementation keyed by
 group id gets a clean one.

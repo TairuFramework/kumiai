@@ -18,7 +18,7 @@ export function bindDurableClock<TWriter extends object>(
   if (previous === undefined)
     Object.defineProperty(owner, durableClockOf, {
       value: clock,
-      enumerable: true,
+      enumerable: false,
       configurable: true,
     })
   return owner as TWriter & { [durableClockOf]: DurableClock }

@@ -2,8 +2,10 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import * as Mls from '@kumiai/mls'
 import {
   asLogPosition,
+  bindDurableClock,
   controlBatch,
   digestAppliedCommit,
+  durableClockOf,
   encodeAppAAD,
   frameID,
   PeerRemovedError,
@@ -245,7 +247,7 @@ test('adoption rechecks terminal admission after its safety read before restore'
   let terminal = false
   const restore = vi.fn(f.restoreCandidate)
   const port = createControlAdoptionPort({
-    access: {
+    access: bindDurableClock(Reflect.get(f.host.access, durableClockOf), {
       ...f.host.access,
       admission: () =>
         terminal ? { epoch: 0, admissible: false, reason: 'terminal' } : f.host.access.admission(),
@@ -255,7 +257,7 @@ test('adoption rechecks terminal admission after its safety read before restore'
         await release.promise
         return result
       },
-    },
+    }),
     control: f.store.control,
     restoreCandidate: restore,
   })

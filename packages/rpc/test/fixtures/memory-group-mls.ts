@@ -34,7 +34,7 @@ import type {
   RosterEntry,
 } from '../../src/crypto.js'
 import type { LogPosition } from '../../src/cursor.js'
-import { bindDurableClock } from '../../src/durable-clock.js'
+import { bindDurableClock, type DurableClock } from '../../src/durable-clock.js'
 import {
   ControlWriteNotCommittedError,
   GroupSafetyHeldError,
@@ -266,6 +266,7 @@ function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Arra
 }
 
 export type MemoryGroupMLSOptions = {
+  durableClock?: DurableClock
   openEntries?: GroupCrypto['openEntries']
   controllerLog?: MemoryControllerLog
   deliveredCopyError?: new (message?: string, options?: ErrorOptions) => Error
@@ -822,6 +823,9 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
   const hostDB =
     options.hostDB ??
     createMemoryHostDatabase({
+      ...(options.durableClock === undefined
+        ? {}
+        : { durableClock: { storageID, clock: options.durableClock } }),
       readIdentity: (state, key) => decodeMemoryGroupIdentity(state, key, recoverySecret),
     })
   hostDB.bindIdentity(storageID, (state, key) =>

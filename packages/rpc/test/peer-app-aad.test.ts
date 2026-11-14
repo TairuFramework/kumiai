@@ -39,6 +39,7 @@ function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>)
     },
   }
   const mls = createMemoryGroupMLS({
+    durableClock: crypto.durableClock,
     recoverySecret: new Uint8Array(32).fill(91),
     localDID,
     epoch: 1,

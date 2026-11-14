@@ -9,6 +9,7 @@ import {
   type AdoptionWrite,
   asLogPosition,
   type ControlSlot,
+  durableClockOf,
   type Operation,
   type OwnOccurrence,
 } from '@kumiai/rpc'
@@ -76,7 +77,10 @@ export async function controlAdoptionFixture() {
       candidate: encodeClientState(rotation.newGroup.state),
     }),
   }
+  const clock = Reflect.get(store, durableClockOf)
+  const beforeBuild = clock.current()
   expect(await store.saveBuilt(intent, slot, source, 'build')).toBe('saved')
+  expect(clock.current(), 'committed saveBuilt advances its clock').toBeGreaterThan(beforeBuild)
   const proof: OwnOccurrence = {
     source: (await store.readEvidence()).source,
     coverage: 'complete',
