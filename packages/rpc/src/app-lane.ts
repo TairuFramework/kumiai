@@ -27,10 +27,12 @@ import {
 } from './crypto.js'
 import {
   asLogPosition,
+  assertLogPosition,
   compareLogPositions,
   InvalidLogPositionError,
   type LogPosition,
 } from './cursor.js'
+import type { DeliveryWalk } from './delivery-walk.js'
 import { GroupSafetyHeldError, PeerDisposedError } from './errors.js'
 import type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
 import { type BusHandlerMaps, groupHandlerMetadata } from './handlers.js'
@@ -119,6 +121,8 @@ type ReportPrunedWindowParams = {
 export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
   completion: HandlerCompletion<TTx>
   batch?: AppBatchBinding
+  /** Drain staging supplies its delivery proof without changing ordinary app delivery. */
+  deliveryWalk?: DeliveryWalk
   openedHandler?: OpenedAppHandler<TTx>
   mux: HubMux
   crypto: GroupCrypto
@@ -296,13 +300,14 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
    * (below) and dispensed epoch by epoch as the commit walk passes through it.
    */
   let segment = new Map<string, Array<AppFrame>>()
+  const deliveryWalk = params.deliveryWalk
   let segmentGeneration = 0
   let openCancellation = new AbortController()
   const pendingRecords: Array<PendingAppFrame> = []
   // Buffer resets must not reopen consumed frames whose saved records still need reloading.
   const openedFrameIDs = new Set<string>()
   const finishingRecords = new Set<Promise<void>>()
-  const deliveringRecords = new Set<Promise<void>>()
+  const deliveringRecords = new Set<Promise<unknown>>()
   let openedFailure: unknown
   let deliveryHandedOff = false
   let openedReleased = false
@@ -643,6 +648,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         accepted: stored != null ? asLogPosition(stored) : null,
       }
       cursors.set(topicID, cursor)
+      deliveryWalk?.register(
+        { ...params.groupKey, topicID, protocol: name, anchorEpoch: at.epoch },
+        cursor.position,
+      )
     }
     return { frames, cursor }
   }
@@ -652,6 +661,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     for (const push of staged.get(topicID) ?? []) caughtUpTimes.delete(push.frame)
     segment.delete(topicID)
     cursors.delete(topicID)
+    deliveryWalk?.forget(topicID)
     coverage.delete(topicID)
     provenThrough.delete(topicID)
     staged.delete(topicID)
@@ -680,6 +690,46 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       .map(({ anchor }) => anchor),
     anchor(),
   ]
+
+  const registerDeliverySegments = (): void => {
+    if (deliveryWalk === undefined) return
+    for (const at of activeAnchors()) {
+      for (const name of Object.keys(protocols)) {
+        deliveryWalk.register({
+          ...params.groupKey,
+          topicID: protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name }),
+          protocol: name,
+          anchorEpoch: at.epoch,
+        })
+      }
+    }
+  }
+  const observeDelivery = (message: StoredMessage, via: 'push' | 'fetch'): void => {
+    if (deliveryWalk === undefined || crypto.pending == null || openedOnly || disposed) return
+    const position = via === 'push' ? message.logPosition : message.sequenceID
+    try {
+      assertLogPosition(position)
+    } catch {
+      return
+    }
+    registerDeliverySegments()
+    const id = frameID(message.topicID, message.payload)
+    if (
+      openedFrameIDs.has(id) ||
+      pendingRecords.some((record) => record.frame.id === id) ||
+      completedIDs.has(id) ||
+      (segment.get(message.topicID) ?? []).some(
+        (frame) => frame.ref?.id === id && frame.sealed.state !== 'sealed',
+      )
+    )
+      return
+    const completed = cursors.get(message.topicID)?.position
+    if (completed != null && position <= completed) return
+    deliveryWalk.observe(message.topicID, position, id)
+  }
+  registerDeliverySegments()
+  const stopObservingDelivery =
+    deliveryWalk === undefined ? undefined : mux.observeIngress(observeDelivery)
 
   const expireTopics = (): void => {
     const active = new Set(
@@ -727,6 +777,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     try {
       const topics = await runAppLane(async () => {
         expireTopics()
+        registerDeliverySegments()
         const topics: Array<PullTopic> = []
         for (const at of activeAnchors()) {
           for (const name of Object.keys(protocols)) {
@@ -833,6 +884,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                 const fetched = cursor.fetched ?? cursor.position
                 if (fetched == null || compareLogPositions(position, fetched) > 0)
                   cursor.fetched = position
+                deliveryWalk?.traversed(topic.topicID, position)
                 continue
               }
               // A frame larger than an entire fresh budget cannot be legitimate.
@@ -879,7 +931,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                 crypto.pending != null,
               )
               cursor.accepted = position
+              deliveryWalk?.traversed(topic.topicID, position)
+              if (restored != null || oversized || normalizeDID(message.senderDID) === localDID)
+                deliveryWalk?.settled(topic.topicID, frameID(topic.topicID, message.payload))
             }
+            if (result.gap && result.messages.length === 0 && result.head !== null)
+              deliveryWalk?.traversed(topic.topicID, result.head)
+            deliveryWalk?.fetched(topic.topicID, result.head)
             return {
               ...topic,
               fetched: cursor.fetched ?? cursor.position,
@@ -973,11 +1031,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       .filter((record) => record.frame.protocol === name)
       .sort(
         (a, b) =>
+          a.frame.incarnation - b.frame.incarnation ||
           a.frame.segment - b.frame.segment ||
           compareLogPositions(a.frame.position, b.frame.position),
       )
 
   const blockedByEarlierSealed = (record: PendingAppFrame): boolean => {
+    if (deliveryWalk !== undefined && !deliveryWalk.eligible(record)) return true
     for (const [topicID, cursor] of cursors) {
       if (cursor.protocol !== record.frame.protocol) continue
       if (
@@ -1014,8 +1074,15 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     if (advance) await coverageBinding?.advance()
   }
 
-  const deliverRecord = async (record: PendingAppFrame): Promise<void> => {
+  const deliverRecord = async (
+    record: PendingAppFrame,
+    version: number | undefined,
+  ): Promise<boolean> => {
+    let admitted = false
     const invoke = async () => {
+      // Claims can wait behind another owner's handler. Revalidate in its synchronous callback.
+      if (!openedOnly && version !== deliveryWalk?.version()) return
+      admitted = true
       if (openedHandler === undefined) throw new TypeError('Opened handler required')
       await openedHandler.deliver(record)
       let delay = 100
@@ -1049,7 +1116,11 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       }
     }
     if (params.claimOpened === undefined) await invoke()
-    else if (!(await params.claimOpened(record, invoke))) await finishRecord(record)
+    else if (!(await params.claimOpened(record, invoke))) {
+      await finishRecord(record)
+      return true
+    }
+    return admitted
   }
 
   const scheduleWorker = (name: string, delay = 0): void => {
@@ -1073,17 +1144,21 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         try {
           while (!disposed && !deliveryHandedOff) {
             const record = orderedRecords(name)[0]
-            if (
-              record == null ||
-              protocols[record.frame.protocol] == null ||
-              (!openedOnly && (await runAppLane(async () => blockedByEarlierSealed(record))))
-            )
-              break
-            if (disposed || deliveryHandedOff) break
-            const delivery = deliverRecord(record)
+            if (record == null || protocols[record.frame.protocol] == null) break
+            const admission = openedOnly
+              ? { blocked: false, version: undefined }
+              : await runAppLane(async () => ({
+                  blocked: blockedByEarlierSealed(record),
+                  version: deliveryWalk?.version(),
+                }))
+            if (admission.blocked || disposed || deliveryHandedOff) break
+            const delivery = deliverRecord(record, admission.version)
             deliveringRecords.add(delivery)
             try {
-              await delivery
+              if (!(await delivery)) {
+                worker.requested = deliveryWalk?.eligible(record) ?? false
+                break
+              }
               worker.backoff = 1000
             } catch (error) {
               if (params.openedFailureSignal?.aborted) openedFailure = error
@@ -1413,6 +1488,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           await runAppLane(async () => {
             // Proven plaintext survives a reset, while old suffixes never enter its new generation.
             for (const result of results) {
+              if (result.kind !== 'held') {
+                const ref = result.kind === 'opened' ? result.record.frame : result.frame
+                deliveryWalk?.settled(ref.topicID, ref.id)
+              }
               if (
                 result.kind === 'opened' &&
                 !pendingRecords.some((record) => record.frame.id === result.record.frame.id)
@@ -1691,6 +1770,14 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       reportUnknown(record)
       if (!pendingRecords.some((item) => item.frame.id === record.frame.id)) {
         pendingRecords.push(record)
+        deliveryWalk?.register({
+          groupID: record.frame.groupID,
+          incarnation: record.frame.incarnation,
+          protocol: record.frame.protocol,
+          topicID: record.frame.topicID,
+          anchorEpoch: record.frame.segment,
+        })
+        deliveryWalk?.settled(record.frame.topicID, record.frame.id)
       }
       const buffered = segment
         .get(record.frame.topicID)
@@ -1887,6 +1974,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     },
     dispose: (): void => {
       disposed = true
+      stopObservingDelivery?.()
       for (const finish of openingPauses) finish()
       coverageBinding?.unbind()
       coverageBinding = undefined
@@ -1910,6 +1998,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       openCancellation.abort(new Error('App lane generation changed'))
       openCancellation = new AbortController()
       segmentGeneration += 1
+      registerDeliverySegments()
       coverage = new Map()
       provenThrough.clear()
       cancelBusyRetry?.()
