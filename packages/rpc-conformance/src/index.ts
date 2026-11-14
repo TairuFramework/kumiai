@@ -181,6 +181,7 @@ export {
   type GroupMLSConformanceParams,
   testForkRecoveryConformance,
   testGroupMLSConformance,
+  testReceivedAdmissionConformance,
 } from './group-mls.js'
 export {
   assertCorruptStorageRecovery,

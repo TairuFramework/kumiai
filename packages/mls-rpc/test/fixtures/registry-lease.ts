@@ -39,6 +39,7 @@ import type {
 } from '../../src/registry/types.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import * as testing from '../../src/testing.js'
+import { testAdmission } from './admission.js'
 import { applyManagedCommit } from './managed-commit.js'
 import { switchRecovery } from './managed-recovery.js'
 import { loadLifecyclePipelineFixture } from './real-group.js'
@@ -211,6 +212,7 @@ export async function createRegistryLeaseFixture(
           target: { targetID: 'lease-hub', topicID: 'lease-commits' },
         })
         const removal = await mls.processCommit({
+          admission: testAdmission,
           commit,
           context: {
             adoption: (candidate) => ({

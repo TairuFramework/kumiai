@@ -33,6 +33,7 @@ import {
   gateRegistryMaintenance,
   registryLeaseSnapshot,
 } from '../src/testing.js'
+import { testAdmission } from './fixtures/admission.js'
 import { observeKDF } from './fixtures/crypto-primitives.js'
 import { orderedCoverage } from './fixtures/handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
@@ -80,6 +81,7 @@ async function removal(
     return () =>
       mls
         .processCommit({
+          admission: testAdmission,
           commit,
           context: {
             adoption: (staged) => ({
@@ -106,6 +108,7 @@ async function removal(
     batch
       .run({
         source: 'removal',
+        admission: testAdmission,
         prepare: async (scope) => {
           const epoch = await scope.readEpoch()
           return scope.prepareCommit({

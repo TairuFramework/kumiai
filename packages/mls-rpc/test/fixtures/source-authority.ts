@@ -91,6 +91,7 @@ import {
   gateRegistryMaintenance,
   registryLeaseSnapshot,
 } from '../../src/testing.js'
+import { testAdmission } from './admission.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
 import { createCapturedFormerMember, createForkRecoveryRealFixture } from './captured-recovery.js'
 import { provisionDevicePackage } from './device-packages.js'
@@ -517,6 +518,7 @@ export async function createSourceAuthorityFixture(
   async function process(commit: Uint8Array) {
     const epoch = access.epoch()
     return await mls.processCommit({
+      admission: testAdmission,
       commit,
       context: {
         adoption: (staged) => ({

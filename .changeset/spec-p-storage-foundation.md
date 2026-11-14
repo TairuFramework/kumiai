@@ -178,3 +178,6 @@ Disposal removes epoch and hub-event listeners. Hub-client now depends on `@kumi
 `HandleAccess.keyRetention` and `UnmanagedHandleAccess.keyRetention` are required snapshots of the configured receive-key window. Crypto copies the snapshot; replacements with different retention are refused before installation. Peers reject retention above 32.
 
 Expose groupDurableVersion and propagate the provider clock through durable adapters. Count every committed group write independently of state CAS.
+
+Admit received epoch eviction at the MLS persist boundary. Refusal rolls back candidate state without saving or zeroing source secrets.
+Managed access and portable access paired with pending storage require admission for evicting commits. Unobligated portable access remains compatible.

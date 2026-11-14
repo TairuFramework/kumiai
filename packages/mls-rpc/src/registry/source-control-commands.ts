@@ -576,6 +576,7 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
           params.configuration,
           created,
           (notify) => notifications.push(notify),
+          local.execution,
         ),
     }
     if (params.execution?.admission !== undefined) setAdmission(request, params.execution.admission)
@@ -614,6 +615,7 @@ async function runOwned<TName extends keyof ControlCommands>(
   configuration?: BuildConfiguration,
   created?: Set<string>,
   deferNotifications?: (notify: () => void) => void,
+  execution?: AdmissionExecution,
 ): Promise<ControlCommands[TName]['output']> {
   const input = copyControlInput(command, value)
   const { access, control } = context
@@ -625,6 +627,7 @@ async function runOwned<TName extends keyof ControlCommands>(
     const commitInput = input as ManagedCommitInput
     result = await processOwnedCommit({
       access,
+      admission: execution?.admission,
       control,
       identity: context.identity,
       entrySlot: configuration.entrySlot,

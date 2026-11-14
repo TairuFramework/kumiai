@@ -22,6 +22,7 @@ import {
   registryLeaseSnapshot,
   setReceiveCapacity,
 } from '../src/testing.js'
+import { testAdmission } from './fixtures/admission.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRegistryLeaseFixture } from './fixtures/registry-lease.js'
 import { requireValue } from './fixtures/require-value.js'
@@ -87,6 +88,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const attempt = () =>
         requireValue(binding).run({
           source: 'removal',
+          admission: testAdmission,
           prepare: async (scope) => {
             const epoch = await scope.readEpoch()
             return scope.prepareCommit({

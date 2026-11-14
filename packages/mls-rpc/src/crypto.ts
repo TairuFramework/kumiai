@@ -26,6 +26,7 @@ import type {
   OpenAppResult,
   PendingAppFrames as RegistryPendingFrames,
 } from './persistence-types.js'
+import { bindAdmissionAccess } from './registry/admission-configuration.js'
 import type { RegistryHandleAccess } from './registry/types.js'
 import { createRegistryGroupCrypto } from './registry-crypto.js'
 import { assertNotTerminal } from './terminal-admission.js'
@@ -205,6 +206,8 @@ export function createGroupCrypto(
 
 function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
   const { access, pending } = params
+  if (pending !== undefined)
+    bindAdmissionAccess(access, { mode: 'portable-obligated', lifecycleGeneration: 0 })
   const base = createGroupCryptoBase(params)
   return {
     ...base,

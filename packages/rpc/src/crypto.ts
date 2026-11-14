@@ -15,7 +15,7 @@ export type GroupCryptoUnwrapParams = {
   frame?: PreOpenAppFrameRef
 }
 
-import type { AdmissionContext } from './admission.js'
+import type { AdmissionContext, AppDrainPrerequisite } from './admission.js'
 import type { SafetyHold } from './control/safety.js'
 import type {
   AdoptionExpected,
@@ -212,16 +212,27 @@ export type RecoveryCommitValidation = {
   refusal?: RecoveryRefusalReason
   refusalAuthority?: 'authenticated-commit'
 }
-export type ProcessCommitResult = {
-  /** The state was adopted and saved, including self-removal without an epoch advance. */
-  applied: boolean
-  advanced: boolean
-  epochBefore: number
-  epochAfter: number
-  refusal?: RecoveryRefusalReason
-  /** Unavailable requires no adoption, no advance and equal before/after epochs. */
-  validation?: 'unavailable'
-}
+export type ProcessCommitResult =
+  | {
+      applied: false
+      advanced: false
+      prerequisite: AppDrainPrerequisite
+      epochBefore?: never
+      epochAfter?: never
+      refusal?: never
+      validation?: never
+    }
+  | {
+      prerequisite?: never
+      /** The state was adopted and saved, including self-removal without an epoch advance. */
+      applied: boolean
+      advanced: boolean
+      epochBefore: number
+      epochAfter: number
+      refusal?: RecoveryRefusalReason
+      /** Unavailable requires no adoption, no advance and equal before/after epochs. */
+      validation?: 'unavailable'
+    }
 
 export type FrameEpochErrorParams = {
   frameEpoch: number

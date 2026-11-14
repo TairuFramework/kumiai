@@ -33,6 +33,7 @@ import { ReentrantOwnershipError } from '../src/persistence-errors.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { deferred } from '../src/runtime.js'
+import { testAdmission } from './fixtures/admission.js'
 import { authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import {
   createAsyncLocalOwnershipContext,
@@ -102,7 +103,7 @@ test.each(
       const apply = () => {
         const pending =
           path === 'ordinary'
-            ? mls.processCommit({ commit, context: { sealedEntries } })
+            ? mls.processCommit({ admission: testAdmission, commit, context: { sealedEntries } })
             : undefined
         if (pending !== undefined) {
           const admitted = { commit, sealedEntries }
@@ -115,7 +116,11 @@ test.each(
           .run({
             source: 'buffer-admission',
             prepare: (scope) => {
-              const pending = scope.prepareCommit({ commit, context: { sealedEntries } })
+              const pending = scope.prepareCommit({
+                admission: testAdmission,
+                commit,
+                context: { sealedEntries },
+              })
               const admitted = { commit, sealedEntries }
               admitted[field].fill(0)
               return pending
@@ -185,11 +190,12 @@ test.each(
       if (batch === undefined) throw new Error('Missing control batch')
       const pending =
         path === 'ordinary'
-          ? mls.processCommit({ commit, context: input })
+          ? mls.processCommit({ admission: testAdmission, commit, context: input })
           : batch
               .run({
                 source: 'adoption-getters',
-                prepare: (scope) => scope.prepareCommit({ commit, context: input }),
+                prepare: (scope) =>
+                  scope.prepareCommit({ admission: testAdmission, commit, context: input }),
               })
               .then((result) => result.value)
       await expect(pending).resolves.toMatchObject({ applied: true, advanced: false })
@@ -381,10 +387,12 @@ async function terminalFixture(context: boolean, mode: 'real-mls' | 'double' = '
     if (batch === undefined) throw new Error('Missing control batch')
     return batch.run({
       source: 'terminal-control',
+      admission: testAdmission,
       prepare: async (scope) => {
         const epoch = await scope.readEpoch()
         const snapshot = scope.control()
         return scope.prepareCommit({
+          admission: testAdmission,
           commit,
           context: {
             adoption: (staged) => ({
@@ -1179,13 +1187,13 @@ test.each(
       let retained: ReadyControlScope | undefined
       work =
         path === 'ordinary'
-          ? mls.processCommit({ commit, context: input })
+          ? mls.processCommit({ admission: testAdmission, commit, context: input })
           : controlBatch(mls)?.run({
               source: 'owned-delivery',
               prepare: async (scope) => {
                 retained = scope
                 await scope.exportSecret({ label: 'batch-topic' })
-                return scope.prepareCommit({ commit, context: input })
+                return scope.prepareCommit({ admission: testAdmission, commit, context: input })
               },
             })
       const milestone = await Promise.race([
@@ -1207,6 +1215,7 @@ test.each(
       const restores = f.restores()
       competitor = mls
         .processCommit({
+          admission: testAdmission,
           commit: removalCommit,
           context: {
             adoption: (staged) => ({
@@ -1255,7 +1264,11 @@ test.each(
         if (retained === undefined) throw new Error('Missing retained scope')
         await expect(retained.exportSecret({ label })).rejects.toThrow('scope has ended')
         await expect(
-          retained.prepareCommit({ commit: new Uint8Array(), context: {} }),
+          retained.prepareCommit({
+            admission: testAdmission,
+            commit: new Uint8Array(),
+            context: {},
+          }),
         ).rejects.toThrow('scope has ended')
         expect(derives).toBe(before)
       }

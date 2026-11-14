@@ -42,6 +42,7 @@ import * as entryCrypto from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import type { MemoryTransaction } from '../src/persistence-types.js'
+import { admissionOf } from '../src/registry/admission-configuration.js'
 import * as coldModule from '../src/registry/cold.js'
 import * as liveSendModule from '../src/registry/live-send.js'
 import {
@@ -54,6 +55,7 @@ import { registrySafety } from '../src/registry/safety.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { retireToSuccessor } from '../src/successor.js'
+import { testAdmission } from './fixtures/admission.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { buildRealCommit, createRealGroup } from './fixtures/real-group.js'
@@ -983,6 +985,14 @@ for (const mode of ['real-mls', 'double'] as const) {
               await waiting
             }
             if (running !== undefined && !separate) {
+              const liveRoute = controlBatch(running.mls())
+              if (liveRoute === undefined) throw new Error('Missing live control route')
+              const run = liveRoute.run.bind(liveRoute)
+              liveRoute.run = (input) =>
+                run({
+                  ...input,
+                  admission: input.admission ?? admissionOf(input) ?? testAdmission,
+                })
               if (interrupted) {
                 vi.useFakeTimers({ shouldClearNativeTimers: true })
                 if (checkpointWorker === undefined) throw new Error('Missing checkpoint worker')
@@ -1188,6 +1198,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               const operations = (await fixture.device.groups.ports(key).control.load()).operations
               const result = await route.run({
                 source: 'terminal-removal',
+                admission: testAdmission,
                 prepare: async (scope) => {
                   const epoch = await scope.readEpoch()
                   return scope.prepareCommit({

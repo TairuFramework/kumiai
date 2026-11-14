@@ -7,10 +7,13 @@ import {
   type VerifiedLedgerEntry,
 } from '@kumiai/mls'
 import {
+  type AdmissionContext,
   type CommitContext,
   type ControlStore,
   createLedgerEntryResolver,
   DeliveredEntryCopyError,
+  digestAppliedCommit,
+  EvictionRefused,
   type ProcessCommitResult,
   type RecoveryRefusalReason,
   type RosterEntry,
@@ -19,8 +22,14 @@ import {
 import type { PersistContext, UnmanagedControlHandleAccess } from './access.js'
 import { copyBytes } from './bytes.js'
 import { assertSealedEntryBlob, deriveEntryKey, openEntries } from './crypto.js'
+import { captureEvictionReport } from './eviction-report.js'
 import { inboundCommitContext } from './inbound-commit.js'
 import type { LedgerEntrySlot } from './mls.js'
+import {
+  admissionAccess,
+  requireAdmission,
+  setAdmission,
+} from './registry/admission-configuration.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 
 /** Reserved by `@kumiai/mls` for its own control entries; never surfaced to a host. */
@@ -202,6 +211,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
 /** Internal body. Managed callers supply entry-bound access under their existing attempt. */
 export async function processOwnedCommit(params: {
   access: UnmanagedControlHandleAccess
+  admission?: AdmissionContext
   identity: { id: string }
   entrySlot: LedgerEntrySlot
   control?: ControlStore
@@ -220,6 +230,8 @@ export async function processOwnedCommit(params: {
         : copyBytes(params.context.sealedEntries),
   }
   const { access, identity, entrySlot, deferNotifications } = params
+  const request = {}
+  if (params.admission !== undefined) setAdmission(request, params.admission)
   const call: SourceCryptoScope['call'] = params.sourceScope?.call ?? ((fn) => fn())
   const eligible = await access.readControl(async (scope) => {
     const group = scope.handle
@@ -238,6 +250,7 @@ export async function processOwnedCommit(params: {
       throw error
     }
     return {
+      key: scope.source.key,
       eligible: header?.committerDID !== undefined && header.epoch === group.epoch,
       bindResult,
       frameEpoch: header?.epoch,
@@ -274,6 +287,7 @@ export async function processOwnedCommit(params: {
         epoch: Number(group.epoch),
         authenticator: group.state.keySchedule.epochAuthenticator.slice(),
       }
+      const reportCandidate = captureEvictionReport(group)
       const result = await applyCommit({
         ...context,
         handle: group,
@@ -297,8 +311,21 @@ export async function processOwnedCommit(params: {
         }),
         entrySlot,
         ownDID: identity.id,
-        persist: (candidate, ctx) =>
-          persist(
+        persist: (candidate, ctx) => {
+          const source = admissionAccess(access)
+          const report = reportCandidate({
+            key: eligible.key,
+            lifecycleGeneration: source.lifecycleGeneration,
+            transition: digestAppliedCommit(commit),
+            path: 'received',
+            candidate,
+            removal: candidate.state.groupActiveState.kind === 'removedFromGroup',
+          })
+          if (report.removal || report.evicted.length !== 0) {
+            const admission = requireAdmission(request, report, source.mode)
+            if (admission.admit(report) === null) throw new EvictionRefused(report)
+          }
+          return persist(
             candidate,
             inboundCommitContext(
               group,
@@ -308,7 +335,8 @@ export async function processOwnedCommit(params: {
               ctx,
               eligible.bindResult || candidate.state.groupActiveState.kind === 'removedFromGroup',
             ),
-          ),
+          )
+        },
       })
       // Thrown so the adapter does not save a handle the commit left untouched.
       if (!result.applied) {
@@ -326,6 +354,12 @@ export async function processOwnedCommit(params: {
       }
     }, context.adoption)
   } catch (error) {
+    if (error instanceof EvictionRefused)
+      return {
+        applied: false,
+        advanced: false,
+        prerequisite: { kind: 'app-drain', report: error.report },
+      }
     if (error === ignored && refusedEpoch != null)
       return {
         applied: false,

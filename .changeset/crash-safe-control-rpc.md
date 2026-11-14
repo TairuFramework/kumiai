@@ -52,3 +52,6 @@ Breaking changes from 0.10:
 `GroupCrypto.keyRetention` is required; peers reject retention above 32 before any effect.
 
 Require one host-owned DurableClock across obligated peers and every durable writer, including pending storage and captured callbacks.
+
+Received commit processing can yield an `app-drain` prerequisite without consuming the occurrence.
+Buffered preparation restores tentative anchor state and preserves the control cursor on refusal.

@@ -23,3 +23,6 @@ Breaking changes from 0.10:
 Crypto conformance requires `keyRetention` and verifies the advertised past-epoch window across adoption.
 
 Require durable clocks to advance on every mutating store method, captured callback and external host commit. Add `createVersionedDoubles` for strict test-only peer instrumentation. Public binding freezes instrumented owners, rejects accessors and requires an own clock brand.
+
+Add received-admission clauses covering admission before persistence, side-effect-free refusal, restart evidence and invalid commits.
+Run these clauses against standalone and registry implementations, including doubles and both ownership-context modes.

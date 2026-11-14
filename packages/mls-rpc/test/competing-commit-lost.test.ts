@@ -46,8 +46,10 @@ import { entryCapability } from '../src/entry-capability.js'
 import { inboundCommitContext } from '../src/inbound-commit.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { decodeStoredValue, encodeStoredValue } from '../src/persistence-codec.js'
+import { admissionOf } from '../src/registry/admission-configuration.js'
 import type { RegistryHandleAccess } from '../src/registry/types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
+import { testAdmission } from './fixtures/admission.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createRealGroup, createTestCompletion } from './fixtures/real-group.js'
 import { createRegistryFixture, registerFixtureRequest } from './fixtures/registry.js'
@@ -346,7 +348,10 @@ async function setup(
     if (binding === undefined) throw new Error('Missing selected control binding')
     const run = binding.run.bind(binding)
     vi.spyOn(binding, 'run').mockImplementation(async (input) => {
-      const result = await run(input)
+      const result = await run({
+        ...input,
+        admission: input.admission ?? admissionOf(input) ?? testAdmission,
+      })
       if (result.control.applied.length > 0 && appliedControl === undefined) {
         appliedControl = await current.control.load()
         await afterApply?.()
@@ -536,6 +541,7 @@ async function setup(
     },
     applyInbound: async (overrides: ControlChanges = {}) =>
       (await makeMLS()).processCommit({
+        admission: testAdmission,
         commit: inbound.commit,
         context: {
           senderDID: remote.identity.id,
@@ -713,6 +719,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           .control.apply({ putRejoin: record }, crypto.randomUUID())
         const removal = await h.appendRemoval()
         const result = await (await h.makeInbound(h.access)).processCommit({
+          admission: testAdmission,
           commit: removal.commit,
           context: {
             senderDID: h.remote.identity.id,

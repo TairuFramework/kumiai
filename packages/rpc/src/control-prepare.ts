@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 
+import type { EvictionReport } from './admission.js'
 import type { AnchorSlot } from './anchor.js'
 import { RETAINED_EPOCHS_MAX } from './app-frame.js'
 import type { BufferedControlPage } from './buffered-control.js'
@@ -33,13 +34,23 @@ type AdoptionInput = {
   external: boolean
 }
 
-export type PreparedControlOccurrence = {
-  consumed: boolean
-  advanced: boolean
-  prerequisite?: 'ledger' | 'recovery'
-  removed?: boolean
-  diagnostic?: Omit<StrandObservation, 'groupID'>
-}
+export type PreparedControlOccurrence =
+  | {
+      consumed: false
+      advanced: false
+      prerequisite: 'app-drain'
+      report: EvictionReport
+      removed?: never
+      diagnostic?: never
+    }
+  | {
+      report?: never
+      consumed: boolean
+      advanced: boolean
+      prerequisite?: 'ledger' | 'recovery'
+      removed?: boolean
+      diagnostic?: Omit<StrandObservation, 'groupID'>
+    }
 
 export async function prepareControlOccurrence(params: {
   scope: ReadyControlScope
@@ -70,16 +81,14 @@ export async function prepareControlOccurrence(params: {
   if (initial.cursor?.position != null && position <= initial.cursor.position)
     return { consumed: true, advanced: false }
   let incomplete = initial.cursor?.incomplete === true || page.result.gap
-  if (page.result.gap && initial.cursor?.incomplete !== true)
-    scope.stageControl(
-      {
-        cursor: {
-          ...(initial.cursor ?? { position: null, epoch }),
-          incomplete: true,
-        },
-      },
-      newID(),
-    )
+  const markIncomplete = () => {
+    const cursor = scope.control().cursor
+    if (page.result.gap && cursor?.incomplete !== true)
+      scope.stageControl(
+        { cursor: { ...(cursor ?? { position: null, epoch }), incomplete: true } },
+        newID(),
+      )
+  }
   let diagnostic: PreparedControlOccurrence['diagnostic'] = page.result.gap
     ? {
         position,
@@ -167,7 +176,8 @@ export async function prepareControlOccurrence(params: {
       confidence: 'claimed',
     }
   if (disposition.row !== 'apply' && disposition.row !== 'own-unmerged') return skip(header?.epoch)
-  let originalAnchor = scope.anchor()
+  const initialAnchor = scope.anchor()
+  let originalAnchor = initialAnchor
   if (originalAnchor?.pending?.landed && originalAnchor.pending.epochAfter !== epoch)
     return { consumed: false, advanced: false, prerequisite: 'recovery' }
   const before = await scope.rosterEntries()
@@ -234,6 +244,7 @@ export async function prepareControlOccurrence(params: {
       if (originalAnchor !== null) scope.stageAnchor(originalAnchor)
       return skip(header?.epoch)
     }
+    markIncomplete()
     const result = await scope.consumeOwnOccurrence(
       { position, payload: message.payload, senderDID: message.senderDID },
       Date.now(),
@@ -251,7 +262,13 @@ export async function prepareControlOccurrence(params: {
   } else {
     const snapshot = scope.control()
     const adoption = params.adoption({
-      snapshot,
+      // Coverage sees the gap even while its write remains tentative.
+      snapshot: page.result.gap
+        ? {
+            ...snapshot,
+            cursor: { ...(snapshot.cursor ?? { position: null, epoch }), incomplete: true },
+          }
+        : snapshot,
       epoch,
       digest,
       payloadDigest: toB64U(sha256(message.payload)),
@@ -265,6 +282,7 @@ export async function prepareControlOccurrence(params: {
         context: {
           senderDID: message.senderDID,
           adoption: (staged) => {
+            markIncomplete()
             const write = adoption(staged)
             if (
               page.result.gap &&
@@ -297,6 +315,15 @@ export async function prepareControlOccurrence(params: {
         return skip(header?.epoch)
       }
       throw error
+    }
+    if (result.prerequisite !== undefined) {
+      if (initialAnchor !== null) scope.stageAnchor(initialAnchor)
+      return {
+        consumed: false,
+        advanced: false,
+        prerequisite: 'app-drain',
+        report: result.prerequisite.report,
+      }
     }
     if (result.validation === 'unavailable') {
       if (originalAnchor !== null) scope.stageAnchor(originalAnchor)

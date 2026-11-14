@@ -63,7 +63,7 @@ import { untilAbort } from '../runtime.js'
 import { clearGroupCondition } from '../safety-conditions.js'
 import { assertNotTerminal } from '../terminal-admission.js'
 import { scheduleRegistryAccounting } from './accounting.js'
-import { admissionOf } from './admission-configuration.js'
+import { admissionOf, bindAdmissionAccess } from './admission-configuration.js'
 import { createRegistryAppOpen } from './app-open.js'
 import { bindRegistryStreamingOpen } from './app-open-binding.js'
 import { createPublicationPreparation } from './app-publication.js'
@@ -922,6 +922,10 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     await stage(next, proposed)
                   },
                 }
+                bindAdmissionAccess(local, {
+                  mode: 'managed',
+                  lifecycleGeneration: owner.sourceBinding.generation,
+                })
                 const sourceScope = sourceCryptoScope(entryReadsAttempt(reads), () => {
                   assertActive()
                   if (input.binding !== undefined) assertSourceBinding(input.binding)
@@ -1036,7 +1040,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       save: async (slot) => {
                         assertActive()
                         anchor = copyStoredValue(slot)
-                        anchorChanged = true
+                        anchorChanged = !sameStoredValue(anchor, originalAnchor)
                       },
                     },
                   })

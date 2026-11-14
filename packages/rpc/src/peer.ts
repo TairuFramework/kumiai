@@ -2871,6 +2871,10 @@ export function createGroupPeerWithControlWalk<
           }
           if (disposed) return false
           if (safetyHold() !== null) return advancedEpoch || applied.advanced
+          if (applied.prerequisite !== undefined) {
+            await resolveAnchorRotation({ port, knownUnlanded: true })
+            return advancedEpoch
+          }
           if (applied.validation === 'unavailable') {
             await resolveAnchorRotation({ port, knownUnlanded: true })
             return snapshot?.commitOnce == null

@@ -1,4 +1,9 @@
-import type { AdmissionContext, EvictionReport } from '@kumiai/rpc'
+import {
+  type AdmissionContext,
+  type DurableClock,
+  durableClockOf,
+  type EvictionReport,
+} from '@kumiai/rpc'
 
 export type AdmissionExecution = { admission?: AdmissionContext }
 
@@ -41,4 +46,29 @@ export function requireAdmission(
     }),
     validate: () => true,
   }
+}
+
+type AdmissionAccess = { mode: 'managed' | 'portable-obligated'; lifecycleGeneration: number }
+const accessModes = new WeakMap<object, AdmissionAccess>()
+
+export function bindAdmissionAccess(access: object, source: AdmissionAccess): void {
+  accessModes.set(access, source)
+  if (source.mode === 'portable-obligated') {
+    const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
+    if (clock !== undefined) accessModes.set(clock, source)
+  }
+}
+
+export function admissionAccess(access: object): {
+  mode: 'managed' | 'portable-obligated' | 'unobligated'
+  lifecycleGeneration: number
+} {
+  const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
+  return (
+    accessModes.get(access) ??
+    (clock === undefined ? undefined : accessModes.get(clock)) ?? {
+      mode: 'unobligated',
+      lifecycleGeneration: 0,
+    }
+  )
 }

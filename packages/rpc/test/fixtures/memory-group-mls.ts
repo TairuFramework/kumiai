@@ -6,6 +6,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { canonicalStringify, fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 
+import type { EvictionReport } from '../../src/admission.js'
 import type { AnchorStore } from '../../src/anchor.js'
 import { copyBytes } from '../../src/bytes.js'
 import type { CheckpointCoverage, CheckpointPort } from '../../src/checkpoint-types.js'
@@ -2558,7 +2559,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         }
         return { epoch, valid: true }
       }),
-    processCommit: ({ commit: input, context: inputContext }) => {
+    processCommit: ({ commit: input, context: inputContext, admission }) => {
       const commit = copyBytes(input)
       const context = {
         ...inputContext,
@@ -2715,6 +2716,29 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           epochIdentity: nextIdentity,
           freshLeaves: [...nextFreshLeaves],
         })
+        const readable = [...new Set([epoch, ...receiveHistory.keys()])].sort((a, b) => a - b)
+        const history = new Set(receiveHistory.keys())
+        if (!removed) {
+          if (receiveState !== undefined) history.add(epoch)
+          while (history.size > retainKeysForEpochs) history.delete(Math.min(...history))
+        }
+        const retained = new Set([epochAfter, ...history])
+        const report: EvictionReport = {
+          key: { groupID, incarnation: 1 },
+          lifecycleGeneration: 0,
+          transition: digestAppliedCommit(commit),
+          path: 'received',
+          fromEpoch: epoch,
+          toEpoch: epochAfter,
+          removal: removed,
+          evicted: removed ? readable : readable.filter((at) => !retained.has(at)),
+        }
+        if ((removed || report.evicted.length !== 0) && admission?.admit(report) === null)
+          return {
+            applied: false,
+            advanced: false,
+            prerequisite: { kind: 'app-drain' as const, report },
+          }
         const write = context.adoption?.({
           incarnation: 1,
           epochAfter,

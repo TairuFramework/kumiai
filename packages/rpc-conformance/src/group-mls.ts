@@ -15,7 +15,7 @@ import type { ConformanceCheckpointRecord } from './checkpoint.js'
  * @module rpc-conformance/group-mls
  */
 
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import type {
   ConformanceAdoptionExpected,
@@ -130,14 +130,48 @@ export type ConformanceSendAdmission =
         | 'recovery-unavailable'
         | 'spent-set-corrupt'
     }
-export type ConformanceProcessCommitResult = {
-  applied: boolean
-  advanced: boolean
-  epochBefore: number
-  epochAfter: number
-  refusal?: ConformanceRecoveryRefusalReason
-  validation?: 'unavailable'
+export type ConformanceEvictionReport = {
+  key: ConformanceGroupKey
+  lifecycleGeneration: number
+  transition: string
+  path: 'received' | 'own' | 'replacement'
+  fromEpoch: number
+  toEpoch: number
+  removal: boolean
+  evicted: Array<number>
 }
+export type ConformanceAdmissionContext = {
+  admit(report: ConformanceEvictionReport): {
+    basis: 'coverage' | 'exemption'
+    key: ConformanceGroupKey
+    lifecycleGeneration: number
+    transition: string
+    version: number
+    observationHealth: number
+    durable: { writeVersion: number; retainedIngress: number }
+  } | null
+  validate(token: NonNullable<ReturnType<ConformanceAdmissionContext['admit']>>): boolean
+}
+
+export type ConformanceProcessCommitResult =
+  | {
+      applied: false
+      advanced: false
+      prerequisite: { kind: 'app-drain'; report: ConformanceEvictionReport }
+      epochBefore?: never
+      epochAfter?: never
+      refusal?: never
+      validation?: never
+    }
+  | {
+      prerequisite?: never
+      applied: boolean
+      advanced: boolean
+      epochBefore: number
+      epochAfter: number
+      refusal?: ConformanceRecoveryRefusalReason
+      validation?: 'unavailable'
+    }
 export type ConformanceAppliedRecovery =
   | ConformancePendingRecovery
   | { renewalRequired: true }
@@ -201,6 +235,7 @@ export type ConformanceGroupMLSOpenRecoveryVerdictParams = {
 }
 
 export type ConformanceGroupMLSProcessCommitParams = {
+  admission?: ConformanceAdmissionContext
   commit: Uint8Array
   context: ConformanceCommitContext
 }
@@ -428,7 +463,86 @@ const NOT_A_COMMIT: Array<Uint8Array> = [
   new TextEncoder().encode('{"not":"a commit"}'),
 ]
 
+export function testReceivedAdmissionConformance(params: {
+  label: string
+  createFixture(): Promise<{
+    mls: ConformanceGroupMLS
+    commit: ConformanceCommit
+    snapshot(): Promise<unknown>
+    restart(): Promise<ConformanceGroupMLS>
+    dispose?(): void | Promise<void>
+  }>
+}): void {
+  describe(`Received admission conformance — ${params.label}`, () => {
+    test('admission is called before persist', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        const stopped = new Error('Admission stopped before persistence')
+        const admit = vi.fn(() => {
+          throw stopped
+        })
+        await expect(
+          f.mls.processCommit({ ...f.commit, admission: { admit, validate: () => true } }),
+        ).rejects.toBe(stopped)
+        expect(admit).toHaveBeenCalledTimes(1)
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('refusal is side-effect free', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        const roster = await f.mls.rosterEntries()
+        const admission = { admit: vi.fn(() => null), validate: () => true }
+        expect(await f.mls.processCommit({ ...f.commit, admission })).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
+        expect(admission.admit).toHaveBeenCalledTimes(1)
+        expect(await f.snapshot()).toEqual(before)
+        const restored = await f.restart()
+        expect(await restored.rosterEntries()).toEqual(roster)
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('invalid commits never admit', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        const admission = { admit: vi.fn(() => null), validate: () => true }
+        expect(
+          await f.mls.processCommit({ commit: new Uint8Array([0]), context: {}, admission }),
+        ).toMatchObject({ applied: false, advanced: false })
+        expect(admission.admit).not.toHaveBeenCalled()
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+  })
+}
+
 export function testGroupMLSConformance(params: GroupMLSConformanceParams): void {
+  testReceivedAdmissionConformance({
+    label: params.label,
+    createFixture: async () => {
+      const group = await params.createGroup({ size: 2, id: 'received-admission' })
+      return {
+        mls: memberAt(group.members, 0).mls,
+        commit: await group.buildCommit({ removes: 0 }),
+        snapshot: () => group.readEvidence(0),
+        restart: async () => (await group.restartMember(0)).mls,
+        dispose: group.dispose,
+      }
+    },
+  })
+
   const { label, createGroup } = params
 
   const withGroup = async (

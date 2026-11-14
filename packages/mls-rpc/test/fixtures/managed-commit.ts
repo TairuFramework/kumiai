@@ -3,6 +3,7 @@ import { asLogPosition, digestAppliedCommit } from '@kumiai/rpc'
 import { createLedgerEntrySlot } from '../../src/mls.js'
 import type { RegistryHandleAccess } from '../../src/registry/types.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
+import { testAdmission } from './admission.js'
 import type { RegistryFixture } from './registry.js'
 
 export async function applyManagedCommit(
@@ -22,6 +23,7 @@ export async function applyManagedCommit(
   const position = asLogPosition(`${cursor?.position ?? ''}1`)
   const epoch = access.epoch()
   return await port.processCommit({
+    admission: testAdmission,
     commit,
     context: {
       adoption: (staged) => ({

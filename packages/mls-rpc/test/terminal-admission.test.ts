@@ -23,6 +23,7 @@ import * as liveSendModule from '../src/registry/live-send.js'
 import { restoreCaptured } from '../src/registry/reserve.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
+import { testAdmission } from './fixtures/admission.js'
 import { controlAdoptionFixture } from './fixtures/control-adoption.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import {
@@ -75,6 +76,7 @@ test.each(['real-mls', 'double'] as const)(
       const commit = await group.prepareCommit(0)
       await binding.run({
         source: 'removal',
+        admission: testAdmission,
         prepare: async (scope) => {
           const epoch = await scope.readEpoch()
           return scope.prepareCommit({
@@ -468,6 +470,7 @@ test.each(sourceReplayModes)(
     const removed = binding
       .run({
         source: 'removal',
+        admission: testAdmission,
         prepare: async (scope) => {
           const epoch = await scope.readEpoch()
           return scope.prepareCommit({

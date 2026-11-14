@@ -30,6 +30,7 @@ import {
   verifyRecoveryRequest,
 } from '@kumiai/mls'
 import type {
+  AdmissionContext,
   AdoptionExpected,
   AdoptionWriteFactory,
   AnchorSlot,
@@ -110,7 +111,7 @@ import {
   decodeRecoveryCandidate,
   encodeRecoveryCandidate,
 } from './recovery-codec.js'
-import { setAdmission, transferAdmission } from './registry/admission-configuration.js'
+import { admissionOf, setAdmission } from './registry/admission-configuration.js'
 import {
   controlCandidateRestore,
   controlSourceRestore,
@@ -136,6 +137,7 @@ export const groupHandleAccess = new WeakMap<
 const recoveryAcceptances = new WeakMap<UnmanagedControlHandleAccess, Map<string, Promise<void>>>()
 
 type ControlPrepareState = {
+  admission?: AdmissionContext
   sourceScope: SourceCryptoScope
   source: AdoptionExpected
   snapshot: ControlSnapshot
@@ -228,7 +230,13 @@ function scopedControlPrepare(state: ControlPrepareState) {
         frame,
       )
     }),
-    prepareCommit: call((state) => state.isolated.processCommit),
+    prepareCommit: call(
+      (state) => (input) =>
+        state.isolated.processCommit({
+          ...input,
+          admission: state.admission ?? input.admission ?? admissionOf(input),
+        }),
+    ),
     prepareOwn: call((state) => state.adoption.adopt),
     stageControl: (inputChanges, mutationID, skipBuild) => {
       const state = current()
@@ -889,9 +897,11 @@ function createGroupMLSBase(
       return access.read((group) => validateRecoveryCommit(group, commit, identity.id))
     },
 
-    processCommit({ commit, context }) {
+    processCommit(input) {
+      const { commit, context, admission } = input
       return processOwnedCommit({
         access,
+        admission: admission ?? admissionOf(input),
         identity,
         entrySlot,
         control: params.control,
@@ -1248,7 +1258,7 @@ export function bindMLSControlBatch(
       key: batch.key,
       run: (input) => {
         const { admission, ...data } = input
-        if (admission !== undefined) setAdmission(input, admission)
+        const configuredAdmission = admission ?? admissionOf(input)
         let notifications: Array<() => void> = []
         const request = {
           ...data,
@@ -1287,6 +1297,7 @@ export function bindMLSControlBatch(
               restoreSource: controlSourceRestore(local.access),
             })
             const scoped = scopedControlPrepare({
+              admission: local.execution.admission,
               sourceScope: local.sourceScope,
               source,
               snapshot,
@@ -1309,7 +1320,7 @@ export function bindMLSControlBatch(
             }
           },
         }
-        transferAdmission(input, request)
+        if (configuredAdmission !== undefined) setAdmission(request, configuredAdmission)
         const attempt = batch.run(request)
         return attempt.then((proven) => {
           for (const notify of notifications) {
