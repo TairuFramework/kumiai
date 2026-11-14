@@ -1,7 +1,7 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { expect, test } from 'vitest'
 
-import type { EvictionReport } from '../src/admission.js'
+import type { CoverageToken, EvictionReport } from '../src/admission.js'
 import { createAppLane } from '../src/app-lane.js'
 import { FrameEpochError } from '../src/crypto.js'
 import {
@@ -116,8 +116,15 @@ test('inventory seeding adds occurrences with evicted epochs only', () => {
   set.seed(
     inventory({
       heldFrames: [
-        { topicID: 'topic:chat', position: '000000000001', segment: 1, bytes: new Uint8Array([2]) },
         {
+          protocol: 'chat',
+          topicID: 'topic:chat',
+          position: '000000000001',
+          segment: 1,
+          bytes: new Uint8Array([2]),
+        },
+        {
+          protocol: 'chat',
           topicID: 'topic:chat',
           position: '000000000004',
           segment: 1,
@@ -185,6 +192,7 @@ test('seeding decodes unknown epochs and in-doubt held frames without guessing t
     inventory({
       heldFrames: [
         {
+          protocol: 'chat',
           topicID: 'topic:chat',
           position: '000000000001',
           segment: null,
@@ -205,6 +213,55 @@ test('seeding decodes unknown epochs and in-doubt held frames without guessing t
   ])
 })
 
+test('in-doubt held frame on an otherwise unobligated topic yields an obligation holding the occurrence', () => {
+  const heldFrames = [
+    {
+      protocol: 'chat',
+      topicID: 'topic:no-anchor',
+      position: '000000000001',
+      segment: null,
+      bytes: new Uint8Array([2]),
+    },
+    {
+      protocol: 'signals',
+      topicID: 'topic:signals',
+      position: '000000000002',
+      segment: null,
+      bytes: new Uint8Array([2]),
+    },
+    {
+      protocol: 'chat',
+      topicID: 'topic:known',
+      position: '000000000003',
+      segment: 1,
+      bytes: new Uint8Array([2]),
+    },
+  ]
+  const params = { report, relevantProtocols: new Set(['chat']), segments: [], heldFrames }
+  const set = createObligationSet()
+  set.seed(inventory({ obligations: enumerateObligations(params), heldFrames }))
+  expect(set.open()).toEqual([
+    {
+      key: { groupID: 'drain-group', incarnation: 2 },
+      lifecycleGeneration: 3,
+      transition: 'commit:retention-advance',
+      protocol: 'chat',
+      segmentAnchorEpoch: null,
+      topicID: 'topic:no-anchor',
+      evicted: [2, 5],
+      occurrences: expect.any(Map),
+    },
+  ])
+  expect([...(set.open()[0]?.occurrences.values() ?? [])]).toEqual([
+    {
+      topicID: 'topic:no-anchor',
+      position: '000000000001',
+      bytes: new Uint8Array([2]),
+      epoch: 2,
+    },
+  ])
+})
+
 test('adding occurrences retains conflicting bytes and distinct positions while deduplicating inventory copies', () => {
   const set = createObligationSet()
   set.seed(inventory())
@@ -218,10 +275,45 @@ test('adding occurrences retains conflicting bytes and distinct positions while 
   set.add(occurrence)
   set.add({ ...occurrence, bytes: new Uint8Array([2]) })
   expect(set.open()[0]?.occurrences.size).toBe(1)
-  expect(set.version()).toBe(before + 2)
+  expect(set.version()).toBe(before + 1)
   set.add({ ...occurrence, bytes: new Uint8Array([2, 42]) })
   set.add({ ...occurrence, position: '000000000002' })
   expect(set.open()[0]?.occurrences.size).toBe(3)
+  expect(set.version()).toBe(before + 3)
+})
+
+test('replayed duplicate after admission leaves the obligation version unchanged', () => {
+  const set = createObligationSet()
+  const snapshot = inventory({ unmatchedPending: [message(2)] })
+  set.seed(snapshot)
+  const token: CoverageToken = {
+    basis: 'coverage',
+    key: report.key,
+    lifecycleGeneration: report.lifecycleGeneration,
+    transition: report.transition,
+    version: set.version(),
+    observationHealth: 0,
+    durable: { writeVersion: 0, retainedIngress: 0 },
+  }
+  set.observe(message(2), 2)
+  expect(set.version()).toBe(token.version)
+  set.seed(inventory({ unmatchedPending: [message(2)] }))
+  expect(set.version()).toBe(token.version)
+  expect(set.open()[0]?.occurrences.size).toBe(1)
+
+  const [first] = set.open()
+  if (first == null) throw new Error('Missing initial obligation')
+  set.seed(
+    inventory({
+      obligations: [{ ...first, transition: 'commit:removal', occurrences: new Map() }],
+    }),
+  )
+  const before = set.version()
+  set.observe(message(2), 2)
+  expect(set.version()).toBe(before + 1)
+  expect(set.open().map(({ occurrences }) => occurrences.size)).toEqual([1, 1])
+  set.observe(message(2), 2)
+  expect(set.version()).toBe(before + 1)
 })
 
 test('repeated seeding keeps existing obligations and an empty eviction set creates none', () => {
@@ -274,10 +366,34 @@ test('heldFrames retains sealed staged bytes without a cursor or current/departi
     )
     expect(lane.heldFrames()).toEqual([
       {
+        protocol: 'chat',
         topicID: 'topic:no-anchor',
         position: '000000000001',
         bytes: pushed.payload,
         segment: null,
+      },
+    ])
+    const heldFrames = lane.heldFrames()
+    const set = createObligationSet()
+    set.seed(
+      inventory({
+        obligations: enumerateObligations({
+          report,
+          relevantProtocols: new Set(['chat']),
+          segments: [],
+          heldFrames,
+        }),
+        heldFrames,
+      }),
+    )
+    expect(set.open()).toHaveLength(1)
+    expect(set.open()[0]?.segmentAnchorEpoch).toBeNull()
+    expect([...(set.open()[0]?.occurrences.values() ?? [])]).toEqual([
+      {
+        topicID: 'topic:no-anchor',
+        position: '000000000001',
+        bytes: new Uint8Array([2]),
+        epoch: 2,
       },
     ])
   } finally {

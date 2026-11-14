@@ -57,6 +57,7 @@ export const APP_FUTURE_HOLD_MS = 30_000
 
 /** The position outlives sealed bytes until the cursor can pass a run of done frames. */
 export type AppFrame = {
+  protocol: string
   position: LogPosition
   caughtUpAt?: number
   ref?: PreOpenAppFrameRef
@@ -162,6 +163,7 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
 }
 
 export type HeldAppFrame = {
+  protocol: string
   topicID: string
   position: string
   bytes: Uint8Array
@@ -856,6 +858,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               takeAppFrame(
                 frames,
                 {
+                  protocol: topic.name,
                   position,
                   ref: {
                     ...params.groupKey,
@@ -1237,7 +1240,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
    * because ephemeral and logged app traffic share one topic, and guessing from the topic would
    * move the cursor over frames the log does not contain.
    */
-  const note = (_name: string, topicID: string, message: StoredMessage, failure: unknown): void => {
+  const note = (name: string, topicID: string, message: StoredMessage, failure: unknown): void => {
     if (openedOnly) return
     if (failure instanceof GroupSafetyHeldError) {
       onSafetyHeld(failure.reason)
@@ -1261,6 +1264,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     pushes.push({
       topicID,
       frame: {
+        protocol: name,
         position: asLogPosition(position),
         ...(commitLaneCaughtUp() ? { caughtUpAt: now() } : {}),
         sealed: ahead ? { state: 'sealed', bytes: message.payload } : { state: 'done' },
@@ -1728,7 +1732,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       const add = (topicID: string, frame: AppFrame): void => {
         const epoch = cursors.get(topicID)?.anchorEpoch ?? epochs.get(topicID) ?? null
         if (frame.sealed.state !== 'sealed') return
-        held.push({ topicID, position: frame.position, bytes: frame.sealed.bytes, segment: epoch })
+        held.push({
+          protocol: frame.protocol,
+          topicID,
+          position: frame.position,
+          bytes: frame.sealed.bytes,
+          segment: epoch,
+        })
       }
       for (const [topicID, frames] of segment) {
         for (const frame of frames) add(topicID, frame)

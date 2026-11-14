@@ -17,14 +17,15 @@ export type Obligation = {
   lifecycleGeneration: number
   transition: string
   protocol: string
-  segmentAnchorEpoch: number
+  /** Null preserves an in-doubt segment without inventing an anchor epoch. */
+  segmentAnchorEpoch: number | null
   topicID: string
   evicted: Array<number>
   occurrences: Map<string, Occurrence>
 }
 
 export type ObligationSegment = {
-  anchorEpoch: number
+  anchorEpoch: number | null
   departedAt: number | null
   topics: Map<string, string>
   inDoubt?: boolean
@@ -50,18 +51,31 @@ export function enumerateObligations(params: {
   report: EvictionReport
   relevantProtocols: Set<string>
   segments: Array<ObligationSegment>
+  heldFrames?: Array<HeldAppFrame>
 }): Array<Obligation> {
-  const { report, relevantProtocols, segments } = params
+  const { report, relevantProtocols } = params
   if (report.evicted.length === 0) return []
+  const segments: Array<ObligationSegment> = [...params.segments]
+  for (const frame of params.heldFrames ?? []) {
+    if (frame.segment !== null) continue
+    segments.push({
+      anchorEpoch: null,
+      departedAt: null,
+      topics: new Map([[frame.protocol, frame.topicID]]),
+      inDoubt: true,
+    })
+  }
   const obligations: Array<Obligation> = []
   for (const segment of segments) {
     const { anchorEpoch, departedAt } = segment
     const inDoubt =
+      anchorEpoch === null ||
       segment.inDoubt === true ||
       !Number.isSafeInteger(anchorEpoch) ||
       (departedAt !== null && (!Number.isSafeInteger(departedAt) || departedAt <= anchorEpoch))
     if (
       !inDoubt &&
+      anchorEpoch !== null &&
       !report.evicted.some(
         (epoch) => epoch >= anchorEpoch && (departedAt === null || epoch < departedAt),
       )
@@ -89,6 +103,7 @@ export function createObligationSet(): ObligationSet {
   let version = 0
   const add = (occurrence: Occurrence): void => {
     let id: string | undefined
+    let added = false
     for (const obligation of obligations.values()) {
       if (
         obligation.topicID !== occurrence.topicID ||
@@ -97,10 +112,11 @@ export function createObligationSet(): ObligationSet {
         continue
       // Position alone cannot identify conflicting ciphertext returned by an untrusted hub.
       id ??= JSON.stringify([occurrence.position, frameID(occurrence.topicID, occurrence.bytes)])
+      if (obligation.occurrences.has(id)) continue
       obligation.occurrences.set(id, occurrence)
+      added = true
     }
-    // Even a repeated relevant observation invalidates a previously issued coverage token.
-    if (id !== undefined) version++
+    if (added) version++
   }
   const observe = (message: StoredMessage, epoch: number | null): void => {
     if (message.logPosition == null) return

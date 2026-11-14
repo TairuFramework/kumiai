@@ -413,9 +413,13 @@ test('held frames snapshots sealed hot-buffer bytes and their segment', async ()
     { ...message(), topicID, payload: bytes },
     new FrameEpochError({ frameEpoch: 2, handleEpoch: 1 }),
   )
-  expect(snapshot()).toEqual([{ topicID, position: '000000000101', bytes, segment: 1 }])
+  expect(snapshot()).toEqual([
+    { protocol: 'chat', topicID, position: '000000000101', bytes, segment: 1 },
+  ])
   await lane.deliver()
-  expect(snapshot()).toEqual([{ topicID, position: '000000000101', bytes, segment: 1 }])
+  expect(snapshot()).toEqual([
+    { protocol: 'chat', topicID, position: '000000000101', bytes, segment: 1 },
+  ])
   lane.reset()
   expect(snapshot()).toEqual([])
 })
