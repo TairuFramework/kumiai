@@ -8,7 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { encodeAppAAD } from '../src/app-aad.js'
 import { createAppLane, frameID } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
-import { createDrainReservation } from '../src/drain-reservation.js'
+import { createDrainReservation, type DrainFetchTicket } from '../src/drain-reservation.js'
 import { AppFetchBusyError, createHubMux, type HubMux } from '../src/hub-mux.js'
 import { createRetainedIngress, type RetainedIngress } from '../src/retained-ingress.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
@@ -99,8 +99,8 @@ function fixture(fetchTopic: LogHub['fetchTopic'], holder = createRetainedIngres
         resolve({ done: false, value })
       }
     },
-    fetch: (limit = 100, signal = new AbortController().signal) =>
-      mux.fetchTopic({ topicID: 'topic:app', limit, signal }),
+    fetch: (limit = 100, signal = new AbortController().signal, drainTicket?: DrainFetchTicket) =>
+      mux.fetchTopic({ drainTicket, topicID: 'topic:app', limit, signal }),
   }
 }
 function outstanding(mux: HubMux): Array<{ limit: number; settled: Promise<void> }> {
@@ -444,13 +444,13 @@ test('an inventory occurrence backed by a holder entry counts once', async () =>
   )
   expect(holder.budget.bytes()).toBe(FRAME)
   holder.release('topic:app', 'one')
-  expect(holder.budget.bytes()).toBe(0)
+  expect(holder.budget.bytes()).toBe(FRAME)
   settled.resolve()
   await settled.promise
   expect(holder.budget.bytes()).toBe(0)
 })
 
-test('inventory charges each occurrence even when two entries share the same bytes', async () => {
+test('inventory charges distinct positions even when two entries share the same bytes', async () => {
   const holder = createRetainedIngress()
   const settled = defer<void>()
   const entry = {
@@ -460,7 +460,7 @@ test('inventory charges each occurrence even when two entries share the same byt
     settled: settled.promise,
   }
   const drain = reservation(holder)
-  drain.open([], [entry, entry])
+  drain.open([], [entry, { ...entry, logPosition: 'two' }])
   expect(holder.budget.bytes()).toBe(2 * FRAME)
   settled.resolve()
   await settled.promise
@@ -618,4 +618,56 @@ test('inventory shares a pre-existing holder charge by topic and position', asyn
   settled.resolve()
   await settled.promise
   expect(holder.budget.bytes()).toBe(0)
+})
+
+test('holder release restores the charge of an unstaged inventory occurrence', async () => {
+  const holder = createRetainedIngress()
+  const drain = reservation(holder)
+  const settled = defer<void>()
+  const entry = { topicID: 'topic:app', logPosition: 'one', bytes: new Uint8Array(FRAME) }
+  drain.open([], [{ ...entry, settled: settled.promise }])
+  holder.add(entry)
+  expect(holder.budget.bytes()).toBe(786_432)
+  holder.release(entry.topicID, entry.logPosition)
+  expect(holder.budget.bytes()).toBe(786_432)
+  settled.resolve()
+  await settled.promise
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('two obligations sharing a position charge once until the last settles', async () => {
+  const holder = createRetainedIngress()
+  const drain = reservation(holder)
+  const first = defer<void>()
+  const second = defer<void>()
+  const entry = { topicID: 'topic:app', logPosition: 'one', bytes: new Uint8Array(FRAME) }
+  drain.open(
+    [],
+    [
+      { ...entry, settled: first.promise },
+      { ...entry, bytes: entry.bytes.slice(), settled: second.promise },
+    ],
+  )
+  expect(holder.budget.bytes()).toBe(786_432)
+  first.resolve()
+  await first.promise
+  expect(holder.budget.bytes()).toBe(786_432)
+  second.resolve()
+  await second.promise
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('a consumed traversal ticket cannot reserve a second fetch', async () => {
+  const f = fixture(async () => page([]))
+  const drain = reservation(f.holder)
+  drain.open([], [])
+  const controller = new AbortController()
+  const ticket = drain.reserve()
+  expect(ticket).not.toBeNull()
+  await f.fetch(100, controller.signal, ticket ?? undefined)
+  await expect(f.fetch(100, controller.signal, ticket ?? undefined)).rejects.toBeInstanceOf(
+    AppFetchBusyError,
+  )
+  expect(outstanding(f.mux)).toEqual([])
+  expect(f.holder.budget.bytes()).toBe(0)
 })

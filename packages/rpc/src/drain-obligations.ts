@@ -98,6 +98,19 @@ export function enumerateObligations(params: {
   return obligations
 }
 
+export function obligationKey(obligation: Obligation): string {
+  const { key, lifecycleGeneration, transition, protocol, segmentAnchorEpoch, topicID } = obligation
+  return JSON.stringify([
+    key.groupID,
+    key.incarnation,
+    lifecycleGeneration,
+    transition,
+    protocol,
+    segmentAnchorEpoch,
+    topicID,
+  ])
+}
+
 export function createObligationSet(): ObligationSet {
   const obligations = new Map<string, Obligation>()
   let version = 0
@@ -128,17 +141,7 @@ export function createObligationSet(): ObligationSet {
     observe,
     seed: (inventory) => {
       for (const obligation of inventory.obligations) {
-        const { key, lifecycleGeneration, transition, protocol, segmentAnchorEpoch, topicID } =
-          obligation
-        const id = JSON.stringify([
-          key.groupID,
-          key.incarnation,
-          lifecycleGeneration,
-          transition,
-          protocol,
-          segmentAnchorEpoch,
-          topicID,
-        ])
+        const id = obligationKey(obligation)
         if (!obligations.has(id)) {
           obligations.set(id, obligation)
           version++

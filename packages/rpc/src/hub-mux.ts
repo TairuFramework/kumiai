@@ -16,7 +16,7 @@ import { EventEmitter } from '@sozai/event'
 import { getReporter } from '@sozai/log'
 
 import { asDeliveryPosition, assertLogPosition, type DeliveryPosition } from './cursor.js'
-import { claimDrainFetch, reservedDrainFetch } from './drain-reservation.js'
+import type { DrainFetchTicket } from './drain-reservation.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import type { IntakeRequest } from './intake-budget.js'
@@ -165,6 +165,8 @@ export type MuxFetchTopicParams = {
   after?: string
   limit?: number
   signal?: AbortSignal
+  /** Explicit traversal ticket, preserved even when the caller wraps its abort signal. */
+  drainTicket?: DrainFetchTicket
   /** Actual reserved limit, reported before invoking transport. */
   onLimit?: (limit: number) => void
 }
@@ -1273,15 +1275,21 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const { signal } = params
     if (signal?.aborted) throw signal.reason
     // Only cancellable app pulls consume these slots. Commit fetches remain independent.
-    const reserved = signal == null ? undefined : reservedDrainFetch(signal, budget)
+    const reserved = params.drainTicket
+    if (reserved != null && (signal == null || !reserved.available(budget))) {
+      throw new AppFetchBusyError('drain fetch ticket is unavailable')
+    }
     if (signal != null && !appFetchAvailable(reserved != null)) {
       throw new AppFetchBusyError('app fetch slots are occupied')
     }
     const ticket =
       signal == null
         ? undefined
-        : (claimDrainFetch(signal, budget) ?? budget.reserve(params.limit ?? 100))
-    if (ticket === null) throw new AppFetchBusyError('app fetch budget is occupied')
+        : reserved != null
+          ? reserved.claim(budget)
+          : budget.reserve(params.limit ?? 100)
+    if (ticket === null || (reserved != null && ticket == null))
+      throw new AppFetchBusyError('app fetch budget is occupied')
     const tracked = ticket ?? undefined
     let released = signal == null
     const releaseSlot = () => {

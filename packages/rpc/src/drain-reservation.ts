@@ -1,45 +1,35 @@
+import { defer } from '@sozai/async'
+
+import { frameID } from './app-lane.js'
+import { type Obligation, type Occurrence, obligationKey } from './drain-obligations.js'
 import {
   createIntakeBudget,
   type IntakeBudget,
   type IntakeInventory,
-  type IntakeInventoryEntry,
   type IntakeRequest,
 } from './intake-budget.js'
+
+export type DrainFetchTicket = IntakeRequest & {
+  available(budget: IntakeBudget): boolean
+  claim(budget: IntakeBudget): IntakeRequest | undefined
+}
+
+export type DrainObligationState = {
+  prefixUnknown: boolean
+  retain(occurrence: Occurrence): void
+  settle(occurrence: Occurrence): void
+}
 
 export type DrainReservation = {
   open(
     inherited: Array<{ limit: number; settled?: Promise<void> }>,
     inventoryBytes: IntakeInventory,
   ): void
-  reserve(signal?: AbortSignal): IntakeRequest | null
-  retain(occurrence: IntakeInventoryEntry): void
+  reserve(): DrainFetchTicket | null
+  state(obligation: Obligation): DrainObligationState
+  releaseObligation(obligation: Obligation): void
   close(): void
   active(): boolean
-}
-
-type ReservedFetch = { budget: IntakeBudget; request: IntakeRequest; claimed: boolean }
-const reservedFetches = new WeakMap<AbortSignal, ReservedFetch>()
-
-/** A mux can consume its traversal's ticket only from the same persistence owner's budget. */
-export function reservedDrainFetch(
-  signal: AbortSignal,
-  budget: IntakeBudget,
-): IntakeRequest | undefined {
-  const reserved = reservedFetches.get(signal)
-  if (reserved == null || reserved.budget !== budget || reserved.claimed) return
-  return reserved.request
-}
-
-export function claimDrainFetch(
-  signal: AbortSignal,
-  budget: IntakeBudget,
-): IntakeRequest | undefined {
-  const request = reservedDrainFetch(signal, budget)
-  if (request != null) {
-    const reserved = reservedFetches.get(signal)
-    if (reserved != null) reserved.claimed = true
-  }
-  return request
 }
 
 export function createDrainReservation(params: {
@@ -50,31 +40,89 @@ export function createDrainReservation(params: {
 }): DrainReservation {
   const budget = params.budget ?? createIntakeBudget()
   const owner = {}
+  const states = new Map<string, DrainObligationState & { release(): void }>()
+  const occurrenceKey = (occurrence: Occurrence) =>
+    JSON.stringify([occurrence.position, frameID(occurrence.topicID, occurrence.bytes)])
+  const close = () => {
+    for (const state of states.values()) state.release()
+    states.clear()
+    budget.close(owner)
+  }
   return {
-    open: (inherited, inventoryBytes) =>
-      budget.open({ ...params, owner, inherited, inventoryBytes }),
-    retain: (occurrence) => budget.retain(occurrence),
-    reserve: (signal) => {
+    open: (inherited, inventoryBytes) => {
+      close()
+      budget.open({ ...params, owner, inherited, inventoryBytes })
+    },
+    state: (obligation) => {
+      const key = obligationKey(obligation)
+      let state = states.get(key)
+      if (state != null) return state
+      const settlements = new Map<string, () => void>()
+      let released = false
+      state = {
+        prefixUnknown: false,
+        retain: (occurrence) => {
+          const id = occurrenceKey(occurrence)
+          if (released || settlements.has(id)) return
+          const settled = defer<void>()
+          settlements.set(id, () => settled.resolve())
+          budget.retain(
+            {
+              topicID: occurrence.topicID,
+              logPosition: occurrence.position,
+              bytes: occurrence.bytes,
+              settled: settled.promise,
+            },
+            owner,
+          )
+        },
+        settle: (occurrence) => {
+          const id = occurrenceKey(occurrence)
+          settlements.get(id)?.()
+          settlements.delete(id)
+        },
+        release: () => {
+          released = true
+          for (const settle of settlements.values()) settle()
+          settlements.clear()
+        },
+      }
+      states.set(key, state)
+      return state
+    },
+    releaseObligation: (obligation) => {
+      const key = obligationKey(obligation)
+      states.get(key)?.release()
+      states.delete(key)
+    },
+    reserve: () => {
       if (!budget.active(owner)) throw new Error('Drain reservation is not active')
       const request = budget.reserve()
-      if (request === null || signal == null) return request
-      const reserved = { budget, request, claimed: false }
-      reservedFetches.set(signal, reserved)
+      if (request === null) return null
+      let claimed = false
+      let released = false
+      const available = (candidate: IntakeBudget) => candidate === budget && !claimed && !released
       return {
         limit: request.limit,
         settled: request.settled,
+        available,
+        claim: (candidate) => {
+          if (!available(candidate)) return
+          claimed = true
+          return request
+        },
         observed: (bytes) => {
-          if (!reserved.claimed) request.observed(bytes)
+          if (!claimed) request.observed(bytes)
         },
         release: (observedBytes) => {
-          if (!reserved.claimed) {
-            reservedFetches.delete(signal)
+          if (!claimed) {
+            released = true
             request.release(observedBytes)
           }
         },
       }
     },
-    close: () => budget.close(owner),
+    close,
     active: () => budget.active(owner),
   }
 }

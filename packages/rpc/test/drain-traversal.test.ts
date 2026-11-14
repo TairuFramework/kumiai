@@ -8,9 +8,9 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { encodeAppAAD } from '../src/app-aad.js'
 import { APP_PULL_DEADLINE_MS, createAppLane, frameID } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
-import type { Obligation, Occurrence } from '../src/drain-obligations.js'
-import { createDrainReservation } from '../src/drain-reservation.js'
-import { runDrainAttempt } from '../src/drain-traversal.js'
+import { createObligationSet, type Obligation, type Occurrence } from '../src/drain-obligations.js'
+import { createDrainReservation, type DrainFetchTicket } from '../src/drain-reservation.js'
+import { type DrainClassification, runDrainAttempt } from '../src/drain-traversal.js'
 import { AppFetchBusyError, createHubMux } from '../src/hub-mux.js'
 import { APP_DRAIN_FRAME_BYTES, APP_DRAIN_SOFT_BUDGET_BYTES } from '../src/intake-budget.js'
 import { createRetainedIngress } from '../src/retained-ingress.js'
@@ -60,28 +60,30 @@ function fixture() {
   const calls: Array<{ after: string | null; limit: number; signal: AbortSignal }> = []
   const run = (
     params: {
+      obligation?: Obligation
       pages?: Array<HubFetchTopicResult>
       fetch?: (
         after: string | null,
         limit: number,
         signal: AbortSignal,
+        ticket: DrainFetchTicket,
       ) => Promise<HubFetchTopicResult>
       frontier?: string | null
       budget?: number
       stage?: (occurrence: Occurrence) => Promise<'staged' | 'settled'>
-      classify?: (value: StoredMessage) => 'evicted' | 'completed' | 'invalid' | 'skip'
+      classify?: (value: StoredMessage) => DrainClassification
     } = {},
   ) => {
     let index = 0
     return runDrainAttempt({
-      obligation,
+      obligation: params.obligation ?? obligation,
       reservation,
       frontier: params.frontier === undefined ? position(0) : params.frontier,
       deadlineMs: APP_PULL_DEADLINE_MS,
       budget: { pages: params.budget ?? 10 },
-      fetch: (after, limit, signal) => {
+      fetch: (after, limit, signal, ticket) => {
         calls.push({ after, limit, signal })
-        if (params.fetch != null) return params.fetch(after, limit, signal)
+        if (params.fetch != null) return params.fetch(after, limit, signal, ticket)
         const response = params.pages?.[index++]
         if (response == null) throw new Error('unexpected fetch')
         return Promise.resolve(response)
@@ -369,8 +371,8 @@ test('delivery cursor untouched', async () => {
     expect(
       await f.run({
         frontier: await cursor.load(topicID),
-        fetch: (after, limit, signal) =>
-          mux.fetchTopic({ topicID, after: after ?? undefined, limit, signal }),
+        fetch: (after, limit, signal, drainTicket) =>
+          mux.fetchTopic({ topicID, after: after ?? undefined, limit, signal, drainTicket }),
         classify: (value) => (value.sequenceID === position(1) ? 'skip' : 'evicted'),
         stage: async (occurrence) => {
           await reader.unwrap({
@@ -499,8 +501,19 @@ function muxFixture(fetch: () => Promise<HubFetchTopicResult>) {
   return {
     ...f,
     mux,
-    fetch: (after: string | null, limit: number, signal: AbortSignal) =>
-      mux.fetchTopic({ topicID: 'topic:app', ...(after === null ? {} : { after }), limit, signal }),
+    fetch: (
+      after: string | null,
+      limit: number,
+      signal: AbortSignal,
+      drainTicket: DrainFetchTicket,
+    ) =>
+      mux.fetchTopic({
+        drainTicket,
+        topicID: 'topic:app',
+        ...(after === null ? {} : { after }),
+        limit,
+        signal,
+      }),
   }
 }
 
@@ -675,4 +688,223 @@ test('a yielded no-cursor traversal never later claims a known prefix', async ()
     kind: 'prefix-unknown',
   })
   expect(f.staged.map((value) => value.position)).toEqual(['000000000004', '000000000005'])
+})
+
+test('closing releases traversal charges without another attempt', async () => {
+  const f = fixture()
+  expect(
+    await f.run({
+      pages: [page([1, 2], 2)],
+      stage: async () => {
+        throw new Error('storage unavailable')
+      },
+    }),
+  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  expect(f.obligation.occurrences.size).toBe(2)
+  expect(f.holder.budget.bytes()).toBe(2)
+  f.reservation.close()
+  expect(f.holder.budget.bytes()).toBe(0)
+  expect(f.obligation.occurrences.size).toBe(2)
+})
+
+test.each(['before late fulfilment', 'after late fulfilment'] as const)(
+  'closing %s releases all traversal charges after the underlying request settles',
+  async (when) => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const response = defer<HubFetchTopicResult>()
+    const attempt = f.run({ fetch: () => response.promise })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await attempt).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+    expect(f.holder.budget.bytes()).toBe(16_515_072)
+    if (when === 'before late fulfilment') {
+      f.reservation.close()
+      expect(f.holder.budget.bytes()).toBe(16_515_072)
+    }
+    response.resolve(page([1, 2], 2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.obligation.occurrences.size).toBe(2)
+    if (when === 'after late fulfilment') {
+      expect(f.holder.budget.bytes()).toBe(2)
+      f.reservation.close()
+    }
+    expect(f.holder.budget.bytes()).toBe(0)
+  },
+)
+
+test('a fresh obligation with the same key preserves an unknown prefix', async () => {
+  const f = fixture()
+  expect(await f.run({ frontier: null, budget: 1, pages: [page([4], 5)] })).toEqual({
+    kind: 'continue',
+    reason: 'budget',
+    frontier: '000000000004',
+  })
+  const fresh = { ...f.obligation, key: { ...f.obligation.key }, occurrences: new Map() }
+  expect(await f.run({ obligation: fresh, frontier: position(4), pages: [page([5], 5)] })).toEqual({
+    kind: 'prefix-unknown',
+  })
+})
+
+test('a wrapped abort signal keeps the existing traversal reservation', async () => {
+  const f = muxFixture(async () => page([1], 1))
+  f.holder.add({
+    topicID: 'topic:other',
+    logPosition: position(1),
+    bytes: new Uint8Array(16_777_215),
+  })
+  try {
+    expect(
+      await f.run({
+        fetch: (after, limit, signal, ticket) =>
+          f.fetch(after, limit, AbortSignal.any([signal]), ticket),
+      }),
+    ).toEqual({
+      kind: 'settled',
+      frontier: '000000000001',
+    })
+    expect(f.holder.budget.bytes()).toBe(16_777_216)
+    f.holder.release('topic:app', position(1))
+    expect(f.holder.budget.bytes()).toBe(16_777_215)
+  } finally {
+    await f.mux.dispose()
+  }
+})
+
+test('evicted traversal occurrences keep epoch information when added to the obligation set', async () => {
+  const f = fixture()
+  expect(
+    await f.run({
+      pages: [page([1], 1)],
+      stage: async () => {
+        throw new Error('storage unavailable')
+      },
+    }),
+  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  const occurrences = [...f.obligation.occurrences.values()]
+  expect(occurrences.map((occurrence) => occurrence.epoch)).toEqual([1])
+  const other: Obligation = {
+    ...f.obligation,
+    segmentAnchorEpoch: 2,
+    evicted: [2],
+    occurrences: new Map(),
+  }
+  const set = createObligationSet()
+  set.seed({
+    obligations: [f.obligation, other],
+    heldFrames: [],
+    openOnce: [],
+    unmatchedPending: [],
+    frameEpoch: () => null,
+  })
+  for (const occurrence of occurrences) set.add(occurrence)
+  expect(other.occurrences.size).toBe(0)
+  expect(f.obligation.occurrences.size).toBe(1)
+})
+
+test('dropping an obligation releases its charges and never recharges its late response', async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const other: Obligation = { ...f.obligation, protocol: 'other', occurrences: new Map() }
+  expect(
+    await f.run({
+      obligation: other,
+      pages: [page([2], 2)],
+      stage: async () => {
+        throw new Error('storage unavailable')
+      },
+    }),
+  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  const response = defer<HubFetchTopicResult>()
+  const attempt = f.run({ fetch: () => response.promise })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(await attempt).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+  f.reservation.releaseObligation({ ...f.obligation, key: { ...f.obligation.key } })
+  response.resolve(page([1], 1))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.obligation.occurrences.size).toBe(1)
+  expect(f.holder.budget.bytes()).toBe(1)
+  expect(f.reservation.active()).toBe(true)
+  f.reservation.releaseObligation(other)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.holder.budget.bytes()).toBe(0)
+})
+
+test('a fresh occurrence object settles the same retained occurrence key', async () => {
+  const f = fixture()
+  expect(
+    await f.run({
+      pages: [page([1], 1)],
+      stage: async () => {
+        throw new Error('storage unavailable')
+      },
+    }),
+  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  expect(f.holder.budget.bytes()).toBe(1)
+  const fresh: Obligation = {
+    ...f.obligation,
+    occurrences: new Map(
+      [...f.obligation.occurrences].map(([id, value]) => [
+        id,
+        { ...value, bytes: value.bytes.slice() },
+      ]),
+    ),
+  }
+  expect(await f.run({ obligation: fresh, pages: [page([], 1, true)] })).toEqual({
+    kind: 'settled',
+    frontier: '000000000001',
+  })
+  expect(f.staged.map((value) => value.position)).toEqual(['000000000001'])
+  expect(f.holder.budget.bytes()).toBe(0)
+})
+
+test('a multi-epoch traversal preserves the classified epoch rather than the segment anchor', async () => {
+  const f = fixture()
+  f.obligation.evicted = [1, 2]
+  expect(
+    await f.run({
+      pages: [page([1], 1)],
+      classify: () => ({ kind: 'evicted', epoch: 2 }),
+      stage: async () => {
+        throw new Error('storage unavailable')
+      },
+    }),
+  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  const occurrences = [...f.obligation.occurrences.values()]
+  expect(occurrences.map((value) => value.epoch)).toEqual([2])
+  const other: Obligation = {
+    ...f.obligation,
+    transition: 'commit:other',
+    evicted: [1],
+    occurrences: new Map(),
+  }
+  const set = createObligationSet()
+  set.seed({
+    obligations: [f.obligation, other],
+    heldFrames: [],
+    openOnce: [],
+    unmatchedPending: [],
+    frameEpoch: () => null,
+  })
+  for (const occurrence of occurrences) set.add(occurrence)
+  expect(other.occurrences.size).toBe(0)
+})
+
+test.each([
+  { name: 'ambiguous string', classify: (): DrainClassification => 'evicted' },
+  { name: 'unrelated epoch', classify: (): DrainClassification => ({ kind: 'evicted', epoch: 3 }) },
+])('an unusable eviction classification retains bytes and fails: $name', async ({ classify }) => {
+  const f = fixture()
+  f.obligation.evicted = [1, 2]
+  expect(await f.run({ pages: [page([1, 2], 2)], classify })).toEqual({
+    kind: 'failed',
+    reason: 'fetch-failed',
+  })
+  expect([...f.obligation.occurrences.values()].map((value) => value.position)).toEqual([
+    '000000000001',
+    '000000000002',
+  ])
+  expect(f.staged).toEqual([])
+  expect(f.holder.budget.bytes()).toBe(2)
+  f.reservation.close()
+  expect(f.holder.budget.bytes()).toBe(0)
 })

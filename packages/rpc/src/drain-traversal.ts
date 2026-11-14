@@ -1,11 +1,11 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
-import { defer, onAbort, raceSignal, ScheduledTimeout } from '@sozai/async'
+import { onAbort, raceSignal, ScheduledTimeout } from '@sozai/async'
 
 import { frameID } from './app-lane.js'
 import { asLogPosition, assertForwardPage, assertLogPosition } from './cursor.js'
 import type { Obligation, Occurrence } from './drain-obligations.js'
-import type { DrainReservation } from './drain-reservation.js'
+import type { DrainFetchTicket, DrainReservation } from './drain-reservation.js'
 import type { IntakeRequest } from './intake-budget.js'
 
 export type DrainAttemptResult =
@@ -14,14 +14,28 @@ export type DrainAttemptResult =
   | { kind: 'failed'; reason: 'fetch-failed' | 'fetch-stalled' | 'storage-failed' }
   | { kind: 'prefix-unknown' }
 
+export type DrainClassification =
+  | 'evicted'
+  | 'completed'
+  | 'invalid'
+  | 'skip'
+  | { kind: 'evicted'; epoch: number }
+
 export type DrainAttemptParams = {
   obligation: Obligation
   frontier: string | null
-  fetch: (after: string | null, limit: number, signal: AbortSignal) => Promise<HubFetchTopicResult>
+  /** Forward the ticket in the mux's drainTicket option. */
+  fetch: (
+    after: string | null,
+    limit: number,
+    signal: AbortSignal,
+    ticket: DrainFetchTicket,
+  ) => Promise<HubFetchTopicResult>
   deadlineMs: number
   reservation: DrainReservation
   stage: (occurrence: Occurrence) => Promise<'staged' | 'settled'>
-  classify: (message: StoredMessage) => 'evicted' | 'completed' | 'invalid' | 'skip'
+  /** With several evicted epochs, return the frame's exact epoch. */
+  classify: (message: StoredMessage) => DrainClassification
   budget: { pages: number }
 }
 
@@ -71,20 +85,17 @@ function validatePage(
     throw new Error('Non-terminal empty drain page')
 }
 
-const unknownPrefixes = new WeakSet<Obligation>()
-const retainedSettlements = new WeakMap<Occurrence, () => void>()
-
 export async function runDrainAttempt(params: DrainAttemptParams): Promise<DrainAttemptResult> {
   const { obligation, reservation } = params
   let frontier = params.frontier
   let targetHead: string | null | undefined
   let previousHead: string | null | undefined
-  const prefixUnknown = frontier === null || unknownPrefixes.has(obligation)
+  const state = reservation.state(obligation)
+  const prefixUnknown = frontier === null || state.prefixUnknown
   const stageHeld = async () => {
     for (const [id, occurrence] of [...obligation.occurrences]) {
       await params.stage(occurrence)
-      retainedSettlements.get(occurrence)?.()
-      retainedSettlements.delete(occurrence)
+      state.settle(occurrence)
       if (obligation.occurrences.get(id) === occurrence) obligation.occurrences.delete(id)
     }
   }
@@ -103,10 +114,29 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
       } catch {
         continue
       }
-      let classification: ReturnType<DrainAttemptParams['classify']> = 'evicted'
+      let classification: DrainClassification = 'invalid'
+      let epoch: number | null = null
       try {
-        classification = params.classify(message)
+        const classified = params.classify(message)
+        classification = typeof classified === 'string' ? classified : classified.kind
+        if (classification === 'evicted') {
+          const classifiedEpoch =
+            typeof classified === 'string'
+              ? obligation.evicted.length === 1
+                ? obligation.evicted[0]
+                : undefined
+              : classified.epoch
+          if (
+            classifiedEpoch == null ||
+            !Number.isSafeInteger(classifiedEpoch) ||
+            !obligation.evicted.includes(classifiedEpoch)
+          ) {
+            throw new Error('Evicted drain frame needs its exact epoch')
+          }
+          epoch = classifiedEpoch
+        }
       } catch {
+        classification = 'invalid'
         observerFailed = true
       }
       if (classification === 'completed' || classification === 'skip') continue
@@ -116,16 +146,9 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
           topicID: message.topicID,
           position: message.sequenceID,
           bytes: message.payload,
-          epoch: null,
+          epoch,
         }
-        const settled = defer<void>()
-        retainedSettlements.set(occurrence, () => settled.resolve())
-        reservation.retain({
-          topicID: occurrence.topicID,
-          logPosition: occurrence.position,
-          bytes: occurrence.bytes,
-          settled: settled.promise,
-        })
+        state.retain(occurrence)
         obligation.occurrences.set(id, occurrence)
       }
       ticket.observed(message.payload.byteLength)
@@ -139,14 +162,16 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
   }
   for (let pages = 0; pages < params.budget.pages; pages++) {
     const controller = new AbortController()
-    const ticket = reservation.reserve(controller.signal)
+    const ticket = reservation.reserve()
     if (ticket === null) return { kind: 'continue', reason: 'fetch-capacity', frontier }
     const deadline = ScheduledTimeout.in(params.deadlineMs)
     const unsubscribe = onAbort(deadline.signal, () => controller.abort(deadline.signal.reason))
     let response: HubFetchTopicResult
     try {
       // Observation and debt settlement follow the underlying request, even after the deadline.
-      const request = Promise.resolve(params.fetch(frontier, ticket.limit, controller.signal))
+      const request = Promise.resolve(
+        params.fetch(frontier, ticket.limit, controller.signal, ticket),
+      )
         .then((page) => {
           observe(page, ticket)
           return page
@@ -155,7 +180,7 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
       response = await raceSignal(request, controller.signal)
       validatePage(response, obligation.topicID, frontier, previousHead)
       // Yielding with a non-null frontier cannot prove the prefix omitted by the first fetch.
-      if (params.frontier === null) unknownPrefixes.add(obligation)
+      if (params.frontier === null) state.prefixUnknown = true
     } catch (error) {
       if (controller.signal.aborted) return { kind: 'failed', reason: 'fetch-stalled' }
       // A synchronous fetch failure has no underlying request to release the ticket.
