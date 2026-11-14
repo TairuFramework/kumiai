@@ -223,7 +223,7 @@ type BuildConfiguration = {
   /** The caller's slot: it recognises only the refusal this build threw. */
   refusal?: { error?: BuildRefused }
 }
-const configurations = new WeakMap<object, BuildConfiguration>()
+const configurations = new WeakMap<object, Omit<BuildConfiguration, 'admission'>>()
 export const sourceControlConfiguration = (request: object) => configurations.get(request)
 type ControlCandidate = {
   binding: SourceBinding
@@ -309,9 +309,11 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
             throw new DisplacedGroupHandleError('Control binding is superseded', { cause: error })
         }
         const request = { binding: origin, command, input: admittedInput }
-        if (admittedConfiguration !== undefined) configurations.set(request, admittedConfiguration)
-        if (admittedConfiguration?.admission !== undefined)
-          setAdmission(request, admittedConfiguration.admission)
+        if (admittedConfiguration !== undefined) {
+          const { admission, ...storedConfiguration } = admittedConfiguration
+          configurations.set(request, storedConfiguration)
+          if (admission !== undefined) setAdmission(request, admission)
+        }
         return (await params.executor.execute(request)).value
       } catch (error) {
         await params.diagnoseFailure(error)

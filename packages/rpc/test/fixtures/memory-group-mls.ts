@@ -35,7 +35,7 @@ import type {
   RosterEntry,
 } from '../../src/crypto.js'
 import type { LogPosition } from '../../src/cursor.js'
-import { bindDurableClock, type DurableClock } from '../../src/durable-clock.js'
+import { bindDurableClock, type DurableClock, durableClockOf } from '../../src/durable-clock.js'
 import {
   ControlWriteNotCommittedError,
   GroupSafetyHeldError,
@@ -266,7 +266,15 @@ function projectControllerLog(log: MemoryControllerLog | undefined, tokens: Arra
   return candidate
 }
 
+const obligatedClocks = new WeakSet<DurableClock>()
+export function requireMemoryMLSAdmission(mls: MemoryGroupMLS): void {
+  const clock = Reflect.get(mls, durableClockOf) as DurableClock | undefined
+  if (clock === undefined) throw new Error('Missing memory MLS durable clock')
+  obligatedClocks.add(clock)
+}
+
 export type MemoryGroupMLSOptions = {
+  obligated?: boolean
   durableClock?: DurableClock
   openEntries?: GroupCrypto['openEntries']
   controllerLog?: MemoryControllerLog
@@ -2732,6 +2740,15 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           toEpoch: epochAfter,
           removal: removed,
           evicted: removed ? readable : readable.filter((at) => !retained.has(at)),
+        }
+        if (
+          (removed || report.evicted.length !== 0) &&
+          (options.obligated || obligatedClocks.has(hostDB.clock(storageID))) &&
+          admission === undefined
+        ) {
+          const error = new Error('Missing eviction admission')
+          error.name = 'AdmissionMissingError'
+          throw error
         }
         if ((removed || report.evicted.length !== 0) && admission?.admit(report) === null)
           return {

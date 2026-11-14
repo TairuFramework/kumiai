@@ -79,7 +79,6 @@ import type {
   RawStoredRecord,
   TransactionalGroupEffects,
 } from '../../src/persistence-types.js'
-import { admissionOf } from '../../src/registry/admission-configuration.js'
 import { registryOptions } from '../../src/registry/validation.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import { deferred } from '../../src/runtime.js'
@@ -91,7 +90,6 @@ import {
   gateRegistryMaintenance,
   memoryFaults,
 } from '../../src/testing.js'
-import { testAdmission } from './admission.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
 import { createDevicePackages } from './device-packages.js'
 import { createAsyncLocalOwnershipContext, openedDeliveryContext } from './ownership-context.js'
@@ -1384,22 +1382,6 @@ export async function createControlCrashHarness(
             identity,
             entrySlot,
           })
-    // This control host registers no application protocols or handlers.
-    const process = mls.processCommit.bind(mls)
-    mls.processCommit = (input) =>
-      process({
-        ...input,
-        admission: input.admission ?? admissionOf(input) ?? testAdmission,
-      })
-    const batch = controlBatch(mls)
-    if (batch !== undefined) {
-      const run = batch.run.bind(batch)
-      batch.run = (input) =>
-        run({
-          ...input,
-          admission: input.admission ?? admissionOf(input) ?? testAdmission,
-        })
-    }
     const validation = registryBound
       ? createControlValidationPort({ access, identity, restoreCandidate, options })
       : mode === 'double'

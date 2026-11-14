@@ -148,8 +148,10 @@ export async function prepareControlOccurrence(params: {
   try {
     header = await scope.readCommitHeader(commitFrame.commit)
   } catch (error) {
-    if (error instanceof Error && error.name === 'CommitValidationUnavailableError')
+    if (error instanceof Error && error.name === 'CommitValidationUnavailableError') {
+      markIncomplete()
       return { consumed: false, advanced: false, prerequisite: 'recovery' }
+    }
     throw error
   }
   if (header?.committerDID !== undefined)
@@ -178,8 +180,10 @@ export async function prepareControlOccurrence(params: {
   if (disposition.row !== 'apply' && disposition.row !== 'own-unmerged') return skip(header?.epoch)
   const initialAnchor = scope.anchor()
   let originalAnchor = initialAnchor
-  if (originalAnchor?.pending?.landed && originalAnchor.pending.epochAfter !== epoch)
+  if (originalAnchor?.pending?.landed && originalAnchor.pending.epochAfter !== epoch) {
+    markIncomplete()
     return { consumed: false, advanced: false, prerequisite: 'recovery' }
+  }
   const before = await scope.rosterEntries()
   const admissions = (entries: typeof before) =>
     entries.flatMap((entry) => (entry.admission === undefined ? [] : [entry.admission]))
@@ -326,6 +330,7 @@ export async function prepareControlOccurrence(params: {
       }
     }
     if (result.validation === 'unavailable') {
+      markIncomplete()
       if (originalAnchor !== null) scope.stageAnchor(originalAnchor)
       return { consumed: false, advanced: false, prerequisite: 'recovery' }
     }

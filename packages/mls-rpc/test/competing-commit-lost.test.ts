@@ -46,7 +46,6 @@ import { entryCapability } from '../src/entry-capability.js'
 import { inboundCommitContext } from '../src/inbound-commit.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import { decodeStoredValue, encodeStoredValue } from '../src/persistence-codec.js'
-import { admissionOf } from '../src/registry/admission-configuration.js'
 import type { RegistryHandleAccess } from '../src/registry/types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { testAdmission } from './fixtures/admission.js'
@@ -348,10 +347,7 @@ async function setup(
     if (binding === undefined) throw new Error('Missing selected control binding')
     const run = binding.run.bind(binding)
     vi.spyOn(binding, 'run').mockImplementation(async (input) => {
-      const result = await run({
-        ...input,
-        admission: input.admission ?? admissionOf(input) ?? testAdmission,
-      })
+      const result = await run(input)
       if (result.control.applied.length > 0 && appliedControl === undefined) {
         appliedControl = await current.control.load()
         await afterApply?.()

@@ -78,6 +78,7 @@ import {
   decodeMemoryGroupIdentity,
   encodeMemoryControlJournal,
   type MemoryGroupMLS,
+  requireMemoryMLSAdmission,
   tagMemoryCommit,
 } from './memory-group-mls.js'
 import { openedDeliveryContext } from './opened-delivery.js'
@@ -254,6 +255,7 @@ export function makeMLSPeer(
   const mls =
     options.mls ??
     createMemoryGroupMLS({
+      obligated: crypto.pending != null,
       hostDB: database,
       storageID: localDID,
       recoverySecret,
@@ -265,6 +267,7 @@ export function makeMLSPeer(
       openEntries: crypto.openEntries,
       onAdvance: (e) => crypto.setEpoch(e),
     })
+  if (crypto.pending != null) requireMemoryMLSAdmission(mls)
   const control = options.control ?? mls.control()
   const initialState = restartOf?.initialState ?? mls.serializeState()
   const restore =

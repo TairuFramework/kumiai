@@ -19,6 +19,7 @@ import {
   controlOccurrenceCoverage,
   controlOwnConsumptionAllowed,
   controlSafetyHeld,
+  EvictionRefused,
   executableOperations,
   GroupSafetyHeldError,
   PeerRemovedError,
@@ -744,6 +745,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   context: CommitOnceWriteContext | null
                 }> = []
                 let anchorChanged = false
+                let evictionRefused = false
                 const assertActive = () => {
                   if (!active) throw new Error('Control prepare scope has ended')
                   params.assertCurrent()
@@ -908,10 +910,15 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       )
                       persisted = true
                     }
-                    const result = await fn(handle, persist)
-                    assertActive()
-                    if (!persisted) await persist(handle)
-                    return result
+                    try {
+                      const result = await fn(handle, persist)
+                      assertActive()
+                      if (!persisted) await persist(handle)
+                      return result
+                    } catch (error) {
+                      if (error instanceof EvictionRefused) evictionRefused = true
+                      throw error
+                    }
                   },
                   replace: async (next, adoption, prepare) => {
                     assertActive()
@@ -1040,7 +1047,8 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       save: async (slot) => {
                         assertActive()
                         anchor = copyStoredValue(slot)
-                        anchorChanged = !sameStoredValue(anchor, originalAnchor)
+                        // Only refusal can cancel a tentative anchor touch.
+                        anchorChanged = !evictionRefused || !sameStoredValue(anchor, originalAnchor)
                       },
                     },
                   })

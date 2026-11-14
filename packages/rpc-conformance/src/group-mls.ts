@@ -466,6 +466,8 @@ const NOT_A_COMMIT: Array<Uint8Array> = [
 export function testReceivedAdmissionConformance(params: {
   label: string
   createFixture(): Promise<{
+    obligated: boolean
+    observePersist?(observe: () => void): void
     mls: ConformanceGroupMLS
     commit: ConformanceCommit
     snapshot(): Promise<unknown>
@@ -478,6 +480,10 @@ export function testReceivedAdmissionConformance(params: {
       const f = await params.createFixture()
       try {
         const before = await f.snapshot()
+        let writes = 0
+        f.observePersist?.(() => {
+          writes++
+        })
         const stopped = new Error('Admission stopped before persistence')
         const admit = vi.fn(() => {
           throw stopped
@@ -486,7 +492,29 @@ export function testReceivedAdmissionConformance(params: {
           f.mls.processCommit({ ...f.commit, admission: { admit, validate: () => true } }),
         ).rejects.toBe(stopped)
         expect(admit).toHaveBeenCalledTimes(1)
+        expect(writes, 'admission must precede even a transaction-local persist').toBe(0)
         expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('missing admission fails closed for an obligated fixture', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        let writes = 0
+        f.observePersist?.(() => {
+          writes++
+        })
+        if (f.obligated) {
+          await expect(f.mls.processCommit(f.commit)).rejects.toMatchObject({
+            name: 'AdmissionMissingError',
+          })
+          expect(writes).toBe(0)
+          expect(await f.snapshot()).toEqual(before)
+        } else {
+          expect(await f.mls.processCommit(f.commit)).toMatchObject({ applied: true })
+        }
       } finally {
         await f.dispose?.()
       }
@@ -534,6 +562,11 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     createFixture: async () => {
       const group = await params.createGroup({ size: 2, id: 'received-admission' })
       return {
+        obligated: false,
+        observePersist: (observe) =>
+          group.pauseNextSave(0, async () => {
+            observe()
+          }),
         mls: memberAt(group.members, 0).mls,
         commit: await group.buildCommit({ removes: 0 }),
         snapshot: () => group.readEvidence(0),

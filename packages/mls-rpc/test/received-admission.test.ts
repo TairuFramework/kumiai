@@ -1,8 +1,15 @@
-import { commitKeyRotation, encodeClientState, restoreGroup } from '@kumiai/mls'
-import type { AdmissionContext, ReadyControlScope } from '@kumiai/rpc'
+import { commitKeyRotation, decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
+import type {
+  AdmissionContext,
+  AnchorStore,
+  AppCursorStore,
+  LogHub,
+  ReadyControlScope,
+} from '@kumiai/rpc'
 import {
   asLogPosition,
   bindDurableClock,
+  commitTopic,
   controlBatch,
   digestAppliedCommit,
   durableClockOf,
@@ -10,10 +17,16 @@ import {
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
-import { testReceivedAdmissionConformance } from '@kumiai/rpc-conformance'
+import {
+  createMemoryAppOutbox,
+  createMemorySourceWire,
+  testReceivedAdmissionConformance,
+} from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { prepareControlOccurrence } from '../../rpc/lib/control-prepare.js'
+import { createRegistryAppPublication } from '../src/app-publication.js'
+import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
@@ -21,16 +34,25 @@ import {
   admissionOf,
   setAdmission,
 } from '../src/registry/admission-configuration.js'
+import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
+import { sourceControlConfiguration } from '../src/registry/source-control-commands.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
+import { createRegistryPeer } from '../src/registry-peer.js'
+import {
+  createAsyncLocalOwnershipContext,
+  openedDeliveryContext,
+} from './fixtures/ownership-context.js'
 import {
   buildRealCommit,
   createRealGroup,
+  createTestCompletion,
   persistedTestAccess,
   testGroupMLSDependencies,
 } from './fixtures/real-group.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
+import { createVersionedGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 const keyRetention = { retainKeysForEpochs: 2 }
 const refusing = (): AdmissionContext => ({ admit: vi.fn(() => null), validate: () => true })
@@ -289,7 +311,7 @@ async function managed(
     commits.push(await group.prepareCommit(removal && i === 2 ? 0 : undefined))
   const input = (commit: Uint8Array) => {
     const epoch = group.access().epoch()
-    const position = asLogPosition(String(epoch).padStart(5, '0'))
+    const position = asLogPosition(String(epoch).padStart(12, '0'))
     return {
       commit,
       context: {
@@ -332,6 +354,162 @@ for (const ownership of ['supplied', 'absent'] as const) {
       await f.group.close()
     }
   })
+  test(`buffered managed eviction without admission fails closed (${ownership})`, async () => {
+    const f = await managed(ownership)
+    try {
+      const batch = controlBatch(f.mls)
+      if (batch === undefined) throw new Error('Missing public batch')
+      const before = await f.f.inspectRows()
+      await expect(
+        batch.run({ source: 'received', prepare: (scope) => scope.prepareCommit(f.input) }),
+      ).rejects.toThrow(AdmissionMissingError)
+      expect(await f.f.inspectRows()).toEqual(before)
+    } finally {
+      await f.group.close()
+    }
+  })
+  test(`batch owner admission overrides inner admission (${ownership})`, async () => {
+    const f = await managed(ownership)
+    try {
+      const batch = controlBatch(f.mls)
+      if (batch === undefined) throw new Error('Missing public batch')
+      const outer = refusing()
+      const inner = admitting()
+      const before = await f.f.inspectRows()
+      await expect(
+        batch.run({
+          source: 'received',
+          admission: outer,
+          prepare: (scope) => scope.prepareCommit({ ...f.input, admission: inner }),
+        }),
+      ).resolves.toMatchObject({ value: { applied: false, prerequisite: { kind: 'app-drain' } } })
+      expect(outer.admit).toHaveBeenCalledTimes(1)
+      expect(inner.admit).not.toHaveBeenCalled()
+      expect(await f.f.inspectRows()).toEqual(before)
+    } finally {
+      await f.group.close()
+    }
+  })
+  test(`stored build configuration does not retain admission callbacks (${ownership})`, async () => {
+    const f = await managed(ownership)
+    try {
+      const executor = registrySourceExecutor(f.f.registry).executor
+      const execute = vi.spyOn(executor, 'execute')
+      await f.mls.processCommit({ ...f.input, admission: refusing() })
+      const request = execute.mock.calls.find(
+        ([request]) => request.command === 'control.processCommit',
+      )?.[0]
+      if (request === undefined) throw new Error('Missing control request')
+      expect(admissionOf(request)).toBeDefined()
+      expect(sourceControlConfiguration(request)).not.toHaveProperty('admission')
+    } finally {
+      await f.group.close()
+    }
+  })
+  test(`non-refusal anchor re-save retains its durable write semantics (${ownership})`, async () => {
+    const f = await managed(ownership)
+    try {
+      const ports = f.f.device.groups.ports(f.group.key)
+      await ports.anchor.save({
+        anchor: { secret: new Uint8Array(32).fill(8), epoch: f.group.access().epoch() },
+      })
+      const before = (await f.f.device.groups.load(f.group.key.groupID))?.revision
+      const batch = controlBatch(f.mls)
+      if (batch === undefined) throw new Error('Missing public batch')
+      await batch.run({
+        source: 'anchor-touch',
+        prepare: async (scope) => {
+          const anchor = scope.anchor()
+          if (anchor === null) throw new Error('Missing anchor')
+          scope.stageAnchor(anchor)
+        },
+      })
+      expect((await f.f.device.groups.load(f.group.key.groupID))?.revision).toBe(Number(before) + 1)
+    } finally {
+      await f.group.close()
+    }
+  })
+  test.each(['header-unavailable', 'pending-mismatch', 'validation-unavailable'] as const)(
+    `unconsumed recovery records the gap without consuming the occurrence (${ownership}, %s)`,
+    async (reason) => {
+      const f = await managed(ownership)
+      try {
+        const ports = f.f.device.groups.ports(f.group.key)
+        const epoch = f.group.access().epoch()
+        if (reason === 'pending-mismatch')
+          await ports.anchor.save({
+            anchor: { secret: new Uint8Array(32).fill(9), epoch },
+            pending: {
+              epochBefore: epoch,
+              epochAfter: epoch + 1,
+              rosterBefore: [],
+              forced: false,
+              advance: 'unresolved',
+              landed: true,
+            },
+          })
+        const before = await ports.control.load()
+        const batch = controlBatch(f.mls)
+        if (batch === undefined) throw new Error('Missing public batch')
+        const result = await batch.run({
+          source: 'gapped-recovery',
+          prepare: async (scope) => {
+            if (reason === 'header-unavailable')
+              scope.readCommitHeader = async () => {
+                const error = new Error('Validation source unavailable')
+                error.name = 'CommitValidationUnavailableError'
+                throw error
+              }
+            if (reason === 'validation-unavailable')
+              scope.prepareCommit = async () => ({
+                applied: false,
+                advanced: false,
+                validation: 'unavailable',
+                epochBefore: epoch,
+                epochAfter: epoch,
+              })
+            return prepareControlOccurrence({
+              scope,
+              index: 0,
+              localDID: f.f.identity.id,
+              ownCommitDigest: f.mls.ownCommitDigest,
+              newID: () => crypto.randomUUID(),
+              adoption: () => f.input.context.adoption,
+              page: {
+                topicID: 'commits',
+                after: null,
+                generation: 0,
+                result: {
+                  head: '99999',
+                  oldest: null,
+                  gap: true,
+                  messages: [
+                    {
+                      topicID: 'commits',
+                      sequenceID: '99999',
+                      senderDID: f.group.group.committer.identity.id,
+                      payload: encodeHandshakeFrame({
+                        kind: HANDSHAKE_KIND.commit,
+                        payload: encodeCommitFrame({
+                          commit: f.input.commit,
+                          sealedEntries: new Uint8Array(),
+                        }),
+                      }),
+                    },
+                  ],
+                },
+              },
+            })
+          },
+        })
+        expect(result.value).toMatchObject({ consumed: false, prerequisite: 'recovery' })
+        expect((await ports.control.load()).cursor).toEqual({ ...before.cursor, incomplete: true })
+        expect(f.group.access().epoch()).toBe(epoch)
+      } finally {
+        await f.group.close()
+      }
+    },
+  )
   test(`refusal callback propagates through the received-direct chain (${ownership})`, async () => {
     const f = await managed(ownership)
     try {
@@ -482,6 +660,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       createFixture: async () => {
         const f = await managed(ownership, mode, true)
         return {
+          obligated: true,
+          observePersist: (observe) => f.f.onPhase('finalise', observe),
           mls: f.mls,
           commit: { commit: f.input.commit, context: {} },
           snapshot: () => f.group.fixture().inspectRows(),
@@ -505,3 +685,215 @@ for (const mode of ['real-mls', 'double'] as const) {
     })
   }
 }
+
+const { FakeHub } = (await import(
+  new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
+)) as { FakeHub: new () => LogHub }
+
+for (const buffered of [false, true]) {
+  test(`real RegistryPeer admits received retention eviction and removal (buffered=${buffered})`, async () => {
+    const f = await managed('absent')
+    let owner: Awaited<ReturnType<typeof createRegistryPeer>> | undefined
+    try {
+      const hub = new FakeHub()
+      const ports = f.f.device.groups.ports(f.group.key)
+      owner = await createRegistryPeer({
+        registry: f.f.registry,
+        key: f.group.key,
+        recovery: f.f.environment,
+        target: { targetID: 'hub', topicID: 'commits' },
+        continuation: createRecoveryContinuationPort({
+          registry: f.f.registry,
+          persistence: f.f.device.groups,
+        }),
+        createMLS: async () => f.mls,
+        createPeer: async (_key, options) =>
+          createVersionedGroupPeerWithControlWalk({
+            ...options,
+            hub,
+            crypto: f.group.receiver(),
+            mls: buffered
+              ? options.mls
+              : bindDurableClock(Reflect.get(options.mls, durableClockOf), { ...options.mls }),
+            localDID: f.f.identity.id,
+            protocols: {},
+            handlers: {},
+            control: ports.control,
+            anchorStore: ports.anchor,
+            appCursorStore: ports.cursor,
+            appOutbox: ports.outbox,
+            appPublication: createRegistryAppPublication(f.group.access()),
+            appOutboxLimit: 4,
+            validation: createControlValidationPort({
+              access: f.group.access(),
+              identity: f.f.identity,
+              options: f.f.environment.options,
+              restoreCandidate: async () => {
+                throw new Error('No own candidate')
+              },
+            }),
+            readEvidence: () => f.f.device.groups.readEvidence(f.group.key),
+            prepareBuild: bindDurableClock(
+              Reflect.get(f.group.access(), durableClockOf),
+              async () => {
+                throw new Error('No own build')
+              },
+            ),
+            adopt: bindDurableClock(Reflect.get(f.group.access(), durableClockOf), async () => {
+              throw new Error('No own adoption')
+            }),
+            deliverWelcome: async () => {},
+          }).peer,
+      })
+      await owner.ready
+      const peer = owner.peer()
+      if (peer === null) throw new Error('Missing installed peer')
+      await peer.replay()
+      const topicID = commitTopic(await f.mls.exportRecoverySecret())
+      const publish = async (commit: Uint8Array) =>
+        hub.publish({
+          topicID,
+          senderDID: f.group.group.committer.identity.id,
+          retain: 'log',
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+          }),
+        })
+      const epoch = f.group.access().epoch()
+      for (let i = 0; i < 4; i++) await publish(new Uint8Array([0]))
+      await publish(f.input.commit)
+      await expect(peer.replay()).resolves.toBeDefined()
+      expect(await f.f.device.groups.loadState(f.group.key)).toMatchObject({ epoch: epoch + 1 })
+      await publish(await f.group.prepareCommit(0))
+      await expect(peer.replay()).resolves.toBeDefined()
+      expect(await f.f.device.groups.loadState(f.group.key)).toMatchObject({ terminal: true })
+      expect((await ports.control.load()).applied).toEqual(
+        expect.arrayContaining([expect.objectContaining({ removed: true })]),
+      )
+    } finally {
+      owner?.dispose()
+      await owner?.drained()
+      await f.group.close()
+    }
+  })
+}
+
+for (const pending of [false, true]) {
+  testReceivedAdmissionConformance({
+    label: `portable / pending=${pending}`,
+    createFixture: async () => {
+      const f = await portable(pending)
+      return {
+        obligated: pending,
+        mls: f.mls,
+        commit: { commit: f.commit, context: {} },
+        observePersist: (observe) => {
+          f.store.beforeWrite = observe
+        },
+        snapshot: async () => f.store.snapshot(),
+        restart: async () => {
+          const row = f.store.snapshot()
+          const state = decodeClientState(row.state)
+          if (state === undefined) throw new Error('Missing durable client state')
+          f.member.handle = await restoreGroup({
+            state,
+            credential: f.member.handle.credential,
+            ledgerEntries: row.ledger,
+            options: { keyRetention, resolveLedgerEntries: f.member.slot.resolve },
+          })
+          return createGroupMLS({
+            ...testGroupMLSDependencies(f.access, f.store.control),
+            identity: f.member.identity,
+            entrySlot: f.member.slot,
+          })
+        },
+      }
+    },
+  })
+}
+
+test('pending-backed portable peer admits received retention eviction and removal', async () => {
+  const f = await portable(true)
+  const clock = Reflect.get(f.access, durableClockOf)
+  const { createMemoryAnchorStore } = (await import(
+    new URL('../../rpc/test/fixtures/anchor.ts', import.meta.url).href
+  )) as { createMemoryAnchorStore(): AnchorStore }
+  const { createMemoryAppCursorStore } = (await import(
+    new URL('../../rpc/test/fixtures/app-cursor.ts', import.meta.url).href
+  )) as { createMemoryAppCursorStore(): AppCursorStore }
+  const cryptoPort = createGroupCrypto({
+    access: f.access,
+    pending: bindDurableClock(clock, {
+      list: async () => [],
+      complete: async () => {},
+      persistOpened: async () => {},
+    }),
+  })
+  const hub = new FakeHub()
+  const { peer } = createVersionedGroupPeerWithControlWalk({
+    hub,
+    sourceWire: createMemorySourceWire(),
+    crypto: cryptoPort,
+    mls: f.mls,
+    localDID: f.member.identity.id,
+    protocols: {},
+    handlers: {},
+    completion: createTestCompletion(f.store.control.key, cryptoPort.pending),
+    openedDeliveryContext,
+    control: f.store.control,
+    anchorStore: bindDurableClock(clock, createMemoryAnchorStore()),
+    appCursorStore: bindDurableClock(clock, createMemoryAppCursorStore()),
+    appOutbox: bindDurableClock(
+      clock,
+      createMemoryAppOutbox({ key: f.store.control.key, snapshot: () => null }),
+    ),
+    appOutboxLimit: 4,
+    appPublication: bindDurableClock(clock, {
+      assertRoot: () => {},
+      snapshot: async () => null,
+      prepare: async () => {
+        throw new Error('No app publication')
+      },
+    }),
+    validation: createControlValidationPort({
+      identity: f.member.identity,
+      options: { keyRetention },
+      restoreCandidate: async () => {
+        throw new Error('No own candidate')
+      },
+    }),
+    readEvidence: () => f.store.readEvidence(),
+    prepareBuild: bindDurableClock(clock, async () => {
+      throw new Error('No own build')
+    }),
+    adopt: bindDurableClock(clock, async () => {
+      throw new Error('No own adoption')
+    }),
+    deliverWelcome: async () => {},
+  })
+  try {
+    await peer.replay()
+    const topicID = commitTopic(await f.mls.exportRecoverySecret())
+    const publish = (commit: Uint8Array) =>
+      hub.publish({
+        topicID,
+        senderDID: f.group.committer.identity.id,
+        retain: 'log',
+        payload: encodeHandshakeFrame({
+          kind: HANDSHAKE_KIND.commit,
+          payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+        }),
+      })
+    const epoch = f.access.epoch()
+    await publish(f.commit)
+    await peer.replay()
+    expect(f.access.epoch()).toBe(epoch + 1)
+    await publish(await buildRealCommit(f.group, { removes: 0 }))
+    await peer.replay()
+    expect((await f.store.readEvidence()).terminal).toBe(true)
+  } finally {
+    await peer.dispose()
+    await peer.drained()
+  }
+})

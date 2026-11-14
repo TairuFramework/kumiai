@@ -123,6 +123,7 @@ import {
 } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
+import { createInterimAdmission } from './interim-admission.js'
 import {
   DeliveredEntryCopyError,
   encodeLedgerEntries,
@@ -433,6 +434,7 @@ export function createGroupPeerWithControlWalk<
       }
     }
   }
+  const evictionAdmission = createInterimAdmission()
   const completion = input.completion
   const originalBatch = appBatch(input.crypto)
   const batch = originalBatch === undefined ? undefined : sourcePort(originalBatch)
@@ -2799,6 +2801,7 @@ export function createGroupPeerWithControlWalk<
                 }
                 assertSafetyOpen()
                 const result = await port.processCommit({
+                  admission: evictionAdmission,
                   commit: commitFrame.commit,
                   context: {
                     senderDID: message.senderDID,
@@ -3123,6 +3126,8 @@ export function createGroupPeerWithControlWalk<
   const controlChecks = new Set<Promise<unknown>>()
   let controlPrepareTimer: ReturnType<typeof setTimeout> | undefined
   let controlPrepareBackoff = 1000
+  let controlPreparationError: unknown
+  const reportControlPreparationFailure = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
   let controlPrerequisite: Promise<void> | undefined
   function retryBufferedPreparation(): void {
     if (sourceStopped() || removalCommitted() || controlPrepareTimer !== undefined) return
@@ -3144,6 +3149,7 @@ export function createGroupPeerWithControlWalk<
   function advertiseBufferedControl(): void {
     if (
       controlBinding === undefined ||
+      controlPreparationError !== undefined ||
       sourceStopped() ||
       !controlPreparationReady ||
       safetyHold() !== null ||
@@ -3164,6 +3170,7 @@ export function createGroupPeerWithControlWalk<
     const workVersion = commitWorkVersion
     // Readiness alone grants no authority to consume or classify the fetched occurrence.
     const attempt = controlBinding.run({
+      admission: evictionAdmission,
       source: JSON.stringify(['control', completion.key.incarnation, occurrence.page.topicID]),
       signal: controlAbort.signal,
       prepare: async (scope) => {
@@ -3261,7 +3268,12 @@ export function createGroupPeerWithControlWalk<
           }, 0)
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'AdmissionMissingError') {
+          controlPreparationError = error
+          reportControlPreparationFailure('buffered control requires eviction admission', error)
+          return
+        }
         retryBufferedPreparation()
       })
       .finally(() => {
@@ -3275,6 +3287,7 @@ export function createGroupPeerWithControlWalk<
     controlChecks.add(check)
   }
   async function reconcileBufferedControl(): Promise<boolean> {
+    if (controlPreparationError !== undefined) throw controlPreparationError
     if (!controlPreparationReady) {
       requestBufferedControl()
       return false
@@ -3296,6 +3309,7 @@ export function createGroupPeerWithControlWalk<
       if (controlFetch !== undefined) await controlFetch
       else if (controlFetchNeeded) await fetchBufferedControl()
     }
+    if (controlPreparationError !== undefined) throw controlPreparationError
     if (
       !disposed &&
       !removalCommitted() &&

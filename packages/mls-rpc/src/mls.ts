@@ -234,6 +234,7 @@ function scopedControlPrepare(state: ControlPrepareState) {
       (state) => (input) =>
         state.isolated.processCommit({
           ...input,
+          // The batch owner controls admission for every inner preparation.
           admission: state.admission ?? input.admission ?? admissionOf(input),
         }),
     ),
