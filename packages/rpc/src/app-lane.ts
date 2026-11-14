@@ -177,6 +177,8 @@ export type HeldAppFrame = {
 
 export type AppLane = {
   deliveryWalk: () => DeliveryWalk
+  /** Saved segments outside the active anchor window, including records awaiting completion. */
+  stagedOnlySegments: () => Array<{ incarnation: number; anchorEpoch: number; topicID: string }>
   heldFrames: () => Array<HeldAppFrame>
   /**
    * Deliver buffered frames at current or retained epochs, leaving future frames buffered.
@@ -201,8 +203,8 @@ export type AppLane = {
   idle: () => Promise<void>
   /** Await all restored plaintext handlers and their durable completions. */
   completeOpened: () => Promise<void>
-  /** Permanently stop network pulls and new opens after terminal removal. */
-  stopOpening: () => void
+  /** Stop pulls and opens. Unproven source closure preserves delivery-walk ordering. */
+  stopOpening: (options?: { committed?: boolean; handoff?: boolean }) => void
   handoffOpened: () => Promise<void>
   acknowledgeOpened: (id: string) => Promise<void>
   /** Stop admitting cursor work from cold completion notices. */
@@ -366,6 +368,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const blockingFrames = new Map<string, AppDeliveryResumed>()
   let disposed = false
   let openedOnly = false
+  let plaintextOnly = false
   let futureTimer: ReturnType<typeof setTimeout> | undefined
   let futureDeadline: number | undefined
   let retryScheduled = false
@@ -696,16 +699,17 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   }
 
   const expireTopic = (topicID: string): void => {
+    reportedPruned.delete(topicID)
+    // Staged-only topics keep their cursor and proven prefix until durable completion.
+    if ([...(pendingByTopic.get(topicID) ?? [])].some((record) => !isWalkExempt(record))) return
     for (const frame of segment.get(topicID) ?? []) caughtUpTimes.delete(frame)
     for (const push of staged.get(topicID) ?? []) caughtUpTimes.delete(push.frame)
     segment.delete(topicID)
     cursors.delete(topicID)
-    if (![...(pendingByTopic.get(topicID) ?? [])].some((record) => !isWalkExempt(record)))
-      deliveryWalk.forget(topicID)
+    deliveryWalk.forget(topicID)
     coverage.delete(topicID)
     provenThrough.delete(topicID)
     staged.delete(topicID)
-    reportedPruned.delete(topicID)
     retained.delete(topicID)
     busyTopics.delete(topicID)
     bufferBlockedTopics.delete(topicID)
@@ -731,7 +735,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     anchor(),
   ]
 
-  const deliverySegments = (): Array<DeliverySegment> => {
+  const deliverySegments = (includeEligibleStaged = false): Array<DeliverySegment> => {
     const identities = new Map<string, { identity: DeliverySegment }>()
     for (const at of activeAnchors()) {
       for (const protocol of Object.keys(protocols)) {
@@ -745,7 +749,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     for (const [topicID, records] of pendingByTopic) {
       if (identities.has(topicID)) continue
       for (const record of records) {
-        if (isWalkExempt(record) || deliveryWalk.eligible(record)) continue
+        if (isWalkExempt(record) || (!includeEligibleStaged && deliveryWalk.eligible(record)))
+          continue
         const { groupID, incarnation, protocol, segment } = record.frame
         identities.set(topicID, {
           identity: { groupID, incarnation, topicID, protocol, anchorEpoch: segment },
@@ -1152,7 +1157,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     const invoke = async () => {
       // Claims can wait behind another owner's handler. Revalidate in its synchronous callback.
       if (
-        !openedOnly &&
+        !plaintextOnly &&
         version !== deliveryWalk.version() &&
         (blockedByEarlierSealed(record) || orderedRecords(record.frame.protocol)[0] !== record)
       )
@@ -1220,7 +1225,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           while (!disposed && !deliveryHandedOff) {
             const record = orderedRecords(name)[0]
             if (record == null || protocols[record.frame.protocol] == null) break
-            const admission = openedOnly
+            const admission = plaintextOnly
               ? { blocked: false, version: undefined }
               : await runAppLane(async () => ({
                   blocked: blockedByEarlierSealed(record),
@@ -1885,8 +1890,16 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     )
   }
 
-  const stopOpening = (): void => {
+  const stopOpening = ({
+    committed = true,
+    handoff = false,
+  }: {
+    committed?: boolean
+    handoff?: boolean
+  } = {}): void => {
     openedOnly = true
+    // Submission-time revocation can precede the terminal commit proof.
+    if (committed || handoff) plaintextOnly = true
     openCancellation.abort(new Error('App lane opening stopped'))
     for (const controller of pulls.keys()) controller.abort()
     if (futureTimer != null) clearTimeout(futureTimer)
@@ -1897,6 +1910,16 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
 
   return {
     deliveryWalk: () => deliveryWalk,
+    stagedOnlySegments: () => {
+      const active = new Set<string>()
+      for (const at of activeAnchors()) {
+        for (const protocol of Object.keys(protocols))
+          active.add(protocolTopic({ secret: at.secret, epoch: at.epoch, protocol }))
+      }
+      return deliverySegments(true)
+        .filter(({ topicID }) => !active.has(topicID))
+        .map(({ incarnation, anchorEpoch, topicID }) => ({ incarnation, anchorEpoch, topicID }))
+    },
     heldFrames: () => {
       const epochs = new Map<string, number>()
       for (const at of [...departing().map(({ anchor }) => anchor), anchor()]) {

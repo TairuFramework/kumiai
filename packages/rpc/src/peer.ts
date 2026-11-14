@@ -869,6 +869,7 @@ export function createGroupPeerWithControlWalk<
           canDeliver: () => !disposed,
           handler: openedHandler,
         })
+  let pendingRestored = false
   let openedDrain: Promise<void> | undefined
   const drainOpened = (): Promise<void> => {
     try {
@@ -3897,7 +3898,8 @@ export function createGroupPeerWithControlWalk<
     recoveryWaiters.clear()
     for (const timer of recoveryTimers.values()) clearTimeout(timer)
     recoveryTimers.clear()
-    appLane.stopOpening()
+    // Before restoration, no source occurrence can be selected. Saved plaintext hands off directly.
+    appLane.stopOpening({ committed: locallyRemoved, handoff: !pendingRestored })
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
     appPullNeeded = false
@@ -6291,7 +6293,6 @@ export function createGroupPeerWithControlWalk<
     }
   }
 
-  let pendingRestored = false
   let pendingRestoration: Promise<void> | undefined
   const ensurePendingRestored = (): Promise<void> => {
     pendingRestoration ??= restorePending().then(() => {
