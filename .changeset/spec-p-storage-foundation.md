@@ -15,6 +15,8 @@
 "@kumiai/hub-conformance": minor
 ---
 
+`@kumiai/mls-rpc/testing` now exports `sealRecord`, `recordAAD`, `physicalRecordKey`, `encodeStoredValue`, `decodeStoredValue`, `recoveryTrustFor`, `entryCapability`, `currentCheckpointFact` and `prepareCheckpointInstallationFromTrust` for persistence fixtures.
+
 Add transactional memory persistence, ClientState codec v2 and captured recovery candidate codec v3. Refuse ambiguous ClientState v1 snapshots.
 
 Run memory group and device persistence through the D8 FIFO ownership queues and phase-bound capabilities. Remove the public GroupMutationGate and MemoryDatabase.mutationGate APIs.

@@ -414,7 +414,7 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     if (fixture === undefined) throw new Error('Fake crypto requires a fixture clock')
     pending.persistOpened = fixture.write(pending.persistOpened.bind(pending))
     pending.complete = fixture.write(pending.complete.bind(pending))
-    fixture.bind(pending)
+    bindDurableClock(fixture.clock, pending)
     durableClock = fixture.clock
   }
 

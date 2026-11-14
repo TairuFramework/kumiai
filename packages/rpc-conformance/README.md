@@ -33,6 +33,9 @@ Further suites cover anchor, outbox, checkpoint, recovery, safety, ownership and
 See the exported harness types in `src/index.ts` for each adapter's required members.
 
 `createVersionedDoubles()` supplies a shared clock for portable doubles.
+`bind(owner)` counts object methods in place, including captured writers and nested ports.
+`write(fn)` returns a counted wrapper and leaves the raw function unbranded.
+Use `bindDurableClock` with explicitly counted mutators when fixture reads must leave the clock unchanged.
 Peer instrumentation lives at `@kumiai/rpc-conformance/testing`.
 It rejects mixed brands and requires explicit function bindings.
 It instruments object methods, nested writer ports and returned callbacks.

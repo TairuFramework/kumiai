@@ -2,6 +2,8 @@
 '@kumiai/rpc-conformance': minor
 ---
 
+Add `@kumiai/rpc-conformance/testing` for `versionedPeerFactory`, `versionedPeerParams` and `peerDurableWriterKeys`.
+
 Cover crash-safe control storage, adoption writes, speculative ratchet carry, durable recovery candidate restoration and explicit recovery keys across real implementations and strict doubles.
 
 Breaking changes from 0.10:

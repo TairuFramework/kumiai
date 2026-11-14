@@ -1,5 +1,4 @@
 import { decodeClientState, type GroupHandle, restoreGroup } from '@kumiai/mls'
-import { InvalidCandidateError } from '@kumiai/mls-rpc'
 import {
   bindDurableClock,
   checkpointTopic,
@@ -22,6 +21,7 @@ import {
   createRecoveryContinuationPort,
   createRegistryGroupMLS,
   createRegistryPeer,
+  InvalidCandidateError,
   type RegistryHandleAccess,
   type RegistryPeer,
 } from '../../../packages/mls-rpc/src/index.js'

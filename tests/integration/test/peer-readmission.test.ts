@@ -11,7 +11,6 @@ import {
   removeMember,
   restoreGroup,
 } from '@kumiai/mls'
-import { deriveEntryKey, sealEntries } from '@kumiai/mls-rpc'
 import {
   asLogPosition,
   digestAppliedCommit,
@@ -28,6 +27,7 @@ import { openWelcome } from '../../../packages/mls-hub/src/join.js'
 import { createLastResortProvisioner } from '../../../packages/mls-hub/src/provisioner.js'
 import { createMemoryLastResortStore } from '../../../packages/mls-hub/src/store.js'
 import { createTestHub } from '../../../packages/mls-hub/test/fixtures/hub.js'
+import { deriveEntryKey, sealEntries } from '../../../packages/mls-rpc/src/index.js'
 import { createMemoryPackageStores } from '../../../packages/mls-rpc/src/memory-package-stores.js'
 import {
   createDevicePackages,

@@ -12,15 +12,6 @@ import {
   restoreGroup,
   signLedgerEntry,
 } from '@kumiai/mls'
-import {
-  createGroupMLS,
-  deriveEntryKey,
-  deriveRecoverySecret,
-  type GroupSafety,
-  InvalidCandidateError,
-  sealEntries,
-  simpleHandleAccess,
-} from '@kumiai/mls-rpc'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import {
   bindDurableClock,
@@ -54,12 +45,19 @@ import {
   createControlBuildPort,
   createControlValidationPort,
   createGroupCrypto,
+  createGroupMLS,
   createLedgerEntrySlot,
   createRecoveryContinuationPort,
   createRegistryGroupMLS,
   createRegistryPeer,
+  deriveEntryKey,
+  deriveRecoverySecret,
+  type GroupSafety,
+  InvalidCandidateError,
   type RegistryHandleAccess,
   type RegistryPeer,
+  sealEntries,
+  simpleHandleAccess,
 } from '../../../../packages/mls-rpc/src/index.js'
 import { sameStoredValue } from '../../../../packages/mls-rpc/src/memory-incarnation-stores.js'
 import { decodeStoredValue } from '../../../../packages/mls-rpc/src/persistence-codec.js'
@@ -556,9 +554,12 @@ export async function makeCheckpointPeer(
     restoreCandidate,
   })
   const adoption = createControlAdoptionPort({ access, control: ports.control, restoreCandidate })
-  const prepareBuild = vi.fn(async () => {
-    throw new Error('Unexpected control build in receive-only fixture')
-  })
+  const prepareBuild = bindDurableClock(
+    clock,
+    vi.fn(async () => {
+      throw new Error('Unexpected control build in receive-only fixture')
+    }),
+  )
   const readEvidence = vi.fn(() => groups.readEvidence(key))
   const { peer, controlWalk } = createGroupPeerWithControlWalk<Protocols>({
     sourceWire: await registry.registry.sourceWire(key),
@@ -585,13 +586,13 @@ export async function makeCheckpointPeer(
     anchorStore: ports.anchor,
     appCursorStore: ports.cursor,
     appOutbox: ports.outbox,
-    appPublication: {
+    appPublication: bindDurableClock(clock, {
       assertRoot: () => {},
       snapshot: async () => null,
       prepare: async () => {
         throw new Error('This local safety fixture has no app publisher')
       },
-    },
+    }),
     localDID: real.identity.id,
     protocols: { chat },
     handlers: {

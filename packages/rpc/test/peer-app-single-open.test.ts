@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest'
 
+import { bindDurableClock } from '../src/durable-clock.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createDurableTestCrypto, type FakeCrypto } from './fixtures/fake-crypto.js'
@@ -28,13 +29,14 @@ describe('the app lane opens each live frame once', () => {
 
     const base = createDurableTestCrypto({ epoch: 1, localDID: 'bob' })
     const opens: Array<number> = []
-    const counting: FakeCrypto = {
+    if (base.durableClock === undefined) throw new Error('Missing durable clock')
+    const counting: FakeCrypto = bindDurableClock(base.durableClock, {
       ...base,
       unwrap: ({ bytes, ...options }) => {
         opens.push(bytes.length)
         return base.unwrap({ bytes, ...options })
       },
-    }
+    })
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
     const bob = makeMLSPeer(hub, 'bob', recoverySecret, {

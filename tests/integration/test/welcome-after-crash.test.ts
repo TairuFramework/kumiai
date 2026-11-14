@@ -8,7 +8,6 @@ import {
   type GroupHandle,
   removeMember,
 } from '@kumiai/mls'
-import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { forkEventID, type WelcomeObligation } from '@kumiai/rpc'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
@@ -18,6 +17,7 @@ import {
   coordinatorBinding,
   entryCapability,
 } from '../../../packages/mls-rpc/src/entry-capability.js'
+import { createLedgerEntrySlot } from '../../../packages/mls-rpc/src/index.js'
 import { createMemoryPackageStores } from '../../../packages/mls-rpc/src/memory-package-stores.js'
 import {
   createDevicePackages,

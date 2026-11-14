@@ -8,9 +8,9 @@ import {
   type EncryptedHubTunnelTransportParams,
   type MailboxHub,
 } from '@kumiai/hub-tunnel'
-import { createBufferedEpochInspection } from '@kumiai/mls-rpc'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
+import { createBufferedEpochInspection } from '../../../packages/mls-rpc/src/index.js'
 // Fixture capabilities live in the source module graph's WeakMaps.
 import * as memory from '../../../packages/mls-rpc/src/memory-transaction.js'
 import { MLSEncryptor } from '../../../packages/mls-rpc/src/mls-encryptor.js'

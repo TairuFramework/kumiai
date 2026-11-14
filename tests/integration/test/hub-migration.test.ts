@@ -6,7 +6,6 @@ import {
   ownApplicationGeneration,
   restoreGroup,
 } from '@kumiai/mls'
-import { InvalidCandidateError } from '@kumiai/mls-rpc'
 import {
   bindDurableClock,
   checkpointTopic,
@@ -32,6 +31,7 @@ import { createRegistryAppPublication } from '../../../packages/mls-rpc/src/app-
 import { createRegistryCheckpointService } from '../../../packages/mls-rpc/src/checkpoint.js'
 import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
 import * as api from '../../../packages/mls-rpc/src/index.js'
+import { InvalidCandidateError } from '../../../packages/mls-rpc/src/index.js'
 import { decodeStoredValue } from '../../../packages/mls-rpc/src/persistence-codec.js'
 import { GroupUnavailableError } from '../../../packages/mls-rpc/src/persistence-errors.js'
 import {

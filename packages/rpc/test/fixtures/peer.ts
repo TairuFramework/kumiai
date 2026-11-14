@@ -335,7 +335,7 @@ export function makeMLSPeer(
                 )
               } else Reflect.set(completion, key, counter.write(method))
             }
-            return counter.bind(completion)
+            return bindDurableClock(counter.clock, completion)
           })(),
     openedDeliveryContext:
       'openedDeliveryContext' in options ? options.openedDeliveryContext : openedDeliveryContext,

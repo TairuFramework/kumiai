@@ -24,6 +24,7 @@ import {
   isAppFrameStorageError,
   type PendingAppFrame,
 } from '../src/crypto.js'
+import { bindDurableClock } from '../src/durable-clock.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { sealDeliveredEntries } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
@@ -112,7 +113,7 @@ testPendingGroupCryptoConformance({
       fail: false,
     }
     const versioned = createVersionedDoubles()
-    const pending = versioned.bind({
+    const pending = bindDurableClock(versioned.clock, {
       persistOpened: versioned.write(async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
         if (store.fail) throw new Error('database unavailable')

@@ -1,5 +1,5 @@
 import { createMemorySourceWire, createVersionedDoubles } from '@kumiai/rpc-conformance'
-import { versionedPeerParams } from '@kumiai/rpc-conformance/testing'
+import { peerDurableWriterKeys, versionedPeerParams } from '@kumiai/rpc-conformance/testing'
 import { expect, test } from 'vitest'
 
 import { legacyMigrationFixture } from '../../rpc-conformance/src/control-migration.js'
@@ -34,23 +34,13 @@ function bind<TOwner extends object>(clock: Clock, owner: TOwner): TOwner {
     Object.defineProperty(owner, brand, { value: clock, configurable: true })
   return owner
 }
-const writers = [
-  'crypto',
-  'mls',
-  'control',
-  'checkpoints',
-  'prepareBuild',
-  'adopt',
-  'completion',
-  'anchorStore',
-  'appCursorStore',
-  'appOutbox',
-  'appPublication',
-  'internalOperations',
-  'settleAcceptedRecovery',
-  'reconcileAcceptedRecovery',
-  'recoveryCompletion',
-] as const
+const writers = Object.entries(peerDurableWriters)
+  .filter(([, kind]) => kind === 'writer')
+  .map(([key]) => key)
+
+test('fixture writer keys exhaust the peer durable writer classification', () => {
+  expect([...peerDurableWriterKeys].sort()).toEqual([...writers].sort())
+})
 function fixture() {
   const clock = { current: () => 0 }
   const crypto = bind(
@@ -450,3 +440,177 @@ test('crypto durableClock must identify its writer brand', async () => {
     await dispose(peer)
   }
 })
+
+test.each(['crypto', 'mls', 'pending'] as const)(
+  'fixture instrumentation rejects unbound durableClock evidence on %s',
+  (key) => {
+    const writes = createVersionedDoubles()
+    const owner = { durableClock: writes.clock }
+    const params = {
+      crypto: { pending: key === 'pending' ? owner : {} },
+      ...(key === 'crypto' ? { crypto: { ...owner, pending: {} } } : {}),
+      ...(key === 'mls' ? { mls: owner } : {}),
+    }
+    expect(() => versionedPeerParams(params)).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+    expect(owner.durableClock).toBe(writes.clock)
+  },
+)
+
+test('fixture instrumentation preserves an existing undefined durableClock member', () => {
+  const crypto = { durableClock: undefined, pending: {} }
+  const mls = { durableClock: undefined, save() {} }
+  const params = versionedPeerParams({ crypto, mls })
+  expect(params.crypto.durableClock).toBeUndefined()
+  expect(crypto.durableClock).toBeUndefined()
+  expect(params.mls.durableClock).toBeUndefined()
+})
+
+test.each([false, true])(
+  'public binding rejects a different durableClock member (branded=%s)',
+  (branded) => {
+    const writes = createVersionedDoubles()
+    const second = { current: () => 0 }
+    const owner = { durableClock: second, save() {} }
+    if (branded) bind(writes.clock, owner)
+    expect(() => writes.bind(owner)).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+    expect(owner.durableClock).toBe(second)
+  },
+)
+
+test.each(['crypto', 'mls', 'pending'] as const)(
+  'fixture instrumentation rejects conflicting durableClock evidence on a branded %s',
+  (key) => {
+    const writes = createVersionedDoubles()
+    const second = { current: () => 0 }
+    const owner = bind(writes.clock, { durableClock: second })
+    const params = {
+      crypto: bind(writes.clock, { pending: key === 'pending' ? owner : {} }),
+      ...(key === 'crypto' ? { crypto: bind(writes.clock, { ...owner, pending: {} }) } : {}),
+      ...(key === 'mls' ? { mls: owner } : {}),
+    }
+    expect(() => versionedPeerParams(params)).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+    expect(owner.durableClock).toBe(second)
+  },
+)
+
+test('counted function wrappers leave the raw writer unbranded and rejected', async () => {
+  const writes = createVersionedDoubles()
+  let committed = 0
+  const raw = () => ++committed
+  const counted = writes.write(raw)
+  expect(Reflect.get(raw, brand)).toBeUndefined()
+  expect(Reflect.get(counted, brand)).toBe(writes.clock)
+  const before = writes.clock.current()
+  expect(counted()).toBe(1)
+  expect(writes.clock.current()).toBeGreaterThan(before)
+  const { params } = fixture()
+  let peer: ReturnType<typeof createGroupPeer> | undefined
+  try {
+    expect(() => {
+      peer = createGroupPeer({ ...params, adopt: raw as never })
+    }).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+    expect(() => versionedPeerParams({ crypto: { pending: {} }, adopt: raw })).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+  } finally {
+    await dispose(peer)
+  }
+})
+
+test.each(['brand', 'member'] as const)(
+  'counted function wrappers reject a raw writer with a different clock %s',
+  (kind) => {
+    const writes = createVersionedDoubles()
+    const second = { current: () => 0 }
+    const raw = () => {}
+    Object.defineProperty(raw, kind === 'brand' ? brand : 'durableClock', { value: second })
+    expect(() => writes.write(raw)).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+    expect(Reflect.get(raw, kind === 'brand' ? brand : 'durableClock')).toBe(second)
+  },
+)
+
+test('public double binding counts every method, captured writer and nested port', async () => {
+  const writes = createVersionedDoubles()
+  let committed = 0
+  const owner = writes.bind({
+    save() {
+      return ++committed
+    },
+    async complete() {
+      return ++committed
+    },
+    capture() {
+      return () => ++committed
+    },
+    nested: { save: () => ++committed },
+  })
+  const captured = owner.capture()
+  for (const write of [
+    () => owner.save(),
+    () => owner.complete(),
+    captured,
+    () => owner.nested.save(),
+  ]) {
+    const before = writes.clock.current()
+    const count = committed
+    await write()
+    expect(committed).toBe(count + 1)
+    expect(writes.clock.current()).toBeGreaterThan(before)
+  }
+})
+
+test.each([false, true])(
+  'public double binding counts commit-then-reject (async=%s)',
+  async (asynchronous) => {
+    const writes = createVersionedDoubles()
+    let committed = 0
+    const commit = () => {
+      committed++
+      throw new Error('acknowledgement lost')
+    }
+    const owner = writes.bind({ save: asynchronous ? async () => commit() : commit })
+    const before = writes.clock.current()
+    await expect(Promise.resolve().then(() => owner.save())).rejects.toThrow('acknowledgement lost')
+    expect(committed).toBe(1)
+    expect(writes.clock.current()).toBeGreaterThan(before)
+  },
+)
+
+test.each(['frozen', 'non-extensible', 'fixed method'] as const)(
+  'unsupported double shapes fail with DurableClockError: %s',
+  (kind) => {
+    const make = () => {
+      const owner = { save() {} }
+      if (kind === 'frozen') return Object.freeze(owner)
+      if (kind === 'non-extensible') return Object.preventExtensions(owner)
+      Object.defineProperty(owner, 'save', { configurable: false, writable: false })
+      return owner
+    }
+    expect(() => versionedPeerParams({ crypto: { pending: {} }, mls: make() })).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+    expect(() => createVersionedDoubles().bind(make())).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+  },
+)
+
+test.each(['frozen', 'non-extensible', 'fixed method', 'fixed accessor'] as const)(
+  'public binding rejects unsupported shapes with DurableClockError: %s',
+  (kind) => {
+    const owner = { save() {} }
+    if (kind === 'frozen') Object.freeze(owner)
+    if (kind === 'non-extensible') Object.preventExtensions(owner)
+    if (kind === 'fixed method')
+      Object.defineProperty(owner, 'save', { configurable: false, writable: false })
+    if (kind === 'fixed accessor')
+      Object.defineProperty(owner, 'save', { configurable: false, get: () => () => {} })
+    expect(() => createVersionedDoubles().bind(owner)).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+  },
+)

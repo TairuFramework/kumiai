@@ -1,4 +1,5 @@
 import {
+  assertInstrumentable,
   type ConformanceDurableClock,
   createVersionedDoubles,
   DurableClockError,
@@ -6,7 +7,14 @@ import {
 } from './versioned-doubles.js'
 
 const durableClockOf = Symbol.for('@kumiai/rpc/durableClock')
-const writerKeys = [
+function declaredClock(owner: object): ConformanceDurableClock | undefined {
+  const previous = Reflect.get(owner, durableClockOf) as ConformanceDurableClock | undefined
+  const member = Reflect.get(owner, 'durableClock')
+  if (member !== undefined && (previous === undefined || member !== previous))
+    throw new DurableClockError('Writer requires explicit durable binding')
+  return previous
+}
+export const peerDurableWriterKeys = [
   'crypto',
   'mls',
   'control',
@@ -30,18 +38,24 @@ export function versionedPeerParams<TParams extends object>(params: TParams): TP
   if (crypto === undefined || Reflect.get(crypto, 'pending') == null) return params
   const writers: Array<[string, object]> = []
   const clocks = new Set<ConformanceDurableClock>()
-  for (const key of writerKeys) {
+  const collectClock = (owner: object) => {
+    declaredClock(owner)
+    for (const key of [durableClockOf, 'durableClock']) {
+      const value = Reflect.get(owner, key) as ConformanceDurableClock | undefined
+      if (value !== undefined) clocks.add(value)
+    }
+  }
+  for (const key of peerDurableWriterKeys) {
     const owner: unknown = Reflect.get(params, key)
     if (owner == null || (typeof owner !== 'object' && typeof owner !== 'function')) continue
     const clock = Reflect.get(owner, durableClockOf) as ConformanceDurableClock | undefined
-    if (clock !== undefined) clocks.add(clock)
+    collectClock(owner)
     if (typeof owner === 'function' && clock === undefined)
       throw new DurableClockError(`Captured function requires explicit durable binding: ${key}`)
     writers.push([key, owner])
   }
   const pending = Reflect.get(crypto, 'pending') as object
-  const pendingClock = Reflect.get(pending, durableClockOf) as ConformanceDurableClock | undefined
-  if (pendingClock !== undefined) clocks.add(pendingClock)
+  collectClock(pending)
   if (clocks.size > 1) throw new DurableClockError('Mixed durable clocks')
   const clock = [...clocks][0]
   const fixture = clock === undefined ? createVersionedDoubles() : versionedDoublesFor(clock)
@@ -65,7 +79,7 @@ export function versionedPeerParams<TParams extends object>(params: TParams): TP
     return value
   }
   const instrument = (owner: object, label: string): object => {
-    const previous = Reflect.get(owner, durableClockOf)
+    const previous = declaredClock(owner)
     if (previous !== undefined) {
       if (previous !== (clock ?? fixture?.clock))
         throw new DurableClockError('Mixed durable clocks')
@@ -75,12 +89,15 @@ export function versionedPeerParams<TParams extends object>(params: TParams): TP
       throw new DurableClockError(
         `Object writer requires explicit binding to its persistence clock: ${label}`,
       )
+    assertInstrumentable(owner)
     const cached = views.get(owner)
     if (cached !== undefined) return cached
     const methods = new Map<PropertyKey, { original: object; wrapped: object }>()
     const view = new Proxy(owner, {
       get(target, key) {
-        if (key === durableClockOf || key === 'durableClock') return fixture.clock
+        if (key === durableClockOf) return fixture.clock
+        if (key === 'durableClock')
+          return Reflect.has(target, key) ? Reflect.get(target, key, target) : fixture.clock
         const value: unknown = Reflect.get(target, key, target)
         if (typeof value === 'function') {
           const cached = methods.get(key)
@@ -124,10 +141,6 @@ export function versionedPeerParams<TParams extends object>(params: TParams): TP
   }
   const result = { ...params }
   for (const [key, owner] of writers) Reflect.set(result, key, instrument(owner, key))
-  const cryptoView = Reflect.get(result, 'crypto') as object
-  // Crypto doubles expose the selected provider clock without changing the original brands.
-  if (Reflect.get(cryptoView, 'durableClock') === undefined)
-    Reflect.set(cryptoView, 'durableClock', clock ?? fixture?.clock)
   return result
 }
 

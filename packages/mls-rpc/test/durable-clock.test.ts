@@ -1,6 +1,7 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { encodeClientState, type GroupHandle } from '@kumiai/mls'
 import { APP_TOPIC_LABEL, bindDurableClock, durableClockOf } from '@kumiai/rpc'
+import { versionedPeerParams } from '@kumiai/rpc-conformance/testing'
 import { expect, test } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -34,6 +35,25 @@ import {
   createTransactionalAccess,
   createTransactionalStore,
 } from './fixtures/transactional-access.js'
+
+test.each([false, true])(
+  'fixture instrumentation rejects spread-copied real crypto with its provider durableClock (copy pending=%s)',
+  async (copyPending) => {
+    const group = await createRealGroup(1, 'spread-provider-clock')
+    const member = group.members[0]
+    if (member === undefined) throw new Error('Missing member')
+    const store = createTransactionalStore(member.handle)
+    const host = await createTransactionalAccess(member, store)
+    const realCrypto = createGroupCrypto({ access: host.access, pending: host.pending })
+    const copied = { ...realCrypto }
+    if (copyPending) copied.pending = { ...host.pending }
+    expect(Reflect.get(copied, durableClockOf)).toBeUndefined()
+    expect(copied.durableClock).toBe(realCrypto.durableClock)
+    expect(() => versionedPeerParams({ crypto: copied })).toThrow(
+      expect.objectContaining({ name: 'DurableClockError' }),
+    )
+  },
+)
 
 test('writeVersion moves on every committed group write and never on a read-only or rolled-back transaction', async () => {
   const db = createMemoryTransaction({ rows: {} })

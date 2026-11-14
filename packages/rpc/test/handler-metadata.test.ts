@@ -52,12 +52,13 @@ test('peer captures original coordination before host wrapping', async () => {
     pending = false
   })
   const writes = createVersionedDoubles()
-  const crypto = writes.bind(createFakeCrypto({ localDID: 'bob' }))
+  const crypto = createFakeCrypto({ localDID: 'bob' })
   crypto.durableClock = writes.clock
   crypto.pending = writes.bind({
     list: async () => (pending ? [record] : []),
-    complete: writes.write(complete),
+    complete,
   })
+  writes.bind(crypto)
   const batch = {
     key: { groupID: 'memory-group', incarnation: 1 },
     scheduler: { schedule: vi.fn(), close() {} },
@@ -101,12 +102,12 @@ test('peer captures original coordination before host wrapping', async () => {
 describe('peer coordination key validation', () => {
   test.each(['opened', 'batch'] as const)('wrong %s key rejects before registration', (kind) => {
     const writes = createVersionedDoubles()
-    const crypto = writes.bind(createFakeCrypto({ localDID: 'bob' }))
+    const crypto = createFakeCrypto({ localDID: 'bob' })
     crypto.durableClock = writes.clock
     const key = { groupID: 'wrong-origin', incarnation: 3 }
     const untouched = vi.fn()
     if (kind === 'opened') {
-      crypto.pending = writes.bind({ list: async () => [], complete: writes.write(async () => {}) })
+      crypto.pending = writes.bind({ list: async () => [], complete: async () => {} })
       bindOpenedDelivery(crypto.pending, {
         key,
         list: async () => [],
@@ -120,6 +121,7 @@ describe('peer coordination key validation', () => {
         scheduler: { schedule: untouched, close() {} },
         openReady: untouched,
       })
+    writes.bind(crypto)
     const hub = new FakeHub()
     const subscribe = vi.spyOn(hub, 'subscribe')
     const installed = vi.mocked(openedModule.createOpenedAppHandler).mock.calls.length

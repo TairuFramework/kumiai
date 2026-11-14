@@ -9,7 +9,6 @@ import {
   ledgerEntryDigest,
   restoreGroup,
 } from '@kumiai/mls'
-import { deriveEntryKey, sealEntries } from '@kumiai/mls-rpc'
 import {
   encodeCommitFrame,
   encodeHandshakeFrame,
@@ -18,6 +17,7 @@ import {
 } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { deriveEntryKey, sealEntries } from '../../../packages/mls-rpc/src/index.js'
 import { recoveryTrustFor } from '../../../packages/mls-rpc/src/registry/trust.js'
 import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
 

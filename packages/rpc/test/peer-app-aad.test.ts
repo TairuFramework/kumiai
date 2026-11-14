@@ -3,6 +3,7 @@ import { describe, expect, test } from 'vitest'
 
 import { decodeAppAAD } from '../src/app-aad.js'
 import type { GroupCrypto, GroupCryptoWrapParams } from '../src/crypto.js'
+import { bindDurableClock } from '../src/durable-clock.js'
 import { defineGroupProtocol } from '../src/protocol.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -27,7 +28,8 @@ function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>)
   const base = createDurableTestCrypto({ epoch: 1, localDID })
   const sealed: Array<Aad> = []
   const opened: Array<Aad> = []
-  const crypto = {
+  if (base.durableClock === undefined) throw new Error('Missing durable clock')
+  const crypto = bindDurableClock(base.durableClock, {
     ...base,
     wrap: ({ bytes, ...opts }: GroupCryptoWrapParams) => {
       sealed.push(decodeAppAAD(opts?.aad ?? new Uint8Array()))
@@ -37,7 +39,7 @@ function peer(hub: FakeHub, localDID: string, handlers: Record<string, unknown>)
       opened.push(decodeAppAAD(opts?.expectedAAD ?? new Uint8Array()))
       return base.unwrap({ bytes, ...opts })
     },
-  }
+  })
   const mls = createMemoryGroupMLS({
     durableClock: crypto.durableClock,
     recoverySecret: new Uint8Array(32).fill(91),

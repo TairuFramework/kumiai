@@ -1,8 +1,8 @@
 import { commitKeyRotation, restoreGroup } from '@kumiai/mls'
-import { deriveRecoverySecret } from '@kumiai/mls-rpc'
 import { checkpointTopic } from '@kumiai/rpc'
 
 import { createCheckpointService } from '../../../../packages/mls-rpc/src/checkpoint.js'
+import { deriveRecoverySecret } from '../../../../packages/mls-rpc/src/index.js'
 import { applyManagedCommit } from '../../../../packages/mls-rpc/test/fixtures/managed-commit.js'
 import { createRealGroup } from '../../../../packages/mls-rpc/test/fixtures/real-group.js'
 import { createRegistryFixture } from '../../../../packages/mls-rpc/test/fixtures/registry.js'

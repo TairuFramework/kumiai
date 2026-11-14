@@ -18,9 +18,9 @@ import {
   registrySeed,
   revokeWithProof,
 } from '@kumiai/mls'
-import { createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { createGroupMLS, createLedgerEntrySlot } from '../../../packages/mls-rpc/src/index.js'
 import { createDurableHandleAccess, groupMLSDependencies } from './app-lane-e2e.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 

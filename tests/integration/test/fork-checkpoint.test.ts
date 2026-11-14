@@ -5,7 +5,7 @@ import {
   encodeEpochCheckpoint,
   nobleCryptoProvider,
 } from '@kumiai/mls'
-import { digestAppliedCommit } from '@kumiai/rpc'
+import { bindDurableClock, digestAppliedCommit, durableClockOf } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import * as checkpointModule from '../../../packages/mls-rpc/src/checkpoint.js'
@@ -58,7 +58,7 @@ test('checkpoint fixture retains registry admission after signing settles', asyn
   let parked = false
   vi.spyOn(checkpointModule, 'createCheckpointService').mockImplementation((params) => {
     const service = create(params)
-    return {
+    return bindDurableClock(Reflect.get(service, durableClockOf), {
       ...service,
       async signInstalled(...args) {
         const signed = await service.signInstalled(...args)
@@ -69,7 +69,7 @@ test('checkpoint fixture retains registry admission after signing settles', asyn
         }
         return signed
       },
-    }
+    })
   })
   const f = await setup()
   try {
