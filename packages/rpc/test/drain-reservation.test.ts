@@ -325,7 +325,7 @@ test('staging releases retained bytes so a 40 MiB backlog completes', async () =
   }, held)
   const drain = reservation(held)
   drain.open([], 0)
-  held.subscribe(() => {
+  held.budget.subscribe(() => {
     peak = Math.max(peak, held.budget.bytes())
   })
   retain(f.mux, held)
@@ -370,18 +370,164 @@ test('staging releases retained bytes so a 40 MiB backlog completes', async () =
   expect(peak).toBeLessThanOrEqual(16 * 1024 * 1024 + 4 * 786_432)
 })
 
-test('a reservation converts request debt to observed bytes until occurrences settle', () => {
+test('observed bytes are charged only through holder entries until they settle', () => {
   const holder = createRetainedIngress()
   const drain = reservation(holder)
   drain.open([], 0)
   const request = drain.reserve()
   expect(request?.limit).toBe(21)
+  for (let index = 1; index <= 3; index += 1) {
+    const value = message(index)
+    holder.add({ topicID: value.topicID, logPosition: value.sequenceID, bytes: value.payload })
+  }
   request?.release(3 * FRAME)
   expect(holder.budget.bytes()).toBe(3 * FRAME)
   request?.release(3 * FRAME)
   expect(holder.budget.bytes()).toBe(3 * FRAME)
-  holder.budget.release(3 * FRAME)
+  for (const entry of holder.entries()) holder.release(entry.topicID, entry.logPosition)
   expect(holder.budget.bytes()).toBe(0)
+})
+
+test('closing releases unbacked 16 MiB inventory so a fresh open can reserve', () => {
+  const holder = createRetainedIngress()
+  const drain = reservation(holder)
+  drain.open([], SOFT)
+  expect(holder.budget.available()).toBe(false)
+  drain.close()
+  expect(holder.budget.bytes()).toBe(0)
+  expect(holder.budget.available()).toBe(true)
+  const fresh = reservation(holder)
+  fresh.open([], 0)
+  expect(fresh.reserve()).not.toBeNull()
+})
+
+test('eight inventory frames plus eight distinct retained frames count as sixteen', async () => {
+  const holder = createRetainedIngress()
+  const entries = Array.from({ length: 8 }, (_, index) => ({
+    topicID: 'topic:app',
+    logPosition: String(index),
+    bytes: new Uint8Array(FRAME),
+  }))
+  for (const entry of entries) holder.add(entry)
+  const settled = Promise.withResolvers<void>()
+  const inventory = entries.map((entry) => ({
+    ...entry,
+    logPosition: `other:${entry.logPosition}`,
+    settled: settled.promise,
+  }))
+  const drain = reservation(holder)
+  drain.open([], inventory)
+  expect(holder.budget.bytes()).toBe(16 * FRAME)
+  settled.resolve()
+  await settled.promise
+  expect(holder.budget.bytes()).toBe(8 * FRAME)
+  for (const entry of entries) holder.release(entry.topicID, entry.logPosition)
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('an inventory occurrence backed by a holder entry counts once', async () => {
+  const holder = createRetainedIngress()
+  holder.add({ topicID: 'topic:app', logPosition: 'one', bytes: new Uint8Array(FRAME) })
+  const settled = Promise.withResolvers<void>()
+  const drain = reservation(holder)
+  drain.open(
+    [],
+    holder.entries().map((entry) => ({ ...entry, settled: settled.promise })),
+  )
+  expect(holder.budget.bytes()).toBe(FRAME)
+  holder.release('topic:app', 'one')
+  expect(holder.budget.bytes()).toBe(0)
+  settled.resolve()
+  await settled.promise
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('inventory charges each occurrence even when two entries share the same bytes', async () => {
+  const holder = createRetainedIngress()
+  const settled = Promise.withResolvers<void>()
+  const entry = {
+    topicID: 'topic:app',
+    logPosition: 'one',
+    bytes: new Uint8Array(FRAME),
+    settled: settled.promise,
+  }
+  const drain = reservation(holder)
+  drain.open([], [entry, entry])
+  expect(holder.budget.bytes()).toBe(2 * FRAME)
+  settled.resolve()
+  await settled.promise
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('close releases remaining unbacked occurrences and late settlement is idempotent', async () => {
+  const holder = createRetainedIngress()
+  const settled = Promise.withResolvers<void>()
+  const drain = reservation(holder)
+  drain.open(
+    [],
+    [
+      {
+        topicID: 'topic:app',
+        logPosition: 'one',
+        bytes: new Uint8Array(SOFT),
+        settled: settled.promise,
+      },
+    ],
+  )
+  drain.close()
+  expect(holder.budget.bytes()).toBe(0)
+  settled.resolve()
+  await settled.promise
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('inherited request without settled releases its debt at close', () => {
+  const holder = createRetainedIngress()
+  const drain = reservation(holder)
+  drain.open([{ limit: 21 }], 0)
+  expect(holder.budget.bytes()).toBe(21 * FRAME)
+  drain.close()
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test.each(['before open', 'after close'] as const)('reserve %s throws a state error', (state) => {
+  const holder = createRetainedIngress()
+  const drain = reservation(holder)
+  if (state === 'after close') {
+    drain.open([], 0)
+    drain.close()
+  }
+  expect(() => drain.reserve()).toThrow('Drain reservation is not active')
+  expect(holder.budget.bytes()).toBe(0)
+})
+
+test('a displaced reservation cannot reserve or close its successor', () => {
+  const holder = createRetainedIngress()
+  const first = reservation(holder)
+  first.open([], 0)
+  const second = reservation(holder)
+  second.open([], 0)
+  expect(() => first.reserve()).toThrow('Drain reservation is not active')
+  first.close()
+  expect(second.active()).toBe(true)
+  expect(second.reserve()).not.toBeNull()
+})
+
+test('outstanding app requests expose frozen snapshots without ticket methods', async () => {
+  const response = Promise.withResolvers<HubFetchTopicResult>()
+  const f = fixture(() => response.promise)
+  const request = f.fetch(2)
+  const [snapshot] = outstanding(f.mux)
+  expect(Object.keys(snapshot ?? {}).sort()).toEqual(['limit', 'settled'])
+  expect(Object.isFrozen(snapshot)).toBe(true)
+  expect(outstanding(f.mux)[0]).not.toBe(snapshot)
+  const drain = reservation(f.holder)
+  drain.open(outstanding(f.mux), 0)
+  expect(f.holder.budget.bytes()).toBe(2 * FRAME)
+  response.resolve(page([]))
+  await request
+  await snapshot?.settled
+  expect(f.holder.budget.bytes()).toBe(0)
 })
 
 test('app delivery continues after a page fills its reduced intake limit', async () => {

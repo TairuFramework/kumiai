@@ -36,7 +36,7 @@ export function createRetainedIngress(): RetainedIngress {
         stored = { ...entry }
         entries.set(id, stored)
         bytes += stored.bytes.byteLength
-        budget.charge(stored.bytes.byteLength)
+        budget.charge(stored.bytes.byteLength, stored)
       }
       subscriber?.notify(stored)
     },
@@ -47,7 +47,7 @@ export function createRetainedIngress(): RetainedIngress {
       if (stored == null) return
       entries.delete(id)
       bytes -= stored.bytes.byteLength
-      budget.release(stored.bytes.byteLength)
+      budget.release(stored.bytes.byteLength, stored)
     },
     bytes: () => bytes,
     version: () => version,

@@ -1,6 +1,7 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult, HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { type LogRecord, reset, setup } from '@sozai/log'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -451,6 +452,15 @@ test('fetch observation finishes before app capacity is released', async () => {
 test.each(['log-position', 'payload'] as const)(
   'observer failure does not retain an invalid %s',
   async (kind) => {
+    const records: Array<LogRecord> = []
+    setup({
+      sinks: { capture: (record) => records.push(record) },
+      loggers: [
+        { category: ['logtape', 'meta'], lowestLevel: 'error', sinks: [] },
+        { category: ['kumiai', 'rpc'], lowestLevel: 'error', sinks: ['capture'] },
+      ],
+    })
+    cleanups.push(() => reset())
     const holder = createRetainedIngress()
     const malformed = message()
     if (kind === 'log-position') malformed.sequenceID = ''
@@ -471,6 +481,10 @@ test.each(['log-position', 'payload'] as const)(
     else await result
     expect(holder.entries()).toEqual([])
     expect(holder.budget.bytes()).toBe(0)
+    expect(records).toHaveLength(1)
+    expect(records[0]?.category).toEqual(['kumiai', 'rpc'])
+    expect(records[0]?.level).toBe('error')
+    expect(records[0]?.message).toContain('invalid retained ingress')
   },
 )
 
@@ -490,9 +504,41 @@ test('with an observer page validation still inspects only the limit prefix', as
     seen.push(value)
     throw new Error('observer failed')
   })
-  expect((await f.mux.fetchTopic({ topicID: 'topic:app', limit: 1 })).messages).toEqual([message()])
+  await expect(f.mux.fetchTopic({ topicID: 'topic:app', limit: 1 })).resolves.toMatchObject({
+    messages: [message()],
+  })
   expect(seen).toEqual([message(), malformed])
   expect(holder.entries()).toEqual([
     { topicID: 'topic:app', logPosition: '000000000001', bytes: message().payload },
   ])
+})
+
+test('budget charge and release do not wake a subscription waiter', async () => {
+  let allowed = true
+  const holder = createRetainedIngress()
+  const subscribed: Array<string> = []
+  const base = fixture()
+  const f = fixture({
+    retainedIngress: holder,
+    networkAllowed: () => allowed,
+    hub: {
+      ...base.hub,
+      subscribe: ({ topicID }) => {
+        subscribed.push(topicID)
+      },
+      fetchTopic: async () => page([]),
+    },
+  })
+  allowed = false
+  const hold = f.mux.subscribeMailbox('topic:public', { retention: 10 })
+  // Only resume() admits this parked subscription, even if policy changes in the meantime.
+  allowed = true
+  holder.budget.charge(1)
+  holder.budget.release(1)
+  await f.mux.fetchTopic({ topicID: 'topic:other' })
+  expect(subscribed).toEqual([])
+  f.mux.resume()
+  await hold.ready
+  expect(subscribed).toEqual(['topic:public'])
+  await hold.release()
 })

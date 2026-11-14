@@ -30,7 +30,7 @@ import {
   type RecoveryEvent,
   type StrandObservation,
 } from '@kumiai/rpc'
-import { expect, vi } from 'vitest'
+import { expect, type Mock, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../../../../packages/mls-rpc/src/app-publication.js'
 import { createCheckpointService } from '../../../../packages/mls-rpc/src/checkpoint.js'
@@ -404,7 +404,7 @@ export async function makeCheckpointPeer(
     onRecovery?: (event: RecoveryEvent) => void | Promise<void>
   } = {},
   recovery = { timeoutMs: 150, deadlineMs: 3000, getDelayMs: () => 0 },
-) {
+): Promise<ForkPeer> {
   const groups = registry.device.groups
   const key = { groupID: real.handle.groupID, incarnation: 1 }
   const ports = groups.ports(key)
@@ -613,7 +613,17 @@ export async function makeCheckpointPeer(
   }
 }
 
-export type ForkPeer = Awaited<ReturnType<typeof makeCheckpointPeer>>
+export type ForkPeer = {
+  peer: GroupPeer<Protocols>
+  controlWalk: ReturnType<typeof createGroupPeerWithControlWalk<Protocols>>['controlWalk']
+  access: ReturnType<typeof simpleHandleAccess>
+  control: ReturnType<RegistryFixture['device']['groups']['ports']>['control']
+  crypto: ReturnType<typeof createGroupCrypto>
+  mls: ReturnType<typeof createGroupMLS>
+  validation: ReturnType<typeof createControlValidationPort>
+  prepareBuild: Mock<() => Promise<never>>
+  readEvidence: Mock<() => ReturnType<RegistryFixture['device']['groups']['readEvidence']>>
+}
 export type ForkFixture = Awaited<ReturnType<typeof createForkFixture>>
 
 export async function createForkFixture(recovery?: Parameters<typeof makeCheckpointPeer>[4]) {

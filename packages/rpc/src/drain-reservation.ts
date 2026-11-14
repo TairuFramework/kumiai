@@ -1,7 +1,10 @@
-import { createIntakeBudget, type IntakeBudget } from './intake-budget.js'
+import { createIntakeBudget, type IntakeBudget, type IntakeInventory } from './intake-budget.js'
 
 export type DrainReservation = {
-  open(inherited: Array<{ limit: number }>, inventoryBytes: number): void
+  open(
+    inherited: Array<{ limit: number; settled?: Promise<void> }>,
+    inventoryBytes: IntakeInventory,
+  ): void
   reserve(): { limit: number; release(observedBytes: number): void } | null
   close(): void
   active(): boolean
@@ -18,7 +21,10 @@ export function createDrainReservation(params: {
   return {
     open: (inherited, inventoryBytes) =>
       budget.open({ ...params, owner, inherited, inventoryBytes }),
-    reserve: () => budget.reserve(),
+    reserve: () => {
+      if (!budget.active(owner)) throw new Error('Drain reservation is not active')
+      return budget.reserve()
+    },
     close: () => budget.close(owner),
     active: () => budget.active(owner),
   }

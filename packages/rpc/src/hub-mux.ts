@@ -965,6 +965,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
   }
   const resumeWaiters = new Set<() => void>()
+  const intakeWaiters = new Set<() => void>()
   const budget = retainedIngress.budget
   const pauseObservation = (): void => {
     if (observationPaused) return
@@ -976,7 +977,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       pauseObservation()
       while (!disposed && (!networkAllowed() || !budget.available())) {
         await new Promise<void>((resolve) => {
-          resumeWaiters.add(resolve)
+          intakeWaiters.add(resolve)
         })
       }
       observationPaused = false
@@ -1077,6 +1078,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     void drain(iterator)
     for (const wake of resumeWaiters) wake()
     resumeWaiters.clear()
+    for (const wake of intakeWaiters) wake()
+    intakeWaiters.clear()
   }
 
   const resume = (): void => {
@@ -1089,6 +1092,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
     for (const wake of resumeWaiters) wake()
     resumeWaiters.clear()
+    for (const wake of intakeWaiters) wake()
+    intakeWaiters.clear()
     for (const [topicID, registered] of listeners) {
       for (const listener of registered) handoff(topicID, listener)
     }
@@ -1229,7 +1234,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   let outstandingAppFetches = 0
-  const appRequests = new Set<IntakeRequest & { settled: Promise<void> }>()
+  const appRequests = new Set<IntakeRequest>()
   // Two abandoned, uncancellable requests may coexist with the two live app slots.
   const maxUnsettledAppRequests = APP_OUTSTANDING_FETCHES_MAX * 2
   const appFetchAvailable = () =>
@@ -1249,8 +1254,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (!budgetAvailable) pauseObservation()
     else {
       if (networkAllowed()) observationPaused = false
-      for (const wake of resumeWaiters) wake()
-      resumeWaiters.clear()
+      for (const wake of intakeWaiters) wake()
+      intakeWaiters.clear()
     }
     if (!wasAvailable && budgetAvailable && observingFetch === 0) notifyAvailable()
   })
@@ -1272,8 +1277,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
     const ticket = signal == null ? undefined : budget.reserve(params.limit ?? 100)
     if (ticket === null) throw new AppFetchBusyError('app fetch budget is occupied')
-    const settled = Promise.withResolvers<void>()
-    const tracked = ticket == null ? undefined : Object.assign(ticket, { settled: settled.promise })
+    const tracked = ticket ?? undefined
     let released = signal == null
     const releaseSlot = () => {
       if (released) return
@@ -1318,7 +1322,6 @@ export function createHubMux(params: HubMuxParams): HubMux {
           observingFetch += 1
           tracked?.release(0)
           observingFetch -= 1
-          settled.resolve()
         }
         if (observedResponse) observingFetch -= 1
         if (signal != null) notifyAvailable()
@@ -1398,7 +1401,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
     rearmTopic,
     rearmRefusedTopics,
     fetchTopic,
-    outstandingAppRequests: () => [...appRequests],
+    outstandingAppRequests: () =>
+      [...appRequests].map(({ limit, settled }) => Object.freeze({ limit, settled })),
     onAppFetchAvailable: (listener) => {
       if (disposed) return () => {}
       appFetchListeners.add(listener)
@@ -1425,6 +1429,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
       unsubscribeBudget()
       for (const wake of resumeWaiters) wake()
       resumeWaiters.clear()
+      for (const wake of intakeWaiters) wake()
+      intakeWaiters.clear()
       // Belt-and-suspenders: `peer.dispose()` already calls `suspendPublishing()` before this
       // runs, but a caller of THIS `dispose()` directly (every test file that builds a mux
       // standalone) gets the same guarantee. Idempotency stays keyed on `disposePromise` (the

@@ -1,15 +1,36 @@
 import { commitKeyRotation, restoreGroup } from '@kumiai/mls'
-import { checkpointTopic } from '@kumiai/rpc'
+import { checkpointTopic, type GroupKey } from '@kumiai/rpc'
 
 import { createCheckpointService } from '../../../../packages/mls-rpc/src/checkpoint.js'
 import { deriveRecoverySecret } from '../../../../packages/mls-rpc/src/index.js'
 import { applyManagedCommit } from '../../../../packages/mls-rpc/test/fixtures/managed-commit.js'
 import { createRealGroup } from '../../../../packages/mls-rpc/test/fixtures/real-group.js'
-import { createRegistryFixture } from '../../../../packages/mls-rpc/test/fixtures/registry.js'
+import {
+  createRegistryFixture,
+  type RegistryFixture,
+} from '../../../../packages/mls-rpc/test/fixtures/registry.js'
 import { DurableFakeHub } from '../../../../packages/rpc/test/fixtures/durable-fake-hub.js'
-import { makeCheckpointPeer } from './fork-halt.js'
+import { type ForkPeer, makeCheckpointPeer } from './fork-halt.js'
 
-export async function createCheckpointSplitView() {
+type CheckpointSplitDevice = ForkPeer & {
+  fixture: RegistryFixture
+  key: GroupKey
+  hub: DurableFakeHub
+  service: ReturnType<typeof createCheckpointService>
+}
+
+export type CheckpointSplitView = {
+  real: Awaited<ReturnType<typeof createRealGroup>>
+  branches: Array<Awaited<ReturnType<typeof commitKeyRotation>>>
+  secret: Uint8Array
+  topicID: string
+  left: CheckpointSplitDevice
+  right: CheckpointSplitDevice
+  exchange(): Promise<void>
+  close(): Promise<void>
+}
+
+export async function createCheckpointSplitView(): Promise<CheckpointSplitView> {
   const real = await createRealGroup(2, `checkpoint-split-${crypto.randomUUID()}`)
   const secret = await deriveRecoverySecret(real.committer.handle)
   const topicID = checkpointTopic(secret)
