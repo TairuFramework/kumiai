@@ -14,7 +14,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { createControlBuildPort } from '../src/control-build.js'
 import { copyStoredValue } from '../src/memory-incarnation-stores.js'
-import { createGroupMLS } from '../src/mls.js'
+import { createGroupMLS, createLedgerEntrySlot } from '../src/mls.js'
 import {
   AdmissionMissingError,
   admissionOf,
@@ -25,9 +25,11 @@ import {
 import { bindRegistryControlBatch, registryControlBatch } from '../src/registry/control-batch.js'
 import { bindControlCommands, controlCommands } from '../src/registry/source-control-commands.js'
 import * as recoveryCommands from '../src/registry/source-recovery-commands.js'
+import { createRecoverySwitchFactory } from '../src/registry/switch-write.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { rotationIntent } from './fixtures/authoring-access.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
+import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { testHandleAccess } from './fixtures/real-group.js'
 import { createGatedRegistryFixture } from './fixtures/registry.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
@@ -49,9 +51,10 @@ const context = () => ({
 
 afterEach(() => vi.restoreAllMocks())
 
-async function managedFacade(facade: 'access' | 'lazy') {
+async function managedFacade(facade: 'access' | 'lazy', evicting = false) {
   const group = await createRegistryCryptoGroup('double', crypto.randomUUID(), 2, {
     backgroundMaintenance: 'gated',
+    options: evicting ? { keyRetention: { retainKeysForEpochs: 1 } } : {},
   })
   const f = group.fixture()
   const local = group.group.members[0]
@@ -328,3 +331,160 @@ test('eviction refusal retains its report as an adapter-only error', () => {
   expect(Reflect.set(error, 'report', { ...report, transition: 'other' })).toBe(false)
   expect(error.report).toBe(report)
 })
+
+for (const facade of ['access', 'lazy'] as const) {
+  test(`refusal callback propagates through the own chain (${facade})`, async () => {
+    const f = await managedFacade(facade, true)
+    try {
+      for (let i = 0; i < 2; i++)
+        await f.mls.processCommit({
+          ...(await receivedInput(f)),
+          admission: {
+            admit: (report) => ({
+              ...report,
+              basis: 'coverage',
+              version: 0,
+              observationHealth: 0,
+              durable: { writeVersion: 0, retainedIngress: 0 },
+            }),
+            validate: () => true,
+          },
+        })
+      const frame = await ownFrame(f)
+      const batch = controlBatch(f.mls)
+      if (batch === undefined) throw new Error('Missing public batch')
+      const before = await f.f.inspectRows()
+      const admission = context()
+      const result = await batch
+        .run({
+          source: 'own',
+          admission,
+          prepare: (scope) =>
+            scope.consumeOwnOccurrence(frame, 0, crypto.randomUUID(), crypto.randomUUID()),
+        })
+        .catch((error: unknown) => error)
+      expect(admission.admit).toHaveBeenCalledTimes(1)
+      expect(result).toMatchObject({
+        value: { applied: false, advanced: false, prerequisite: { kind: 'app-drain' } },
+      })
+      expect(await f.f.inspectRows()).toEqual(before)
+    } finally {
+      await f.group.close()
+    }
+  })
+}
+
+test('refusal callback propagates through the recovery-switch chain', async () => {
+  const register = recoveryCommands.registerRecoveryEntryRunner
+  vi.spyOn(recoveryCommands, 'registerRecoveryEntryRunner').mockImplementation(
+    (executor, runner, commands) =>
+      register(
+        executor,
+        (...args) => {
+          if (args[1] === 'recovery.switch.prepare') {
+            const admission = args[4]?.admission
+            if (admission?.admit({ ...report, path: 'replacement' }) === null)
+              throw new EvictionRefused({ ...report, path: 'replacement' })
+          }
+          return runner(...args)
+        },
+        commands,
+      ),
+  )
+  const groupID = crypto.randomUUID()
+  const f = await createGatedRegistryFixture({ mode: 'double', setup: 'seeded', groupID })
+  try {
+    const key = { groupID, incarnation: 1 }
+    const recovery = await f.confirmedRecovery(key, {
+      confirm: true,
+      format: 'legacy',
+      registry: f.registry,
+    })
+    const input = {
+      source: recovery.source,
+      rejoinID: recovery.record.id,
+      proof: recovery.proof,
+      write: {
+        mutationID: crypto.randomUUID(),
+        source: { rejoinID: recovery.record.id },
+        destination: {
+          control: {
+            cursor: { position: recovery.proof.position, epoch: Number(recovery.candidate.epoch) },
+          },
+        },
+      },
+    }
+    const admission = context()
+    setAdmission(input, admission)
+    const before = await f.inspectRows()
+    await expect(switchRecovery(f.registry, recovery.candidate, input)).rejects.toBeInstanceOf(
+      EvictionRefused,
+    )
+    expect(admission.admit).toHaveBeenCalledTimes(1)
+    expect(await f.inspectRows()).toEqual(before)
+  } finally {
+    await f.registry.dispose()
+  }
+})
+
+for (const ownership of ['supplied', 'absent'] as const) {
+  test(`refusal callback propagates through captured recovery acceptance to the recovery-switch chain (${ownership})`, async () => {
+    const register = recoveryCommands.registerRecoveryEntryRunner
+    vi.spyOn(recoveryCommands, 'registerRecoveryEntryRunner').mockImplementation(
+      (executor, runner, commands) =>
+        register(
+          executor,
+          (...args) => {
+            if (args[1] === 'recovery.switch.prepare') {
+              const admission = args[4]?.admission
+              if (admission?.admit({ ...report, path: 'replacement' }) === null)
+                throw new EvictionRefused({ ...report, path: 'replacement' })
+            }
+            return runner(...args)
+          },
+          commands,
+        ),
+    )
+    const groupID = crypto.randomUUID()
+    const f = await createGatedRegistryFixture({
+      mode: 'double',
+      setup: 'seeded',
+      groupID,
+      ownershipContext: ownership === 'supplied' ? createAsyncLocalOwnershipContext() : undefined,
+    })
+    try {
+      const key = { groupID, incarnation: 1 }
+      const recovery = await f.confirmedRecovery(key, {
+        confirm: true,
+        format: 'captured',
+        registry: f.registry,
+      })
+      if (!('format' in recovery.record) || !('groupInfoAuthenticator' in recovery.proof))
+        throw new Error('Missing captured recovery')
+      const proof = recovery.proof
+      const mls = await createRegistryGroupMLS({
+        registry: f.registry,
+        key,
+        recovery: f.environment,
+        identity: f.identity,
+        entrySlot: createLedgerEntrySlot(),
+        target: recovery.record.target,
+      })
+      if (mls.capturedRecovery === undefined) throw new Error('Missing captured port')
+      const pending = await mls.capturedRecovery.restoreRecovery(
+        recovery.record.candidate,
+        recovery.record.requestKey,
+      )
+      const before = await f.inspectRows()
+      const admission = context()
+      const result = await pending
+        .onAccepted(pending.source, proof, createRecoverySwitchFactory(recovery.record), admission)
+        .catch((error: unknown) => error)
+      expect(result).toBeInstanceOf(EvictionRefused)
+      expect(admission.admit).toHaveBeenCalledTimes(1)
+      expect(await f.inspectRows()).toEqual(before)
+    } finally {
+      await f.registry.dispose()
+    }
+  })
+}

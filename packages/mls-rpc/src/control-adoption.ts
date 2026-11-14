@@ -5,6 +5,7 @@ import {
   controlOccurrenceCoverage,
   controlOwnConsumptionAllowed,
   controlSafetyHeld,
+  EvictionRefused,
   SavedControlCompatibilityError,
 } from '@kumiai/rpc'
 
@@ -32,14 +33,20 @@ export function createControlAdoptionPort(
   }
   const commands = controlCommands(params.access)
   if (commands !== undefined)
-    return finish({ adopt: (...args) => commands.execute('control.adopt', args) })
+    return finish({
+      adopt: (journal, expected, write, admission) =>
+        commands.execute('control.adopt', [journal, expected, write], {
+          now: Date.now(),
+          admission,
+        }),
+    })
   if (!('restoreCandidate' in params) || !('replace' in params.access))
     throw new TypeError('Standalone adoption requires unmanaged access')
   return finish(createStandaloneAdoptionPort(params as StandaloneAdoptionParams))
 }
 function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): ControlAdoptionPort {
   return {
-    async adopt(bytes, expected, write) {
+    async adopt(bytes, expected, write, admission) {
       const held = await params.access.readControl(async (scope) =>
         controlSafetyHeld(await scope.loadControl(params.control)),
       )
@@ -129,8 +136,15 @@ function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): Control
             result = 'installed'
             return true
           },
+          admission,
         )
       } catch (error) {
+        if (error instanceof EvictionRefused)
+          return {
+            applied: false,
+            advanced: false,
+            prerequisite: { kind: 'app-drain', report: error.report },
+          }
         if (
           error instanceof Error &&
           ['RevisionConflictError', 'ControlAdoptionMovedError'].includes(error.name)

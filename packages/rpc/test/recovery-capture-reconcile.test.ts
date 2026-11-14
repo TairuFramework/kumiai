@@ -1046,3 +1046,37 @@ test.each(['authorisation', 'source'] as const)(
     expect((await s.control.load()).rejoin).toEqual(record)
   },
 )
+
+test('captured replacement prerequisite keeps the confirmed recovery and switch identity', async () => {
+  const s = await setup()
+  const record: CapturedRejoinRecord = {
+    ...s.record,
+    stage: 'confirmed',
+    position: asLogPosition('confirmed'),
+    verdict: new Uint8Array([9]),
+    switchMutationID: 'stable-switch',
+  }
+  await s.control.apply({ putRejoin: record }, 'confirmed')
+  const before = await s.control.load()
+  const adopt = vi.fn(async () => ({
+    applied: false as const,
+    advanced: false as const,
+    prerequisite: {
+      kind: 'app-drain' as const,
+      report: {
+        key: record.source.key,
+        lifecycleGeneration: 0,
+        transition: record.digest,
+        path: 'replacement' as const,
+        fromEpoch: record.target.groupInfoEpoch,
+        toEpoch: record.epochAfter,
+        removal: false,
+        evicted: [record.target.groupInfoEpoch],
+      },
+    },
+  }))
+  expect(await stepRejoin({ ...s.deps, adopt }, record)).toEqual(record)
+  expect(adopt).toHaveBeenCalledTimes(1)
+  expect(await s.control.load()).toEqual(before)
+  expect(s.events).toEqual([])
+})

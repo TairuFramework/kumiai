@@ -128,6 +128,7 @@ export {
   testControlConsumptionConformance,
   testControlSafetyInputConformance,
   testControlStoreConformance,
+  testOwnAdmissionConformance,
 } from './control-store.js'
 export { testDeviceStorageConformance } from './device-storage.js'
 export {
@@ -182,6 +183,7 @@ export {
   testForkRecoveryConformance,
   testGroupMLSConformance,
   testReceivedAdmissionConformance,
+  testReplacementAdmissionConformance,
 } from './group-mls.js'
 export {
   assertCorruptStorageRecovery,

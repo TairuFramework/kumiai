@@ -1,4 +1,5 @@
 import { throwIfAborted } from '../abort.js'
+import type { AdmissionContext, EvictionPrerequisiteResult } from '../admission.js'
 import { DeliveredEntryCopyError } from '../ledger-entries.js'
 import { closeControlBuild } from './closure.js'
 
@@ -30,6 +31,7 @@ export function controlBuildRef(built: BuiltCommit): ControlBuildRef {
 }
 
 export type ControlSlotDeps = {
+  admission?: AdmissionContext
   signal?: AbortSignal
   control: ControlStore
   validation: ControlValidationPort
@@ -43,7 +45,15 @@ export type ControlSlotDeps = {
 export async function consumeOwnOccurrence(
   deps: ControlSlotDeps,
   frame: ControlLogFrame,
-): Promise<'installed' | 'noop' | 'moved' | 'invalid' | 'unavailable' | 'copy-failed'> {
+): Promise<
+  | 'installed'
+  | 'noop'
+  | 'moved'
+  | 'invalid'
+  | 'unavailable'
+  | 'copy-failed'
+  | EvictionPrerequisiteResult
+> {
   throwIfAborted(deps.signal)
   const snapshot = await deps.control.load()
   const built = snapshot.commitOnce
@@ -79,7 +89,7 @@ export async function consumeOwnOccurrence(
     deps.newID(),
   )
   const mutationID = deps.newID()
-  let result: 'installed' | 'noop' | 'moved'
+  let result: Awaited<ReturnType<ControlAdoptionPort['adopt']>>
   try {
     result = await deps.adoption.adopt(
       built.journal,
@@ -112,6 +122,7 @@ export async function consumeOwnOccurrence(
           cursor: { position: frame.position, epoch: built.epoch + 1 },
         },
       },
+      deps.admission,
     )
   } catch (error) {
     if (!(error instanceof Error) || error.name !== 'StorageOutcomeUnknownError') throw error

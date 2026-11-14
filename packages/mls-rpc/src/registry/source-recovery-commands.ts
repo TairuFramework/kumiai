@@ -2,11 +2,13 @@ import { nobleCrypto } from '@kokuin/crypto'
 import type { ControllerBinding } from '@kumiai/mls'
 import { createNobleCryptoProvider } from '@kumiai/mls'
 import type {
+  AdmissionContext,
   AdoptionWriteFactory,
   CapturedPendingRecovery,
   CapturedRecoveryPort,
   CapturedRejoinRecord,
   EpochIdentity,
+  EvictionInstallResult,
   GroupKey,
   GroupMLS,
   PendingRecovery,
@@ -178,8 +180,13 @@ type RecoveryRegistration = {
     source: RegistryRecoverySource,
     proof: ResyncProof,
     write: AdoptionWriteFactory,
-  ): Promise<void>
-  acceptLegacy(candidate: RecoveryCandidate, write: AdoptionWriteFactory): Promise<void>
+    admission?: AdmissionContext,
+  ): Promise<EvictionInstallResult>
+  acceptLegacy(
+    candidate: RecoveryCandidate,
+    write: AdoptionWriteFactory,
+    admission?: AdmissionContext,
+  ): Promise<EvictionInstallResult>
   assertCurrent(): void
 }
 const registrations = new WeakMap<SourceExecutor, Map<string, RecoveryRegistration>>()
@@ -579,10 +586,10 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
     if (legacy) {
       result = {
         ...common,
-        onAccepted: async (write) => {
+        onAccepted: async (write, admission) => {
           registration.assertCurrent()
           await registration.execute('recovery.candidateReplay', { id })
-          return registration.acceptLegacy(saved.pending as RecoveryCandidate, write)
+          return registration.acceptLegacy(saved.pending as RecoveryCandidate, write, admission)
         },
       } satisfies PendingRecovery
     } else {
@@ -605,6 +612,7 @@ export async function runRecoveryCommand<T extends keyof RecoveryCommands>(param
             args[0] as RegistryRecoverySource,
             args[1],
             args[2],
+            args[3],
           )
         },
       } satisfies CapturedPendingRecovery

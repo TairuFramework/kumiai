@@ -1,4 +1,4 @@
-import { describe } from 'vitest'
+import { describe, expect, test } from 'vitest'
 
 import { runControlSafetyContract } from '../../rpc-conformance/src/control-safety.js'
 import type {
@@ -10,6 +10,7 @@ import type {
 import {
   decodeControlFixtureState,
   encodeControlFixtureState,
+  testOwnAdmissionConformance,
 } from '../../rpc-conformance/src/control-store.js'
 import { testControlStoreConformance } from '../../rpc-conformance/src/index.js'
 import {
@@ -17,6 +18,7 @@ import {
   type MemoryControlStore,
 } from '../../rpc-conformance/src/memory-control-store.js'
 import { testReportedHoldStorageConformance } from '../../rpc-conformance/src/safety.js'
+import type { AdmissionContext } from '../src/admission.js'
 import { forkEventID, recoveryUnavailableEventID } from '../src/control/safety.js'
 import type { AdoptionWrite, ControlSlot, Operation } from '../src/control/types.js'
 import { asLogPosition } from '../src/cursor.js'
@@ -238,12 +240,18 @@ describe('host database control safety', () => {
   )
 })
 
-async function memorySafetyHost(did: string) {
+async function memorySafetyHost(did: string, progress = false) {
   const mls = createMemoryGroupMLS({
     recoverySecret: new Uint8Array(32).fill(73),
     localDID: did,
     storageID: did,
+    ...(progress ? { epoch: 2, retainKeysForEpochs: 1 } : {}),
   })
+  if (progress) {
+    mls.setReceiveState(new Uint8Array([1]))
+    await mls.adopt(mls.buildCommit())
+    mls.setReceiveState(new Uint8Array([1]))
+  }
   await mls.persistInitialState()
   const host = memoryOperationHost(mls)
   let cryptoCalls = 0
@@ -295,7 +303,7 @@ async function memorySafetyHost(did: string) {
       position: asLogPosition('1'),
       payloadDigest: slot.payloadDigest,
     }
-    return () =>
+    return (admission?: AdmissionContext) =>
       host.readEvidence().then((evidence) =>
         host.adopt(
           slot.journal,
@@ -327,10 +335,12 @@ async function memorySafetyHost(did: string) {
               cursor: { position: proof.position, epoch: slot.epoch + 1 },
             },
           },
+          admission,
         ),
       )
   }
   return {
+    mls,
     host,
     prepareAdoption,
     prepareBuild: () =>
@@ -437,4 +447,39 @@ testReportedHoldStorageConformance({
       close: async () => {},
     }
   },
+})
+
+testOwnAdmissionConformance({
+  label: 'memory group MLS',
+  createFixture: async () => {
+    const f = await memorySafetyHost('memory-own-admission')
+    const adopt = await f.prepareAdoption()
+    return {
+      adopt,
+      candidateEpoch: f.mls.epoch() + 1,
+      reconciled: () => true,
+      snapshot: () => f.mls.database().snapshot('memory-own-admission'),
+      beforeWrite: (fn) => f.mls.database().seam('before-save', fn),
+    }
+  },
+})
+
+test('own memory adoption carries live receive progress before admission', async () => {
+  const f = await memorySafetyHost('memory-reconciled-admission', true)
+  const sourceEpoch = f.mls.epoch()
+  const adopt = await f.prepareAdoption()
+  f.mls.setReceiveState(new Uint8Array([2]))
+  const result = await adopt({
+    admit: (report) => ({
+      ...report,
+      basis: 'coverage',
+      version: 0,
+      observationHealth: 0,
+      durable: { writeVersion: 0, retainedIngress: 0 },
+    }),
+    validate: () => true,
+  })
+  expect(result).toBe('installed')
+  const retained = f.mls.receiveHistory().find(([epoch]) => epoch === sourceEpoch)
+  expect(retained?.[1].state).toEqual(new Uint8Array([2]))
 })

@@ -185,3 +185,6 @@ Managed access and portable access paired with pending storage require admission
 Run root submission in two phases after asynchronous preparation and fault selection. Forward participant hooks, report closure failures, and pass portable hosts an atomic-write fence.
 Pending-backed portable hosts must call `context.fence()` synchronously after preparation and immediately before the atomic write.
 Unobligated portable hosts retain two-argument persistence compatibility. Fence calls after persistence settles refuse without running hooks.
+
+Admit own eviction after receive-progress reconciliation and before persistence. Own refusal preserves the saved journal, slot, cursor and publication evidence.
+Confirmed portable recovery replacement admits every readable source epoch, validates at submission and keeps the same candidate pending on refusal.

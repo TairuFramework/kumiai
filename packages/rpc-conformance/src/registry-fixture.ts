@@ -1,3 +1,7 @@
+import type {
+  ConformanceAdmissionContext,
+  ConformanceEvictionPrerequisiteResult,
+} from './group-mls.js'
 import type { ConformanceSourceWireGate } from './source-wire.js'
 
 type PublicOutcome<T> = T extends { kind: 'unknown' } ? Omit<T, 'lostCommit'> : T
@@ -146,7 +150,8 @@ export type ConformanceRegistryAccess<_THandle> = {
     next: ConformanceManagedRecoveryCandidate,
     expected: ConformanceAdoptionExpected,
     write: ConformanceAdoptionWrite<string>,
-  ): Promise<'installed' | 'noop' | 'moved'>
+    admission?: ConformanceAdmissionContext,
+  ): Promise<'installed' | 'noop' | 'moved' | ConformanceEvictionPrerequisiteResult>
   onRetire(hook: () => Promise<void>): () => void
 }
 export type ConformanceLegacyRegistryRecoverySource = ConformanceAdoptionExpected & {

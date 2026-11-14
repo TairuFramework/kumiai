@@ -17,6 +17,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { fromUTF, toUTF } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
+import { testReplacementAdmissionConformance } from '../../rpc-conformance/src/group-mls.js'
 import type { AppOutbox } from '../src/app-outbox.js'
 import {
   type GroupCrypto,
@@ -698,4 +699,33 @@ test('a failed bootstrap save leaves the live and durable ledger incomplete unti
 testForkRecoveryConformance({
   label: 'independent memory double',
   createFixture: createForkRecoveryMemoryFixture,
+})
+
+testReplacementAdmissionConformance({
+  label: 'memory group MLS',
+  createFixture: async () => {
+    const mls = createMemoryGroupMLS({
+      localDID: 'bob',
+      storageID: 'replacement-admission',
+      members: ['alice', 'bob'],
+      recoverySecret: new Uint8Array(32).fill(73),
+    })
+    await mls.persistInitialState()
+    const requestID = 'replacement-admission'
+    const request = await mls.createRecoveryRequest({ requestID })
+    const pending = await mls.applyRecovery({
+      sealed: await mls.sealGroupInfo(request.request),
+      requestID,
+      requestKey: request.requestKey,
+    })
+    if (pending === null || 'renewalRequired' in pending)
+      throw new Error('Missing pending recovery')
+    return {
+      install: (admission) =>
+        pending.onAccepted(() => ({ mutationID: requestID, changes: {} }), admission),
+      readable: [mls.epoch()],
+      snapshot: () => mls.database().snapshot('replacement-admission'),
+      beforeWrite: (fn) => mls.database().seam('before-save', fn),
+    }
+  },
 })

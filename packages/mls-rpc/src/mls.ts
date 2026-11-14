@@ -46,6 +46,7 @@ import type {
   ControlStore,
   ControlValidation,
   ControlValidationPort,
+  EvictionInstallResult,
   ForkRecoveryAttempt,
   ForkRecoveryAuthorisation,
   GroupKey,
@@ -134,7 +135,10 @@ export const groupHandleAccess = new WeakMap<
   UnmanagedControlHandleAccess | HandleAccess
 >()
 
-const recoveryAcceptances = new WeakMap<UnmanagedControlHandleAccess, Map<string, Promise<void>>>()
+const recoveryAcceptances = new WeakMap<
+  UnmanagedControlHandleAccess,
+  Map<string, Promise<EvictionInstallResult>>
+>()
 
 type ControlPrepareState = {
   admission?: AdmissionContext
@@ -219,6 +223,7 @@ function scopedControlPrepare(state: ControlPrepareState) {
           control: state.control,
           validation: scope.validation,
           adoption: { adopt: scope.prepareOwn },
+          admission: state.admission,
           now: () => at,
           newID: () => {
             const id = ids.shift()
@@ -238,7 +243,10 @@ function scopedControlPrepare(state: ControlPrepareState) {
           admission: state.admission ?? input.admission ?? admissionOf(input),
         }),
     ),
-    prepareOwn: call((state) => state.adoption.adopt),
+    prepareOwn: call(
+      (state) => (journal, expected, write, admission) =>
+        state.adoption.adopt(journal, expected, write, state.admission ?? admission),
+    ),
     stageControl: (inputChanges, mutationID, skipBuild) => {
       const state = current()
       const built = state.snapshot.commitOnce
@@ -347,7 +355,7 @@ export type RecoveryAdoptionDependencies = {
       proof: ResyncProof
       write: AdoptionWriteFactory
     },
-  ): Promise<void>
+  ): Promise<EvictionInstallResult>
 }
 
 export type GroupMLSDependencies = {
@@ -498,7 +506,7 @@ function createGroupMLSBase(
     const markBindingUnusable = recovery.candidateBindingMarker(data.group)
     const authenticator = data.group.state.keySchedule.epochAuthenticator
     const id = Array.from(authenticator).join(',')
-    let accepted: Promise<void> | undefined
+    let accepted: Promise<EvictionInstallResult> | undefined
     return {
       ...data,
       get candidateIdentity() {
@@ -519,7 +527,7 @@ function createGroupMLSBase(
           requestKey,
         )
       },
-      onAccepted: (write: AdoptionWriteFactory) => {
+      onAccepted: (write: AdoptionWriteFactory, admission?: AdmissionContext) => {
         if (typeof write !== 'function') {
           return Promise.reject(
             new ControlWriteNotCommittedError('Recovery requires an adoption write factory'),
@@ -536,7 +544,7 @@ function createGroupMLSBase(
                 )
               )
                 return
-              await guardedReplace({ access, next: data.group, adoption: write })
+              return await guardedReplace({ access, next: data.group, adoption: write, admission })
             })()
             accepting.set(id, adoption)
             void adoption.then(
@@ -544,10 +552,15 @@ function createGroupMLSBase(
               () => accepting.delete(id),
             )
           }
-          accepted = adoption.catch((error: unknown) => {
-            accepted = undefined
-            throw error
-          })
+          accepted = adoption
+            .then((result) => {
+              if (result?.prerequisite !== undefined) accepted = undefined
+              return result
+            })
+            .catch((error: unknown) => {
+              accepted = undefined
+              throw error
+            })
         }
         return accepted
       },

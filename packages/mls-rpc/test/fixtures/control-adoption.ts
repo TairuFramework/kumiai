@@ -3,6 +3,7 @@ import {
   decodeClientState,
   encodeClientState,
   GroupRestoreError as InvalidCandidateError,
+  removeMember,
   restoreGroup,
 } from '@kumiai/mls'
 import {
@@ -20,10 +21,19 @@ import { encodeControlJournal } from '../../src/control-journal.js'
 import { createRealGroup } from './real-group.js'
 import { createTransactionalAccess, createTransactionalStore } from './transactional-access.js'
 
-export async function controlAdoptionFixture() {
+export async function controlAdoptionFixture(evictingRemoval = false) {
   const group = await createRealGroup(1, 'control-adoption')
-  const member = group.members[0]
+  const member = evictingRemoval ? group.committer : group.members[0]
   if (member === undefined) throw new Error('missing member')
+  if (evictingRemoval) {
+    member.handle = await restoreGroup({
+      state: structuredClone(member.handle.state),
+      credential: member.handle.credential,
+      ledgerEntries: member.handle.ledgerTokens,
+      options: { keyRetention: { retainKeysForEpochs: 1 } },
+    })
+    for (let i = 0; i < 2; i++) member.handle = (await commitKeyRotation(member.handle)).newGroup
+  }
   const store = createTransactionalStore(member.handle, {
     anchor: { epoch: Number(member.handle.epoch), secret: new Uint8Array(32).fill(9) },
     pending: {
@@ -36,7 +46,14 @@ export async function controlAdoptionFixture() {
   })
   const host = await createTransactionalAccess(member, store)
   const original = (await store.readEvidence()).source
-  const rotation = await commitKeyRotation(member.handle)
+  const target = group.members[0]
+  if (target === undefined) throw new Error('Missing removal target')
+  const rotation = evictingRemoval
+    ? await removeMember({
+        group: member.handle,
+        leafIndex: target.handle.state.privatePath.leafIndex,
+      })
+    : await commitKeyRotation(member.handle)
   const intent: Operation & { stage: 'intent' } = {
     id: 'rotation',
     kind: 'rotation',

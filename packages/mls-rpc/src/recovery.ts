@@ -71,6 +71,7 @@ import {
   verifyOfferedGroupInfo,
 } from './recovery-public-state.js'
 import { capturedRecoveryAssociation } from './recovery-record.js'
+import { setAdmission } from './registry/admission-configuration.js'
 import type { SourceBinding, SourceExecutor } from './registry/source-executor-types.js'
 import { recoveryTrustInputs } from './registry/trust.js'
 import type { RegistryRecoverySource } from './registry/types.js'
@@ -711,14 +712,13 @@ async function capturedPending(
         key,
       )
     },
-    async onAccepted(expected, proof, write) {
+    async onAccepted(expected, proof, write, admission) {
       const narrowed = validateRecoverySource(expected as RegistryRecoverySource)
       if (!sameOrigin(source, narrowed) || typeof write !== 'function')
         throw new TypeError('Captured recovery source mismatch')
-      await environment.accept(
-        { id: snapshot.requestID },
-        { source: copyRecoverySource(narrowed), proof, write },
-      )
+      const input = { source: copyRecoverySource(narrowed), proof, write }
+      if (admission !== undefined) setAdmission(input, admission)
+      return await environment.accept({ id: snapshot.requestID }, input)
     },
   }
   candidateGroups.set(pending, group)

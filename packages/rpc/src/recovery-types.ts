@@ -1,3 +1,4 @@
+import type { AdmissionContext, EvictionInstallResult } from './admission.js'
 import type {
   AdoptionExpected,
   AdoptionWriteFactory,
@@ -96,7 +97,8 @@ export type CapturedPendingRecovery = Omit<LegacyPendingRecovery, 'onAccepted'> 
     expected: RecoverySource<unknown>,
     proof: ResyncProof,
     write: AdoptionWriteFactory,
-  ): Promise<void>
+    admission?: AdmissionContext,
+  ): Promise<EvictionInstallResult>
 }
 export type CapturedAppliedRecovery = CapturedPendingRecovery | { renewalRequired: true } | null
 export type AuthenticatedRosterAbsence = {

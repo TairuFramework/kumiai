@@ -28,3 +28,6 @@ Add received-admission clauses covering admission before persistence, side-effec
 Run these clauses against standalone and registry implementations, including doubles and both ownership-context modes.
 
 Verify ordered, once-only submission hooks, validation rollback, non-vetoing closure and starting write versions for group and device transactions.
+
+Require two-stage own admission, exact replacement eviction reports, unchanged durable state on refusal and write-tick validation.
+Exercise real MLS and strict doubles across portable and managed ownership contexts.

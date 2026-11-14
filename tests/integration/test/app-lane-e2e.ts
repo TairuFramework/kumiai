@@ -518,10 +518,11 @@ export function makeMember(params: MakeMemberParams): Member {
     bytes,
     expected,
     write,
+    admission,
   ) => {
     // Compatibility is checked by the real port; the simple host also requires the current revision.
     const stateVersion = await access.readControl(async (scope) => scope.source.stateVersion)
-    const result = await adoption.adopt(bytes, { ...expected, stateVersion }, write)
+    const result = await adoption.adopt(bytes, { ...expected, stateVersion }, write, admission)
     if (result === 'installed') params.onControlAdopt?.()
     return result
   }

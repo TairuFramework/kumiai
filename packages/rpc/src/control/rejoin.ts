@@ -1,3 +1,4 @@
+import type { EvictionInstallResult, EvictionPrerequisiteResult } from '../admission.js'
 import { isHeadMismatch } from '../commit.js'
 import type { CommitHeader } from '../crypto.js'
 import { asLogPosition, type LogPosition } from '../cursor.js'
@@ -105,7 +106,7 @@ export type LegacyRejoinDeps = {
   runSerial<T>(fn: () => Promise<T>): Promise<T>
   scan(record: LegacyRejoinRecord): Promise<SourceScan>
   canAdopt?(): Promise<boolean>
-  adopt(record: LegacyRejoinRecord, write: AdoptionWriteFactory): Promise<void>
+  adopt(record: LegacyRejoinRecord, write: AdoptionWriteFactory): Promise<EvictionInstallResult>
   bootstrapLedger(): Promise<boolean>
   getLedger(): Promise<Array<string>>
   newID(): string
@@ -218,7 +219,7 @@ export async function stepLegacyRejoin(
     const next: LegacyRejoinRecord = { ...record, stage: 'adopted' }
     if (await held()) return record
     const mutationID = deps.newID()
-    await deps.adopt(record, (staged) => ({
+    const adoption = await deps.adopt(record, (staged) => ({
       mutationID,
       anchorLanded: record.digest,
       changes: {
@@ -240,6 +241,7 @@ export async function stepLegacyRejoin(
         ],
       },
     }))
+    if (adoption?.prerequisite !== undefined) return record
     for (const outcome of (await deps.control.load()).outcomes) {
       if (!snapshot.outcomes.some((row) => row.id === outcome.id)) deps.emit(outcome)
     }
@@ -276,7 +278,10 @@ export type RejoinDeps = Omit<LegacyRejoinDeps, 'confirm' | 'scan' | 'adopt' | '
   manualRecovery?: { authorisationID: string; source: GroupKey }
   confirm(record: CapturedRejoinRecord): Promise<ConfirmationOutcome & { candidate?: Uint8Array }>
   reconcileCapture(record: CapturedRejoinRecord): Promise<RecoveryReconciliation>
-  adopt(record: CapturedRejoinRecord, write: AdoptionWriteFactory): Promise<'adopted' | 'handoff'>
+  adopt(
+    record: CapturedRejoinRecord,
+    write: AdoptionWriteFactory,
+  ): Promise<'adopted' | 'handoff' | EvictionPrerequisiteResult>
   reconcileBeforePublish?: boolean
   reconcileConfirmedRecovery?: string
   settleAcceptedRecovery?: (
@@ -495,6 +500,7 @@ export async function stepRejoin(
         cursor: { position, epoch: staged.epochAfter },
       },
     }))
+    if (typeof result === 'object') return confirmed
     return result === 'handoff'
       ? { kind: 'handoff', record: confirmed }
       : { ...confirmed, stage: 'adopted' }

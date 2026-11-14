@@ -18,6 +18,7 @@ import {
   SealedLedgerError,
   sealLedger,
 } from '@kumiai/mls'
+import type { EvictionPrerequisiteResult } from '@kumiai/rpc'
 import {
   type AdmissionContext,
   type AdoptionExpected,
@@ -132,10 +133,13 @@ export type ControlCommands = CommitCommands & {
   'control.rotate': SourceCommand<undefined, OperationRequest | null>
   'control.revoke': SourceCommand<{ op: Operation; input: RevokeProofInput }, ManagedBuiltFrame>
   'control.restoreValidation': CommandFor<ControlValidationPort['restoreValidation']>
-  'control.adopt': CommandFor<ControlAdoptionPort['adopt']>
+  'control.adopt': SourceCommand<
+    [Uint8Array, Parameters<ControlAdoptionPort['adopt']>[1], AdoptionWrite],
+    Awaited<ReturnType<ControlAdoptionPort['adopt']>>
+  >
   'control.adoptRef': SourceCommand<
     { candidate: ManagedRecoveryCandidate; expected: AdoptionExpected; write: AdoptionWrite },
-    'installed' | 'noop' | 'moved'
+    'installed' | 'noop' | 'moved' | EvictionPrerequisiteResult
   >
   'control.header': CommandFor<GroupMLS['readCommitHeader']>
   'control.validateRecoveryCommit': CommandFor<GroupMLS['validateRecoveryCommit']>
@@ -849,13 +853,14 @@ async function runOwned<TName extends keyof ControlCommands>(
         ControlAdoptionPort['adopt']
       >[1],
       write,
+      execution?.admission,
     )
   } else if (command === 'control.adopt') {
     result = await createControlAdoptionPort({
       access,
       control,
       restoreCandidate: context.restoreCandidate,
-    }).adopt(...(input as ControlCommands['control.adopt']['input']))
+    }).adopt(...(input as ControlCommands['control.adopt']['input']), execution?.admission)
   } else if (command === 'control.rotate') {
     const snapshot = await control.load()
     const admission = access.admission()

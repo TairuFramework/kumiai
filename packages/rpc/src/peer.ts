@@ -6,6 +6,7 @@ import { toB64U } from '@sozai/codec'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 
+import { EvictionRefused } from './admission.js'
 import type { Anchor, AnchorSlot } from './anchor.js'
 import { decodeAppAAD } from './app-aad.js'
 import { appBatch } from './app-batch.js'
@@ -63,6 +64,7 @@ import type {
   AdoptionWriteFactory,
   AppliedCommit,
   CommitCursor,
+  ControlAdoptionPort,
   ControlSnapshot,
   ControlSource,
   ControlStore,
@@ -2679,12 +2681,14 @@ export function createGroupPeerWithControlWalk<
                   signal: controlAbort.signal,
                   validation,
                   adoption: { adopt: operationDeps().adopt },
+                  admission: evictionAdmission,
                   now: Date.now,
                   newID: newPublishID,
                   emit: emitOutcome,
                 },
                 { position, payload: message.payload, senderDID: message.senderDID },
               )
+              if (typeof result === 'object') return advancedEpoch
               if (result === 'installed' || result === 'noop') {
                 ownLocalRetry = null
                 advancedEpoch = true
@@ -4188,11 +4192,13 @@ export function createGroupPeerWithControlWalk<
       prepareBuild,
       readEvidence: params.readEvidence,
       readHead: async () => commitLogHead,
-      adopt: async (journal, expected, write) => {
+      adopt: async (journal, expected, write, admission = evictionAdmission) => {
         assertLive()
         const slot = (await control.load()).commitOnce
-        if (slot === null) return adopt(journal, expected, write)
-        const adoptionResult: { value: 'installed' | 'noop' | 'moved' } = { value: 'moved' }
+        if (slot === null) return adopt(journal, expected, write, admission)
+        const adoptionResult: { value: Awaited<ReturnType<ControlAdoptionPort['adopt']>> } = {
+          value: 'moved',
+        }
         const skipped = Symbol('adoption did not install')
         try {
           await advanceHandle({
@@ -4201,10 +4207,15 @@ export function createGroupPeerWithControlWalk<
             floorPosition: expected.occurrence.position,
             ratchet: async () => {
               assertLive()
-              adoptionResult.value = await adopt(journal, expected, {
-                ...write,
-                anchorLanded: slot.digest,
-              })
+              adoptionResult.value = await adopt(
+                journal,
+                expected,
+                {
+                  ...write,
+                  anchorLanded: slot.digest,
+                },
+                admission,
+              )
               if (adoptionResult.value !== 'installed') throw skipped
             },
           })
@@ -5283,7 +5294,9 @@ export function createGroupPeerWithControlWalk<
               await refreshControl()
               assertSafetyOpen()
               if (hardControlHeld()) throw new RecoveryRequiredError('Recovery adoption is held')
-              await pending.onAccepted(write)
+              const result = await pending.onAccepted(write, evictionAdmission)
+              if (result?.prerequisite !== undefined)
+                throw new EvictionRefused(result.prerequisite.report)
             },
             identity: {
               epochAfter: record.epochAfter,
@@ -5293,6 +5306,14 @@ export function createGroupPeerWithControlWalk<
             },
             floorPosition: record.position,
           })
+        } catch (error) {
+          if (error instanceof EvictionRefused)
+            return {
+              applied: false,
+              advanced: false,
+              prerequisite: { kind: 'app-drain', report: error.report },
+            }
+          throw error
         } finally {
           const saved = (await control.load()).rejoin
           if (saved?.stage === 'adopted') {
@@ -5512,62 +5533,76 @@ export function createGroupPeerWithControlWalk<
         const position = record.position
         const verdict = record.verdict
         const mutationID = record.switchMutationID
-        await runSerial(async () => {
-          const before = await store.load()
-          await advanceHandle({
-            port,
-            ratchet: async () =>
-              pending.onAccepted(
-                record.source,
-                { ...record.target, position, payloadDigest: record.payloadDigest, verdict },
-                (staged) => ({
-                  mutationID,
-                  anchorLanded: record.digest,
-                  changes: {
-                    putRejoin: {
-                      ...record,
-                      stage: 'adopted',
-                      destinationKey: { ...record.source.key, incarnation: staged.incarnation },
+        try {
+          await runSerial(async () => {
+            const before = await store.load()
+            await advanceHandle({
+              port,
+              ratchet: async () => {
+                const result = await pending.onAccepted(
+                  record.source,
+                  { ...record.target, position, payloadDigest: record.payloadDigest, verdict },
+                  (staged) => ({
+                    mutationID,
+                    anchorLanded: record.digest,
+                    changes: {
+                      putRejoin: {
+                        ...record,
+                        stage: 'adopted',
+                        destinationKey: { ...record.source.key, incarnation: staged.incarnation },
+                      },
+                      ...pruneWindow(before, record.epochAfter - 1),
+                      ...(staged.incarnation === store.key.incarnation
+                        ? closeControlBuild(before, { kind: 'unknown' }, Date.now(), newPublishID())
+                        : {}),
+                      putApplied: [
+                        {
+                          epoch: record.epochAfter - 1,
+                          digest: record.digest,
+                          payloadDigest: record.payloadDigest,
+                          sequenceID: position,
+                          opID: null,
+                          removed: false,
+                        },
+                      ],
+                      putResponses: [
+                        {
+                          position,
+                          digest: record.digest,
+                          kind: 'applied',
+                          epoch: record.epochAfter - 1,
+                          epochAfter: record.epochAfter,
+                        },
+                      ],
+                      cursor: { position, epoch: staged.epochAfter, stranded: true },
                     },
-                    ...pruneWindow(before, record.epochAfter - 1),
-                    ...(staged.incarnation === store.key.incarnation
-                      ? closeControlBuild(before, { kind: 'unknown' }, Date.now(), newPublishID())
-                      : {}),
-                    putApplied: [
-                      {
-                        epoch: record.epochAfter - 1,
-                        digest: record.digest,
-                        payloadDigest: record.payloadDigest,
-                        sequenceID: position,
-                        opID: null,
-                        removed: false,
-                      },
-                    ],
-                    putResponses: [
-                      {
-                        position,
-                        digest: record.digest,
-                        kind: 'applied',
-                        epoch: record.epochAfter - 1,
-                        epochAfter: record.epochAfter,
-                      },
-                    ],
-                    cursor: { position, epoch: staged.epochAfter, stranded: true },
-                  },
-                }),
-              ),
-            identity: {
-              epochAfter: record.epochAfter,
-              forced: true,
-              advance: record.digest,
-              recovery: true,
-            },
-            floorPosition: position,
+                  }),
+                  evictionAdmission,
+                )
+                if (result?.prerequisite !== undefined)
+                  throw new EvictionRefused(result.prerequisite.report)
+              },
+              identity: {
+                epochAfter: record.epochAfter,
+                forced: true,
+                advance: record.digest,
+                recovery: true,
+              },
+              floorPosition: position,
+            })
+            for (const outcome of (await store.load()).outcomes) {
+              if (!before.outcomes.some((row) => row.id === outcome.id)) emitOutcome(outcome)
+            }
           })
-          for (const outcome of (await store.load()).outcomes) {
-            if (!before.outcomes.some((row) => row.id === outcome.id)) emitOutcome(outcome)
-          }
-        })
+        } catch (error) {
+          if (error instanceof EvictionRefused)
+            return {
+              applied: false,
+              advanced: false,
+              prerequisite: { kind: 'app-drain', report: error.report },
+            }
+          throw error
+        }
         awaitingBootstrap = {
           attemptID: currentRecoveryAttemptID ?? record.id,
           trigger: currentRecoveryTrigger,

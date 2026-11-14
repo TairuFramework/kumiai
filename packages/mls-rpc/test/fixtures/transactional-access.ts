@@ -30,6 +30,7 @@ import { retainsKnownEffects } from '../../src/access.js'
 import type { SaveControlBuild } from '../../src/control-build.js'
 import { controlCompatible } from '../../src/control-compat.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
+import { admitHandleEviction } from '../../src/eviction-report.js'
 import { sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
 import { runSubmitHooks } from '../../src/submit-hooks.js'
@@ -584,7 +585,7 @@ export async function createTransactionalAccess(
         publish(working, row.revision + 1)
         return result
       }),
-    replace: (next, adoption, prepare) =>
+    replace: (next, adoption, prepare, admission) =>
       locked(async () => {
         const retention =
           next.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
@@ -626,12 +627,32 @@ export async function createTransactionalAccess(
         })
         if (write?.expected?.journal !== undefined && write.expected.occurrence !== undefined)
           await current.carryReceiveProgress(installed)
+        const own =
+          write?.expected?.journal !== undefined && write.expected.occurrence !== undefined
+        const submit = admitHandleEviction({
+          access,
+          key,
+          before: current,
+          candidate: installed,
+          path: own ? 'own' : 'replacement',
+          transition:
+            write?.expected?.occurrence?.payloadDigest ?? write?.mutationID ?? crypto.randomUUID(),
+          removal: installed.state.groupActiveState.kind === 'removedFromGroup',
+          admission,
+        })
         await store.save(
           row.revision,
           encodeClientState(installed.state),
           installed.ledgerTokens,
           undefined,
           write,
+          () =>
+            runSubmitHooks(submit === undefined ? [] : [submit], {
+              startVersion(groupID) {
+                if (groupID !== key.groupID) throw new Error('Transaction group mismatch')
+                return Reflect.get(store, durableClockOf).current()
+              },
+            }),
         )
         publish(installed, row.revision + 1)
         next.confirmAdopted()

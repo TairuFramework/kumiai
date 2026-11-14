@@ -2,6 +2,7 @@ import type { AuthenticatedRosterAbsence, GroupConditionEvent } from '@kumiai/rp
 import { asLogPosition } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
+import { createInterimAdmission } from '../../rpc/lib/interim-admission.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { absenceFreshness } from '../src/safety-conditions.js'
 import { provisionDevicePackage } from './fixtures/device-packages.js'
@@ -697,7 +698,12 @@ test.each(['seed', 'own-commit', 'confirmed-recovery'] as const)(
       } else {
         if (installation === 'own-commit') {
           if (accepted === undefined) throw new Error('Missing accepted occurrence')
-          await access.adopt(accepted.candidate, accepted.expected, accepted.write)
+          await access.adopt(
+            accepted.candidate,
+            accepted.expected,
+            accepted.write,
+            createInterimAdmission(),
+          )
         } else {
           const next = await f.local().advance(await f.local().restoreHostSender(f.key.groupID))
           destination = await f.local().registry.seed(next, {

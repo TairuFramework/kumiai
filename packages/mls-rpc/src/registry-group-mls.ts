@@ -10,6 +10,7 @@ import {
   sealRosterAbsenceReply,
   verifyRecoveryRequest,
 } from '@kumiai/mls'
+import type { AdmissionContext } from '@kumiai/rpc'
 import {
   type AdoptionWriteFactory,
   bindDurableClock,
@@ -53,7 +54,7 @@ import {
   recoveryRequestKey,
   releaseRecoveryRequest,
 } from './recovery-request-keys.js'
-import { transferAdmission } from './registry/admission-configuration.js'
+import { setAdmission, transferAdmission } from './registry/admission-configuration.js'
 import { bindRegistryControlBatch, registryControlBatch } from './registry/control-batch.js'
 import { committedNext } from './registry/live-send.js'
 import {
@@ -556,18 +557,21 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       target,
       environment: params.recovery,
       readRecoverySource: () => capability.entry.read(key.groupID, readSource),
-      async accept(candidate, { source, proof, write }) {
+      async accept(candidate, input) {
+        const { source, proof, write } = input
         assertKey(source)
         const record = (await control.load()).rejoin
         if (record == null || !('format' in record) || record.format !== 2)
           throw new TypeError('Captured recovery record required')
         const staged = recoveryCandidateStaged(sourceExecutor.executor, candidate)
-        await registry.switchIncarnation(candidate, {
+        const request = {
           source,
           proof,
           rejoinID: record.id,
           write: toRegistrySwitchWrite({ record, staged, write: write(copyStoredValue(staged)) }),
-        })
+        }
+        transferAdmission(input, request)
+        await registry.switchIncarnation(candidate, request)
       },
     },
     onSafetyHold: (latch) => capability.onSafetyHold(key, latch),
@@ -723,8 +727,11 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
       expected: RegistryRecoverySource,
       proof: ResyncProof,
       write: AdoptionWriteFactory,
+      admission?: AdmissionContext,
     ) {
-      await adoption.accept(candidate, { source: expected, proof, write })
+      const input = { source: expected, proof, write }
+      if (admission !== undefined) setAdmission(input, admission)
+      return await adoption.accept(candidate, input)
     },
     assertCurrent: () => assertCryptoBinding(sourceExecutor.executor, origin),
     async port(

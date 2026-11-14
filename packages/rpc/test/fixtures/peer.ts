@@ -21,6 +21,7 @@ import {
 } from '../../src/control/safety.js'
 import type { ControlEvidenceSnapshot, ControlValidationPort } from '../../src/control/search.js'
 import type {
+  ControlAdoptionPort,
   ControlSlot,
   ControlStore,
   LegacyRejoinRecord,
@@ -375,10 +376,10 @@ export function makeMLSPeer(
       }),
     adopt:
       options.adopt ??
-      ((blob, expected, write) => {
+      ((blob, expected, write, admission) => {
         const id = write.changes.putOutcomes?.[0]?.opID
         const hook = id == null ? undefined : buildOptions.get(id)?.onAdopt
-        const adopt = () => mls.adoptOperation(blob, expected, write)
+        const adopt = () => mls.adoptOperation(blob, expected, write, admission)
         return hook == null ? adopt() : hook(adopt)
       }),
     anchorStore,
@@ -459,8 +460,8 @@ export type LedgerCommitOptions = {
   /** Records the epoch each attempt framed at: a rebased retry must frame at the new one. */
   framedAt?: Array<number>
   onAdopt?: (
-    adopt: () => Promise<'installed' | 'noop' | 'moved'>,
-  ) => Promise<'installed' | 'noop' | 'moved'>
+    adopt: () => ReturnType<ControlAdoptionPort['adopt']>,
+  ) => ReturnType<ControlAdoptionPort['adopt']>
   revokes?: boolean
   transform?: (built: HostBuilt) => HostBuilt | Promise<HostBuilt>
   /** Runs inside build(), before the commit is produced. */
@@ -1225,8 +1226,8 @@ export async function runMemoryCommitOnceScenario(
           observe.built()
           return buildMemoryOperation(mls, op)
         }
-        const adopt: OperationDeps['adopt'] = async (bytes, expected, write) => {
-          const result = await mls.adoptOperation(bytes, expected, write)
+        const adopt: OperationDeps['adopt'] = async (bytes, expected, write, admission) => {
+          const result = await mls.adoptOperation(bytes, expected, write, admission)
           if (result === 'installed') observe.adopted()
           return result
         }

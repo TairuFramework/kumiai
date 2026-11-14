@@ -315,7 +315,8 @@ async function liveOwner(
         admission: () => options.mls.sendAdmission(),
         read: async () => (await opened()).read(),
         readControl: async () => (await opened()).readControl(),
-        adopt: async (next, expected, write) => (await opened()).adopt(next, expected, write),
+        adopt: async (next, expected, write, admission) =>
+          (await opened()).adopt(next, expected, write, admission),
         assertPublicationEntry: () => capability.assertRoot(),
         preparePublication: async (entry, floor) =>
           (await opened()).preparePublication(entry, floor),

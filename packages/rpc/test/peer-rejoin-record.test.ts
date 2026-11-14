@@ -1287,3 +1287,58 @@ test('authenticated legacy recovery closes a source build and preserves its inde
   expect(snapshot.outcomes).toEqual([expect.objectContaining({ opID: op.id, kind: 'unknown' })])
   expect(snapshot.welcomes).toEqual([owed])
 })
+
+test('legacy replacement prerequisite keeps the accepted recovery identity', async () => {
+  const { bob } = await setup()
+  await bob.peer.dispose()
+  await bob.peer.drained()
+  const record: LegacyRejoinRecord = {
+    ...(await buildLegacyRejoinRecord(bob)),
+    stage: 'confirmed',
+    position: asLogPosition('confirmed'),
+    verdict: new Uint8Array([9]),
+  }
+  await bob.control.apply({ putRejoin: record }, 'confirmed-legacy')
+  const before = await bob.control.load()
+  const unreachable = async (): Promise<never> => {
+    throw new Error('Unexpected recovery work')
+  }
+  const adopt = vi.fn(async () => ({
+    applied: false as const,
+    advanced: false as const,
+    prerequisite: {
+      kind: 'app-drain' as const,
+      report: {
+        key: record.source.key,
+        lifecycleGeneration: 0,
+        transition: record.digest,
+        path: 'replacement' as const,
+        fromEpoch: record.source.epoch,
+        toEpoch: record.epochAfter,
+        removal: false,
+        evicted: [record.source.epoch],
+      },
+    },
+  }))
+  const emitted = vi.fn()
+  const deps: RejoinDeps = {
+    releaseRecoveryRequest: unreachable,
+    control: bob.control,
+    publish: unreachable,
+    searchLog: unreachable,
+    confirm: unreachable,
+    runSerial: (fn) => fn(),
+    scan: async () => ({ current: record.source, frames: [], gap: false }),
+    adopt,
+    bootstrapLedger: unreachable,
+    getLedger: unreachable,
+    newID: () => crypto.randomUUID(),
+    now: () => 1234,
+    emit: emitted,
+    discarded: unreachable,
+  }
+  expect(await stepRejoin(deps, record)).toEqual(record)
+  expect(adopt).toHaveBeenCalledTimes(1)
+  expect(await bob.control.load()).toEqual(before)
+  expect(emitted).not.toHaveBeenCalled()
+})

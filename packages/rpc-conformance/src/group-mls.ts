@@ -157,6 +157,15 @@ export type ConformanceAdmissionContext = {
   ): boolean
 }
 
+export type ConformanceEvictionPrerequisiteResult = {
+  applied: false
+  advanced: false
+  prerequisite: { kind: 'app-drain'; report: ConformanceEvictionReport }
+}
+
+// biome-ignore lint/suspicious/noConfusingVoidType: compatible host callbacks return Promise<void>.
+export type ConformanceEvictionInstallResult = void | ConformanceEvictionPrerequisiteResult
+
 export type ConformanceProcessCommitResult =
   | {
       applied: false
@@ -203,13 +212,19 @@ export type ConformanceLegacyPendingRecovery = {
   judgeVerdict: (opened: ConformanceOpenedRecoveryVerdict) => Promise<'authoritative' | 'advisory'>
   commit: Uint8Array
   serialize: () => Uint8Array
-  onAccepted(write: NonNullable<ConformanceCommitContext['adoption']>): Promise<void>
+  onAccepted(
+    write: NonNullable<ConformanceCommitContext['adoption']>,
+    admission?: ConformanceAdmissionContext,
+  ): Promise<ConformanceEvictionInstallResult>
 }
 
 export type ConformancePendingRecovery = ConformanceLegacyPendingRecovery
 
 export type ConformanceRestoredPendingRecovery = Omit<ConformancePendingRecovery, 'onAccepted'> & {
-  onAccepted(write: NonNullable<ConformanceCommitContext['adoption']>): Promise<void>
+  onAccepted(
+    write: NonNullable<ConformanceCommitContext['adoption']>,
+    admission?: ConformanceAdmissionContext,
+  ): Promise<ConformanceEvictionInstallResult>
 }
 
 /** The `RosterEntry` of `@kumiai/rpc`, re-declared structurally. */
@@ -552,6 +567,88 @@ export function testReceivedAdmissionConformance(params: {
           await f.mls.processCommit({ commit: new Uint8Array([0]), context: {}, admission }),
         ).toMatchObject({ applied: false, advanced: false })
         expect(admission.admit).not.toHaveBeenCalled()
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+  })
+}
+
+export function testReplacementAdmissionConformance(params: {
+  label: string
+  createFixture(): Promise<{
+    install(admission: ConformanceAdmissionContext): Promise<unknown>
+    snapshot(): Promise<unknown>
+    readable: Array<number>
+    beforeWrite(fn: () => void): void
+    dispose?(): void | Promise<void>
+  }>
+}): void {
+  describe(`Replacement admission conformance — ${params.label}`, () => {
+    test('replacement install admits with path replacement and every readable epoch', async () => {
+      const f = await params.createFixture()
+      try {
+        const admit = vi.fn(() => null)
+        expect(await f.install({ admit, validate: () => true })).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
+        expect(admit).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            path: 'replacement',
+            evicted: f.readable,
+          }),
+        )
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('replacement refusal installs nothing', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        expect(await f.install({ admit: () => null, validate: () => true })).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('replacement validate runs in the write tick', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        let prepared = false
+        f.beforeWrite(() => {
+          prepared = true
+        })
+        const validate = vi.fn(() => {
+          expect(prepared).toBe(true)
+          return false
+        })
+        const result = await f
+          .install({
+            admit: (report) => ({
+              ...report,
+              basis: 'coverage',
+              version: 0,
+              observationHealth: 0,
+              durable: { writeVersion: 0, retainedIngress: 0 },
+            }),
+            validate,
+          })
+          .catch((error: unknown) => error)
+        expect(validate).toHaveBeenCalledTimes(1)
+        expect(result).toSatisfy((value: unknown) =>
+          value instanceof Error
+            ? value.name === 'EvictionRefused'
+            : typeof value === 'object' && value !== null && 'prerequisite' in value,
+        )
         expect(await f.snapshot()).toEqual(before)
       } finally {
         await f.dispose?.()
@@ -2827,7 +2924,8 @@ export type ConformanceCapturedPendingRecovery<Position extends string = string>
     expected: ConformanceRecoverySource<unknown>,
     proof: ConformanceResyncProof<Position>,
     write: ConformanceAdoptionWriteFactory<Position>,
-  ): Promise<void>
+    admission?: ConformanceAdmissionContext,
+  ): Promise<ConformanceEvictionInstallResult>
 }
 export type ConformanceCapturedAppliedRecovery<Position extends string = string> =
   | ConformanceCapturedPendingRecovery<Position>

@@ -15,7 +15,7 @@ export type GroupCryptoUnwrapParams = {
   frame?: PreOpenAppFrameRef
 }
 
-import type { AdmissionContext, AppDrainPrerequisite } from './admission.js'
+import type { AdmissionContext, AppDrainPrerequisite, EvictionInstallResult } from './admission.js'
 import type { SafetyHold } from './control/safety.js'
 import type {
   AdoptionExpected,
@@ -479,7 +479,10 @@ export type LegacyPendingRecovery = {
    * Adopt the confirmed handle once. Repeated calls share the same acceptance.
    * Standard groups still need ledger bootstrap after adoption.
    */
-  onAccepted(write: AdoptionWriteFactory): Promise<void>
+  onAccepted(
+    write: AdoptionWriteFactory,
+    admission?: AdmissionContext,
+  ): Promise<EvictionInstallResult>
   /** Sealed restorable candidate. Managed facades return cached bytes after checking their original binding. */
   serialize(): Uint8Array
 }
@@ -488,7 +491,10 @@ export type PendingRecovery = LegacyPendingRecovery
 
 /** Restored adoption must co-commit its control changes with the candidate state. */
 export type RestoredPendingRecovery = Omit<PendingRecovery, 'onAccepted'> & {
-  onAccepted(write: AdoptionWriteFactory): Promise<void>
+  onAccepted(
+    write: AdoptionWriteFactory,
+    admission?: AdmissionContext,
+  ): Promise<EvictionInstallResult>
 }
 
 /** {@link GroupMLS.applyRecovery} result: a recovery to adopt, a renewal to run first, or nothing. */

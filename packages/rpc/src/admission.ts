@@ -28,6 +28,11 @@ export type AdmissionContext = {
 }
 
 export type AppDrainPrerequisite = { kind: 'app-drain'; report: EvictionReport }
+export type EvictionPrerequisiteResult = {
+  applied: false
+  advanced: false
+  prerequisite: AppDrainPrerequisite
+}
 
 /** Adapter-only rollback sentinel. Never surfaced to hosts. */
 export class EvictionRefused extends Error {
@@ -43,3 +48,6 @@ export class EvictionRefused extends Error {
     return this.#report
   }
 }
+
+// biome-ignore lint/suspicious/noConfusingVoidType: existing host install callbacks return Promise<void>.
+export type EvictionInstallResult = void | EvictionPrerequisiteResult

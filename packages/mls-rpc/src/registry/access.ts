@@ -7,6 +7,7 @@ import {
   relinquishSend,
   restrictCommitAuthoring,
 } from '@kumiai/mls'
+import type { AdmissionContext } from '@kumiai/rpc'
 import {
   type AdoptionExpected,
   type AdoptionWrite,
@@ -46,6 +47,7 @@ import { type ControlJournal, decodeControlJournal } from '../control-journal.js
 import { controlBuildContexts } from '../control-write-context.js'
 import { groupDurableVersion } from '../durable-clock.js'
 import { type EntryCapability, type EntryReads, entryReadsAttempt } from '../entry-capability.js'
+import { admitHandleEviction } from '../eviction-report.js'
 import { groupBatchFor } from '../group-batch-binding.js'
 import { consumesInboundCommit } from '../inbound-commit.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
@@ -663,8 +665,12 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
     onAdmissionChanged: live.onAdmissionChanged,
     read: async () => inspect('source.inspect'),
     readControl: async () => inspect('source.controlSnapshot'),
-    adopt: (candidate, expected, write) =>
-      controlAdapter.execute('control.adoptRef', { candidate, expected, write }),
+    adopt: (candidate, expected, write, admission) =>
+      controlAdapter.execute(
+        'control.adoptRef',
+        { candidate, expected, write },
+        { now: Date.now(), admission },
+      ),
     onRetire(hook) {
       params.assertAvailable()
       const registered = () => hook()
@@ -770,6 +776,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   next: GroupHandle,
                   proposed?: AdoptionWrite,
                   ctx?: PersistContext,
+                  admission?: AdmissionContext,
                 ) => {
                   assertActive()
                   assertMutationID(proposed)
@@ -801,6 +808,18 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     destination = sourceScope.protect(result)
                     retainsKnownEffects(destination)(handle)
                     await handle.carryReceiveProgress(destination)
+                    const submit = admitHandleEviction({
+                      access: local,
+                      key: owner.key,
+                      before: handle,
+                      candidate: destination,
+                      path: 'own',
+                      transition:
+                        proposed.expected.occurrence?.payloadDigest ?? proposed.mutationID,
+                      removal: destination.state.groupActiveState.kind === 'removedFromGroup',
+                      admission: admission ?? admissionOf(input),
+                    })
+                    if (submit !== undefined) submitHooks.push(submit)
                   }
                   assertActive()
                   if (
@@ -924,13 +943,18 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       throw error
                     }
                   },
-                  replace: async (next, adoption, prepare) => {
+                  replace: async (next, adoption, prepare, admission) => {
                     assertActive()
                     if (prepare !== undefined && !(await prepare(handle, copyStoredValue(source))))
                       return
                     const proposed = adoption?.(staged(next))
                     if (proposed?.expected?.journal === undefined) throw moved()
-                    await stage(next, proposed)
+                    try {
+                      await stage(next, proposed, undefined, admission)
+                    } catch (error) {
+                      if (error instanceof EvictionRefused) evictionRefused = true
+                      throw error
+                    }
                   },
                 }
                 bindAdmissionAccess(local, {
@@ -1061,7 +1085,13 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   active = false
                 }
                 preparedResult = { value: result }
-                if (saved === undefined && changes.length === 0 && !anchorChanged) {
+                if (
+                  saved === undefined &&
+                  ((changes.length === 0 && !anchorChanged) ||
+                    (evictionRefused &&
+                      sameStoredValue(snapshot, originalControl) &&
+                      sameStoredValue(anchor, originalAnchor)))
+                ) {
                   readResult = new ControlReadResult({
                     value: result,
                     epoch: value.record.epoch,

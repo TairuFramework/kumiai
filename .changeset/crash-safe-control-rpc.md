@@ -57,3 +57,6 @@ Received commit processing can yield an `app-drain` prerequisite without consumi
 Buffered preparation restores tentative anchor state and preserves the control cursor on refusal.
 
 Require root submission hooks with validation before closure and a starting write version captured under the group lock. Admission validation receives that submission context.
+
+Own adoption and recovery installation ports accept an admission context and can return an `app-drain` prerequisite.
+Keep refused own occurrences and confirmed recoveries pending without consuming their cursor, slot or recovery identity.

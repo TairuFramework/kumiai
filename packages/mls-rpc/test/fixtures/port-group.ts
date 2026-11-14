@@ -5,6 +5,7 @@ import {
   ledgerEntryDigest,
   signLedgerEntry,
 } from '@kumiai/mls'
+import { bindDurableClock, durableClockOf } from '@kumiai/rpc'
 import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 
 import type { UnmanagedHandleAccess } from '../../src/access.js'
@@ -150,9 +151,9 @@ export async function buildPortExternalCommit(
 
 export function portAccess(access: UnmanagedHandleAccess, mode: PortMode): UnmanagedHandleAccess {
   if (mode === 'real-mls') return access
-  return {
+  const port: UnmanagedHandleAccess = {
     ...access,
-    replace: async (next, adoption, prepare) => {
+    replace: async (next, adoption, prepare, admission) => {
       const installed =
         next instanceof MemoryControlHandle
           ? next
@@ -164,9 +165,11 @@ export function portAccess(access: UnmanagedHandleAccess, mode: PortMode): Unman
                 resolveLedgerEntries: next.resolveLedgerEntries,
               },
             })
-      await access.replace(installed, adoption, prepare)
+      await access.replace(installed, adoption, prepare, admission)
     },
   }
+  const clock = Reflect.get(access, durableClockOf)
+  return clock === undefined ? port : bindDurableClock(clock, port)
 }
 
 // These witnesses require native signed proposal/path artifacts outside the model's closed wire subset.

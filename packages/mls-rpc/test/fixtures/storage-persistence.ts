@@ -1285,8 +1285,8 @@ export async function createControlCrashHarness(
       'replace' in access
         ? createControlAdoptionPort({ access, control, restoreCandidate })
         : createControlAdoptionPort({ access, control })
-    const adoptControl: typeof adoption.adopt = async (bytes, expected, write) => {
-      const result = await adoption.adopt(bytes, expected, write)
+    const adoptControl: typeof adoption.adopt = async (bytes, expected, write, admission) => {
+      const result = await adoption.adopt(bytes, expected, write, admission)
       if (result === 'installed') observations.ownAdoptions++
       return result
     }

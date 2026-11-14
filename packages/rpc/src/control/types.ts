@@ -1,3 +1,4 @@
+import type { AdmissionContext, EvictionPrerequisiteResult } from '../admission.js'
 import type { RecoveryRefusalReason } from '../crypto.js'
 import type { LogPosition } from '../cursor.js'
 import type {
@@ -107,7 +108,8 @@ export type ControlAdoptionPort = {
     journal: Uint8Array,
     expected: AdoptionExpected & { occurrence: OwnOccurrence },
     write: AdoptionWrite,
-  ): Promise<'installed' | 'noop' | 'moved'>
+    admission?: AdmissionContext,
+  ): Promise<'installed' | 'noop' | 'moved' | EvictionPrerequisiteResult>
 }
 export type ControlStore = {
   key: GroupKey

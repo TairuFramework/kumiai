@@ -1,9 +1,11 @@
 import type { CreateInviteResult, GroupHandle } from '@kumiai/mls'
 import type {
+  AdmissionContext,
   AdoptionExpected,
   AdoptionWrite,
   AppOutboxEntry,
   AppPublicationSnapshot,
+  EvictionPrerequisiteResult,
   GroupCondition,
   HandlerCompletion,
   LogPosition,
@@ -99,7 +101,8 @@ export type RegistryHandleAccess = {
     next: ManagedRecoveryCandidate,
     expected: AdoptionExpected,
     write: AdoptionWrite,
-  ): Promise<'installed' | 'noop' | 'moved'>
+    admission?: AdmissionContext,
+  ): Promise<'installed' | 'noop' | 'moved' | EvictionPrerequisiteResult>
   onRetire(hook: () => Promise<void>): () => void
 }
 export type LegacyRegistryRecoverySource = AdoptionExpected & {

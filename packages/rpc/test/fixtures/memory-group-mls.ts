@@ -6,7 +6,12 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
 import { canonicalStringify, fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 
-import type { EvictionReport } from '../../src/admission.js'
+import {
+  type AdmissionContext,
+  type EvictionInstallResult,
+  EvictionRefused,
+  type EvictionReport,
+} from '../../src/admission.js'
 import type { AnchorStore } from '../../src/anchor.js'
 import { copyBytes } from '../../src/bytes.js'
 import type { CheckpointCoverage, CheckpointPort } from '../../src/checkpoint-types.js'
@@ -18,7 +23,6 @@ import type { ControlEvidenceSnapshot } from '../../src/control/search.js'
 import { controlOccurrenceCoverage } from '../../src/control/store.js'
 import type {
   AdoptionExpected,
-  AdoptionWrite,
   AdoptionWriteFactory,
   ControlAdoptionPort,
   ControlStore,
@@ -83,11 +87,7 @@ export type MemoryGroupMLS = GroupMLS & {
   setReceiveHistory: (history: Array<[number, { identity: string; state: Uint8Array }]>) => void
   receiveHistory: () => Array<[number, { identity: string; state: Uint8Array }]>
   carryReceiveProgress: (candidate: MemoryGroupMLS) => void
-  adoptOperation: (
-    blob: Uint8Array,
-    expected: Parameters<ControlAdoptionPort['adopt']>[1],
-    write: AdoptionWrite,
-  ) => Promise<'installed' | 'noop' | 'moved'>
+  adoptOperation: ControlAdoptionPort['adopt']
   epoch: () => number
   /** Commits APPLIED — the ones this member was at the epoch to apply. */
   commits: () => number
@@ -304,7 +304,8 @@ export type MemoryGroupMLSOptions = {
       expected: RecoverySource,
       proof: ResyncProof,
       write: AdoptionWriteFactory,
-    ): Promise<void>
+      admission?: AdmissionContext,
+    ): Promise<EvictionInstallResult>
   }
   storageID?: string
   hostDB?: MemoryHostDatabase
@@ -1224,7 +1225,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     freshLeaf = requestID,
   ): PendingRecovery {
     const candidateBindingID = candidateBinding == null ? undefined : bindingID(candidateBinding)
-    let accepted: Promise<void> | undefined
+    let accepted: Promise<EvictionInstallResult> | undefined
     let tuple = boundCommit == null ? undefined : { ...boundCommit }
     // The external commit is framed at the epoch the GroupInfo described — the epoch the
     // group is at, which is NOT the epoch this peer is at. Every member that can apply it
@@ -1306,7 +1307,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           ? 'authoritative'
           : 'advisory'
       },
-      onAccepted: (factory) => {
+      onAccepted: (factory, admission) => {
         if (typeof factory !== 'function') {
           return Promise.reject(
             new ControlWriteNotCommittedError('Recovery requires an adoption write factory'),
@@ -1374,8 +1375,10 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             recoveryAuthenticator: toB64U(authenticator),
             freshLeaves: [...nextFreshLeaves],
           })
+          const admitted = admitCandidate(state, 'replacement', toB64U(authenticator), admission)
+          if (admitted.refusal !== undefined) return admitted.refusal
           try {
-            await hostDB.saveState(storageID, state, write)
+            await hostDB.saveState(storageID, state, write, admitted.context)
           } catch (error) {
             if (
               !(error instanceof Error) ||
@@ -1396,10 +1399,15 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           controllerLog = structuredClone(info.controllerLog)
           admissions.clear()
           freshLeaves = nextFreshLeaves
-        }).catch((error: unknown) => {
-          accepted = undefined
-          throw error
         })
+          .then((result) => {
+            if (result?.prerequisite !== undefined) accepted = undefined
+            return result
+          })
+          .catch((error: unknown) => {
+            accepted = undefined
+            throw error
+          })
         return accepted
       },
     }
@@ -1441,13 +1449,14 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             _expected: RecoverySource,
             _proof: ResyncProof,
             write: AdoptionWriteFactory,
+            admission?: AdmissionContext,
           ) {
             if (
               capturedDependencies === undefined ||
               !sameOrigin(await capturedDependencies.readSource(), _expected)
             )
               throw new TypeError('Memory captured origin mismatch')
-            await pending.onAccepted(write)
+            return await pending.onAccepted(write, admission)
           },
         })
   function validateSource(source: RecoverySource): RecoverySource {
@@ -1618,7 +1627,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           sealContext('candidate-v3', groupID, localDID ?? '', groupID),
           fromUTF(encodeData({ ...snapshot, inner: pending.serialize() })),
         ),
-      async onAccepted(expected, proof, write) {
+      async onAccepted(expected, proof, write, admission) {
         if (
           capturedDependencies === undefined ||
           !sameSource(snapshot.source, expected) ||
@@ -1651,7 +1660,13 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           (await pending.judgeVerdict(verdict)) !== 'authoritative'
         )
           throw new TypeError('Unconfirmed memory captured acceptance')
-        await capturedDependencies.accept(pending, copyRecoverySource(expected), proof, write)
+        return await capturedDependencies.accept(
+          pending,
+          copyRecoverySource(expected),
+          proof,
+          write,
+          admission,
+        )
       },
     }
   }
@@ -2161,6 +2176,100 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     return sealReply(SEAL_DOMAIN.groupInfo, to, fromUTF(JSON.stringify(info)))
   }
 
+  function reconcileReceiveState(bytes: Uint8Array): Uint8Array {
+    const value = JSON.parse(toUTF(bytes)) as {
+      groupID?: string
+      ownerDID?: string
+      epoch: number
+      receiveHistory: Array<[number, { identity: string; state: string }]>
+    }
+    const history = new Map(value.receiveHistory)
+    if (
+      value.groupID !== groupID ||
+      value.ownerDID !== localDID ||
+      value.epoch !== epoch + 1 ||
+      history.get(epoch)?.identity !== toB64U(authenticator()) ||
+      receiveState === undefined
+    )
+      throw new Error('Memory candidate source changed')
+    history.set(epoch, { identity: toB64U(authenticator()), state: receiveState })
+    for (const [at, target] of history) {
+      if (at >= epoch) continue
+      const source = receiveHistory.get(at)
+      if (source === undefined) history.delete(at)
+      else {
+        if (source.identity !== target.identity) throw new Error('Memory retained identity changed')
+        history.set(at, { ...source })
+      }
+    }
+    return fromUTF(JSON.stringify({ ...JSON.parse(toUTF(bytes)), receiveHistory: [...history] }))
+  }
+
+  function admitCandidate(
+    state: Uint8Array,
+    path: 'own' | 'replacement',
+    transition: string,
+    admission?: AdmissionContext,
+  ) {
+    const candidate = JSON.parse(toUTF(state)) as {
+      epoch: number
+      terminal?: boolean
+      receiveHistory: Array<[number, unknown]>
+    }
+    const readable = [...new Set([epoch, ...receiveHistory.keys()])].sort((a, b) => a - b)
+    const retained = new Set([
+      candidate.epoch,
+      ...(candidate.receiveHistory ?? []).map(([at]) => at),
+    ])
+    const report: EvictionReport = {
+      key: { groupID, incarnation: 1 },
+      lifecycleGeneration: 0,
+      transition,
+      path,
+      fromEpoch: epoch,
+      toEpoch: candidate.epoch,
+      removal: candidate.terminal === true,
+      evicted:
+        path === 'replacement' || candidate.terminal
+          ? readable
+          : readable.filter((at) => !retained.has(at)),
+    }
+    if (!report.removal && report.evicted.length === 0) return {}
+    if (
+      admission === undefined &&
+      (options.obligated || obligatedClocks.has(hostDB.clock(storageID)))
+    ) {
+      const error = new Error('Missing eviction admission')
+      error.name = 'AdmissionMissingError'
+      throw error
+    }
+    if (admission === undefined) return {}
+    const token = admission.admit(report)
+    if (token === null)
+      return {
+        refusal: {
+          applied: false as const,
+          advanced: false as const,
+          prerequisite: { kind: 'app-drain' as const, report },
+        },
+      }
+    return {
+      context: {
+        fence() {
+          if (
+            !admission.validate(token, {
+              startVersion(id) {
+                if (id !== groupID) throw new TypeError('Transaction group mismatch')
+                return hostDB.clock(storageID).current()
+              },
+            })
+          )
+            throw new EvictionRefused(report)
+        },
+      },
+    }
+  }
+
   return bindDurableClock(hostDB.clock(storageID), {
     ...(options.onSafetyChanged === undefined ? {} : { onSafetyChanged: options.onSafetyChanged }),
     ...(options.onSafetyHold === undefined ? {} : { onSafetyHold: options.onSafetyHold }),
@@ -2228,45 +2337,12 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
         },
       ]),
     carryReceiveProgress: (candidate) => {
-      const value = JSON.parse(toUTF(candidate.serializeState())) as {
-        groupID?: string
-        ownerDID?: string
-        epoch: number
-        receiveHistory: Array<[number, { identity: string; state: string }]>
-      }
-      const history = new Map(value.receiveHistory)
-      if (
-        value.groupID !== groupID ||
-        value.ownerDID !== localDID ||
-        value.epoch !== epoch + 1 ||
-        history.get(epoch)?.identity !== toB64U(authenticator()) ||
-        receiveState === undefined
-      )
-        throw new Error('Memory candidate source changed')
-      history.set(epoch, { identity: toB64U(authenticator()), state: receiveState })
-      for (const [at, target] of history) {
-        if (at >= epoch) continue
-        const source = receiveHistory.get(at)
-        if (source === undefined) history.delete(at)
-        else {
-          if (source.identity !== target.identity)
-            throw new Error('Memory retained identity changed')
-          history.set(at, { ...source })
-        }
-      }
-      candidate.restoreState(
-        fromUTF(
-          JSON.stringify({
-            ...JSON.parse(toUTF(candidate.serializeState())),
-            receiveHistory: [...history],
-          }),
-        ),
-      )
+      candidate.restoreState(reconcileReceiveState(candidate.serializeState()))
     },
-    adoptOperation: (blob, expected, write) =>
+    adoptOperation: (blob, expected, write, admission) =>
       serialise(async () => {
         const journal = decodeMemoryControlJournal(blob)
-        const state = journal.candidate
+        let state = journal.candidate
         const candidate = JSON.parse(toUTF(state)) as { epoch: number }
         const snapshot = await hostDB.snapshot(storageID)
         const identity = { groupID, incarnation: 1, epoch, authenticator: authenticator() }
@@ -2329,11 +2405,19 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             : final?.kind !== 'unknown' || obligation !== undefined)
         )
           return 'moved'
+        if (receiveState !== undefined) state = reconcileReceiveState(state)
+        const admitted = admitCandidate(state, 'own', expected.occurrence.payloadDigest, admission)
+        if (admitted.refusal !== undefined) return admitted.refusal
         try {
-          await hostDB.saveState(storageID, state, {
-            ...write,
-            expected: { ...expected, journal: blob },
-          })
+          await hostDB.saveState(
+            storageID,
+            state,
+            {
+              ...write,
+              expected: { ...expected, journal: blob },
+            },
+            admitted.context,
+          )
         } catch (error) {
           if (error instanceof Error && error.name === 'ControlAdoptionMovedError') return 'moved'
           if (

@@ -2,6 +2,8 @@ export {
   type AdmissionContext,
   type AppDrainPrerequisite,
   type CoverageToken,
+  type EvictionInstallResult,
+  type EvictionPrerequisiteResult,
   EvictionRefused,
   type EvictionReport,
 } from './admission.js'

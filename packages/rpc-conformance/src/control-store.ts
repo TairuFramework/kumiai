@@ -1,6 +1,11 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import type { ConformanceAnchorStore } from './anchor-store.js'
+import type {
+  ConformanceAdmissionContext,
+  ConformanceEvictionPrerequisiteResult,
+  ConformanceEvictionReport,
+} from './group-mls.js'
 
 export type ConformanceGroupKey = { groupID: string; incarnation: number }
 export type ConformanceEpochIdentity = ConformanceGroupKey & {
@@ -317,7 +322,96 @@ export type ConformanceControlAdoptionPort<Position extends string = string> = {
     journal: Uint8Array,
     expected: ConformanceAdoptionExpected & { occurrence: ConformanceOwnOccurrence<Position> },
     write: ConformanceAdoptionWrite<Position>,
-  ): Promise<'installed' | 'noop' | 'moved'>
+    admission?: ConformanceAdmissionContext,
+  ): Promise<'installed' | 'noop' | 'moved' | ConformanceEvictionPrerequisiteResult>
+}
+
+export function testOwnAdmissionConformance(params: {
+  label: string
+  createFixture(): Promise<{
+    adopt(admission: ConformanceAdmissionContext): Promise<unknown>
+    snapshot(): Promise<unknown>
+    candidateEpoch: number
+    reconciled(): boolean
+    beforeWrite(fn: () => void): void
+    dispose?(): void | Promise<void>
+  }>
+}): void {
+  describe(`Own admission conformance — ${params.label}`, () => {
+    test('own adopt calls admit after reconciliation and before persist', async () => {
+      const f = await params.createFixture()
+      try {
+        let writes = 0
+        f.beforeWrite(() => {
+          writes++
+        })
+        const admit = vi.fn((report: ConformanceEvictionReport) => {
+          expect(f.reconciled(), 'receive progress reconciled before admission').toBe(true)
+          expect(writes, 'admission precedes persist').toBe(0)
+          expect(report).toMatchObject({ path: 'own', toEpoch: f.candidateEpoch })
+          return null
+        })
+        expect(await f.adopt({ admit, validate: () => true })).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
+        expect(admit).toHaveBeenCalledTimes(1)
+        expect(writes).toBe(0)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('own refusal keeps journal, slot and cursor', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        expect(await f.adopt({ admit: () => null, validate: () => true })).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('own validate runs in the write tick', async () => {
+      const f = await params.createFixture()
+      try {
+        const before = await f.snapshot()
+        let prepared = false
+        f.beforeWrite(() => {
+          prepared = true
+        })
+        const validate = vi.fn(() => {
+          expect(prepared).toBe(true)
+          return false
+        })
+        const result = await f
+          .adopt({
+            admit: (report) => ({
+              ...report,
+              basis: 'coverage',
+              version: 0,
+              observationHealth: 0,
+              durable: { writeVersion: 0, retainedIngress: 0 },
+            }),
+            validate,
+          })
+          .catch((error: unknown) => error)
+        expect(validate).toHaveBeenCalledTimes(1)
+        expect(result).toSatisfy((value: unknown) =>
+          value instanceof Error
+            ? value.name === 'EvictionRefused'
+            : typeof value === 'object' && value !== null && 'prerequisite' in value,
+        )
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+  })
 }
 
 export function encodeControlFixtureState(

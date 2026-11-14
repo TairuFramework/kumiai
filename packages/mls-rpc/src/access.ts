@@ -5,6 +5,7 @@ import {
   restrictCommitAuthoring,
 } from '@kumiai/mls'
 import {
+  type AdmissionContext,
   type AdoptionExpected,
   type AdoptionWrite,
   type AdoptionWriteFactory,
@@ -13,7 +14,10 @@ import {
   type ControlStore,
   ControlWriteNotCommittedError,
   type DurableClock,
+  digestAppliedCommit,
   durableClockOf,
+  type EvictionInstallResult,
+  EvictionRefused,
   type GroupKey,
   type PendingAppFrame,
   type PublicControlSnapshot,
@@ -24,6 +28,7 @@ import {
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { propagateDurableClock } from './durable-clock.js'
+import { admitHandleEviction } from './eviction-report.js'
 import { DisplacedGroupHandleError, SubmissionFenceError } from './persistence-errors.js'
 import { runSubmitHooks } from './submit-hooks.js'
 
@@ -68,6 +73,7 @@ export type UnmanagedHandleAccess = {
     next: GroupHandle,
     adoption?: AdoptionWriteFactory,
     prepare?: (current: GroupHandle, source: AdoptionExpected) => Promise<boolean>,
+    admission?: AdmissionContext,
   ): Promise<void>
   open<TValue>(params: UnmanagedHandleAccessOpenParams<TValue>): Promise<TValue>
 }
@@ -91,19 +97,36 @@ export type GuardedReplaceParams = {
   access: UnmanagedControlHandleAccess
   next: GroupHandle
   adoption?: AdoptionWriteFactory
+  admission?: AdmissionContext
 }
 export async function guardedReplace({
   access,
   next,
   adoption,
-}: GuardedReplaceParams): Promise<void> {
+  admission,
+}: GuardedReplaceParams): Promise<EvictionInstallResult> {
   const guard = retainsKnownEffects(next)
   let ran = false
-  await access.replace(next, adoption, async (live) => {
-    await guard(live)
-    ran = true
-    return true
-  })
+  try {
+    await access.replace(
+      next,
+      adoption,
+      async (live) => {
+        await guard(live)
+        ran = true
+        return true
+      },
+      admission,
+    )
+  } catch (error) {
+    if (error instanceof EvictionRefused)
+      return {
+        applied: false,
+        advanced: false,
+        prerequisite: { kind: 'app-drain', report: error.report },
+      }
+    throw error
+  }
   if (!ran) throw new Error('UnmanagedHandleAccess.replace did not run its guard')
 }
 
@@ -166,6 +189,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
     adoption?: AdoptionWriteFactory,
     current?: GroupHandle,
     context?: PersistContext,
+    admission?: AdmissionContext,
   ): Promise<void> => {
     const write = adoption?.({
       incarnation: key.incarnation,
@@ -181,6 +205,22 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       write.expected.occurrence !== undefined
     )
       await current.carryReceiveProgress(handle)
+    let submit = context?.submit
+    if (current !== undefined) {
+      const own = write?.expected?.journal !== undefined && write.expected.occurrence !== undefined
+      submit = admitHandleEviction({
+        access,
+        key,
+        before: current,
+        candidate: handle,
+        admission,
+        transition: own
+          ? (write.expected?.occurrence?.payloadDigest ?? write.mutationID)
+          : digestAppliedCommit(handle.state.keySchedule.epochAuthenticator),
+        path: own ? 'own' : 'replacement',
+        removal: handle.state.groupActiveState.kind === 'removedFromGroup',
+      })
+    }
     const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
     let fenced = false
     let settled = false
@@ -193,7 +233,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       }
       fenced = true
       try {
-        runSubmitHooks(context?.submit === undefined ? [] : [context.submit], {
+        runSubmitHooks(submit === undefined ? [] : [submit], {
           startVersion(groupID) {
             if (groupID !== key.groupID || clock === undefined)
               throw new TypeError('Submission requires the group durable clock')
@@ -213,7 +253,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         settled = true
       }
       if (refusal !== undefined) throw refusal.error
-      if (context?.submit !== undefined && !fenced)
+      if (submit !== undefined && !fenced)
         throw new SubmissionFenceError('Persist resolved without calling its submission fence')
     }
   }
@@ -263,7 +303,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         publishedAdmission = handle.sendAdmission()
         return result
       }),
-    replace: (next, adoption, prepare) =>
+    replace: (next, adoption, prepare, admission) =>
       serialise(async () => {
         const retention =
           next.context.clientConfig?.keyRetentionConfig.retainKeysForEpochs ??
@@ -276,7 +316,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
           throw new ControlWriteNotCommittedError('adoption requires a persist callback')
         }
         await retainsKnownEffects(next)(current.handle)
-        await save(next, adoption, current.handle)
+        await save(next, adoption, current.handle, undefined, admission)
         await params.adopt(next)
         publishedAdmission = next.sendAdmission()
         next.confirmAdopted()

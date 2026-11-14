@@ -5,6 +5,7 @@ import {
   encodeClientState,
   sealCapturedGroupInfo,
 } from '@kumiai/mls'
+import type { AdmissionContext } from '@kumiai/rpc'
 import { type AdoptionWrite, type AdoptionWriteFactory, asLogPosition } from '@kumiai/rpc'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import { defaultProposalTypes } from 'ts-mls'
@@ -326,7 +327,9 @@ test('restored acceptance persists the adoption write once, including after anot
   const s = await setup()
   const bytes = s.pending.serialize()
   const restored = await s.requester().restoreRecovery(bytes, s.requestKey)
-  expectTypeOf(restored.onAccepted).parameters.toEqualTypeOf<[AdoptionWriteFactory]>()
+  expectTypeOf(restored.onAccepted).parameters.toEqualTypeOf<
+    [AdoptionWriteFactory, AdmissionContext?]
+  >()
   const write: AdoptionWrite = { mutationID: 'adoption-1', changes: { deleteRejoin: true } }
   await restored.onAccepted(() => write)
   await restored.onAccepted(() => write)

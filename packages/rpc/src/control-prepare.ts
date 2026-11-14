@@ -255,6 +255,16 @@ export async function prepareControlOccurrence(params: {
       newID(),
       newID(),
     )
+    if (typeof result === 'object') {
+      if (page.result.gap) scope.stageControl({ cursor: initial.cursor }, newID())
+      if (initialAnchor !== null) scope.stageAnchor(initialAnchor)
+      return {
+        consumed: false,
+        advanced: false,
+        prerequisite: 'app-drain',
+        report: result.prerequisite.report,
+      }
+    }
     if (result === 'unavailable' || result === 'moved') {
       if (originalAnchor !== null) scope.stageAnchor(originalAnchor)
       return { consumed: false, advanced: false, prerequisite: 'recovery' }

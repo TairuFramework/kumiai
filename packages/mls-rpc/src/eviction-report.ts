@@ -1,5 +1,17 @@
 import type { GroupHandle } from '@kumiai/mls'
-import type { EvictionReport, GroupKey } from '@kumiai/rpc'
+import {
+  type AdmissionContext,
+  EvictionRefused,
+  type EvictionReport,
+  type GroupKey,
+  type SubmitHook,
+} from '@kumiai/rpc'
+
+import {
+  admissionAccess,
+  requireAdmission,
+  setAdmission,
+} from './registry/admission-configuration.js'
 
 type EvictionReportParams = {
   key: GroupKey
@@ -44,4 +56,27 @@ export function captureEvictionReport(before: GroupHandle) {
 
 export function evictionReport(params: EvictionReportParams): EvictionReport {
   return captureEvictionReport(params.before)(params)
+}
+
+/** Called on the reconciled candidate, before staging or persisting any adoption rows. */
+export function admitHandleEviction(
+  params: Omit<EvictionReportParams, 'lifecycleGeneration'> & {
+    access: object
+    admission?: AdmissionContext
+  },
+): SubmitHook | undefined {
+  const source = admissionAccess(params.access)
+  const report = evictionReport({ ...params, lifecycleGeneration: source.lifecycleGeneration })
+  if (!report.removal && report.evicted.length === 0) return
+  const request = {}
+  if (params.admission !== undefined) setAdmission(request, params.admission)
+  const admission = requireAdmission(request, report, source.mode)
+  const token = admission.admit(report)
+  if (token === null) throw new EvictionRefused(report)
+  if (source.mode === 'unobligated') return
+  return {
+    validate(context) {
+      if (!admission.validate(token, context)) throw new EvictionRefused(report)
+    },
+  }
 }
