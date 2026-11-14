@@ -411,7 +411,7 @@ describe('durable delivery queue', () => {
           retainTopic() {},
           async fetchTopic({ topicID: requested }: { topicID: string }) {
             if (requested !== topicID) throw new Error('other protocol fetch failed')
-            return { messages: [], head: null, oldest: null }
+            return { messages: [], head: record.frame.position, oldest: null, gap: true }
           },
         } as never,
         appliedEpoch: () => 1,

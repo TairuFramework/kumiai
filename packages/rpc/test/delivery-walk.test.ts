@@ -4,8 +4,10 @@ import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { defer } from '@sozai/async'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
+import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
 import { createAppLane, frameID } from '../src/app-lane.js'
+import type { SafetyHold } from '../src/control/safety.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import { createDeliveryWalk } from '../src/delivery-walk.js'
 import type { Obligation } from '../src/drain-obligations.js'
@@ -15,7 +17,7 @@ import { APP_DRAIN_FRAME_BYTES, APP_DRAIN_SOFT_BUDGET_BYTES } from '../src/intak
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { testAppLaneParams } from './fixtures/app-lane.js'
-import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
+import { completeTestRecord, createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { chat } from './fixtures/peer.js'
 
 const position = (n: number) => String(n).padStart(12, '0')
@@ -23,6 +25,8 @@ afterEach(() => vi.useRealTimers())
 
 function fixture(
   options: {
+    onAnchorRead?: () => void
+    safetyHold?: () => SafetyHold
     segments?: boolean
     claim?: (record: PendingAppFrame, invoke: () => Promise<void>) => Promise<boolean>
     handler?: () => Promise<void>
@@ -31,9 +35,8 @@ function fixture(
   vi.useFakeTimers()
   const key = { groupID: 'delivery-walk', incarnation: 1 }
   const older = { epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }
-  const anchor = options.segments
-    ? { epoch: 2, secret: fakeEpochSecret(2, APP_TOPIC_LABEL) }
-    : older
+  let anchor = options.segments ? { epoch: 2, secret: fakeEpochSecret(2, APP_TOPIC_LABEL) } : older
+  let departing = options.segments ? [{ anchor: older, departedAt: 2 }] : []
   const topic = (epoch: number) =>
     protocolTopic({
       secret: fakeEpochSecret(epoch, APP_TOPIC_LABEL),
@@ -100,9 +103,13 @@ function fixture(
       protocols: { chat },
       retentionSeconds: 60,
       appCursorStore: cursor,
-      anchor: () => anchor,
-      departing: () => (options.segments ? [{ anchor: older, departedAt: 2 }] : []),
+      anchor: () => {
+        options.onAnchorRead?.()
+        return anchor
+      },
+      departing: () => departing,
       appliedEpoch: () => reader.epoch(),
+      safetyHold: options.safetyHold,
       groupID: () => key.groupID,
       scheduleDelivery: (start) => starts.push(start),
       // Tests drive each pull explicitly, including continuations.
@@ -208,6 +215,13 @@ function fixture(
   }
   return {
     lane,
+    mux: laneParams.mux,
+    setAnchor: (at: Anchor) => {
+      anchor = at
+    },
+    setDeparting: (value: typeof departing) => {
+      departing = value
+    },
     walk,
     reader,
     rows,
@@ -216,6 +230,10 @@ function fixture(
     cursor,
     make,
     stage,
+    restore: async (record: PendingAppFrame) => {
+      rows.set(record.frame.id, record)
+      await lane.restore([record])
+    },
     workers,
     observe,
     messages,
@@ -575,4 +593,355 @@ test('terminal plaintext dispatch starts while a cancelled pull still loads its 
     await pulling
     await f.lane.idle()
   }
+})
+
+test('an anchor replaced after construction cannot strand a later segment', async () => {
+  const f = fixture()
+  const replacement = { epoch: 1, secret: fakeEpochSecret(11, APP_TOPIC_LABEL) }
+  f.setAnchor(replacement)
+  f.lane.reset()
+  f.setDeparting([{ anchor: replacement, departedAt: 2 }])
+  f.setAnchor({ epoch: 2, secret: fakeEpochSecret(2, APP_TOPIC_LABEL) })
+  f.reader.setEpoch(2)
+  f.lane.reset()
+  const q5 = await f.make(5, 2)
+  await f.stage(q5, 2)
+  f.messages.set(f.topic(2), [q5])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(5)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('a never-pulled expired segment cannot block later delivery', async () => {
+  const f = fixture({ segments: true })
+  const q5 = await f.make(5, 2)
+  await f.stage(q5, 2)
+  f.messages.set(f.topic(2), [q5])
+  f.reader.setEpoch(34)
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(5)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('a gap clears an observed older occurrence pruned by the hub', async () => {
+  const f = fixture({ segments: true })
+  const p20 = await f.make(20)
+  const p30 = await f.make(30)
+  const q5 = await f.make(5, 2)
+  await f.stage(q5, 2)
+  f.messages.set(f.topic(1), [p20])
+  f.messages.set(f.topic(2), [q5])
+  await f.lane.deliver()
+  f.observe(p30)
+  await f.workers()
+  expect(f.seen).toEqual([position(20)])
+  f.messages.set(f.topic(1), [])
+  f.heads.set(f.topic(1), position(30))
+  f.gaps.add(f.topic(1))
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(20), position(5)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('walking past an observed position without its ID clears the occurrence', async () => {
+  const f = fixture({ segments: true })
+  const p20 = await f.make(20)
+  const p30 = await f.make(30)
+  const p40 = await f.make(40)
+  const q5 = await f.make(5, 2)
+  await f.stage(q5, 2)
+  f.messages.set(f.topic(1), [p20])
+  f.messages.set(f.topic(2), [q5])
+  await f.lane.deliver()
+  // This push is never stored by the hub.
+  f.observe(p30)
+  await f.workers()
+  expect(f.seen).toEqual([position(20)])
+  f.messages.set(f.topic(1), [p20, p40])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(20), position(40), position(5)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('a validated empty frontier is distinct from an unvalidated frontier', () => {
+  const walk = createDeliveryWalk()
+  const segment = {
+    groupID: 'empty',
+    incarnation: 1,
+    protocol: 'chat',
+    anchorEpoch: 1,
+    topicID: 'p',
+  }
+  walk.register(segment)
+  expect(walk.frontier(segment)).toBeNull()
+  walk.fetched('p', null)
+  expect(walk.frontier(segment)).toEqual({ head: null, complete: true })
+})
+
+test('settling unknown IDs and repeated fetches do not invalidate eligibility', () => {
+  const walk = createDeliveryWalk()
+  const segment = {
+    groupID: 'version',
+    incarnation: 1,
+    protocol: 'chat',
+    anchorEpoch: 1,
+    topicID: 'p',
+  }
+  walk.register(segment)
+  walk.fetched('p', position(20))
+  walk.traversed('p', position(20))
+  const version = walk.version()
+  walk.settled('p', 'already-settled')
+  walk.settled('absent', 'never-observed')
+  walk.fetched('p', position(30))
+  walk.traversed('p', position(20))
+  walk.register(segment, position(20))
+  expect(walk.version()).toBe(version)
+})
+
+test('sustained unrelated traffic does not starve an eligible record during its claim', async () => {
+  let claims = 0
+  const f = fixture({
+    claim: async (_record, invoke) => {
+      claims++
+      if (claims <= 4) {
+        f.walk.register({
+          groupID: 'unrelated',
+          incarnation: 1,
+          protocol: 'other',
+          anchorEpoch: 1,
+          topicID: 'other',
+        })
+        f.walk.fetched('other', position(claims))
+        f.walk.traversed('other', position(claims))
+        f.walk.settled('other', `traffic-${claims}`)
+      }
+      await invoke()
+      return true
+    },
+  })
+  const p10 = await f.make(10)
+  await f.stage(p10)
+  f.messages.set(f.topic(1), [p10])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(10)])
+  expect(claims).toBe(1)
+  expect(f.rows.size).toBe(0)
+})
+
+test('an expired staged segment retains its proven prefix until completion', async () => {
+  const f = fixture({ segments: true })
+  const p20 = await f.make(20)
+  await f.stage(p20)
+  f.messages.set(f.topic(1), [p20])
+  await f.lane.deliver()
+  const fetch = vi.spyOn(f.mux, 'fetchTopic')
+  f.reader.setEpoch(34)
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(20)])
+  expect(f.rows.size).toBe(0)
+  expect(fetch.mock.calls.some(([request]) => request.topicID === f.topic(1))).toBe(false)
+})
+
+test('a never-pulled restored segment obtains a bounded walk independently of active anchors', async () => {
+  const f = fixture()
+  const p20 = await f.make(20)
+  await f.stage(p20)
+  f.setAnchor({ epoch: 34, secret: fakeEpochSecret(34, APP_TOPIC_LABEL) })
+  f.reader.setEpoch(34)
+  f.lane.reset()
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(f.seen).toEqual([])
+  f.messages.set(f.topic(1), [p20])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(20)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('unusable restored plaintext is exempt from the walk', async () => {
+  const f = fixture()
+  const record = completeTestRecord(
+    {
+      frame: {
+        id: 'unusable',
+        topicID: f.topic(1),
+        protocol: 'chat',
+        segment: 1,
+        position: position(10),
+      },
+      payload: new Uint8Array([123]),
+      senderDID: 'alice',
+    },
+    { groupID: 'delivery-walk', incarnation: 1 },
+    'chat/posted',
+    1,
+  )
+  await f.restore(record)
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(f.rows.size).toBe(0)
+  expect(f.lane.pendingRecords()).toEqual([])
+})
+
+test.each(['fork-halted', 'recovery-unavailable'] as const)(
+  'restored opened plaintext remains deliverable under %s',
+  async (reason) => {
+    const f = fixture({ safetyHold: () => reason })
+    await f.stage(await f.make(10))
+    f.lane.retryDelivery()
+    await f.workers()
+    expect(f.seen).toEqual([position(10)])
+    expect(f.rows.size).toBe(0)
+  },
+)
+
+test('a gap cannot settle sealed bytes still held locally', async () => {
+  const f = fixture({ segments: true })
+  const future = await f.make(30, 1, 3)
+  const q5 = await f.make(5, 2)
+  const saved = await f.stage(q5, 2)
+  f.messages.set(f.topic(1), [future])
+  f.messages.set(f.topic(2), [q5])
+  await f.lane.deliver()
+  f.messages.set(f.topic(1), [])
+  f.heads.set(f.topic(1), position(40))
+  f.gaps.add(f.topic(1))
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([])
+  expect(f.walk.eligible(saved)).toBe(false)
+  expect(f.lane.heldFrames().map((frame) => frame.position)).toEqual([position(30)])
+  f.reader.setEpoch(3)
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(30), position(5)])
+})
+
+test('a stale claim waits for a worker wake when earlier saved plaintext arrives', async () => {
+  let claims = 0
+  const f = fixture({
+    claim: async (_record, invoke) => {
+      if (++claims === 1) await f.stage(await f.make(5))
+      await invoke()
+      return true
+    },
+  })
+  const p10 = await f.make(10)
+  await f.stage(p10)
+  f.messages.set(f.topic(1), [p10])
+  await f.lane.deliver()
+  await f.workers()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(f.seen).toEqual([])
+  expect(claims).toBe(1)
+  expect(f.rows.size).toBe(2)
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(f.seen).toEqual([position(5), position(10)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('an empty fetch without a gap does not prove a missing saved position', async () => {
+  const f = fixture()
+  await f.stage(await f.make(10))
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([])
+  expect(f.rows.size).toBe(1)
+  f.heads.set(f.topic(1), position(10))
+  f.gaps.add(f.topic(1))
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(10)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('unknown-protocol restored records remain pending without registering a walk segment', async () => {
+  const f = fixture()
+  const record = completeTestRecord(
+    {
+      frame: {
+        id: 'unknown',
+        topicID: 'unserved-topic',
+        protocol: 'unserved',
+        segment: 1,
+        position: position(10),
+      },
+      payload: encodeEventFrame({ prc: 'unserved/posted', data: {} }),
+      senderDID: 'alice',
+    },
+    { groupID: 'delivery-walk', incarnation: 1 },
+    'unserved/posted',
+    1,
+  )
+  await f.restore(record)
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(f.walk.topics()).not.toContain('unserved-topic')
+  expect(f.lane.pendingRecords()).toEqual([record])
+  expect(f.rows.has(record.frame.id)).toBe(true)
+  await f.lane.dropFrame(record.frame.topicID, record.frame.position)
+  expect(f.rows.size).toBe(0)
+})
+
+test('completion releases a withdrawn expired frontier without another pull', async () => {
+  const release = defer<void>()
+  let calls = 0
+  const f = fixture({
+    segments: true,
+    handler: async () => {
+      if (++calls === 1) await release.promise
+    },
+  })
+  onTestFinished(() => release.resolve())
+  const p20 = await f.make(20)
+  const q5 = await f.make(5, 2)
+  await f.stage(p20)
+  await f.stage(q5, 2)
+  f.messages.set(f.topic(1), [p20])
+  f.messages.set(f.topic(2), [q5])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(20)])
+  f.reader.setEpoch(34)
+  f.observe(await f.make(30))
+  await f.lane.deliver()
+  release.resolve()
+  await f.lane.idle()
+  await f.workers()
+  expect(f.seen).toEqual([position(20), position(5)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('completion after disposal does not reevaluate source anchors', async () => {
+  const release = defer<void>()
+  let closed = false
+  let readsAfterClose = 0
+  const f = fixture({
+    handler: () => release.promise,
+    onAnchorRead: () => {
+      if (closed) readsAfterClose++
+    },
+  })
+  onTestFinished(() => release.resolve())
+  const first = await f.make(10)
+  f.messages.set(f.topic(1), [first])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.seen).toEqual([position(10)])
+  f.lane.dispose()
+  closed = true
+  release.resolve()
+  await f.workers()
+  await f.lane.idle()
+  expect(readsAfterClose).toBe(0)
+  expect(f.rows.size).toBe(0)
 })

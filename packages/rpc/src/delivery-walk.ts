@@ -11,14 +11,16 @@ export type DeliverySegment = GroupKey & {
 export type DeliveryWalk = {
   /** Position is a proven durable completion cursor, never a fetch hint. */
   register(segment: DeliverySegment, position?: string | null): void
-  traversed(topicID: string, position: string): void
+  /** Retained sealed IDs cannot be settled by a missing hub position. */
+  traversed(topicID: string, position: string, retained?: ReadonlySet<string>): void
   /** Fix the head of a validated delivery fetch. Observations withdraw it. */
   fetched(topicID: string, head: string | null): void
-  frontier(segment: DeliverySegment): { head: string; complete: boolean } | null
+  frontier(segment: DeliverySegment): { head: string | null; complete: boolean } | null
   withdraw(segment: DeliverySegment): void
   observe(topicID: string, position: string, id: string): void
   settled(topicID: string, id: string): void
   forget(topicID: string): void
+  topics(): Array<string>
   eligible(record: PendingAppFrame): boolean
   version(): number
 }
@@ -40,7 +42,7 @@ export function createDeliveryWalk(): DeliveryWalk {
       (walk.position !== null && compareLogPositions(walk.position, walk.head) >= 0))
   const withdraw = (segment: DeliverySegment): void => {
     const walk = segments.get(segment.topicID)
-    if (walk === undefined) return
+    if (walk === undefined || walk.head === undefined) return
     walk.head = undefined
     version++
   }
@@ -51,24 +53,34 @@ export function createDeliveryWalk(): DeliveryWalk {
         segments.set(segment.topicID, { segment, position, head: undefined, unsettled: new Map() })
         version++
       } else if (position !== null) {
-        if (walk.position === null || position > walk.position) {
+        if (walk.position === null || compareLogPositions(position, walk.position) > 0) {
           walk.position = position
           version++
         }
         // Ingress may run before the durable cursor's asynchronous load returns.
         for (const [id, observed] of walk.unsettled) {
-          if (observed <= position) {
+          if (compareLogPositions(observed, position) <= 0) {
             walk.unsettled.delete(id)
             version++
           }
         }
       }
     },
-    traversed: (topicID, position) => {
+    traversed: (topicID, position, retained) => {
       const walk = segments.get(topicID)
-      if (walk !== undefined && (walk.position === null || position > walk.position)) {
+      if (
+        walk !== undefined &&
+        (walk.position === null || compareLogPositions(position, walk.position) > 0)
+      ) {
         walk.position = position
         version++
+      }
+      if (walk === undefined) return
+      for (const [id, observed] of walk.unsettled) {
+        if (compareLogPositions(observed, position) <= 0 && !retained?.has(id)) {
+          walk.unsettled.delete(id)
+          version++
+        }
       }
     },
     fetched: (topicID, head) => {
@@ -80,24 +92,23 @@ export function createDeliveryWalk(): DeliveryWalk {
     },
     frontier: (segment) => {
       const walk = segments.get(segment.topicID)
-      // An empty validated log needs no head token, but still releases later segments.
-      return walk?.head == null ? null : { head: walk.head, complete: complete(walk) }
+      return walk?.head === undefined ? null : { head: walk.head, complete: complete(walk) }
     },
     withdraw,
     observe: (topicID, position, id) => {
       const walk = segments.get(topicID)
       if (walk === undefined || walk.unsettled.has(id)) return
       walk.unsettled.set(id, position)
-      withdraw(walk.segment)
+      walk.head = undefined
+      version++
     },
     settled: (topicID, id) => {
-      segments.get(topicID)?.unsettled.delete(id)
-      // A new saved record also invalidates claims selected before it appeared.
-      version++
+      if (segments.get(topicID)?.unsettled.delete(id)) version++
     },
     forget: (topicID) => {
       if (segments.delete(topicID)) version++
     },
+    topics: () => [...segments.keys()],
     eligible: (record) => {
       const frame = record.frame
       const own = segments.get(frame.topicID)
@@ -113,7 +124,9 @@ export function createDeliveryWalk(): DeliveryWalk {
           if (!complete(walk)) return false
         } else if (
           segment.topicID === frame.topicID &&
-          [...walk.unsettled.values()].some((position) => position < frame.position)
+          [...walk.unsettled.values()].some(
+            (position) => compareLogPositions(position, frame.position) < 0,
+          )
         ) {
           return false
         }

@@ -9,6 +9,7 @@ import { RETAINED_EPOCHS_MAX } from '../src/app-frame.js'
 import type * as AppLaneModule from '../src/app-lane.js'
 import { type AppLaneParams, createAppLane } from '../src/app-lane.js'
 import { AppFrameStorageError, FrameEpochError, type PendingAppFrame } from '../src/crypto.js'
+import { createDeliveryWalk } from '../src/delivery-walk.js'
 import { AppFetchBusyError, createHubMux } from '../src/hub-mux.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -209,6 +210,29 @@ const publishOld = async (hub: DurableFakeHub, text: string) => {
 }
 
 describe('departing app topics', () => {
+  test('peer delivery obeys its shared delivery walk', async () => {
+    const { hub, bob, seen } = peerFixture()
+    await bob.peer.replay()
+    const { lane, params } = currentLane()
+    vi.useFakeTimers()
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const walk = params.deliveryWalk ?? createDeliveryWalk()
+    const eligible = vi.spyOn(walk, 'eligible').mockReturnValue(false)
+    await publishOld(hub, 'walk guarded')
+    await lane.deliver()
+    await vi.advanceTimersByTimeAsync(0)
+    await lane.idle()
+    expect(seen).toEqual([])
+    expect(lane.pendingRecords()).toHaveLength(1)
+    eligible.mockRestore()
+    lane.retryDelivery()
+    await vi.advanceTimersByTimeAsync(0)
+    await lane.idle()
+    expect(seen).toEqual(['walk guarded'])
+  })
+
   test('delayed old-topic frame delivers across a roster change', async () => {
     const f = fixture()
     await f.send(1, 1, 'old')

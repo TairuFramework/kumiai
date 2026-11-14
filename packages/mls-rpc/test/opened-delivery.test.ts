@@ -20,6 +20,7 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { createAppLane as CreateAppLane } from '../../rpc/lib/app-lane.js'
+import { createDeliveryWalk } from '../../rpc/lib/delivery-walk.js'
 import type { createHubMux as CreateHubMux } from '../../rpc/lib/hub-mux.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
@@ -143,6 +144,34 @@ test.each(['real-mls', 'double'] as const)(
     await fixture.close()
   },
 )
+
+test('restored live plaintext obtains a reported prefix before callback admission', async () => {
+  const env = await setup('double', false)
+  await env.plant([env.record('restored')])
+  const seen: Array<string> = []
+  const running = await startLeaseRotationPeer({
+    mode: 'double',
+    fixture: env.fixture,
+    key: env.key,
+    outbox: env.fixture.device.groups.ports(env.key).outbox,
+    handler: async () => {
+      seen.push('restored')
+    },
+  })
+  try {
+    await running.owner.ready
+    const peer = running.owner.peer()
+    if (peer === null) throw new Error('Missing peer')
+    await peer.replay()
+    await vi.waitFor(() => expect(seen).toEqual(['restored']))
+    expect(await env.pending()).toEqual([])
+  } finally {
+    await env.drain(async () => {})
+    running.owner.dispose()
+    await running.owner.drained()
+    await env.fixture.close()
+  }
+})
 
 describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (mode) => {
   describe.each([true, false])('ownership context %s', (supplied) => {
@@ -1252,6 +1281,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           await releaseCompletion.promise
         })
         const lane = createAppLane({
+          deliveryWalk: createDeliveryWalk(),
           groupKey: env.key,
           mux,
           crypto: receiver,

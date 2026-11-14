@@ -463,6 +463,12 @@ test.each(reasons.flatMap((reason) => [false, true].map((restart) => [reason, re
         complete,
       },
     })
+    const fetch = hub.fetchTopic.bind(hub)
+    hub.fetchTopic = (request) =>
+      request.topicID === record.frame.topicID
+        ? Promise.resolve({ messages: [], head: record.frame.position, oldest: null, gap: true })
+        : fetch(request)
+
     let available = false
     const handler = vi.fn(async () => {
       if (!available) throw new Error('handler unavailable')

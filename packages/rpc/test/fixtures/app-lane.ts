@@ -1,8 +1,10 @@
 import type { BusEvents } from '@kumiai/broadcast'
+import type { StoredMessage } from '@kumiai/hub-protocol'
 import { EventEmitter } from '@sozai/event'
 
 import type { AppLaneParams } from '../../src/app-lane.js'
 import type { PendingAppFrame } from '../../src/crypto.js'
+import { createDeliveryWalk } from '../../src/delivery-walk.js'
 import type { GroupTransaction } from '../../src/handler-completion.js'
 import {
   adaptBusHandlers,
@@ -20,8 +22,9 @@ import { openedDeliveryContext } from './opened-delivery.js'
 
 type Params = Omit<
   AppLaneParams,
-  'completion' | 'openedHandler' | 'eventHandlers' | 'protocols'
+  'completion' | 'openedHandler' | 'eventHandlers' | 'protocols' | 'deliveryWalk'
 > & {
+  deliveryWalk?: AppLaneParams['deliveryWalk']
   protocols: Record<string, GroupProtocolDefinition>
   eventHandlers?: AppLaneParams['eventHandlers']
   handlers?: Record<string, Record<string, unknown>>
@@ -67,7 +70,33 @@ export function testAppLaneParams(params: Params): AppLaneParams {
               openedDeliveryContext,
             }).deliver(record),
         }
-  return { ...params, completion, eventHandlers, openedHandler }
+  const observers = new Set<(message: StoredMessage, via: 'push' | 'fetch') => void>()
+  const mux =
+    typeof params.mux.observeIngress === 'function'
+      ? params.mux
+      : {
+          ...params.mux,
+          observeIngress: (observer: (message: StoredMessage, via: 'push' | 'fetch') => void) => {
+            observers.add(observer)
+            return () => observers.delete(observer)
+          },
+          fetchTopic: async (request: Parameters<AppLaneParams['mux']['fetchTopic']>[0]) => {
+            const result = await params.mux.fetchTopic(request)
+            for (const message of result.messages) {
+              for (const observe of observers)
+                observe({ ...message, topicID: request.topicID }, 'fetch')
+            }
+            return result
+          },
+        }
+  return {
+    ...params,
+    mux,
+    deliveryWalk: params.deliveryWalk ?? createDeliveryWalk(),
+    completion,
+    eventHandlers,
+    openedHandler,
+  }
 }
 
 export function laneEventObservers(

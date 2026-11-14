@@ -7,6 +7,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { registerAppCompletionCoverage } from '../src/app-completion-coverage.js'
 import { createAppLane } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
+import { createDeliveryWalk } from '../src/delivery-walk.js'
 import type { GroupTransaction, HandlerCompletion } from '../src/handler-completion.js'
 import { combineDurableHandlers } from '../src/handlers.js'
 import { createHostBoundary, wrapPeerHost } from '../src/host-boundary.js'
@@ -44,6 +45,18 @@ const record: PendingAppFrame = completeTestRecord(
   'posted',
   4,
 )
+// These saved records predate this process. Their original ciphertext has been pruned.
+function prunedOpenedHub(): FakeHub {
+  const hub = new FakeHub()
+  const fetch = hub.fetchTopic.bind(hub)
+  vi.spyOn(hub, 'fetchTopic').mockImplementation((request) =>
+    request.topicID === record.frame.topicID
+      ? Promise.resolve({ messages: [], head: 'Z', oldest: null, gap: true })
+      : fetch(request),
+  )
+  return hub
+}
+
 function observe(promise: Promise<void>) {
   let state = 'pending'
   void promise.then(
@@ -181,7 +194,7 @@ describe('opened delivery', () => {
       ],
       complete,
     }
-    const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
+    const peer = makeMLSPeer(prunedOpenedHub(), 'bob', new Uint8Array(32).fill(88), {
       crypto,
       handlers: {
         'chat/posted': async () => {
@@ -243,7 +256,7 @@ describe('opened delivery', () => {
       },
     }
     const seen: Array<string> = []
-    const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
+    const peer = makeMLSPeer(prunedOpenedHub(), 'bob', new Uint8Array(32).fill(88), {
       crypto,
       handlers: {
         'chat/posted': async ({ frame }: { frame?: PendingAppFrame['frame'] }) => {
@@ -307,7 +320,7 @@ describe('opened delivery', () => {
       const entered = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
       let result: unknown
-      const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
+      const peer = makeMLSPeer(prunedOpenedHub(), 'bob', new Uint8Array(32).fill(88), {
         crypto,
         handlers: {
           'chat/posted': async () => {
@@ -398,6 +411,7 @@ describe('opened completion policies', () => {
       complete: async () => {},
     }
     const lane = createAppLane({
+      deliveryWalk: createDeliveryWalk(),
       groupKey: f.completion.key,
       mux,
       crypto,

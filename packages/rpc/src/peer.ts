@@ -95,6 +95,7 @@ import {
   InvalidLogPositionError,
   type LogPosition,
 } from './cursor.js'
+import { createDeliveryWalk } from './delivery-walk.js'
 import { type DurableClock, DurableClockError, durableClockOf } from './durable-clock.js'
 import {
   ControlSafetyImmutableError,
@@ -796,7 +797,9 @@ export function createGroupPeerWithControlWalk<
           owner: openedScope.owner,
           suppress: input.suppress,
         })
+  const deliveryWalk = createDeliveryWalk()
   const appLane = createAppLane({
+    deliveryWalk,
     mux,
     crypto,
     localDID,

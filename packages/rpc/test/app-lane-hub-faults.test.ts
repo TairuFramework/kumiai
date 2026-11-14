@@ -982,6 +982,8 @@ describe('app pulls against a faulty hub', () => {
       'B',
       'a',
     ])
+    vi.spyOn(f.hub, 'fetchTopic').mockResolvedValue({ ...empty(), head: 'a', gap: true })
+    await f.lane.deliver()
     f.lane.retryDelivery()
     await vi.waitFor(() => expect(f.seen).toEqual(['10', '100', '9', 'B', 'a']))
   })

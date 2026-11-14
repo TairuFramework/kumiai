@@ -72,7 +72,10 @@ test('an in-flight handler completes after disposal without advancing an unbound
   const failure = new AbortController()
   const params = testAppLaneParams({
     groupKey: key,
-    mux: {} as never,
+    mux: {
+      retainTopic() {},
+      fetchTopic: async () => ({ messages: [], head: '01', oldest: null, gap: true }),
+    } as never,
     appliedEpoch: () => 1,
     crypto: reader,
     localDID: 'bob',
@@ -101,6 +104,7 @@ test('an in-flight handler completes after disposal without advancing an unbound
   const lane = createAppLane(params)
   try {
     await lane.restore([record])
+    await lane.deliver()
     lane.retryDelivery()
     await entered.promise
     lane.dispose()
