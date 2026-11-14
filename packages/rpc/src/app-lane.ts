@@ -786,6 +786,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               topicID: topic.topicID,
               ...(topic.fetched != null ? { after: topic.fetched } : {}),
               limit: topic.limit,
+              onLimit: (limit) => {
+                topic.limit = limit
+              },
               signal,
             })
           } catch (error) {

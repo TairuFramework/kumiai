@@ -18,6 +18,7 @@ import { getReporter } from '@sozai/log'
 import { asDeliveryPosition, assertLogPosition, type DeliveryPosition } from './cursor.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
+import type { IntakeRequest } from './intake-budget.js'
 import { createRetainedIngress, type RetainedIngress } from './retained-ingress.js'
 import type { SourceWireGate } from './source-wire.js'
 
@@ -163,6 +164,8 @@ export type MuxFetchTopicParams = {
   after?: string
   limit?: number
   signal?: AbortSignal
+  /** Actual reserved limit, reported before invoking transport. */
+  onLimit?: (limit: number) => void
 }
 
 export type HubMux = {
@@ -222,6 +225,8 @@ export type HubMux = {
   rearmRefusedTopics: () => void
   /** Pull a topic's log as the local DID. */
   fetchTopic: (params: MuxFetchTopicParams) => Promise<HubFetchTopicResult>
+  /** Includes cancelled calls until the underlying fetch settles and observation finishes. */
+  outstandingAppRequests: () => Array<{ limit: number; settled: Promise<void> }>
   /** Notify when an app fetch slot is available, including availability at registration. */
   onAppFetchAvailable: (listener: () => void) => () => void
   onInbound: (
@@ -422,6 +427,13 @@ export function createHubMux(params: HubMuxParams): HubMux {
     // Push sequenceIDs belong to the delivery queue; only fetch sequenceIDs name the log.
     const logPosition = via === 'fetch' ? message.sequenceID : message.logPosition
     if (logPosition == null) return
+    try {
+      assertLogPosition(logPosition)
+      if (!(message.payload instanceof Uint8Array)) throw new TypeError('Invalid ingress payload')
+    } catch (error) {
+      report('invalid retained ingress', error)
+      return
+    }
     try {
       retainedIngress.add({ topicID: message.topicID, logPosition, bytes: message.payload })
     } catch (error) {
@@ -953,8 +965,27 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
   }
   const resumeWaiters = new Set<() => void>()
+  const budget = retainedIngress.budget
+  const pauseObservation = (): void => {
+    if (observationPaused) return
+    observationPaused = true
+    observationHealth += 1
+  }
+  const waitForIntake = async (): Promise<void> => {
+    if (!disposed && (!networkAllowed() || !budget.available())) {
+      pauseObservation()
+      while (!disposed && (!networkAllowed() || !budget.available())) {
+        await new Promise<void>((resolve) => {
+          resumeWaiters.add(resolve)
+        })
+      }
+      observationPaused = false
+    }
+  }
   const drain = async (iterator: AsyncIterator<StoredMessage>): Promise<void> => {
     while (true) {
+      if (!budget.available()) await waitForIntake()
+      if (disposed) return
       let result: IteratorResult<StoredMessage>
       try {
         result = await iterator.next()
@@ -972,16 +1003,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       }
       const message = result.value
       observe(message, 'push')
-      if (!disposed && !networkAllowed()) {
-        observationPaused = true
-        observationHealth += 1
-        while (!disposed && !networkAllowed()) {
-          await new Promise<void>((resolve) => {
-            resumeWaiters.add(resolve)
-          })
-        }
-        observationPaused = false
-      }
+      if (!networkAllowed() || !budget.available()) await waitForIntake()
       if (disposed) return
       const now = Date.now()
       sweepPending(now)
@@ -1207,13 +1229,31 @@ export function createHubMux(params: HubMuxParams): HubMux {
   }
 
   let outstandingAppFetches = 0
-  let unsettledAppRequests = 0
+  const appRequests = new Set<IntakeRequest & { settled: Promise<void> }>()
   // Two abandoned, uncancellable requests may coexist with the two live app slots.
   const maxUnsettledAppRequests = APP_OUTSTANDING_FETCHES_MAX * 2
   const appFetchAvailable = () =>
     outstandingAppFetches < APP_OUTSTANDING_FETCHES_MAX &&
-    unsettledAppRequests < maxUnsettledAppRequests
+    appRequests.size < maxUnsettledAppRequests &&
+    budget.available()
   const appFetchListeners = new Set<() => void>()
+  const notifyAvailable = () => {
+    if (!disposed && appFetchAvailable()) for (const listener of appFetchListeners) listener()
+  }
+  let observingFetch = 0
+  let budgetAvailable = budget.available()
+  const unsubscribeBudget = budget.subscribe(() => {
+    if (disposed) return
+    const wasAvailable = budgetAvailable
+    budgetAvailable = budget.available()
+    if (!budgetAvailable) pauseObservation()
+    else {
+      if (networkAllowed()) observationPaused = false
+      for (const wake of resumeWaiters) wake()
+      resumeWaiters.clear()
+    }
+    if (!wasAvailable && budgetAvailable && observingFetch === 0) notifyAvailable()
+  })
   const fetchTopic = async (params: MuxFetchTopicParams): Promise<HubFetchTopicResult> => {
     // A fetch of a refused topic would die of `NotSubscribedError` — the SYMPTOM, naming the mux's
     // own failure to subscribe as if it were the caller's mistake. The latched refusal is raised
@@ -1230,10 +1270,11 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (signal != null && !appFetchAvailable()) {
       throw new AppFetchBusyError('app fetch slots are occupied')
     }
+    const ticket = signal == null ? undefined : budget.reserve(params.limit ?? 100)
+    if (ticket === null) throw new AppFetchBusyError('app fetch budget is occupied')
+    const settled = Promise.withResolvers<void>()
+    const tracked = ticket == null ? undefined : Object.assign(ticket, { settled: settled.promise })
     let released = signal == null
-    const notifyAvailable = () => {
-      if (!disposed && appFetchAvailable()) for (const listener of appFetchListeners) listener()
-    }
     const releaseSlot = () => {
       if (released) return
       released = true
@@ -1241,28 +1282,46 @@ export function createHubMux(params: HubMuxParams): HubMux {
     }
     if (signal != null) {
       outstandingAppFetches += 1
-      unsettledAppRequests += 1
+      if (tracked != null) appRequests.add(tracked)
     }
     let underlying: Promise<HubFetchTopicResult> | undefined
+    let observedResponse = false
     const request = (async () => {
       try {
+        if (tracked != null) params.onLimit?.(tracked.limit)
         underlying = invokeFetch({
           subscriberDID: localDID,
           topicID: params.topicID,
           ...(params.after != null ? { after: params.after } : {}),
-          ...(params.limit != null ? { limit: params.limit } : {}),
+          ...(tracked != null
+            ? { limit: tracked.limit }
+            : params.limit != null
+              ? { limit: params.limit }
+              : {}),
         })
         const result = await underlying
+        observingFetch += 1
+        observedResponse = true
         if (observers.size > 0) {
-          for (const message of result.messages) observe(message, 'fetch')
+          for (const message of result.messages) {
+            observe(message, 'fetch')
+            // Observers charge relevant occurrences before their request debt is retired.
+            if (message.payload instanceof Uint8Array) tracked?.observed(message.payload.byteLength)
+          }
         }
         return result
       } finally {
         if (signal != null) {
-          unsettledAppRequests -= 1
+          if (tracked != null) appRequests.delete(tracked)
           releaseSlot()
-          notifyAvailable()
+          // Keep capacity notifications behind the complete raw response observation.
+          observingFetch += 1
+          tracked?.release(0)
+          observingFetch -= 1
+          settled.resolve()
         }
+        if (observedResponse) observingFetch -= 1
+        if (signal != null) notifyAvailable()
       }
     })()
     let abort: (() => void) | undefined
@@ -1297,7 +1356,8 @@ export function createHubMux(params: HubMuxParams): HubMux {
       if (abort != null) signal?.removeEventListener('abort', abort)
     }
     // A hub may ignore the requested limit. Bound inspection before validating entries.
-    const messages = params.limit == null ? result.messages : result.messages.slice(0, params.limit)
+    const limit = tracked?.limit ?? params.limit
+    const messages = limit == null ? result.messages : result.messages.slice(0, limit)
     for (const message of messages) assertLogPosition(message.sequenceID)
     if (result.head !== null) assertLogPosition(result.head)
     if (result.oldest !== null) assertLogPosition(result.oldest)
@@ -1338,6 +1398,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     rearmTopic,
     rearmRefusedTopics,
     fetchTopic,
+    outstandingAppRequests: () => [...appRequests],
     onAppFetchAvailable: (listener) => {
       if (disposed) return () => {}
       appFetchListeners.add(listener)
@@ -1361,6 +1422,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
       observationHealth += 1
       laneEnd.abort()
       appFetchListeners.clear()
+      unsubscribeBudget()
       for (const wake of resumeWaiters) wake()
       resumeWaiters.clear()
       // Belt-and-suspenders: `peer.dispose()` already calls `suspendPublishing()` before this

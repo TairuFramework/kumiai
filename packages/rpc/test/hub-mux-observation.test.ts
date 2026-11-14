@@ -447,3 +447,52 @@ test('fetch observation finishes before app capacity is released', async () => {
   await request
   expect(capacitySnapshots).toEqual([150])
 })
+
+test.each(['log-position', 'payload'] as const)(
+  'observer failure does not retain an invalid %s',
+  async (kind) => {
+    const holder = createRetainedIngress()
+    const malformed = message()
+    if (kind === 'log-position') malformed.sequenceID = ''
+    else malformed.payload = {} as Uint8Array
+    const base = fixture()
+    const f = fixture({
+      retainedIngress: holder,
+      hub: {
+        ...base.hub,
+        fetchTopic: async () => ({ ...page([message()]), messages: [malformed] }),
+      },
+    })
+    f.mux.observeIngress(() => {
+      throw new Error('observer failed')
+    })
+    const result = f.mux.fetchTopic({ topicID: 'topic:app', limit: 1 })
+    if (kind === 'log-position') await expect(result).rejects.toThrow()
+    else await result
+    expect(holder.entries()).toEqual([])
+    expect(holder.budget.bytes()).toBe(0)
+  },
+)
+
+test('with an observer page validation still inspects only the limit prefix', async () => {
+  const holder = createRetainedIngress()
+  const malformed = { ...message(2), sequenceID: '' }
+  const base = fixture()
+  const f = fixture({
+    retainedIngress: holder,
+    hub: {
+      ...base.hub,
+      fetchTopic: async () => ({ ...page([message()]), messages: [message(), malformed] }),
+    },
+  })
+  const seen: Array<StoredMessage> = []
+  f.mux.observeIngress((value) => {
+    seen.push(value)
+    throw new Error('observer failed')
+  })
+  expect((await f.mux.fetchTopic({ topicID: 'topic:app', limit: 1 })).messages).toEqual([message()])
+  expect(seen).toEqual([message(), malformed])
+  expect(holder.entries()).toEqual([
+    { topicID: 'topic:app', logPosition: '000000000001', bytes: message().payload },
+  ])
+})
