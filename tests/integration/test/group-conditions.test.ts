@@ -44,7 +44,7 @@ import {
 } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
 import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
-import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
+import { createCapturedRecoveryFixture, observeCommitPreparation } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
@@ -1215,10 +1215,10 @@ test(
     const f = await createCapturedRecoveryFixture()
     cleanup.push(() => f.close())
     const nextProcessedCommit = (mls: typeof f.alice.mls, description: string) => {
+      const epochBefore = mls.sendAdmission().epoch
       let processed = false
       let failure: { cause: unknown } | undefined
-      const process = mls.processCommit.bind(mls)
-      vi.spyOn(mls, 'processCommit').mockImplementationOnce(async (...args) => {
+      observeCommitPreparation(mls).mockImplementationOnce(async (process, ...args) => {
         try {
           return await process(...args)
         } catch (cause) {
@@ -1234,6 +1234,9 @@ test(
           { timeout: COMMIT_PROCESSING_TIMEOUT_MS },
         )
         if (failure !== undefined) throw failure.cause
+        await expect
+          .poll(() => mls.sendAdmission().epoch, { timeout: COMMIT_PROCESSING_TIMEOUT_MS })
+          .toBe(epochBefore + 1)
       }
     }
     const original = f.alice.peer
@@ -1265,7 +1268,7 @@ test('clear before proof leaves every live lane closed', async () => {
   const f = await createCapturedRecoveryFixture()
   cleanup.push(() => f.close())
   const before = f.alice.mls.sendAdmission().epoch
-  const process = vi.spyOn(f.alice.mls, 'processCommit')
+  const process = observeCommitPreparation(f.alice.mls)
   await reportAppHold(f)
   const fault = f.alice.fixture.armNextWorkFault('commit-then-reject')
   const pending = f.alice.fixture.safety().clearHold(f.alice.key)

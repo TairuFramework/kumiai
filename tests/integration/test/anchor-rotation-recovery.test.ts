@@ -271,6 +271,9 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
       state: nextState,
       credential: alice.handle().credential,
       ledgerEntries: decoded.ledger,
+      options: {
+        keyRetention: alice.handle().context.clientConfig?.keyRetentionConfig,
+      },
     }),
   )
   bob.entrySlot.install(async () => next.bodies)
@@ -444,6 +447,9 @@ test.each([false, true])(
         state: nextState,
         credential: alice.handle().credential,
         ledgerEntries: decoded.ledger,
+        options: {
+          keyRetention: alice.handle().context.clientConfig?.keyRetentionConfig,
+        },
       }),
     )
     await alice.control.apply(

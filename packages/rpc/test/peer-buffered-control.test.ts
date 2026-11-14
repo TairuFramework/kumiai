@@ -1,7 +1,10 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { defer } from '@sozai/async'
+import { EventEmitter } from '@sozai/event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import * as intakeModule from '../src/buffered-control.js'
+import type { SafetyHold } from '../src/control/safety.js'
 import { bindControlBatch } from '../src/control-batch.js'
 import * as muxModule from '../src/hub-mux.js'
 import { commitTopic } from '../src/topic.js'
@@ -39,8 +42,12 @@ async function setup() {
     return mux
   })
   const hub = new FakeHub()
-  const mls = createMemoryGroupMLS({ recoverySecret: FAKE_BASE_SECRET })
-  const owner = Promise.withResolvers<void>()
+  const safety = new EventEmitter<{ changed: SafetyHold }>()
+  const mls = createMemoryGroupMLS({
+    recoverySecret: FAKE_BASE_SECRET,
+    onSafetyChanged: (sink) => safety.on('changed', sink),
+  })
+  const owner = defer<void>()
   const selected = vi.fn()
   bindControlBatch(mls, {
     key: mls.control().key,
@@ -73,6 +80,7 @@ async function setup() {
     fetch,
     frame,
     wake,
+    setSafety: (reason: SafetyHold) => safety.emit('changed', reason),
     release: () => owner.resolve(),
     async close() {
       owner.resolve()
@@ -81,6 +89,96 @@ async function setup() {
     },
   }
 }
+
+test.each(['fork-halted', 'recovery-unavailable'] as const)(
+  'buffered replay and ingress preserve demand under %s until proven release',
+  async (reason) => {
+    const s = await setup()
+    try {
+      s.fetch.mockResolvedValue({
+        messages: [s.frame(1)],
+        head: '000001',
+        oldest: '000001',
+        gap: false,
+      })
+      await s.setSafety(reason)
+      await s.peer.replay()
+      expect(s.fetch, 'held replay must not fetch').not.toHaveBeenCalled()
+      s.ingress(s.frame(1), () => {})
+      await s.peer.replay()
+      expect(s.fetch, 'held ingress must not fetch').not.toHaveBeenCalled()
+      expect(s.selected, 'held control must not prepare').not.toHaveBeenCalled()
+      expect(s.controlWalk.safetyHold()).toBe(reason)
+
+      await s.setSafety(null)
+      await expect.poll(() => s.intake.next()?.page.result.messages[0]?.sequenceID).toBe('000001')
+      expect(s.controlWalk.safetyHold()).toBeNull()
+      expect(s.fetch).toHaveBeenCalled()
+    } finally {
+      await s.close()
+    }
+  },
+)
+
+test('buffered replay returns under a hold without joining intake and pauses before the next page', async () => {
+  const s = await setup()
+  const entered = defer<void>()
+  const response = defer<void>()
+  let intake: Promise<unknown> | undefined
+  try {
+    s.fetch.mockImplementation(async ({ after }) => {
+      entered.resolve()
+      await response.promise
+      return {
+        messages: after == null ? Array.from({ length: 100 }, (_, i) => s.frame(i + 1)) : [],
+        head: '000100',
+        oldest: '000001',
+        gap: false,
+      }
+    })
+    intake = s.peer.replay()
+    await entered.promise
+    await s.setSafety('fork-halted')
+    let replayed = false
+    const heldReplay = s.peer.replay().then(() => {
+      replayed = true
+    })
+    await expect.poll(() => replayed, { timeout: 1000 }).toBe(true)
+    await heldReplay
+    response.resolve()
+    await intake
+    expect(s.fetch, 'a hold between pages must stop the next fetch').toHaveBeenCalledTimes(1)
+    expect(s.selected, 'held control must not prepare').not.toHaveBeenCalled()
+
+    await s.setSafety(null)
+    await expect.poll(() => s.fetch.mock.calls.length).toBe(2)
+    expect(s.fetch.mock.calls[1]?.[0].after).toBe('000100')
+  } finally {
+    response.resolve()
+    await intake
+    await s.close()
+  }
+})
+
+test('buffered fetch retries stay suspended until proven safety release', async () => {
+  const s = await setup()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    s.fetch.mockRejectedValueOnce(new Error('Transient fetch failure'))
+    await expect(s.peer.replay()).rejects.toThrow('Transient fetch failure')
+    expect(s.fetch).toHaveBeenCalledTimes(1)
+    await s.setSafety('fork-halted')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(s.fetch, 'a held retry must not fetch').toHaveBeenCalledTimes(1)
+    await s.peer.replay()
+    expect(s.fetch).toHaveBeenCalledTimes(1)
+    await s.setSafety(null)
+    await vi.waitFor(() => expect(s.fetch).toHaveBeenCalledTimes(2))
+    expect(s.controlWalk.safetyHold()).toBeNull()
+  } finally {
+    await s.close()
+  }
+})
 
 function consume(intake: intakeModule.BufferedControlIntake): string | undefined {
   const current = intake.next()

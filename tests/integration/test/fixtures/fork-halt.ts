@@ -16,17 +16,20 @@ import type { PendingAppFrame } from '@kumiai/rpc'
 import {
   bindDurableClock,
   commitTopic,
+  controlBatch,
   durableClockOf,
   encodeCommitFrame,
   encodeHandshakeFrame,
   encodeLedgerEntries,
   type GroupCrypto,
   type GroupForkEvidence,
+  type GroupMLS,
   type GroupPeer,
   type GroupSafetyEvent,
   HANDSHAKE_KIND,
   type LogHub,
   RETAINED_EPOCHS_DEFAULT,
+  type ReadyControlScope,
   type RecoveryEvent,
   type StrandObservation,
 } from '@kumiai/rpc'
@@ -86,6 +89,29 @@ import { FakeHub } from '../../../../packages/rpc/test/fixtures/fake-hub.js'
 import { chat, type Protocols } from '../app-lane-e2e.js'
 import { openedDeliveryContext } from './opened-delivery.js'
 import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './versioned-peer.js'
+
+export function observeCommitPreparation(mls: GroupMLS) {
+  const batch = controlBatch(mls)
+  if (batch === undefined) throw new Error('Missing control batch binding')
+  const process = vi.fn(
+    (
+      prepare: ReadyControlScope['prepareCommit'],
+      ...args: Parameters<ReadyControlScope['prepareCommit']>
+    ) => prepare(...args),
+  )
+  const run = batch.run.bind(batch)
+  vi.spyOn(batch, 'run').mockImplementation((input) =>
+    run({
+      ...input,
+      prepare: (scope) =>
+        input.prepare({
+          ...scope,
+          prepareCommit: (...args) => process(scope.prepareCommit.bind(scope), ...args),
+        }),
+    }),
+  )
+  return process
+}
 
 export async function createCapturedRecoveryFixture(
   params: { timeoutMs?: number; deadlineMs?: number } = {},

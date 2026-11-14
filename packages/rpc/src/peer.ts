@@ -3339,6 +3339,7 @@ export function createGroupPeerWithControlWalk<
     )
       return Promise.resolve()
     controlFetchNeeded = true
+    if (safetyHold() !== null) return Promise.resolve()
     if (controlFetch !== undefined) return controlFetch
     if (
       controlFetchTimer !== undefined ||
@@ -3352,6 +3353,7 @@ export function createGroupPeerWithControlWalk<
         controlFetchNeeded &&
         !disposed &&
         !removalCommitted() &&
+        safetyHold() === null &&
         generation === controlGeneration &&
         bufferedControl.pageCount() < CONTROL_BUFFERED_PAGES_MAX
       ) {

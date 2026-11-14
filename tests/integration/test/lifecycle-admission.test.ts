@@ -1,7 +1,7 @@
 import { randomIdentity } from '@kokuin/token'
 import { commitLedgerEntries, createGroup, type GroupHandle, signLedgerEntry } from '@kumiai/mls'
 import { createGroupMLS, createLedgerEntrySlot } from '@kumiai/mls-rpc'
-import { digestAppliedCommit } from '@kumiai/rpc'
+import { bindDurableClock, digestAppliedCommit, durableClockOf } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
@@ -119,7 +119,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
     crypto,
     mls,
     ...host,
-    appOutbox: {
+    appOutbox: bindDurableClock(Reflect.get(appOutbox, durableClockOf), {
       ...appOutbox,
       put: async (entry) => {
         if (entry.lastAttempt == null) {
@@ -129,7 +129,7 @@ test('accepted adoption entries seal at the matching admission epoch once the de
         }
         await appOutbox.put(entry)
       },
-    },
+    }),
     appOutboxLimit: 16,
     localDID: identity.id,
     protocols: { chat },
