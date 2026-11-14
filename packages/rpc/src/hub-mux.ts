@@ -16,6 +16,7 @@ import { EventEmitter } from '@sozai/event'
 import { getReporter } from '@sozai/log'
 
 import { asDeliveryPosition, assertLogPosition, type DeliveryPosition } from './cursor.js'
+import { claimDrainFetch, reservedDrainFetch } from './drain-reservation.js'
 import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import type { IntakeRequest } from './intake-budget.js'
@@ -1237,10 +1238,10 @@ export function createHubMux(params: HubMuxParams): HubMux {
   const appRequests = new Set<IntakeRequest>()
   // Two abandoned, uncancellable requests may coexist with the two live app slots.
   const maxUnsettledAppRequests = APP_OUTSTANDING_FETCHES_MAX * 2
-  const appFetchAvailable = () =>
+  const appFetchAvailable = (reserved = false) =>
     outstandingAppFetches < APP_OUTSTANDING_FETCHES_MAX &&
     appRequests.size < maxUnsettledAppRequests &&
-    budget.available()
+    (reserved || budget.available())
   const appFetchListeners = new Set<() => void>()
   const notifyAvailable = () => {
     if (!disposed && appFetchAvailable()) for (const listener of appFetchListeners) listener()
@@ -1272,10 +1273,14 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const { signal } = params
     if (signal?.aborted) throw signal.reason
     // Only cancellable app pulls consume these slots. Commit fetches remain independent.
-    if (signal != null && !appFetchAvailable()) {
+    const reserved = signal == null ? undefined : reservedDrainFetch(signal, budget)
+    if (signal != null && !appFetchAvailable(reserved != null)) {
       throw new AppFetchBusyError('app fetch slots are occupied')
     }
-    const ticket = signal == null ? undefined : budget.reserve(params.limit ?? 100)
+    const ticket =
+      signal == null
+        ? undefined
+        : (claimDrainFetch(signal, budget) ?? budget.reserve(params.limit ?? 100))
     if (ticket === null) throw new AppFetchBusyError('app fetch budget is occupied')
     const tracked = ticket ?? undefined
     let released = signal == null

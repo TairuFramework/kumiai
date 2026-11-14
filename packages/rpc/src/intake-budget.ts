@@ -14,8 +14,7 @@ export type IntakeRequest = {
 
 type IntakeOccurrence = { topicID: string; logPosition: string; bytes: Uint8Array }
 export type IntakeInventoryEntry = IntakeOccurrence & { settled: Promise<void> }
-/** Scalar inventory has no occurrence identity and is released at close. */
-export type IntakeInventory = number | Array<IntakeInventoryEntry>
+export type IntakeInventory = Array<IntakeInventoryEntry>
 type InheritedRequest = { limit: number; settled?: Promise<void> }
 type RequestDebt = {
   limit: number
@@ -30,6 +29,8 @@ export type IntakeBudget = {
   bytes(): number
   charge(bytes: number, occurrence?: IntakeOccurrence): void
   release(bytes: number, occurrence?: IntakeOccurrence): void
+  /** Received traversal bytes survive close until their staging outcome settles. */
+  retain(occurrence: IntakeInventoryEntry): void
   available(): boolean
   subscribe(listener: () => void): () => void
   open(params: {
@@ -50,27 +51,56 @@ export function createIntakeBudget(): IntakeBudget {
   let frameBytes = APP_DRAIN_FRAME_BYTES
   let owner: object | undefined
   const requests = new Map<object, RequestDebt>()
-  const retained = new Set<IntakeOccurrence>()
-  const inventory = new Set<{ bytes: number }>()
+  const retained = new Map<string, IntakeOccurrence>()
+  const inventory = new Map<string, Set<{ bytes: number; owner?: object }>>()
+  const occurrenceKey = (entry: IntakeOccurrence) =>
+    JSON.stringify([entry.topicID, entry.logPosition])
   const listeners = new Set<() => void>()
   const bytes = () => held + [...requests.values()].reduce((sum, request) => sum + request.debt, 0)
   const notify = () => {
     for (const listener of listeners) listener()
   }
-  const releaseInventory = (entry: { bytes: number }) => {
-    if (!inventory.delete(entry)) return
+  const releaseInventory = (key: string, entry: { bytes: number }) => {
+    const entries = inventory.get(key)
+    if (entries == null || !entries.delete(entry)) return
+    if (entries.size === 0) inventory.delete(key)
     held -= entry.bytes
-    notify()
+  }
+  const retain = (occurrence: IntakeInventoryEntry, inventoryOwner?: object) => {
+    const key = occurrenceKey(occurrence)
+    if (retained.has(key)) return
+    const entry = { bytes: occurrence.bytes.byteLength, owner: inventoryOwner }
+    let entries = inventory.get(key)
+    if (entries == null) {
+      entries = new Set()
+      inventory.set(key, entries)
+    }
+    entries.add(entry)
+    held += entry.bytes
+    const release = () => {
+      releaseInventory(key, entry)
+      notify()
+    }
+    void occurrence.settled.then(release, release)
   }
   const budget: IntakeBudget = {
     bytes,
+    retain: (occurrence) => {
+      retain(occurrence)
+      notify()
+    },
     charge: (amount, occurrence) => {
-      if (occurrence != null) retained.add(occurrence)
+      if (occurrence != null) {
+        const key = occurrenceKey(occurrence)
+        // Transfer inventory accounting when the holder acquires the same occurrence later.
+        for (const entry of inventory.get(key) ?? []) releaseInventory(key, entry)
+        retained.set(key, occurrence)
+      }
       held += amount
       notify()
     },
     release: (amount, occurrence) => {
-      if (occurrence != null) retained.delete(occurrence)
+      if (occurrence != null) retained.delete(occurrenceKey(occurrence))
       held -= amount
       notify()
     },
@@ -86,31 +116,7 @@ export function createIntakeBudget(): IntakeBudget {
       owner = params.owner
       softBudget = params.softBudget
       frameBytes = params.frameBytes
-      if (typeof params.inventoryBytes === 'number') {
-        const entry = { bytes: params.inventoryBytes }
-        inventory.add(entry)
-        held += entry.bytes
-      } else {
-        for (const occurrence of params.inventoryBytes) {
-          // Only the same holder-backed occurrence shares its existing charge.
-          if (
-            [...retained].some(
-              (entry) =>
-                entry.topicID === occurrence.topicID &&
-                entry.logPosition === occurrence.logPosition &&
-                entry.bytes === occurrence.bytes,
-            )
-          )
-            continue
-          const entry = { bytes: occurrence.bytes.byteLength }
-          inventory.add(entry)
-          held += entry.bytes
-          void occurrence.settled.then(
-            () => releaseInventory(entry),
-            () => releaseInventory(entry),
-          )
-        }
-      }
+      for (const occurrence of params.inventoryBytes) retain(occurrence, owner)
       for (const inherited of params.inherited) {
         // Public mux snapshots identify a request by settlement, never expose its ticket.
         if (
@@ -145,7 +151,11 @@ export function createIntakeBudget(): IntakeBudget {
     close: (current) => {
       if (owner !== current) return
       owner = undefined
-      for (const entry of inventory) releaseInventory(entry)
+      for (const [key, entries] of inventory) {
+        for (const entry of entries) {
+          if (entry.owner === current) releaseInventory(key, entry)
+        }
+      }
       for (const [ticket, request] of requests) {
         if (request.closeWith === current) requests.delete(ticket)
       }
