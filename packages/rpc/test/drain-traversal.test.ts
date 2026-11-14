@@ -61,6 +61,7 @@ function fixture() {
   const run = (
     params: {
       obligation?: Obligation
+      reservation?: ReturnType<typeof createDrainReservation>
       pages?: Array<HubFetchTopicResult>
       fetch?: (
         after: string | null,
@@ -77,7 +78,7 @@ function fixture() {
     let index = 0
     return runDrainAttempt({
       obligation: params.obligation ?? obligation,
-      reservation,
+      reservation: params.reservation ?? reservation,
       frontier: params.frontier === undefined ? position(0) : params.frontier,
       deadlineMs: APP_PULL_DEADLINE_MS,
       budget: { pages: params.budget ?? 10 },
@@ -125,7 +126,7 @@ test('unresolved fetch reports fetch-stalled after the deadline', async () => {
   expect(f.holder.budget.bytes()).toBe(16_515_072)
   expect(f.calls[0]?.signal.aborted).toBe(false)
   await vi.advanceTimersByTimeAsync(1)
-  expect(result).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+  expect(result).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-stalled' })
   await attempt
   expect(f.calls[0]?.signal.aborted).toBe(true)
   expect(f.holder.budget.bytes()).toBe(16_515_072)
@@ -138,6 +139,7 @@ test('unresolved fetch reports fetch-stalled after the deadline', async () => {
   expect(f.holder.budget.bytes()).toBe(2)
   expect(f.staged).toEqual([])
   expect(await f.run({ pages: [page([], 2, true)] })).toEqual({
+    prefixUnknown: false,
     kind: 'settled',
     frontier: '000000000002',
   })
@@ -148,6 +150,7 @@ test('unresolved fetch reports fetch-stalled after the deadline', async () => {
 test('fixed target ignores later head growth', async () => {
   const f = fixture()
   expect(await f.run({ pages: [page([1], 2), page([2, 3], 3)] })).toEqual({
+    prefixUnknown: false,
     kind: 'settled',
     frontier: '000000000002',
   })
@@ -163,6 +166,7 @@ test('fixed target ignores later head growth', async () => {
 test('empty terminal page completes', async () => {
   const f = fixture()
   expect(await f.run({ frontier: position(3), pages: [page([], 3)] })).toEqual({
+    prefixUnknown: false,
     kind: 'settled',
     frontier: '000000000003',
   })
@@ -172,6 +176,7 @@ test('empty terminal page completes', async () => {
 test('backwards head fails with fetch-failed', async () => {
   const f = fixture()
   expect(await f.run({ pages: [page([1], 3), page([2], 2)] })).toEqual({
+    prefixUnknown: false,
     kind: 'failed',
     reason: 'fetch-failed',
   })
@@ -182,6 +187,7 @@ test('backwards head fails with fetch-failed', async () => {
 test('head cannot shrink after growing beyond the fixed target', async () => {
   const f = fixture()
   expect(await f.run({ pages: [page([1], 3), page([2], 5), page([3], 4)] })).toEqual({
+    prefixUnknown: false,
     kind: 'failed',
     reason: 'fetch-failed',
   })
@@ -190,6 +196,7 @@ test('head cannot shrink after growing beyond the fixed target', async () => {
 test.each([[[1, 1]], [[2, 1]], [[0]]])('repeated position fails: %j', async (values) => {
   const f = fixture()
   expect(await f.run({ pages: [page(values, 2)] })).toEqual({
+    prefixUnknown: false,
     kind: 'failed',
     reason: 'fetch-failed',
   })
@@ -199,6 +206,7 @@ test.each([[[1, 1]], [[2, 1]], [[0]]])('repeated position fails: %j', async (val
 test('repeated position across pages fails', async () => {
   const f = fixture()
   expect(await f.run({ pages: [page([1], 2), page([1], 2)] })).toEqual({
+    prefixUnknown: false,
     kind: 'failed',
     reason: 'fetch-failed',
   })
@@ -208,6 +216,7 @@ test('repeated position across pages fails', async () => {
 test('budget exhaustion is continue not settled', async () => {
   const f = fixture()
   expect(await f.run({ budget: 1, pages: [page([1], 2)] })).toEqual({
+    prefixUnknown: false,
     kind: 'continue',
     reason: 'budget',
     frontier: '000000000001',
@@ -219,6 +228,7 @@ test('budget exhaustion is continue not settled', async () => {
 test('zero page budget starts no fetch', async () => {
   const f = fixture()
   expect(await f.run({ budget: 0 })).toEqual({
+    prefixUnknown: false,
     kind: 'continue',
     reason: 'budget',
     frontier: '000000000000',
@@ -234,6 +244,7 @@ test('null reservation is fetch-capacity', async () => {
     bytes: new Uint8Array(16_777_216),
   })
   expect(await f.run()).toEqual({
+    prefixUnknown: false,
     kind: 'continue',
     reason: 'fetch-capacity',
     frontier: '000000000000',
@@ -262,7 +273,7 @@ test('gap settles missing positions only', async () => {
   expect(result).toBeUndefined()
   staging.resolve('staged')
   await attempt
-  expect(result).toEqual({ kind: 'settled', frontier: '000000000004' })
+  expect(result).toEqual({ prefixUnknown: false, kind: 'settled', frontier: '000000000004' })
   expect(f.staged.map((value) => value.position)).toEqual(['000000000002', '000000000004'])
 })
 
@@ -270,6 +281,7 @@ test('held ciphertext pruned on hub is staged from local bytes', async () => {
   const f = fixture()
   const local = f.hold(1)
   expect(await f.run({ frontier: position(2), pages: [page([], 4, true)] })).toEqual({
+    prefixUnknown: false,
     kind: 'settled',
     frontier: '000000000004',
   })
@@ -280,6 +292,7 @@ test('held ciphertext pruned on hub is staged from local bytes', async () => {
 test('no-cursor first fetch reports prefix-unknown', async () => {
   const f = fixture()
   expect(await f.run({ frontier: null, pages: [page([], null)] })).toEqual({
+    prefixUnknown: true,
     kind: 'prefix-unknown',
   })
   expect(f.calls[0]?.after).toBeNull()
@@ -288,6 +301,7 @@ test('no-cursor first fetch reports prefix-unknown', async () => {
 test('pruned prefix still drains suffix', async () => {
   const f = fixture()
   expect(await f.run({ frontier: null, pages: [page([4], 5), page([5], 5)] })).toEqual({
+    prefixUnknown: true,
     kind: 'prefix-unknown',
   })
   expect(f.calls.map(({ after }) => after)).toEqual([null, '000000000004'])
@@ -390,7 +404,7 @@ test('delivery cursor untouched', async () => {
           return 'staged'
         },
       }),
-    ).toEqual({ kind: 'settled', frontier: '000000000002' })
+    ).toEqual({ prefixUnknown: false, kind: 'settled', frontier: '000000000002' })
     expect(cursor.history(topicID)).toEqual(['000000000000'])
     expect(delivered).toEqual([])
     expect([...records.values()].map((record) => record.frame.position)).toEqual(['000000000002'])
@@ -414,7 +428,7 @@ test('busy slot continues and releases its unused reservation', async () => {
         throw new AppFetchBusyError('busy')
       },
     }),
-  ).toEqual({ kind: 'continue', reason: 'busy', frontier: '000000000000' })
+  ).toEqual({ prefixUnknown: false, kind: 'continue', reason: 'busy', frontier: '000000000000' })
   expect(f.holder.budget.bytes()).toBe(0)
 })
 
@@ -426,7 +440,7 @@ test('rejected fetch fails and releases its request debt', async () => {
         throw new Error('offline')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'fetch-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-failed' })
   expect(f.holder.budget.bytes()).toBe(0)
 })
 
@@ -439,7 +453,7 @@ test('staging failure preserves held ciphertext and reports storage-failed', asy
         throw new Error('storage unavailable')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   expect([...f.obligation.occurrences.values()]).toContain(local)
   expect(f.calls).toEqual([])
 })
@@ -454,7 +468,7 @@ test('completed frames settle, invalid frames finish processing, and future fram
         return value.sequenceID === position(2) ? 'invalid' : 'skip'
       },
     }),
-  ).toEqual({ kind: 'settled', frontier: '000000000003' })
+  ).toEqual({ prefixUnknown: false, kind: 'settled', frontier: '000000000003' })
   expect(f.staged.map((value) => value.position)).toEqual(['000000000002'])
 })
 
@@ -472,10 +486,10 @@ test.each([
   const f = fixture()
   expect(
     await f.run({ frontier: position(2), fetch: async () => malformed as HubFetchTopicResult }),
-  ).toEqual({ kind: 'failed', reason: 'fetch-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-failed' })
 })
 
-function muxFixture(fetch: () => Promise<HubFetchTopicResult>) {
+function muxFixture(fetch: () => Promise<HubFetchTopicResult>, retainIngress = true) {
   const f = fixture()
   const hub = new FakeHub()
   const mux = createHubMux({
@@ -491,13 +505,15 @@ function muxFixture(fetch: () => Promise<HubFetchTopicResult>) {
     retainedIngress: f.holder,
     onReceiveEnded: () => {},
   })
-  mux.observeIngress((value) =>
-    f.holder.add({
-      topicID: value.topicID,
-      logPosition: value.sequenceID,
-      bytes: value.payload,
-    }),
-  )
+  if (retainIngress) {
+    mux.observeIngress((value) =>
+      f.holder.add({
+        topicID: value.topicID,
+        logPosition: value.sequenceID,
+        bytes: value.payload,
+      }),
+    )
+  }
   return {
     ...f,
     mux,
@@ -530,7 +546,7 @@ test('mux traversal reserves a page once and retains late bytes until staging', 
     expect(f.holder.budget.bytes()).toBe(16_515_072)
     expect(f.mux.outstandingAppRequests()).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(result).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+    expect(result).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-stalled' })
     await attempt
     expect(f.mux.outstandingAppRequests()).toHaveLength(1)
     expect(f.holder.budget.bytes()).toBe(16_515_072)
@@ -555,7 +571,11 @@ test('mux accepts a pre-reserved minimum frame even when that reservation fills 
     bytes: new Uint8Array(16_777_215),
   })
   try {
-    expect(await f.run({ fetch: f.fetch })).toEqual({ kind: 'settled', frontier: '000000000001' })
+    expect(await f.run({ fetch: f.fetch })).toEqual({
+      prefixUnknown: false,
+      kind: 'settled',
+      frontier: '000000000001',
+    })
     expect(f.calls[0]?.limit).toBe(1)
     expect(f.staged.map((value) => value.position)).toEqual(['000000000001'])
   } finally {
@@ -587,20 +607,23 @@ test('received raw frames consume budget until staging commits', async () => {
   expect(f.holder.budget.bytes()).toBe(1_572_864)
   staging.resolve('staged')
   await attempt
-  expect(result).toEqual({ kind: 'settled', frontier: '000000000002' })
+  expect(result).toEqual({ prefixUnknown: false, kind: 'settled', frontier: '000000000002' })
   expect(f.holder.budget.bytes()).toBe(0)
 })
 
 test('a first fetch on an entirely pruned log still reports prefix-unknown', async () => {
   const f = fixture()
-  expect(await f.run({ frontier: null, pages: [page([], 4)] })).toEqual({ kind: 'prefix-unknown' })
+  expect(await f.run({ frontier: null, pages: [page([], 4)] })).toEqual({
+    prefixUnknown: true,
+    kind: 'prefix-unknown',
+  })
 })
 
 test('an empty gap can end after retained entries behind the cursor', async () => {
   const f = fixture()
   expect(
     await f.run({ frontier: position(2), pages: [{ ...page([], 4, true), oldest: position(1) }] }),
-  ).toEqual({ kind: 'settled', frontier: '000000000004' })
+  ).toEqual({ prefixUnknown: false, kind: 'settled', frontier: '000000000004' })
 })
 
 test('each page gets its own deadline', async () => {
@@ -621,7 +644,7 @@ test('each page gets its own deadline', async () => {
   await vi.advanceTimersByTimeAsync(9_999)
   expect(result).toBeUndefined()
   await vi.advanceTimersByTimeAsync(1)
-  expect(result).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+  expect(result).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-stalled' })
   await attempt
   expect(f.calls.map(({ signal }) => signal.aborted)).toEqual([false, true])
   second.reject(new Error('late failure'))
@@ -639,7 +662,7 @@ test('an observer failure keeps the entire relevant raw response', async () => {
         return 'evicted'
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'fetch-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-failed' })
   expect([...f.obligation.occurrences.values()].map((value) => value.position)).toEqual([
     '000000000001',
     '000000000002',
@@ -664,6 +687,7 @@ test('a traversal ticket never bypasses occupied app slots', async () => {
   })
   try {
     expect(await f.run({ fetch: f.fetch })).toEqual({
+      prefixUnknown: false,
       kind: 'continue',
       reason: 'busy',
       frontier: '000000000000',
@@ -680,11 +704,13 @@ test('a traversal ticket never bypasses occupied app slots', async () => {
 test('a yielded no-cursor traversal never later claims a known prefix', async () => {
   const f = fixture()
   expect(await f.run({ frontier: null, budget: 1, pages: [page([4], 5)] })).toEqual({
+    prefixUnknown: true,
     kind: 'continue',
     reason: 'budget',
     frontier: '000000000004',
   })
   expect(await f.run({ frontier: position(4), pages: [page([5], 5)] })).toEqual({
+    prefixUnknown: true,
     kind: 'prefix-unknown',
   })
   expect(f.staged.map((value) => value.position)).toEqual(['000000000004', '000000000005'])
@@ -699,7 +725,7 @@ test('closing releases traversal charges without another attempt', async () => {
         throw new Error('storage unavailable')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   expect(f.obligation.occurrences.size).toBe(2)
   expect(f.holder.budget.bytes()).toBe(2)
   f.reservation.close()
@@ -715,7 +741,7 @@ test.each(['before late fulfilment', 'after late fulfilment'] as const)(
     const response = defer<HubFetchTopicResult>()
     const attempt = f.run({ fetch: () => response.promise })
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(await attempt).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+    expect(await attempt).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-stalled' })
     expect(f.holder.budget.bytes()).toBe(16_515_072)
     if (when === 'before late fulfilment') {
       f.reservation.close()
@@ -735,14 +761,297 @@ test.each(['before late fulfilment', 'after late fulfilment'] as const)(
 test('a fresh obligation with the same key preserves an unknown prefix', async () => {
   const f = fixture()
   expect(await f.run({ frontier: null, budget: 1, pages: [page([4], 5)] })).toEqual({
+    prefixUnknown: true,
     kind: 'continue',
     reason: 'budget',
     frontier: '000000000004',
   })
   const fresh = { ...f.obligation, key: { ...f.obligation.key }, occurrences: new Map() }
   expect(await f.run({ obligation: fresh, frontier: position(4), pages: [page([5], 5)] })).toEqual({
+    prefixUnknown: true,
     kind: 'prefix-unknown',
   })
+})
+
+test.each(['reopen', 'close and reopen', 'replacement'] as const)(
+  'an unknown prefix survives reservation %s',
+  async (lifecycle) => {
+    const f = fixture()
+    const first = await f.run({ frontier: null, budget: 1, pages: [page([2], 4)] })
+    expect(first).toMatchObject({ kind: 'continue', frontier: '000000000002' })
+    if (lifecycle !== 'reopen') f.reservation.close()
+    const active =
+      lifecycle === 'replacement'
+        ? createDrainReservation({
+            softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
+            frameBytes: APP_DRAIN_FRAME_BYTES,
+            budget: f.holder.budget,
+          })
+        : f.reservation
+    active.open([], [])
+    const fresh = { ...f.obligation, key: { ...f.obligation.key }, occurrences: new Map() }
+    const result = await f.run({
+      reservation: active,
+      obligation: fresh,
+      frontier: position(2),
+      pages: [page([4], 4)],
+    })
+    expect(result).toMatchObject({ kind: 'prefix-unknown' })
+    expect(first).toHaveProperty('prefixUnknown', true)
+    expect(result).toHaveProperty('prefixUnknown', true)
+  },
+)
+
+test('attempt results explicitly report prefix knowledge on failures and known continuations', async () => {
+  const f = fixture()
+  expect(await f.run({ budget: 0 })).toHaveProperty('prefixUnknown', false)
+  expect(
+    await f.run({
+      frontier: null,
+      fetch: async () => {
+        throw new Error('offline')
+      },
+    }),
+  ).toHaveProperty('prefixUnknown', true)
+})
+
+test.each(['reopen', 'replacement'] as const)(
+  'unstaged occurrences are charged again on reservation %s',
+  async (lifecycle) => {
+    const f = fixture()
+    expect(
+      await f.run({
+        pages: [page([1, 2], 2)],
+        stage: async () => {
+          throw new Error('offline')
+        },
+      }),
+    ).toMatchObject({ kind: 'failed', reason: 'storage-failed' })
+    expect(f.holder.budget.bytes()).toBe(2)
+    f.reservation.close()
+    expect(f.holder.budget.bytes()).toBe(0)
+    const active =
+      lifecycle === 'replacement'
+        ? createDrainReservation({
+            softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
+            frameBytes: APP_DRAIN_FRAME_BYTES,
+            budget: f.holder.budget,
+          })
+        : f.reservation
+    active.open([], [])
+    expect(f.holder.budget.bytes()).toBe(2)
+    expect(await f.run({ reservation: active, pages: [page([], 2, true)] })).toMatchObject({
+      kind: 'settled',
+      frontier: '000000000002',
+    })
+    expect(f.staged.map((value) => value.position)).toEqual(['000000000001', '000000000002'])
+    expect(f.holder.budget.bytes()).toBe(0)
+    active.open([], [])
+    expect(f.holder.budget.bytes()).toBe(0)
+  },
+)
+
+test.each([
+  { replacement: false, lateBeforeOpen: false },
+  { replacement: true, lateBeforeOpen: false },
+  { replacement: true, lateBeforeOpen: true },
+])(
+  'late bytes remain charged across reservation replacement: %j',
+  async ({ replacement, lateBeforeOpen }) => {
+    vi.useFakeTimers()
+    const f = fixture()
+    const response = defer<HubFetchTopicResult>()
+    const attempt = f.run({ fetch: () => response.promise })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await attempt).toMatchObject({ kind: 'failed', reason: 'fetch-stalled' })
+    f.reservation.close()
+    if (lateBeforeOpen) {
+      response.resolve(page([1, 2], 2))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(f.holder.budget.bytes()).toBe(0)
+    }
+    const active = replacement
+      ? createDrainReservation({
+          softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
+          frameBytes: APP_DRAIN_FRAME_BYTES,
+          budget: f.holder.budget,
+        })
+      : f.reservation
+    active.open([], [])
+    if (!lateBeforeOpen) {
+      expect(f.holder.budget.bytes()).toBe(16_515_072)
+      response.resolve(page([1, 2], 2))
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect([...f.obligation.occurrences.values()].map((value) => value.bytes.byteLength)).toEqual([
+      1, 1,
+    ])
+    expect(f.holder.budget.bytes()).toBe(2)
+    await f.run({ reservation: active, pages: [page([], 2, true)] })
+    expect(f.holder.budget.bytes()).toBe(0)
+  },
+)
+
+test('conflicting fetched ciphertext is charged alongside holder bytes at the same position', async () => {
+  const f = fixture()
+  f.holder.add({ topicID: 'topic:app', logPosition: position(1), bytes: new Uint8Array(10) })
+  expect(
+    await f.run({
+      pages: [page([1], 1)],
+      stage: async () => {
+        throw new Error('offline')
+      },
+    }),
+  ).toMatchObject({ kind: 'failed', reason: 'storage-failed' })
+  expect(f.holder.budget.bytes()).toBe(11)
+  f.holder.release('topic:app', position(1))
+  expect(f.holder.budget.bytes()).toBe(1)
+  f.reservation.releaseObligation(f.obligation)
+  await vi.waitFor(() => expect(f.holder.budget.bytes()).toBe(0))
+})
+
+test('a reconstructed obligation stages shared unsettled bytes after reservation replacement', async () => {
+  const f = fixture()
+  expect(
+    await f.run({
+      pages: [page([1], 1)],
+      stage: async () => {
+        throw new Error('offline')
+      },
+    }),
+  ).toMatchObject({ kind: 'failed', reason: 'storage-failed' })
+  const original = [...f.obligation.occurrences.values()][0]
+  f.reservation.close()
+  const replacement = createDrainReservation({
+    softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
+    frameBytes: APP_DRAIN_FRAME_BYTES,
+    budget: f.holder.budget,
+  })
+  replacement.open([], [])
+  const fresh = { ...f.obligation, key: { ...f.obligation.key }, occurrences: new Map() }
+  const result = await f.run({
+    reservation: replacement,
+    obligation: fresh,
+    frontier: position(1),
+    pages: [page([], 1, true)],
+  })
+  expect(f.staged).toEqual([original])
+  expect(f.staged[0]?.bytes).toBe(original?.bytes)
+  expect(result).toMatchObject({ kind: 'settled', frontier: '000000000001' })
+  expect(f.holder.budget.bytes()).toBe(0)
+})
+
+test('a predecessor response arriving during replacement staging prevents settlement', async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const response = defer<HubFetchTopicResult>()
+  const predecessor = f.run({ fetch: () => response.promise })
+  await vi.advanceTimersByTimeAsync(10_000)
+  expect(await predecessor).toMatchObject({ kind: 'failed', reason: 'fetch-stalled' })
+  f.reservation.close()
+  const replacement = createDrainReservation({
+    softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
+    frameBytes: APP_DRAIN_FRAME_BYTES,
+    budget: f.holder.budget,
+  })
+  replacement.open([], [])
+  const fresh = { ...f.obligation, key: { ...f.obligation.key }, occurrences: new Map() }
+  const staging = defer<'staged'>()
+  const attempt = f.run({
+    reservation: replacement,
+    obligation: fresh,
+    pages: [page([2], 2)],
+    stage: async (value) => {
+      f.staged.push(value)
+      return staging.promise
+    },
+  })
+  await vi.waitFor(() => expect(f.staged.map((value) => value.position)).toEqual(['000000000002']))
+  response.resolve(page([1], 1))
+  await vi.advanceTimersByTimeAsync(0)
+  staging.resolve('staged')
+  expect(await attempt).toMatchObject({
+    kind: 'continue',
+    reason: 'budget',
+    frontier: '000000000002',
+  })
+  expect(f.holder.budget.bytes()).toBe(1)
+  expect(
+    await f.run({
+      reservation: replacement,
+      obligation: fresh,
+      frontier: position(2),
+      pages: [page([], 2)],
+    }),
+  ).toMatchObject({ kind: 'settled', frontier: '000000000002' })
+  expect(f.staged.map((value) => value.position)).toEqual(['000000000002', '000000000001'])
+  expect(f.holder.budget.bytes()).toBe(0)
+})
+
+test('mux ticket observation keeps intake unavailable until staging settles', async () => {
+  const f = muxFixture(async () => page([1], 1), false)
+  const staging = defer<'staged'>()
+  f.holder.add({
+    topicID: 'topic:other',
+    logPosition: position(1),
+    bytes: new Uint8Array(16_777_215),
+  })
+  const snapshots: Array<number> = []
+  const unsubscribe = f.holder.budget.subscribe(() => snapshots.push(f.holder.budget.bytes()))
+  let wakes = 0
+  f.mux.onAppFetchAvailable(() => {
+    wakes += 1
+  })
+  await vi.waitFor(() => expect(wakes).toBe(1))
+  const initialWakes = wakes
+  const attempt = f.run({
+    fetch: f.fetch,
+    stage: async (value) => {
+      f.staged.push(value)
+      return staging.promise
+    },
+  })
+  try {
+    await vi.waitFor(() => expect(f.staged).toHaveLength(1))
+    expect(f.holder.budget.bytes()).toBe(16_777_216)
+    expect(snapshots.every((bytes) => bytes >= 16_777_216)).toBe(true)
+    expect(wakes).toBe(initialWakes)
+    expect(f.mux.observing()).toBe(false)
+  } finally {
+    staging.resolve('staged')
+    await attempt
+    unsubscribe()
+    await f.mux.dispose()
+  }
+  expect(f.holder.budget.bytes()).toBe(16_777_215)
+  expect(wakes).toBeGreaterThan(initialWakes)
+})
+
+test('mux ticket observes an entire late response without an ingress holder observer', async () => {
+  vi.useFakeTimers()
+  const response = defer<HubFetchTopicResult>()
+  const f = muxFixture(() => response.promise, false)
+  f.holder.add({
+    topicID: 'topic:other',
+    logPosition: position(1),
+    bytes: new Uint8Array(16_777_215),
+  })
+  try {
+    const attempt = f.run({ fetch: f.fetch })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await attempt).toMatchObject({ kind: 'failed', reason: 'fetch-stalled' })
+    expect(f.calls[0]?.limit).toBe(1)
+    response.resolve(page([1, 2], 2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect([...f.obligation.occurrences.values()].map((value) => value.position)).toEqual([
+      '000000000001',
+      '000000000002',
+    ])
+    expect(f.holder.budget.bytes()).toBe(16_777_217)
+    expect(f.mux.outstandingAppRequests()).toEqual([])
+  } finally {
+    await f.mux.dispose()
+  }
 })
 
 test('a wrapped abort signal keeps the existing traversal reservation', async () => {
@@ -759,6 +1068,7 @@ test('a wrapped abort signal keeps the existing traversal reservation', async ()
           f.fetch(after, limit, AbortSignal.any([signal]), ticket),
       }),
     ).toEqual({
+      prefixUnknown: false,
       kind: 'settled',
       frontier: '000000000001',
     })
@@ -779,7 +1089,7 @@ test('evicted traversal occurrences keep epoch information when added to the obl
         throw new Error('storage unavailable')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   const occurrences = [...f.obligation.occurrences.values()]
   expect(occurrences.map((occurrence) => occurrence.epoch)).toEqual([1])
   const other: Obligation = {
@@ -813,11 +1123,11 @@ test('dropping an obligation releases its charges and never recharges its late r
         throw new Error('storage unavailable')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   const response = defer<HubFetchTopicResult>()
   const attempt = f.run({ fetch: () => response.promise })
   await vi.advanceTimersByTimeAsync(10_000)
-  expect(await attempt).toEqual({ kind: 'failed', reason: 'fetch-stalled' })
+  expect(await attempt).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'fetch-stalled' })
   f.reservation.releaseObligation({ ...f.obligation, key: { ...f.obligation.key } })
   response.resolve(page([1], 1))
   await vi.advanceTimersByTimeAsync(0)
@@ -838,7 +1148,7 @@ test('a fresh occurrence object settles the same retained occurrence key', async
         throw new Error('storage unavailable')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   expect(f.holder.budget.bytes()).toBe(1)
   const fresh: Obligation = {
     ...f.obligation,
@@ -850,6 +1160,7 @@ test('a fresh occurrence object settles the same retained occurrence key', async
     ),
   }
   expect(await f.run({ obligation: fresh, pages: [page([], 1, true)] })).toEqual({
+    prefixUnknown: false,
     kind: 'settled',
     frontier: '000000000001',
   })
@@ -868,7 +1179,7 @@ test('a multi-epoch traversal preserves the classified epoch rather than the seg
         throw new Error('storage unavailable')
       },
     }),
-  ).toEqual({ kind: 'failed', reason: 'storage-failed' })
+  ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   const occurrences = [...f.obligation.occurrences.values()]
   expect(occurrences.map((value) => value.epoch)).toEqual([2])
   const other: Obligation = {
@@ -896,6 +1207,7 @@ test.each([
   const f = fixture()
   f.obligation.evicted = [1, 2]
   expect(await f.run({ pages: [page([1, 2], 2)], classify })).toEqual({
+    prefixUnknown: false,
     kind: 'failed',
     reason: 'fetch-failed',
   })

@@ -657,6 +657,35 @@ test('two obligations sharing a position charge once until the last settles', as
   expect(holder.budget.bytes()).toBe(0)
 })
 
+test.each(['before open', 'after open'] as const)(
+  'distinct frame identities at one position sum their charges: holder added %s',
+  async (when) => {
+    const holder = createRetainedIngress()
+    const drain = reservation(holder)
+    const first = defer<void>()
+    const second = defer<void>()
+    const entry = { topicID: 'topic:app', logPosition: 'one', bytes: new Uint8Array([1]) }
+    if (when === 'before open') holder.add(entry)
+    drain.open(
+      [],
+      [
+        { ...entry, bytes: entry.bytes.slice(), settled: first.promise },
+        { ...entry, bytes: new Uint8Array([2]), settled: second.promise },
+      ],
+    )
+    if (when === 'after open') holder.add(entry)
+    expect(holder.budget.bytes()).toBe(2)
+    first.resolve()
+    await first.promise
+    expect(holder.budget.bytes()).toBe(2)
+    holder.release(entry.topicID, entry.logPosition)
+    expect(holder.budget.bytes()).toBe(1)
+    second.resolve()
+    await second.promise
+    expect(holder.budget.bytes()).toBe(0)
+  },
+)
+
 test('a consumed traversal ticket cannot reserve a second fetch', async () => {
   const f = fixture(async () => page([]))
   const drain = reservation(f.holder)

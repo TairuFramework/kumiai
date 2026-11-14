@@ -1,6 +1,5 @@
-import { defer } from '@sozai/async'
+import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 
-import { frameID } from './app-lane.js'
 import { type Obligation, type Occurrence, obligationKey } from './drain-obligations.js'
 import {
   createIntakeBudget,
@@ -12,10 +11,12 @@ import {
 export type DrainFetchTicket = IntakeRequest & {
   available(budget: IntakeBudget): boolean
   claim(budget: IntakeBudget): IntakeRequest | undefined
+  observe(page: HubFetchTopicResult): void
 }
 
 export type DrainObligationState = {
   prefixUnknown: boolean
+  retained(): Array<Occurrence>
   retain(occurrence: Occurrence): void
   settle(occurrence: Occurrence): void
 }
@@ -25,7 +26,9 @@ export type DrainReservation = {
     inherited: Array<{ limit: number; settled?: Promise<void> }>,
     inventoryBytes: IntakeInventory,
   ): void
-  reserve(): DrainFetchTicket | null
+  reserve(
+    observe?: (page: HubFetchTopicResult, ticket: IntakeRequest) => void,
+  ): DrainFetchTicket | null
   state(obligation: Obligation): DrainObligationState
   releaseObligation(obligation: Obligation): void
   close(): void
@@ -40,72 +43,57 @@ export function createDrainReservation(params: {
 }): DrainReservation {
   const budget = params.budget ?? createIntakeBudget()
   const owner = {}
-  const states = new Map<string, DrainObligationState & { release(): void }>()
-  const occurrenceKey = (occurrence: Occurrence) =>
-    JSON.stringify([occurrence.position, frameID(occurrence.topicID, occurrence.bytes)])
-  const close = () => {
-    for (const state of states.values()) state.release()
-    states.clear()
-    budget.close(owner)
-  }
+  const intakeOccurrence = (occurrence: Occurrence) => ({
+    topicID: occurrence.topicID,
+    logPosition: occurrence.position,
+    bytes: occurrence.bytes,
+    epoch: occurrence.epoch,
+  })
   return {
     open: (inherited, inventoryBytes) => {
-      close()
       budget.open({ ...params, owner, inherited, inventoryBytes })
     },
     state: (obligation) => {
-      const key = obligationKey(obligation)
-      let state = states.get(key)
-      if (state != null) return state
-      const settlements = new Map<string, () => void>()
-      let released = false
-      state = {
-        prefixUnknown: false,
-        retain: (occurrence) => {
-          const id = occurrenceKey(occurrence)
-          if (released || settlements.has(id)) return
-          const settled = defer<void>()
-          settlements.set(id, () => settled.resolve())
-          budget.retain(
-            {
-              topicID: occurrence.topicID,
-              logPosition: occurrence.position,
-              bytes: occurrence.bytes,
-              settled: settled.promise,
-            },
-            owner,
-          )
+      const state = budget.obligationState(obligationKey(obligation))
+      return {
+        get prefixUnknown() {
+          return state.prefixUnknown
         },
-        settle: (occurrence) => {
-          const id = occurrenceKey(occurrence)
-          settlements.get(id)?.()
-          settlements.delete(id)
+        set prefixUnknown(value) {
+          state.prefixUnknown = value
         },
-        release: () => {
-          released = true
-          for (const settle of settlements.values()) settle()
-          settlements.clear()
+        retained: () => {
+          return state.retained().map((entry) => ({
+            topicID: entry.topicID,
+            position: entry.logPosition,
+            bytes: entry.bytes,
+            epoch: entry.epoch,
+          }))
         },
+        retain: (occurrence) => state.retain(intakeOccurrence(occurrence)),
+        settle: (occurrence) => state.settle(intakeOccurrence(occurrence)),
       }
-      states.set(key, state)
-      return state
     },
     releaseObligation: (obligation) => {
-      const key = obligationKey(obligation)
-      states.get(key)?.release()
-      states.delete(key)
+      budget.releaseObligation(obligationKey(obligation))
     },
-    reserve: () => {
+    reserve: (observe) => {
       if (!budget.active(owner)) throw new Error('Drain reservation is not active')
       const request = budget.reserve()
       if (request === null) return null
       let claimed = false
       let released = false
+      let observed = false
       const available = (candidate: IntakeBudget) => candidate === budget && !claimed && !released
-      return {
+      const ticket: DrainFetchTicket = {
         limit: request.limit,
         settled: request.settled,
         available,
+        observe: (page) => {
+          if (observed) return
+          observed = true
+          observe?.(page, ticket)
+        },
         claim: (candidate) => {
           if (!available(candidate)) return
           claimed = true
@@ -121,8 +109,9 @@ export function createDrainReservation(params: {
           }
         },
       }
+      return ticket
     },
-    close,
+    close: () => budget.close(owner),
     active: () => budget.active(owner),
   }
 }

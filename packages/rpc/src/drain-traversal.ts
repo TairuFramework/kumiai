@@ -8,11 +8,13 @@ import type { Obligation, Occurrence } from './drain-obligations.js'
 import type { DrainFetchTicket, DrainReservation } from './drain-reservation.js'
 import type { IntakeRequest } from './intake-budget.js'
 
-export type DrainAttemptResult =
+type DrainAttemptOutcome =
   | { kind: 'settled'; frontier: string | null }
   | { kind: 'continue'; reason: 'budget' | 'fetch-capacity' | 'busy'; frontier: string | null }
   | { kind: 'failed'; reason: 'fetch-failed' | 'fetch-stalled' | 'storage-failed' }
   | { kind: 'prefix-unknown' }
+
+export type DrainAttemptResult = DrainAttemptOutcome & { prefixUnknown: boolean }
 
 export type DrainClassification =
   | 'evicted'
@@ -92,7 +94,17 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
   let previousHead: string | null | undefined
   const state = reservation.state(obligation)
   const prefixUnknown = frontier === null || state.prefixUnknown
+  // A later reservation or non-null frontier cannot prove an omitted prefix.
+  state.prefixUnknown = prefixUnknown
+  const result = (outcome: DrainAttemptOutcome): DrainAttemptResult => ({
+    ...outcome,
+    prefixUnknown,
+  })
   const stageHeld = async () => {
+    for (const retained of state.retained()) {
+      const id = JSON.stringify([retained.position, frameID(retained.topicID, retained.bytes)])
+      if (!obligation.occurrences.has(id)) obligation.occurrences.set(id, retained)
+    }
     for (const [id, occurrence] of [...obligation.occurrences]) {
       await params.stage(occurrence)
       state.settle(occurrence)
@@ -158,12 +170,12 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
   try {
     await stageHeld()
   } catch {
-    return { kind: 'failed', reason: 'storage-failed' }
+    return result({ kind: 'failed', reason: 'storage-failed' })
   }
   for (let pages = 0; pages < params.budget.pages; pages++) {
     const controller = new AbortController()
-    const ticket = reservation.reserve()
-    if (ticket === null) return { kind: 'continue', reason: 'fetch-capacity', frontier }
+    const ticket = reservation.reserve(observe)
+    if (ticket === null) return result({ kind: 'continue', reason: 'fetch-capacity', frontier })
     const deadline = ScheduledTimeout.in(params.deadlineMs)
     const unsubscribe = onAbort(deadline.signal, () => controller.abort(deadline.signal.reason))
     let response: HubFetchTopicResult
@@ -173,22 +185,20 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
         params.fetch(frontier, ticket.limit, controller.signal, ticket),
       )
         .then((page) => {
-          observe(page, ticket)
+          ticket.observe(page)
           return page
         })
         .finally(() => ticket.release(0))
       response = await raceSignal(request, controller.signal)
       validatePage(response, obligation.topicID, frontier, previousHead)
-      // Yielding with a non-null frontier cannot prove the prefix omitted by the first fetch.
-      if (params.frontier === null) state.prefixUnknown = true
     } catch (error) {
-      if (controller.signal.aborted) return { kind: 'failed', reason: 'fetch-stalled' }
+      if (controller.signal.aborted) return result({ kind: 'failed', reason: 'fetch-stalled' })
       // A synchronous fetch failure has no underlying request to release the ticket.
       ticket.release(0)
       if (error instanceof Error && error.name === 'AppFetchBusyError') {
-        return { kind: 'continue', reason: 'busy', frontier }
+        return result({ kind: 'continue', reason: 'busy', frontier })
       }
-      return { kind: 'failed', reason: 'fetch-failed' }
+      return result({ kind: 'failed', reason: 'fetch-failed' })
     } finally {
       unsubscribe()
       deadline.cancel()
@@ -198,15 +208,16 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
     try {
       await stageHeld()
     } catch {
-      return { kind: 'failed', reason: 'storage-failed' }
+      return result({ kind: 'failed', reason: 'storage-failed' })
     }
     const last = response.messages.at(-1)?.sequenceID
     if (last != null) frontier = targetHead !== null && last > targetHead ? targetHead : last
     else if (response.gap || prefixUnknown) frontier = targetHead
     if (targetHead === null || (frontier !== null && frontier >= targetHead)) {
-      if (obligation.occurrences.size > 0) return { kind: 'continue', reason: 'budget', frontier }
-      return prefixUnknown ? { kind: 'prefix-unknown' } : { kind: 'settled', frontier }
+      if (obligation.occurrences.size > 0 || state.retained().length > 0)
+        return result({ kind: 'continue', reason: 'budget', frontier })
+      return result(prefixUnknown ? { kind: 'prefix-unknown' } : { kind: 'settled', frontier })
     }
   }
-  return { kind: 'continue', reason: 'budget', frontier }
+  return result({ kind: 'continue', reason: 'budget', frontier })
 }

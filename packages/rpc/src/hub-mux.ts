@@ -1319,11 +1319,17 @@ export function createHubMux(params: HubMuxParams): HubMux {
         const result = await underlying
         observingFetch += 1
         observedResponse = true
-        if (observers.size > 0) {
-          for (const message of result.messages) {
-            observe(message, 'fetch')
-            // Observers charge relevant occurrences before their request debt is retired.
-            if (message.payload instanceof Uint8Array) tracked?.observed(message.payload.byteLength)
+        try {
+          // Claimed traversal tickets retain the raw response before any debt can retire.
+          reserved?.observe(result)
+        } finally {
+          if (observers.size > 0) {
+            for (const message of result.messages) {
+              observe(message, 'fetch')
+              // Observers charge relevant occurrences before their request debt is retired.
+              if (message.payload instanceof Uint8Array)
+                tracked?.observed(message.payload.byteLength)
+            }
           }
         }
         return result
