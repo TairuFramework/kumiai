@@ -11,6 +11,13 @@ export function versionedDoublesFor(clock: ConformanceDurableClock) {
   return doubles.get(clock)
 }
 
+export function ownDurableClock(owner: object): ConformanceDurableClock | undefined {
+  const clock = Reflect.get(owner, durableClockOf) as ConformanceDurableClock | undefined
+  if (clock !== undefined && !Object.hasOwn(owner, durableClockOf))
+    throw new DurableClockError('Inherited durable clock requires explicit binding')
+  return clock
+}
+
 export function assertInstrumentable(owner: object): void {
   if (!Object.isExtensible(owner))
     throw new DurableClockError('Object writer requires explicit binding: non-extensible owner')
@@ -33,7 +40,7 @@ export function createVersionedDoubles() {
   // Opaque methods can commit before returning. Unsettled calls invalidate every snapshot.
   const clock = { current: () => (active === 0 ? version : ++version) }
   const brand = <TOwner extends object>(owner: TOwner): TOwner => {
-    const previous = Reflect.get(owner, durableClockOf)
+    const previous = ownDurableClock(owner)
     if (previous !== undefined && previous !== clock)
       throw new DurableClockError('Mixed durable clocks')
     if (previous === undefined)
@@ -42,7 +49,8 @@ export function createVersionedDoubles() {
         enumerable: false,
         configurable: true,
       })
-    return owner
+    // Preserve identity while preventing later writers from bypassing instrumentation.
+    return Object.freeze(owner)
   }
   const returned = (value: unknown): unknown => {
     if (typeof value === 'function') return counted(value as (...args: Array<never>) => unknown)
@@ -51,7 +59,10 @@ export function createVersionedDoubles() {
     while (prototype !== null && prototype !== Object.prototype) {
       if (
         Object.values(Object.getOwnPropertyDescriptors(prototype)).some(
-          (descriptor) => typeof descriptor.value === 'function',
+          (descriptor) =>
+            typeof descriptor.value === 'function' ||
+            descriptor.get !== undefined ||
+            descriptor.set !== undefined,
         )
       )
         return bind(value)
@@ -82,7 +93,20 @@ export function createVersionedDoubles() {
   }
   const binding = new WeakSet<object>()
   const bind = <TOwner extends object>(owner: TOwner): TOwner => {
-    const previous = Reflect.get(owner, durableClockOf)
+    const previous = ownDurableClock(owner)
+    const keys = new Set<PropertyKey>()
+    if (previous === undefined && !binding.has(owner) && typeof owner !== 'function') {
+      let prototype: object | null = owner
+      while (prototype !== null && prototype !== Object.prototype) {
+        for (const key of Reflect.ownKeys(prototype)) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(prototype, key)
+          if (descriptor?.get !== undefined || descriptor?.set !== undefined)
+            throw new DurableClockError('Object writer requires explicit binding: accessor member')
+          if (key !== 'constructor') keys.add(key)
+        }
+        prototype = Reflect.getPrototypeOf(prototype)
+      }
+    }
     const member = Reflect.get(owner, 'durableClock')
     if (
       (previous !== undefined && previous !== clock) ||
@@ -95,12 +119,6 @@ export function createVersionedDoubles() {
     assertInstrumentable(owner)
     binding.add(owner)
     try {
-      const keys = new Set<PropertyKey>()
-      let prototype: object | null = owner
-      while (prototype !== null && prototype !== Object.prototype) {
-        for (const key of Reflect.ownKeys(prototype)) if (key !== 'constructor') keys.add(key)
-        prototype = Reflect.getPrototypeOf(prototype)
-      }
       for (const key of keys) {
         if (key === durableClockOf || key === 'durableClock') continue
         const value: unknown = Reflect.get(owner, key, owner)
@@ -123,7 +141,7 @@ export function createVersionedDoubles() {
     }
   }
   function write<TArgs extends Array<never>, TResult>(fn: (...args: TArgs) => TResult) {
-    const previous = Reflect.get(fn, durableClockOf)
+    const previous = ownDurableClock(fn)
     const member = Reflect.get(fn, 'durableClock')
     if (
       (previous !== undefined && previous !== clock) ||

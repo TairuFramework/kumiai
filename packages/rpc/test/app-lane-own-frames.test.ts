@@ -38,11 +38,12 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   await hub.publish({ senderDID: 'carol', topicID, payload: carolSealed, retain: 'log' })
 
   const base = createDurableTestCrypto({ epoch: 1, localDID: 'bob' })
+  const unwrap = base.unwrap
   const opened: Array<Uint8Array> = []
-  const crypto: typeof base = Object.assign(Object.create(base) as typeof base, {
+  const crypto: typeof base = Object.assign(base, {
     unwrap: (({ bytes, ...opts }) => {
       opened.push(bytes)
-      return base.unwrap({ bytes, ...opts })
+      return unwrap({ bytes, ...opts })
     }) satisfies GroupCrypto['unwrap'],
   })
   const seen: Array<unknown> = []

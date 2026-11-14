@@ -3,18 +3,19 @@ import {
   type ConformanceDurableClock,
   createVersionedDoubles,
   DurableClockError,
+  ownDurableClock,
   versionedDoublesFor,
 } from './versioned-doubles.js'
 
 const durableClockOf = Symbol.for('@kumiai/rpc/durableClock')
 function declaredClock(owner: object): ConformanceDurableClock | undefined {
-  const previous = Reflect.get(owner, durableClockOf) as ConformanceDurableClock | undefined
+  const previous = ownDurableClock(owner)
   const member = Reflect.get(owner, 'durableClock')
   if (member !== undefined && (previous === undefined || member !== previous))
     throw new DurableClockError('Writer requires explicit durable binding')
   return previous
 }
-export const peerDurableWriterKeys = [
+export const peerDurableWriterKeys = Object.freeze([
   'crypto',
   'mls',
   'control',
@@ -30,7 +31,7 @@ export const peerDurableWriterKeys = [
   'settleAcceptedRecovery',
   'reconcileAcceptedRecovery',
   'recoveryCompletion',
-]
+] as const)
 
 /** Instruments unbranded object doubles. Captured callbacks must declare their owner explicitly. */
 export function versionedPeerParams<TParams extends object>(params: TParams): TParams {

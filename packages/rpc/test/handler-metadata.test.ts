@@ -4,6 +4,7 @@ import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { bindAppBatch } from '../src/app-batch.js'
 import * as laneModule from '../src/app-lane.js'
+import { bindDurableClock } from '../src/durable-clock.js'
 import * as boundaryModule from '../src/host-boundary.js'
 import * as openedModule from '../src/opened-delivery.js'
 import { bindOpenedDelivery } from '../src/opened-delivery.js'
@@ -54,11 +55,11 @@ test('peer captures original coordination before host wrapping', async () => {
   const writes = createVersionedDoubles()
   const crypto = createFakeCrypto({ localDID: 'bob' })
   crypto.durableClock = writes.clock
-  crypto.pending = writes.bind({
+  crypto.pending = bindDurableClock(writes.clock, {
     list: async () => (pending ? [record] : []),
-    complete,
+    complete: writes.write(complete),
   })
-  writes.bind(crypto)
+  bindDurableClock(writes.clock, crypto)
   const batch = {
     key: { groupID: 'memory-group', incarnation: 1 },
     scheduler: { schedule: vi.fn(), close() {} },
@@ -107,7 +108,10 @@ describe('peer coordination key validation', () => {
     const key = { groupID: 'wrong-origin', incarnation: 3 }
     const untouched = vi.fn()
     if (kind === 'opened') {
-      crypto.pending = writes.bind({ list: async () => [], complete: async () => {} })
+      crypto.pending = bindDurableClock(writes.clock, {
+        list: async () => [],
+        complete: writes.write(async () => {}),
+      })
       bindOpenedDelivery(crypto.pending, {
         key,
         list: async () => [],
@@ -121,7 +125,7 @@ describe('peer coordination key validation', () => {
         scheduler: { schedule: untouched, close() {} },
         openReady: untouched,
       })
-    writes.bind(crypto)
+    bindDurableClock(writes.clock, crypto)
     const hub = new FakeHub()
     const subscribe = vi.spyOn(hub, 'subscribe')
     const installed = vi.mocked(openedModule.createOpenedAppHandler).mock.calls.length

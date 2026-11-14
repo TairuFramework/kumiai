@@ -2,7 +2,7 @@
 '@kumiai/rpc-conformance': minor
 ---
 
-Add `@kumiai/rpc-conformance/testing` for `versionedPeerFactory`, `versionedPeerParams` and `peerDurableWriterKeys`.
+Add `@kumiai/rpc-conformance/testing` for `versionedPeerFactory`, `versionedPeerParams`, `versionedDoublesFor` and `peerDurableWriterKeys`.
 
 Cover crash-safe control storage, adoption writes, speculative ratchet carry, durable recovery candidate restoration and explicit recovery keys across real implementations and strict doubles.
 
@@ -22,4 +22,4 @@ Breaking changes from 0.10:
 
 Crypto conformance requires `keyRetention` and verifies the advertised past-epoch window across adoption.
 
-Require durable clocks to advance on every mutating store method, captured callback and external host commit. Add strict test-only peer instrumentation.
+Require durable clocks to advance on every mutating store method, captured callback and external host commit. Add `createVersionedDoubles` for strict test-only peer instrumentation. Public binding freezes instrumented owners, rejects accessors and requires an own clock brand.

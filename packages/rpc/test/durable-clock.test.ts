@@ -1,6 +1,6 @@
 import { createMemorySourceWire, createVersionedDoubles } from '@kumiai/rpc-conformance'
 import { peerDurableWriterKeys, versionedPeerParams } from '@kumiai/rpc-conformance/testing'
-import { expect, test } from 'vitest'
+import { expect, expectTypeOf, test } from 'vitest'
 
 import { legacyMigrationFixture } from '../../rpc-conformance/src/control-migration.js'
 import { createMemoryMigrationBackend } from '../../rpc-conformance/src/memory-migration-backend.js'
@@ -614,3 +614,169 @@ test.each(['frozen', 'non-extensible', 'fixed method', 'fixed accessor'] as cons
     )
   },
 )
+
+test.each(['replacement', 'addition'] as const)(
+  'public binding prevents an uncounted late writer: %s',
+  (kind) => {
+    const writes = createVersionedDoubles()
+    let committed = 0
+    const owner: { save?: () => number } = kind === 'replacement' ? { save: () => 0 } : {}
+    expect(writes.bind(owner)).toBe(owner)
+    expect(() => {
+      owner.save = () => ++committed
+    }).toThrow(TypeError)
+    owner.save?.()
+    expect(committed).toBe(0)
+  },
+)
+
+test.each(['bind', 'write'] as const)(
+  'counted callbacks prevent uncounted late writer methods: %s',
+  (kind) => {
+    const writes = createVersionedDoubles()
+    let committed = 0
+    const raw: (() => void) & { save?: () => number } = () => {}
+    const owner: typeof raw = kind === 'bind' ? writes.bind(raw) : writes.write(raw)
+    expect(Reflect.get(owner, brand)).toBe(writes.clock)
+    expect(() => {
+      owner.save = () => ++committed
+    }).toThrow(TypeError)
+    owner.save?.()
+    expect(committed).toBe(0)
+    expect(Object.hasOwn(raw, brand)).toBe(false)
+  },
+)
+
+test.each(['getter port', 'getter writer', 'setter'] as const)(
+  'public binding rejects accessor writers before branding: %s',
+  (kind) => {
+    const writes = createVersionedDoubles()
+    let accessed = 0
+    let committed = 0
+    const save = () => ++committed
+    const descriptor: PropertyDescriptor =
+      kind === 'setter'
+        ? { set: save }
+        : {
+            get: () => {
+              accessed++
+              return kind === 'getter port' ? { save } : save
+            },
+          }
+    const owner = Object.defineProperty({}, 'writer', { ...descriptor, configurable: true })
+    expect(() => writes.bind(owner)).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+    expect(Object.hasOwn(owner, brand)).toBe(false)
+    expect(accessed).toBe(0)
+    expect(committed).toBe(0)
+  },
+)
+
+test('public binding rejects inherited accessor writers', () => {
+  const writes = createVersionedDoubles()
+  let committed = 0
+  class Store {
+    set state(_value: number) {
+      committed++
+    }
+  }
+  const owner = new Store()
+  expect(() => writes.bind(owner)).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+  expect(Object.hasOwn(owner, brand)).toBe(false)
+  expect(committed).toBe(0)
+})
+
+test.each([
+  ['nested', 'getter'],
+  ['nested', 'setter'],
+  ['returned', 'getter'],
+  ['returned', 'setter'],
+] as const)('public binding rejects accessor-only writer ports: %s %s', (kind, accessor) => {
+  const writes = createVersionedDoubles()
+  let accessed = 0
+  const port = Object.defineProperty(
+    {},
+    'writer',
+    accessor === 'getter'
+      ? {
+          get() {
+            accessed++
+            return { save() {} }
+          },
+        }
+      : {
+          set(_value: unknown) {
+            accessed++
+          },
+        },
+  )
+  expect(() => {
+    if (kind === 'nested') writes.bind({ port })
+    else writes.bind({ capture: () => port }).capture()
+  }).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+  expect(accessed).toBe(0)
+})
+
+test('public binding rejects an inherited clock brand with raw overrides', () => {
+  const writes = createVersionedDoubles()
+  const parent = writes.bind({ save() {} })
+  const child: object = Object.create(parent)
+  Object.defineProperty(child, 'save', { value() {} })
+  expect(Object.hasOwn(child, brand)).toBe(false)
+  expect(() => writes.bind(child)).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+})
+
+test.each(['crypto', 'mls', 'pending', 'returned port'] as const)(
+  'peer instrumentation rejects an inherited clock brand with raw overrides: %s',
+  (kind) => {
+    const writes = createVersionedDoubles()
+    const parent = writes.bind({ save() {} })
+    const child: object = Object.create(parent)
+    Object.defineProperty(child, 'save', { value() {} })
+    const make = () => {
+      if (kind === 'crypto') {
+        Object.defineProperty(child, 'pending', { value: {} })
+        return versionedPeerParams({ crypto: child })
+      }
+      if (kind === 'pending') return versionedPeerParams({ crypto: { pending: child } })
+      if (kind === 'returned port') {
+        const params = versionedPeerParams({
+          crypto: writes.bind({ pending: {} }),
+          mls: { restoreRecovery: () => child },
+        })
+        params.mls.restoreRecovery()
+        return params
+      }
+      return versionedPeerParams({ crypto: { pending: {} }, mls: child })
+    }
+    expect(make).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+    expect(Object.hasOwn(child, brand)).toBe(false)
+  },
+)
+
+test.each(['public binding', 'peer instrumentation'] as const)(
+  '%s rejects a clock brand inherited from a proxy',
+  (kind) => {
+    const writes = createVersionedDoubles()
+    const parent = versionedPeerParams({
+      crypto: writes.bind({ pending: {} }),
+      mls: { save() {} },
+    }).mls
+    const child: object = Object.create(parent)
+    Object.defineProperty(child, 'save', { value() {} })
+    expect(Object.hasOwn(parent, brand)).toBe(true)
+    expect(Object.hasOwn(child, brand)).toBe(false)
+    expect(() => {
+      if (kind === 'public binding') writes.bind(child)
+      else versionedPeerParams({ crypto: { pending: {} }, mls: child })
+    }).toThrow(expect.objectContaining({ name: 'DurableClockError' }))
+  },
+)
+
+test('peer writer classification cannot be changed by a consumer', () => {
+  expect(() => Object.defineProperty(peerDurableWriterKeys, '0', { value: 'hub' })).toThrow(
+    TypeError,
+  )
+  expect(peerDurableWriterKeys[0]).toBe('crypto')
+  expectTypeOf(peerDurableWriterKeys).toEqualTypeOf<Readonly<typeof peerDurableWriterKeys>>()
+  expectTypeOf(peerDurableWriterKeys).toExtend<readonly [string, ...Array<string>]>()
+})
