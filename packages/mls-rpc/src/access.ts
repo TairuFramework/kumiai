@@ -113,7 +113,8 @@ export type SimpleHandleAccessParams = {
   handle: () => GroupHandle
   adopt: (next: GroupHandle) => void | Promise<void>
   /**
-   * Call fence synchronously immediately before the atomic write, with no intervening group commit.
+   * With submission hooks, call fence synchronously immediately before the atomic write,
+   * with no intervening group commit. Calls after persist settles are refused.
    * It runs validation and closure together. A two-phase host must finish every other root
    * validation first: a later refusal cannot undo a portable closure.
    */
@@ -182,8 +183,10 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       await current.carryReceiveProgress(handle)
     const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
     let fenced = false
+    let settled = false
     let refusal: { error: unknown } | undefined
     const fence = () => {
+      if (settled) throw new SubmissionFenceError('Persist has already settled')
       if (fenced) {
         if (refusal !== undefined) throw refusal.error
         return
@@ -204,7 +207,11 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
     }
     if (params.persist === undefined) fence()
     else {
-      await params.persist(handle, write, { fence })
+      try {
+        await params.persist(handle, write, { fence })
+      } finally {
+        settled = true
+      }
       if (refusal !== undefined) throw refusal.error
       if (context?.submit !== undefined && !fenced)
         throw new SubmissionFenceError('Persist resolved without calling its submission fence')

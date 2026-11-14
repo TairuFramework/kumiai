@@ -1,6 +1,13 @@
-import { commitKeyRotation, decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
+import {
+  commitKeyRotation,
+  decodeClientState,
+  encodeClientState,
+  type GroupHandle,
+  restoreGroup,
+} from '@kumiai/mls'
 import type {
   AdmissionContext,
+  AdoptionWrite,
   AnchorStore,
   AppCursorStore,
   LogHub,
@@ -286,6 +293,72 @@ test('portable access without pending storage still admits', async () => {
   })
   expect(f.writes).toHaveBeenCalledTimes(1)
 })
+
+test.each(['self-removal', 'retention eviction'] as const)(
+  'unobligated two-argument persist applies received %s',
+  async (transition) => {
+    const f = await portable()
+    const clock = Reflect.get(f.store, durableClockOf)
+    const access = simpleHandleAccess({
+      key: f.store.control.key,
+      stateVersion: () => f.store.snapshot().revision,
+      handle: () => f.member.handle,
+      adopt: bindDurableClock(clock, (next) => {
+        f.member.handle = next
+      }),
+      persist: bindDurableClock(clock, (current: GroupHandle, write: AdoptionWrite | undefined) =>
+        f.store.save(
+          f.store.snapshot().revision,
+          encodeClientState(current.state),
+          current.ledgerTokens,
+          undefined,
+          write,
+        ),
+      ),
+    })
+    const mls = createGroupMLS({
+      ...testGroupMLSDependencies(access, f.store.control),
+      identity: f.member.identity,
+      entrySlot: f.member.slot,
+    })
+    let commit = f.commit
+    if (transition === 'self-removal') {
+      const author = f.group.committer
+      author.handle = await restoreGroup({
+        state: structuredClone(f.authorBefore.state),
+        credential: author.handle.credential,
+        ledgerEntries: f.member.handle.ledgerTokens,
+        options: { keyRetention },
+      })
+      commit = await buildRealCommit(f.group, { removes: 0 })
+    }
+    const epoch = access.epoch()
+    const revision = f.store.snapshot().revision
+    const oldest = Math.min(...[...f.member.handle.state.historicalReceiverData.keys()].map(Number))
+    expect(Number.isFinite(oldest)).toBe(true)
+
+    await expect(mls.processCommit({ commit, context: {} })).resolves.toMatchObject({
+      applied: true,
+      advanced: transition === 'retention eviction',
+      epochBefore: epoch,
+      epochAfter: transition === 'retention eviction' ? epoch + 1 : epoch,
+    })
+
+    const row = f.store.snapshot()
+    expect(row.revision).toBe(revision + 1)
+    expect(row.state).toEqual(encodeClientState(f.member.handle.state))
+    if (transition === 'self-removal') {
+      expect(decodeClientState(row.state)?.groupActiveState.kind).toBe('removedFromGroup')
+      expect(await mls.rosterEntries()).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ did: f.member.identity.id })]),
+      )
+    } else {
+      expect(access.epoch()).toBe(epoch + 1)
+      expect(f.member.handle.state.historicalReceiverData.has(BigInt(oldest))).toBe(false)
+    }
+    expect(f.writes).toHaveBeenCalledTimes(1)
+  },
+)
 
 async function managed(
   ownership: 'supplied' | 'absent',

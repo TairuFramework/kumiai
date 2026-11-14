@@ -96,7 +96,7 @@ const access = simpleHandleAccess({
   handle: () => handle,
   stateVersion: () => store.loadVersion(groupID),
   adopt,
-  persist: (current, write) => store.save(current, write),
+  persist: (current, write, context) => store.save(current, write, context),
 })
 const crypto = createGroupCrypto({ access, pending })
 const mls = createGroupMLS({
@@ -108,11 +108,17 @@ const mls = createGroupMLS({
 })
 ```
 
-`store.save(current, write)` must use one root transaction to save the encoded MLS state and
+`store.save(current, write, context?)` must use one root transaction to save the encoded MLS state and
 ledger entries, apply `write.changes`, record `write.mutationID` as the control store's last
 mutation, and mark the matching pending anchor landed using `write.anchorLanded`. A failed
 transaction leaves all of these unchanged. Ordinary saves can omit `write`; ignoring a supplied
 write loses adoption bookkeeping on restart even if the MLS state was saved.
+
+Pending-backed (obligated) hosts must forward the persistence context to storage.
+After all asynchronous preparation, storage calls `context.fence()` synchronously immediately before issuing the atomic write.
+No other group write may commit between the fence and that write. A fence throw must abort the write.
+Fence calls after `persist` settles throw `SubmissionFenceError` and run no hooks.
+Unobligated hosts continue to support two-argument `persist(current, write)` callbacks.
 
 The required `stateVersion` callback reads the host's stored version for this handle.
 Serialise its state writes through the same access. Every write, including seals, opens and proposal changes, advances that version.
@@ -239,7 +245,7 @@ const access = simpleHandleAccess({
   adopt: (next) => {
     handle = next
   },
-  persist: (current, write) => store.save(current, write),
+  persist: (current, write, context) => store.save(current, write, context),
 })
 const crypto = createGroupCrypto({
   access,
@@ -325,10 +331,11 @@ const mls = createGroupMLS({
 Passing anything else means a commit resolves its entries against whatever resolver the handle
 happened to be born with.
 
-The optional adapter `persist(current, write?)` callback receives the staged handle and any
+The optional adapter `persist(current, write, context)` callback receives the staged handle and any
 `AdoptionWrite`. An adoption requires persistence. `simpleHandleAccess` rejects an adoption factory
 without `persist` using `ControlWriteNotCommittedError`.
 Ordinary ratchet and bootstrap saves can omit the write.
+Pending-backed hosts call `context.fence()` synchronously immediately before the atomic write, as described above.
 
 An adoption's root transaction saves the state, `write.changes`, and `write.mutationID` as the
 control store's last mutation.

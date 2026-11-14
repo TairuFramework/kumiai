@@ -592,3 +592,60 @@ test('portable host cannot swallow a fence refusal and report success', async ()
   expect(result).toBe(refusal)
   expect(calls).toEqual(['validate'])
 })
+
+for (const fenced of [false, true]) {
+  test.each(['resolved', 'rejected'] as const)(
+    `portable fence refuses late calls after persist %s (already fenced=${fenced})`,
+    async (settlement) => {
+      const { bindDurableClock } = await import('@kumiai/rpc')
+      const { simpleHandleAccess } = await import('../src/access.js')
+      const { SubmissionFenceError } = await import('../src/index.js')
+      const { createRealGroup } = await import('./fixtures/real-group.js')
+      const group = await createRealGroup(1, crypto.randomUUID())
+      const calls: Array<string> = []
+      const clock = { current: () => 0 }
+      const failure = new Error('host persistence failed')
+      let retainedFence: (() => void) | undefined
+      const access = simpleHandleAccess({
+        key: { groupID: group.committer.handle.groupID, incarnation: 1 },
+        stateVersion: () => 0,
+        handle: () => group.committer.handle,
+        adopt: bindDurableClock(clock, () => {}),
+        persist: bindDurableClock(
+          clock,
+          async (...args: Parameters<NonNullable<SimpleHandleAccessParams['persist']>>) => {
+            retainedFence = args[2].fence
+            if (fenced) retainedFence()
+            if (settlement === 'rejected') throw failure
+          },
+        ),
+      })
+      const result = await access
+        .mutate(async (handle, persist) => {
+          await persist(handle, {
+            submit: {
+              validate() {
+                calls.push('validate')
+              },
+              close() {
+                calls.push('close')
+              },
+            },
+          })
+        })
+        .catch((error: unknown) => error)
+      if (settlement === 'rejected') expect(result).toBe(failure)
+      else if (fenced) expect(result).toBeUndefined()
+      else expect(result).toBeInstanceOf(SubmissionFenceError)
+      if (retainedFence === undefined) throw new Error('Host did not receive a fence')
+      let lateError: unknown
+      try {
+        retainedFence()
+      } catch (error) {
+        lateError = error
+      }
+      expect(calls).toEqual(fenced ? ['validate', 'close'] : [])
+      expect(lateError).toBeInstanceOf(SubmissionFenceError)
+    },
+  )
+}

@@ -183,3 +183,5 @@ Admit received epoch eviction at the MLS persist boundary. Refusal rolls back ca
 Managed access and portable access paired with pending storage require admission for evicting commits. Unobligated portable access remains compatible.
 
 Run root submission in two phases after asynchronous preparation and fault selection. Forward participant hooks, report closure failures, and pass portable hosts an atomic-write fence.
+Pending-backed portable hosts must call `context.fence()` synchronously after preparation and immediately before the atomic write.
+Unobligated portable hosts retain two-argument persistence compatibility. Fence calls after persistence settles refuse without running hooks.

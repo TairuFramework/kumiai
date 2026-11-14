@@ -326,11 +326,12 @@ export async function processOwnedCommit(params: {
             const admission = requireAdmission(request, report, source.mode)
             const token = admission.admit(report)
             if (token === null) throw new EvictionRefused(report)
-            submit = {
-              validate(context) {
-                if (!admission.validate(token, context)) throw new EvictionRefused(report)
-              },
-            }
+            if (source.mode !== 'unobligated')
+              submit = {
+                validate(context) {
+                  if (!admission.validate(token, context)) throw new EvictionRefused(report)
+                },
+              }
           }
           return persist(
             candidate,
