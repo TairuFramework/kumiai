@@ -36,6 +36,7 @@ import {
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
+import { testAdmission } from '../../../packages/mls-rpc/test/fixtures/admission.js'
 import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import {
@@ -842,7 +843,9 @@ test.each([false, true])(
       group: await bareTestHandle(s.aliceGroup()),
       leafIndex: leaf,
     })
-    await s.aliceAccess.replace(removal.newGroup)
+    await expect(
+      s.aliceAccess.replace(removal.newGroup, undefined, undefined, testAdmission),
+    ).resolves.toBeUndefined()
     expect(s.bobGroup().findMemberLeafIndex(s.carolID.id)).toBeDefined()
     expect(s.aliceGroup().findMemberLeafIndex(s.carolID.id)).toBeUndefined()
     const { sealRealRecoveryVerdict } = await import(
@@ -938,7 +941,9 @@ test.each(['policy', 'invalid'] as const)(
         crypto,
       })
       await rejector.bootstrapLedger({ tokens: original.ledgerTokens })
-      await s.aliceAccess.replace(rejector)
+      await expect(
+        s.aliceAccess.replace(rejector, undefined, undefined, testAdmission),
+      ).resolves.toBeUndefined()
     } else {
       const { lowLevelExternal } = await import(
         new URL('../../../packages/mls/test/fixtures/lifecycle-pipeline.ts', import.meta.url).href

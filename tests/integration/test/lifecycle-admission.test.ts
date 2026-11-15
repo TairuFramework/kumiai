@@ -5,6 +5,7 @@ import { bindDurableClock, digestAppliedCommit, durableClockOf } from '@kumiai/r
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { expect, test, vi } from 'vitest'
 
+import { testAdmission } from '../../../packages/mls-rpc/test/fixtures/admission.js'
 import {
   chat,
   createDurableGroupCrypto,
@@ -49,7 +50,9 @@ test('real MLS publishes paired snapshots only after an awaited adoption callbac
     },
   })
   const result = await commitLedgerEntries({ group: handle, tokens: [token] })
-  await access.replace(result.newGroup)
+  await expect(
+    access.replace(result.newGroup, undefined, undefined, testAdmission),
+  ).resolves.toBeUndefined()
   expect(mls.sendAdmission()).toEqual({ epoch: Number(handle.epoch), admissible: true })
   expect(crypto.epoch()).toBe(mls.sendAdmission().epoch)
 })

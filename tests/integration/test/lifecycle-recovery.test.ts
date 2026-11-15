@@ -35,6 +35,7 @@ import {
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { testAdmission } from '../../../packages/mls-rpc/test/fixtures/admission.js'
 import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
 import {
@@ -649,7 +650,9 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
         }),
       ],
     })
-    await guardedReplace({ access: aliceAccess, next: third.newGroup })
+    await expect(
+      guardedReplace({ access: aliceAccess, next: third.newGroup, admission: testAdmission }),
+    ).resolves.toBeUndefined()
     await connection.publish({
       senderDID: fixture.agent(75).id,
       topicID,
