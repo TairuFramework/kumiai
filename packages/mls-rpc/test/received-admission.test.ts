@@ -21,6 +21,7 @@ import {
   controlBatch,
   digestAppliedCommit,
   durableClockOf,
+  EvictionRefused,
   encodeCommitFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
@@ -911,10 +912,20 @@ for (const pending of [false, true]) {
   })
 }
 
-test.each(['fenced', 'missing-fence'] as const)(
+test.each(['fenced', 'missing-fence', 'swallowed-refusal'] as const)(
   'pending-backed portable peer preserves anchor safety when host persist is %s',
   async (persist) => {
     const f = await portable(true)
+    if (persist === 'swallowed-refusal') {
+      const processCommit = f.mls.processCommit
+      vi.spyOn(f.mls, 'processCommit').mockImplementation((input) => {
+        if (input.admission === undefined) throw new Error('Missing peer admission')
+        return processCommit({
+          ...input,
+          admission: { ...input.admission, validate: () => false },
+        })
+      })
+    }
     const clock = Reflect.get(f.access, durableClockOf)
     const { createMemoryAnchorStore } = (await import(
       new URL('../../rpc/test/fixtures/anchor.ts', import.meta.url).href
@@ -987,18 +998,38 @@ test.each(['fenced', 'missing-fence'] as const)(
           }),
         })
       const epoch = f.access.epoch()
-      if (persist === 'missing-fence') {
+      if (persist !== 'fenced') {
         const save = f.store.save
-        // The host writes and resolves, but omits the fence. The access layer detects this afterwards.
-        vi.spyOn(f.store, 'save').mockImplementation((expected, state, ledger, record, write) =>
-          save(expected, state, ledger, record, write),
+        let refusal: unknown
+        // Both host violations can land bytes despite the access layer rejecting afterwards.
+        vi.spyOn(f.store, 'save').mockImplementation(
+          async (expected, state, ledger, record, write, fence) => {
+            if (persist === 'swallowed-refusal') {
+              try {
+                fence?.()
+              } catch (error) {
+                refusal = error
+              }
+            }
+            await save(expected, state, ledger, record, write)
+          },
         )
         await publish(f.commit)
         const result = await controlWalk.walkCommits().catch((error: unknown) => error)
+        if (persist === 'swallowed-refusal') {
+          expect(refusal).toBeInstanceOf(EvictionRefused)
+        }
         expect(result).toBeInstanceOf(SubmissionFenceError)
-        expect(result).toMatchObject({
-          message: 'Persist resolved without calling its submission fence',
-        })
+        if (persist === 'swallowed-refusal') {
+          expect(result).toMatchObject({
+            message: 'Persist resolved after its submission fence refused',
+            cause: refusal,
+          })
+        } else {
+          expect(result).toMatchObject({
+            message: 'Persist resolved without calling its submission fence',
+          })
+        }
         expect(Number(decodeClientState(f.store.snapshot().state)?.groupContext.epoch)).toBe(
           epoch + 1,
         )

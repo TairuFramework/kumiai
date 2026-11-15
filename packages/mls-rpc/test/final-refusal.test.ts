@@ -3,11 +3,14 @@ import { asLogPosition } from '@kumiai/rpc'
 import { defer } from '@sozai/async'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
+import { createClosingPreparation } from '../src/closing-preparation.js'
 import type { ClosingPreparation } from '../src/entry-capability.js'
 import { memoryFaults } from '../src/memory-faults.js'
+import { createOwnerQueues, takeOwnerSubmitHooks } from '../src/owner-queue.js'
 import { GroupStateConflictError, SubmissionFenceError } from '../src/persistence-errors.js'
 import type { PendingCommitFault } from '../src/persistence-types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
+import { runSubmitHooks } from '../src/submit-hooks.js'
 import { testAdmission } from './fixtures/admission.js'
 import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
@@ -231,6 +234,112 @@ for (const outcome of ['commit', 'rollback'] as const) {
     }
   })
 }
+
+test('fence-refused retry discard preserves an earlier submitted rollback expectation', async () => {
+  const f = await sourceExecutorFixture()
+  const submitted = defer<PendingCommitFault>()
+  const refusal = new Error('phase one refused retry')
+  let preparation: ClosingPreparation | undefined
+  const run = (outcome: 'rollback-after-submit' | 'fence-refusal' | 'commit') =>
+    f.entry.run(
+      { groupID: f.seed.key.groupID, mutationID: 'reused-closing' },
+      async (reads, closing) => {
+        preparation = closing
+        const record = await reads.state(1)
+        if (record === null || record.deleted) throw new Error('Missing state')
+        const state = { ...record, terminal: true, version: record.version + 1 }
+        return closing.freeze({
+          source: f.seed.key,
+          reason: 'terminal',
+          prepared: { expected: await reads.lifetime(), value: { state } },
+          domain: { states: [state], lifetime: null },
+        })
+      },
+      async (stores, value) => {
+        stores.tx.onSubmit({
+          validate() {
+            if (outcome === 'fence-refusal') throw refusal
+          },
+        })
+        await stores.incarnation(1).state.save(value.state)
+        if (outcome === 'rollback-after-submit')
+          submitted.resolve(memoryFaults(f.db).rejectCommitPending())
+      },
+    )
+  const applied = run('rollback-after-submit')
+  void applied.catch(() => {})
+  const fault = await submitted.promise
+  try {
+    await fault.rejected
+  } finally {
+    await fault.finish('rollback')
+  }
+  await expect(applied).rejects.toMatchObject({ name: 'StorageOutcomeUnknownError' })
+  expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ terminal: false })
+  await expect(run('fence-refusal')).rejects.toBe(refusal)
+  if (preparation === undefined) throw new Error('Missing refused preparation')
+  const refused = preparation
+  expect(() => refused.discard('reused-closing')).not.toThrow()
+  expect(() => refused.discard('reused-closing')).not.toThrow()
+  await f.save('progress')
+  await expect(run('commit')).rejects.toThrow('Closing rollback retry source or domain moved')
+  expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ terminal: false })
+})
+
+test('discard refuses a prepared attempt superseded by an in-entry retry', async () => {
+  const f = await sourceExecutorFixture()
+  const owners = createOwnerQueues()
+  const refusal = new Error('phase one refused original attempt')
+  let preparation: ClosingPreparation | undefined
+  let submitted = false
+  await f.entry.read(f.seed.key.groupID, async (reads) => {
+    await owners.run(
+      'transition',
+      { groupID: f.seed.key.groupID, ownerDID: null },
+      async (entry) => {
+        await entry.enter('prepare')
+        const { closing } = createClosingPreparation({
+          entry,
+          reads,
+          request: { groupID: f.seed.key.groupID, mutationID: 'retried-closing' },
+          coordinator: owners,
+        })
+        preparation = closing
+        const record = await reads.state(1)
+        if (record === null || record.deleted) throw new Error('Missing state')
+        const state = { ...record, terminal: true, version: record.version + 1 }
+        await closing.freeze({
+          source: f.seed.key,
+          reason: 'terminal',
+          prepared: { expected: await reads.lifetime(), value: { state } },
+          domain: { states: [state], lifetime: null },
+        })
+        await entry.enter('work')
+        entry.onSubmit({
+          validate: () => {
+            throw refusal
+          },
+        })
+        await entry.enter('outcome')
+        const context = { startVersion: () => 0 }
+        expect(() => runSubmitHooks(takeOwnerSubmitHooks(entry), context)).toThrow(refusal)
+        await entry.enter('work')
+        entry.onSubmit({
+          close: () => {
+            submitted = true
+          },
+        })
+        await entry.enter('outcome')
+        runSubmitHooks(takeOwnerSubmitHooks(entry), context)
+        entry.settle('committed')
+      },
+    )
+  })
+  expect(submitted).toBe(true)
+  if (preparation === undefined) throw new Error('Missing original preparation')
+  const stale = preparation
+  expect(() => stale.discard('retried-closing')).toThrow(GroupStateConflictError)
+})
 
 test.each(['work', 'before-commit'] as const)(
   'discard refuses an ordinary %s failure and preserves changed-source guards',

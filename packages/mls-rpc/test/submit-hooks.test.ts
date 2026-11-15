@@ -1,8 +1,10 @@
+import { EvictionRefused } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import type { SimpleHandleAccessParams } from '../src/access.js'
 import { bindMemoryOwner } from '../src/memory-group-state.js'
 import { createOwnerQueues } from '../src/owner-queue.js'
+import { SubmissionFenceError } from '../src/persistence-errors.js'
 import type { MemoryTransaction, TransactionHookSettlement } from '../src/persistence-types.js'
 import { deferred } from '../src/runtime.js'
 import { createMemoryTransaction, memoryFaults } from '../src/testing.js'
@@ -548,50 +550,74 @@ test('portable access without persist validates then closes before returning', a
   expect(calls).toEqual(['validate', 'close', 'returned'])
 })
 
-test('portable host cannot swallow a fence refusal and report success', async () => {
-  const { bindDurableClock } = await import('@kumiai/rpc')
-  const { simpleHandleAccess } = await import('../src/access.js')
-  const { createRealGroup } = await import('./fixtures/real-group.js')
-  const group = await createRealGroup(1, crypto.randomUUID())
-  const clock = { current: () => 0 }
-  const refusal = new Error('refused portable submission')
-  const calls: Array<string> = []
-  const access = simpleHandleAccess({
-    key: { groupID: group.committer.handle.groupID, incarnation: 1 },
-    stateVersion: () => 0,
-    handle: () => group.committer.handle,
-    adopt: bindDurableClock(clock, () => {}),
-    persist: bindDurableClock(
-      clock,
-      (...args: Parameters<NonNullable<SimpleHandleAccessParams['persist']>>) => {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            args[2].fence()
-          } catch {
-            /* Host mistakenly ignores the refusal. */
-          }
-        }
-      },
-    ),
-  })
-  const result = await access
-    .mutate(async (handle, persist) => {
-      await persist(handle, {
-        submit: {
-          validate() {
-            calls.push('validate')
-            throw refusal
-          },
-          close() {
-            calls.push('close')
-          },
-        },
-      })
+test.each(['resolved', 'rejected'] as const)(
+  'portable host persist %s after a fence refusal preserves submission certainty',
+  async (settlement) => {
+    const { bindDurableClock } = await import('@kumiai/rpc')
+    const { simpleHandleAccess } = await import('../src/access.js')
+    const { createRealGroup } = await import('./fixtures/real-group.js')
+    const group = await createRealGroup(1, crypto.randomUUID())
+    const clock = { current: () => 0 }
+    const refusal = new EvictionRefused({
+      key: { groupID: group.committer.handle.groupID, incarnation: 1 },
+      lifecycleGeneration: 1,
+      transition: 'refused-portable-submission',
+      path: 'received',
+      fromEpoch: 1,
+      toEpoch: 2,
+      removal: false,
+      evicted: [0],
     })
-    .catch((error: unknown) => error)
-  expect(result).toBe(refusal)
-  expect(calls).toEqual(['validate'])
-})
+    const calls: Array<string> = []
+    const access = simpleHandleAccess({
+      key: { groupID: group.committer.handle.groupID, incarnation: 1 },
+      stateVersion: () => 0,
+      handle: () => group.committer.handle,
+      adopt: bindDurableClock(clock, () => {}),
+      persist: bindDurableClock(
+        clock,
+        (...args: Parameters<NonNullable<SimpleHandleAccessParams['persist']>>) => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              args[2].fence()
+            } catch {
+              /* Host mistakenly ignores the refusal. */
+            }
+          }
+          if (settlement === 'rejected') throw refusal
+          calls.push('write')
+        },
+      ),
+    })
+    const result = await access
+      .mutate(async (handle, persist) => {
+        await persist(handle, {
+          submit: {
+            validate() {
+              calls.push('validate')
+              throw refusal
+            },
+            close() {
+              calls.push('close')
+            },
+          },
+        })
+      })
+      .catch((error: unknown) => error)
+    if (settlement === 'resolved') {
+      expect(result).toBeInstanceOf(SubmissionFenceError)
+      expect(result).toMatchObject({
+        message: 'Persist resolved after its submission fence refused',
+        cause: refusal,
+      })
+      expect(result).not.toBeInstanceOf(EvictionRefused)
+      expect(calls).toEqual(['validate', 'write'])
+    } else {
+      expect(result).toBe(refusal)
+      expect(calls).toEqual(['validate'])
+    }
+  },
+)
 
 for (const fenced of [false, true]) {
   test.each(['resolved', 'rejected'] as const)(

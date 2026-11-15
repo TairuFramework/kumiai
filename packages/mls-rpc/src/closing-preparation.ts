@@ -106,6 +106,7 @@ export function createClosingPreparation(params: {
   const { entry, reads, request, coordinator } = params
   const attempt = entry.attempt()
   let issued: Frozen | undefined
+  let inheritedExpectation: ClosingExpectation | undefined
   const assertPrepare = () => {
     attempt.assertLive()
     if (entry.attempt() !== attempt || entry.phase !== 'prepare')
@@ -127,6 +128,7 @@ export function createClosingPreparation(params: {
         if (
           issued === undefined ||
           issued.mutationID !== mutationID ||
+          entry.attempt() !== attempt ||
           entry.phase !== 'released' ||
           !ownerAttemptFenceRefused(attempt)
         )
@@ -134,9 +136,15 @@ export function createClosingPreparation(params: {
         const originals = originalExpectations.get(coordinator)
         const key = JSON.stringify([request.groupID, mutationID])
         const current = originals?.get(key)
-        if (current !== undefined && current !== issued.expectation)
+        if (
+          current !== undefined &&
+          current !== issued.expectation &&
+          current !== inheritedExpectation
+        )
           return conflict('Closing discard attempt superseded')
-        originals?.delete(key)
+        // A refused retry cannot erase an earlier attempt's submitted expectations.
+        if (inheritedExpectation === undefined) originals?.delete(key)
+        else originals?.set(key, inheritedExpectation)
       },
       async freeze(input) {
         assertPrepare()
@@ -252,6 +260,7 @@ export function createClosingPreparation(params: {
         if (original !== undefined && !sameStoredValue(original, expectation))
           return conflict('Closing rollback retry source or domain moved')
         assertPrepare()
+        inheritedExpectation = original
         originals.set(originalKey, expectation)
         const token: ClosingMutation = Object.freeze({ mutationID: id })
         const prepared = { ...input.prepared, value, closing: token }

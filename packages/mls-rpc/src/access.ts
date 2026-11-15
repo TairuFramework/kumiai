@@ -248,7 +248,10 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       } finally {
         settled = true
       }
-      if (refusal !== undefined) throw refusal.error
+      if (refusal !== undefined)
+        throw new SubmissionFenceError('Persist resolved after its submission fence refused', {
+          cause: refusal.error,
+        })
       if (submit !== undefined && !fenced)
         throw new SubmissionFenceError('Persist resolved without calling its submission fence')
     }
