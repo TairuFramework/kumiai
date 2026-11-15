@@ -10,6 +10,7 @@ import type {
   AdoptionWrite,
   AnchorStore,
   AppCursorStore,
+  GroupTransaction,
   LogHub,
   ReadyControlScope,
 } from '@kumiai/rpc'
@@ -32,6 +33,7 @@ import {
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { prepareControlOccurrence } from '../../rpc/lib/control-prepare.js'
+import type * as epochRuntime from '../../rpc/lib/peer-epoch.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlValidationPort } from '../src/control-validation.js'
@@ -62,6 +64,27 @@ import {
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
 import { createVersionedGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
+
+const capturedEpoch = vi.hoisted(() => ({
+  sealError: undefined as undefined | (() => Error | undefined),
+  seal: undefined as undefined | epochRuntime.EpochRuntime['sealForSegment'],
+}))
+vi.mock('../../rpc/lib/peer-epoch.js', async (original) => {
+  const module = await original<typeof epochRuntime>()
+  return {
+    ...module,
+    createEpochRuntime: (
+      params: Parameters<
+        typeof module.createEpochRuntime<Record<never, never>, GroupTransaction>
+      >[0],
+    ) => {
+      capturedEpoch.sealError = params.sealError
+      const runtime = module.createEpochRuntime<Record<never, never>, GroupTransaction>(params)
+      capturedEpoch.seal = runtime.sealForSegment
+      return runtime
+    },
+  }
+})
 
 const keyRetention = { retainKeysForEpochs: 2 }
 const refusing = (): AdmissionContext => ({ admit: vi.fn(() => null), validate: () => true })
@@ -888,90 +911,123 @@ for (const pending of [false, true]) {
   })
 }
 
-test('pending-backed portable peer admits received retention eviction and removal', async () => {
-  const f = await portable(true)
-  const clock = Reflect.get(f.access, durableClockOf)
-  const { createMemoryAnchorStore } = (await import(
-    new URL('../../rpc/test/fixtures/anchor.ts', import.meta.url).href
-  )) as { createMemoryAnchorStore(): AnchorStore }
-  const { createMemoryAppCursorStore } = (await import(
-    new URL('../../rpc/test/fixtures/app-cursor.ts', import.meta.url).href
-  )) as { createMemoryAppCursorStore(): AppCursorStore }
-  const cryptoPort = createGroupCrypto({
-    access: f.access,
-    pending: bindDurableClock(clock, {
-      list: async () => [],
-      complete: async () => {},
-      persistOpened: async () => {},
-    }),
-  })
-  const hub = new FakeHub()
-  const { peer } = createVersionedGroupPeerWithControlWalk({
-    hub,
-    sourceWire: createMemorySourceWire(),
-    crypto: cryptoPort,
-    mls: f.mls,
-    localDID: f.member.identity.id,
-    protocols: {},
-    handlers: {},
-    completion: createTestCompletion(f.store.control.key, cryptoPort.pending),
-    openedDeliveryContext,
-    control: f.store.control,
-    anchorStore: bindDurableClock(clock, createMemoryAnchorStore()),
-    appCursorStore: bindDurableClock(clock, createMemoryAppCursorStore()),
-    appOutbox: bindDurableClock(
-      clock,
-      createMemoryAppOutbox({ key: f.store.control.key, snapshot: () => null }),
-    ),
-    appOutboxLimit: 4,
-    appPublication: bindDurableClock(clock, {
-      assertRoot: () => {},
-      snapshot: async () => null,
-      prepare: async () => {
-        throw new Error('No app publication')
-      },
-    }),
-    validation: createControlValidationPort({
-      identity: f.member.identity,
-      options: { keyRetention },
-      restoreCandidate: async () => {
-        throw new Error('No own candidate')
-      },
-    }),
-    readEvidence: () => f.store.readEvidence(),
-    prepareBuild: bindDurableClock(clock, async () => {
-      throw new Error('No own build')
-    }),
-    adopt: bindDurableClock(clock, async () => {
-      throw new Error('No own adoption')
-    }),
-    deliverWelcome: async () => {},
-  })
-  try {
-    await peer.replay()
-    const topicID = commitTopic(await f.mls.exportRecoverySecret())
-    const publish = (commit: Uint8Array) =>
-      hub.publish({
-        topicID,
-        senderDID: f.group.committer.identity.id,
-        retain: 'log',
-        payload: encodeHandshakeFrame({
-          kind: HANDSHAKE_KIND.commit,
-          payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
-        }),
-      })
-    const epoch = f.access.epoch()
-    await publish(f.commit)
-    await peer.replay()
-    expect(f.access.epoch()).toBe(epoch + 1)
-    await publish(await buildRealCommit(f.group, { removes: 0 }))
-    await peer.replay()
-    expect((await f.store.readEvidence()).terminal).toBe(true)
-  } finally {
-    await peer.dispose()
-    await peer.drained()
-  }
-})
+test.each(['fenced', 'missing-fence'] as const)(
+  'pending-backed portable peer preserves anchor safety when host persist is %s',
+  async (persist) => {
+    const f = await portable(true)
+    const clock = Reflect.get(f.access, durableClockOf)
+    const { createMemoryAnchorStore } = (await import(
+      new URL('../../rpc/test/fixtures/anchor.ts', import.meta.url).href
+    )) as { createMemoryAnchorStore(): AnchorStore }
+    const { createMemoryAppCursorStore } = (await import(
+      new URL('../../rpc/test/fixtures/app-cursor.ts', import.meta.url).href
+    )) as { createMemoryAppCursorStore(): AppCursorStore }
+    const cryptoPort = createGroupCrypto({
+      access: f.access,
+      pending: bindDurableClock(clock, {
+        list: async () => [],
+        complete: async () => {},
+        persistOpened: async () => {},
+      }),
+    })
+    const hub = new FakeHub()
+    const anchorStore = bindDurableClock(clock, createMemoryAnchorStore())
+    const { peer, controlWalk } = createVersionedGroupPeerWithControlWalk({
+      hub,
+      sourceWire: createMemorySourceWire(),
+      crypto: cryptoPort,
+      mls: f.mls,
+      localDID: f.member.identity.id,
+      protocols: {},
+      handlers: {},
+      completion: createTestCompletion(f.store.control.key, cryptoPort.pending),
+      openedDeliveryContext,
+      control: f.store.control,
+      anchorStore,
+      appCursorStore: bindDurableClock(clock, createMemoryAppCursorStore()),
+      appOutbox: bindDurableClock(
+        clock,
+        createMemoryAppOutbox({ key: f.store.control.key, snapshot: () => null }),
+      ),
+      appOutboxLimit: 4,
+      appPublication: bindDurableClock(clock, {
+        assertRoot: () => {},
+        snapshot: async () => null,
+        prepare: async () => {
+          throw new Error('No app publication')
+        },
+      }),
+      validation: createControlValidationPort({
+        identity: f.member.identity,
+        options: { keyRetention },
+        restoreCandidate: async () => {
+          throw new Error('No own candidate')
+        },
+      }),
+      readEvidence: () => f.store.readEvidence(),
+      prepareBuild: bindDurableClock(clock, async () => {
+        throw new Error('No own build')
+      }),
+      adopt: bindDurableClock(clock, async () => {
+        throw new Error('No own adoption')
+      }),
+      deliverWelcome: async () => {},
+    })
+    try {
+      await peer.replay()
+      const topicID = commitTopic(await f.mls.exportRecoverySecret())
+      const publish = (commit: Uint8Array) =>
+        hub.publish({
+          topicID,
+          senderDID: f.group.committer.identity.id,
+          retain: 'log',
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({ commit, sealedEntries: new Uint8Array() }),
+          }),
+        })
+      const epoch = f.access.epoch()
+      if (persist === 'missing-fence') {
+        const save = f.store.save
+        // The host writes and resolves, but omits the fence. The access layer detects this afterwards.
+        vi.spyOn(f.store, 'save').mockImplementation((expected, state, ledger, record, write) =>
+          save(expected, state, ledger, record, write),
+        )
+        await publish(f.commit)
+        const result = await controlWalk.walkCommits().catch((error: unknown) => error)
+        expect(result).toBeInstanceOf(SubmissionFenceError)
+        expect(result).toMatchObject({
+          message: 'Persist resolved without calling its submission fence',
+        })
+        expect(Number(decodeClientState(f.store.snapshot().state)?.groupContext.epoch)).toBe(
+          epoch + 1,
+        )
+        expect(f.access.epoch()).toBe(epoch)
+        expect((await anchorStore.load())?.pending).toMatchObject({
+          epochBefore: epoch,
+          epochAfter: epoch + 1,
+        })
+        expect(capturedEpoch.sealError?.()?.message).toBe(
+          'app anchor unavailable after failed epoch advance',
+        )
+        if (capturedEpoch.seal === undefined) throw new Error('Missing epoch seal')
+        await expect(capturedEpoch.seal('chat', new Uint8Array([1]))).rejects.toThrow(
+          'app anchor unavailable after failed epoch advance',
+        )
+        return
+      }
+      await publish(f.commit)
+      await peer.replay()
+      expect(f.access.epoch()).toBe(epoch + 1)
+      await publish(await buildRealCommit(f.group, { removes: 0 }))
+      await peer.replay()
+      expect((await f.store.readEvidence()).terminal).toBe(true)
+    } finally {
+      await peer.dispose()
+      await peer.drained()
+    }
+  },
+)
 
 test('received admission is revalidated after portable asynchronous write preparation', async () => {
   const f = await portable(true)

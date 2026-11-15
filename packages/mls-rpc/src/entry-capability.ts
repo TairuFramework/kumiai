@@ -74,7 +74,7 @@ export type ClosingReason = 'terminal' | 'switch' | 'readmission' | 'delete' | '
 export type ClosingMutation = { mutationID: string }
 export type ClosingDomain = { states: Array<GroupStateRecord>; lifetime: GroupLifetime | null }
 export type ClosingPreparation = {
-  /** Forget only a proven-unsubmitted attempt's volatile expectations. */
+  /** Forget this attempt's expectations only after its fence refusal and ownership release. */
   discard(mutationID: string): void
   freeze<TPrepared extends Prepared<unknown>>(request: {
     source: GroupKey

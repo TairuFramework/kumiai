@@ -1015,7 +1015,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                     topic.topicID,
                     record.frame.position,
                     record.frame.id,
-                    new Error('Saved app record is beyond the hub log head'),
+                    new Error('Hub has no log for saved record; delivering from saved plaintext'),
                     'missing-log',
                   )
                   traverseDelivery(topic.topicID, record.frame.position)

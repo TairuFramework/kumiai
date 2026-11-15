@@ -2301,10 +2301,7 @@ export function createGroupPeerWithControlWalk<
       return advanced
     } catch (error) {
       if (safetyRefusal(error) || safetyHold() !== null) throw error
-      if (
-        error instanceof EvictionRefused ||
-        (error instanceof Error && error.name === 'SubmissionFenceError')
-      ) {
+      if (error instanceof EvictionRefused) {
         // Admission and write-tick refusal prove that no ratchet was submitted.
         try {
           await resolveAnchorRotation({ port, knownUnlanded: true })

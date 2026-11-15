@@ -93,6 +93,11 @@ export function ownerAttemptCallback<T>(attempt: OwnerAttempt, fn: () => T): T {
 const failureSignals = new WeakMap<OwnerEntry, AbortSignal>()
 
 const submissionHooks = new WeakMap<OwnerEntry, Array<SubmitHook>>()
+const fenceRefusals = new WeakSet<OwnerAttempt>()
+
+export function ownerAttemptFenceRefused(attempt: OwnerAttempt): boolean {
+  return fenceRefusals.has(attempt)
+}
 
 export function takeOwnerSubmitHooks(entry: OwnerEntry): Array<SubmitHook> {
   return submissionHooks.get(entry)?.splice(0) ?? []
@@ -534,7 +539,23 @@ export function createOwnerQueues(options?: {
           register(afterRelease, fn)
         },
         onSubmit(hook) {
-          register(submitHooks, hook)
+          const attempt = currentAttempt.attempt
+          const validate = hook.validate
+          register(submitHooks, {
+            ...hook,
+            ...(validate === undefined
+              ? {}
+              : {
+                  validate(context) {
+                    try {
+                      validate(context)
+                    } catch (error) {
+                      fenceRefusals.add(attempt)
+                      throw error
+                    }
+                  },
+                }),
+          })
         },
         onCommit(fn) {
           register(commits, fn)

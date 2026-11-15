@@ -7,7 +7,12 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
 import * as appFrame from '../src/app-frame.js'
-import { type AppDeliveryStalled, createAppLane, frameID } from '../src/app-lane.js'
+import {
+  type AppDeliveryResumed,
+  type AppDeliveryStalled,
+  createAppLane,
+  frameID,
+} from '../src/app-lane.js'
 import type { SafetyHold } from '../src/control/safety.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import { createDeliveryWalk } from '../src/delivery-walk.js'
@@ -32,6 +37,7 @@ function fixture(
     claim?: (record: PendingAppFrame, invoke: () => Promise<void>) => Promise<boolean>
     handler?: () => Promise<void>
     onAppDeliveryStalled?: (event: AppDeliveryStalled) => void
+    onAppDeliveryResumed?: (event: AppDeliveryResumed) => void
   } = {},
 ) {
   vi.useFakeTimers()
@@ -117,6 +123,7 @@ function fixture(
       // Tests drive each pull explicitly, including continuations.
       scheduleDrain: async () => {},
       onAppDeliveryStalled: options.onAppDeliveryStalled,
+      onAppDeliveryResumed: options.onAppDeliveryResumed,
       ...(options.claim === undefined ? {} : { claimOpened: options.claim }),
       deliver: async (record) => {
         seen.push(record.frame.position)
@@ -917,7 +924,12 @@ test.each([null, position(10)])(
   'unreachable saved record reports missing log and releases later records (head=%s)',
   async (head) => {
     const notice = vi.fn()
-    const f = fixture({ segments: true, onAppDeliveryStalled: notice })
+    const resumed = vi.fn()
+    const f = fixture({
+      segments: true,
+      onAppDeliveryStalled: notice,
+      onAppDeliveryResumed: resumed,
+    })
     const saved = await f.stage(await f.make(20))
     const later = await f.make(5, 2)
     await f.stage(later, 2)
@@ -936,6 +948,15 @@ test.each([null, position(10)])(
       }),
     )
     expect(notice).toHaveBeenCalledTimes(1)
+    expect(resumed).toHaveBeenCalledTimes(1)
+    expect(resumed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'chat',
+        topicID: saved.frame.topicID,
+        position: position(20),
+        settlement: 'resumed',
+      }),
+    )
   },
 )
 

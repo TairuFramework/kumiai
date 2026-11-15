@@ -1,9 +1,12 @@
 import { commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
 import { asLogPosition } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { ClosingPreparation } from '../src/entry-capability.js'
-import { SubmissionFenceError } from '../src/persistence-errors.js'
+import { memoryFaults } from '../src/memory-faults.js'
+import { GroupStateConflictError, SubmissionFenceError } from '../src/persistence-errors.js'
+import type { PendingCommitFault } from '../src/persistence-types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { testAdmission } from './fixtures/admission.js'
 import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
@@ -130,6 +133,11 @@ test('discarded closing expectation lets the next attempt freeze fresh', async (
         })
       },
       async (stores, value) => {
+        stores.tx.onRollback(() => {
+          if (preparation === undefined) throw new Error('Missing closing preparation')
+          const current = preparation
+          expect.soft(() => current.discard('closing-attempt')).toThrow(GroupStateConflictError)
+        })
         stores.tx.onSubmit({
           validate: () => {
             if (abort) throw refusal
@@ -141,17 +149,125 @@ test('discarded closing expectation lets the next attempt freeze fresh', async (
   await expect(run(true)).rejects.toBe(refusal)
   expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ terminal: false })
   if (preparation === undefined) throw new Error('Missing closing preparation')
-  const discard = Reflect.get(preparation, 'discard')
-  expect(discard).toBeTypeOf('function')
-  if (typeof discard !== 'function') throw new Error('Missing discard')
-  discard('unrelated-attempt')
+  const aborted = preparation
+  expect(() => aborted.discard('unrelated-attempt')).toThrow(GroupStateConflictError)
+  await f.entry.run(
+    { groupID: f.seed.key.groupID, mutationID: 'unrelated-preparation' },
+    async (reads, closing) => {
+      expect(() => closing.discard('closing-attempt')).toThrow(GroupStateConflictError)
+      return { expected: await reads.lifetime(), value: undefined }
+    },
+    async () => {},
+  )
   await f.save('progress')
   await expect(run(false)).rejects.toThrow('Closing rollback retry source or domain moved')
-  discard('closing-attempt')
-  discard('closing-attempt')
+  expect(() => aborted.discard('closing-attempt')).not.toThrow()
+  expect(() => aborted.discard('closing-attempt')).not.toThrow()
   await expect(run(false)).resolves.toBeUndefined()
   expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ terminal: true })
+  // An older refusal cannot erase the replacement attempt's expectations under the same ID.
+  expect(() => aborted.discard('closing-attempt')).toThrow(GroupStateConflictError)
 })
+
+for (const outcome of ['commit', 'rollback'] as const) {
+  test(`discard refuses ambiguous and after-submit outcomes (${outcome})`, async () => {
+    const f = await sourceExecutorFixture()
+    const submitted = defer<PendingCommitFault>()
+    let preparation: ClosingPreparation | undefined
+    let arm = true
+    const run = () =>
+      f.entry.run(
+        { groupID: f.seed.key.groupID, mutationID: 'submitted-closing' },
+        async (reads, closing) => {
+          preparation = closing
+          const record = await reads.state(1)
+          if (record === null || record.deleted) throw new Error('Missing state')
+          const state = { ...record, terminal: true, version: record.version + 1 }
+          const prepared = await closing.freeze({
+            source: f.seed.key,
+            reason: 'terminal',
+            prepared: { expected: await reads.lifetime(), value: { state } },
+            domain: { states: [state], lifetime: null },
+          })
+          expect.soft(() => closing.discard('submitted-closing')).toThrow(GroupStateConflictError)
+          return prepared
+        },
+        async (stores, value) => {
+          if (preparation === undefined) throw new Error('Missing closing preparation')
+          const current = preparation
+          expect.soft(() => current.discard('submitted-closing')).toThrow(GroupStateConflictError)
+          await stores.incarnation(1).state.save(value.state)
+          if (arm) {
+            arm = false
+            submitted.resolve(memoryFaults(f.db).rejectCommitPending())
+          }
+        },
+      )
+    const applied = run()
+    void applied.catch(() => {})
+    const fault = await submitted.promise
+    let finished = false
+    try {
+      await fault.rejected
+      if (preparation === undefined) throw new Error('Missing closing preparation')
+      const ambiguous = preparation
+      expect.soft(() => ambiguous.discard('submitted-closing')).toThrow(GroupStateConflictError)
+      await fault.finish(outcome)
+      finished = true
+      const result = await applied.catch((error: unknown) => error)
+      expect(() => ambiguous.discard('submitted-closing')).toThrow(GroupStateConflictError)
+      if (outcome === 'rollback') {
+        expect(result).toBeInstanceOf(Error)
+        await f.save('progress')
+        await expect(run()).rejects.toThrow('Closing rollback retry source or domain moved')
+      } else {
+        expect(result).toBeUndefined()
+        expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ terminal: true })
+        await expect(run()).rejects.toBeInstanceOf(GroupStateConflictError)
+      }
+    } finally {
+      if (!finished) await fault.finish(outcome)
+      await applied.catch(() => {})
+    }
+  })
+}
+
+test.each(['work', 'before-commit'] as const)(
+  'discard refuses an ordinary %s failure and preserves changed-source guards',
+  async (phase) => {
+    const f = await sourceExecutorFixture()
+    let preparation: ClosingPreparation | undefined
+    const run = () =>
+      f.entry.run(
+        { groupID: f.seed.key.groupID, mutationID: 'ordinary-closing' },
+        async (reads, closing) => {
+          preparation = closing
+          const record = await reads.state(1)
+          if (record === null || record.deleted) throw new Error('Missing state')
+          const state = { ...record, terminal: true, version: record.version + 1 }
+          return closing.freeze({
+            source: f.seed.key,
+            reason: 'terminal',
+            prepared: { expected: await reads.lifetime(), value: { state } },
+            domain: { states: [state], lifetime: null },
+          })
+        },
+        async (stores, value) => {
+          await stores.incarnation(1).state.save(value.state)
+          if (phase === 'work') throw new Error('Ordinary work failure')
+          memoryFaults(f.db).failNext('before-commit')
+        },
+      )
+    await expect(run()).rejects.toThrow(
+      phase === 'work' ? 'Ordinary work failure' : 'Injected before-commit failure',
+    )
+    if (preparation === undefined) throw new Error('Missing closing preparation')
+    const failed = preparation
+    expect(() => failed.discard('ordinary-closing')).toThrow(GroupStateConflictError)
+    await f.save('progress')
+    await expect(run()).rejects.toThrow('Closing rollback retry source or domain moved')
+  },
+)
 
 for (const outcome of ['commit', 'rollback'] as const) {
   test(`ambiguous outcome keeps D7 ownership (${outcome})`, async () => {

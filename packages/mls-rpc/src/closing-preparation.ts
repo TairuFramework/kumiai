@@ -13,7 +13,7 @@ import type {
   StateMetadata,
 } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
-import type { OwnerAttempt, OwnerEntry } from './owner-queue.js'
+import { type OwnerAttempt, type OwnerEntry, ownerAttemptFenceRefused } from './owner-queue.js'
 import { encodeStoredValue, physicalRecordKey } from './persistence-codec.js'
 import {
   DisplacedGroupHandleError,
@@ -43,6 +43,7 @@ type Frozen = {
   lifetime: GroupLifetime
   reason: ClosingReason
   mutationID: string
+  expectation: ClosingExpectation
   consumed: boolean
   captures: Map<string, Uint8Array>
   written: Set<number>
@@ -123,7 +124,19 @@ export function createClosingPreparation(params: {
   return {
     closing: {
       discard(mutationID) {
-        originalExpectations.get(coordinator)?.delete(JSON.stringify([request.groupID, mutationID]))
+        if (
+          issued === undefined ||
+          issued.mutationID !== mutationID ||
+          entry.phase !== 'released' ||
+          !ownerAttemptFenceRefused(attempt)
+        )
+          return conflict('Closing discard requires its released fence-refused attempt')
+        const originals = originalExpectations.get(coordinator)
+        const key = JSON.stringify([request.groupID, mutationID])
+        const current = originals?.get(key)
+        if (current !== undefined && current !== issued.expectation)
+          return conflict('Closing discard attempt superseded')
+        originals?.delete(key)
       },
       async freeze(input) {
         assertPrepare()
@@ -256,6 +269,7 @@ export function createClosingPreparation(params: {
           lifetime: copyStoredValue(lifetime),
           reason,
           mutationID: id,
+          expectation,
           captures,
           written: new Set(),
           lifetimeWritten: false,
