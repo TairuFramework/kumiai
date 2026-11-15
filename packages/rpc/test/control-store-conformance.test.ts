@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { runControlSafetyContract } from '../../rpc-conformance/src/control-safety.js'
 import type {
@@ -342,6 +342,7 @@ async function memorySafetyHost(did: string, progress = false) {
   return {
     mls,
     host,
+    commitDigest: slot.digest,
     prepareAdoption,
     prepareBuild: () =>
       host.prepareBuild(intent, async () => ({
@@ -452,12 +453,19 @@ testReportedHoldStorageConformance({
 testOwnAdmissionConformance({
   label: 'memory group MLS',
   createFixture: async () => {
-    const f = await memorySafetyHost('memory-own-admission')
+    const f = await memorySafetyHost('memory-own-admission', true)
+    let reconciled = false
+    const carry = f.mls.carryReceiveProgress
+    vi.spyOn(f.mls, 'carryReceiveProgress').mockImplementation((candidate) => {
+      carry(candidate)
+      reconciled = true
+    })
     const adopt = await f.prepareAdoption()
     return {
       adopt,
       candidateEpoch: f.mls.epoch() + 1,
-      reconciled: () => true,
+      commitDigest: f.commitDigest,
+      reconciled: () => reconciled,
       snapshot: () => f.mls.database().snapshot('memory-own-admission'),
       beforeWrite: (fn) => f.mls.database().seam('before-save', fn),
     }

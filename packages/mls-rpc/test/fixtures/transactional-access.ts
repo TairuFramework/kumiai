@@ -20,6 +20,7 @@ import {
   controlAdoptionAllowed,
   controlSafetyHeld,
   type DurableClock,
+  digestAppliedCommit,
   durableClockOf,
   type PendingAppFrame,
 } from '@kumiai/rpc'
@@ -29,7 +30,7 @@ import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../s
 import { retainsKnownEffects } from '../../src/access.js'
 import type { SaveControlBuild } from '../../src/control-build.js'
 import { controlCompatible } from '../../src/control-compat.js'
-import { decodeControlJournal } from '../../src/control-journal.js'
+import { decodeControlJournal, ownCommitTransition } from '../../src/control-journal.js'
 import { admitHandleEviction } from '../../src/eviction-report.js'
 import { sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
@@ -636,7 +637,9 @@ export async function createTransactionalAccess(
           candidate: installed,
           path: own ? 'own' : 'replacement',
           transition:
-            write?.expected?.occurrence?.payloadDigest ?? write?.mutationID ?? crypto.randomUUID(),
+            write?.expected?.journal !== undefined
+              ? ownCommitTransition(write)
+              : digestAppliedCommit(installed.state.keySchedule.epochAuthenticator),
           removal: installed.state.groupActiveState.kind === 'removedFromGroup',
           admission,
         })

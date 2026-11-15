@@ -22,14 +22,9 @@ import {
 import type { PersistContext, UnmanagedControlHandleAccess } from './access.js'
 import { copyBytes } from './bytes.js'
 import { assertSealedEntryBlob, deriveEntryKey, openEntries } from './crypto.js'
-import { captureEvictionReport } from './eviction-report.js'
+import { admitHandleEviction, captureEvictionReport } from './eviction-report.js'
 import { inboundCommitContext } from './inbound-commit.js'
 import type { LedgerEntrySlot } from './mls.js'
-import {
-  admissionAccess,
-  requireAdmission,
-  setAdmission,
-} from './registry/admission-configuration.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 
 /** Reserved by `@kumiai/mls` for its own control entries; never surfaced to a host. */
@@ -230,8 +225,6 @@ export async function processOwnedCommit(params: {
         : copyBytes(params.context.sealedEntries),
   }
   const { access, identity, entrySlot, deferNotifications } = params
-  const request = {}
-  if (params.admission !== undefined) setAdmission(request, params.admission)
   const call: SourceCryptoScope['call'] = params.sourceScope?.call ?? ((fn) => fn())
   const eligible = await access.readControl(async (scope) => {
     const group = scope.handle
@@ -312,27 +305,17 @@ export async function processOwnedCommit(params: {
         entrySlot,
         ownDID: identity.id,
         persist: (candidate, ctx) => {
-          const source = admissionAccess(access)
-          const report = reportCandidate({
+          const submit = admitHandleEviction({
+            access,
             key: eligible.key,
-            lifecycleGeneration: source.lifecycleGeneration,
+            before: group,
+            capture: reportCandidate,
             transition: digestAppliedCommit(commit),
             path: 'received',
             candidate,
             removal: candidate.state.groupActiveState.kind === 'removedFromGroup',
+            admission: params.admission,
           })
-          let submit: PersistContext['submit']
-          if (report.removal || report.evicted.length !== 0) {
-            const admission = requireAdmission(request, report, source.mode)
-            const token = admission.admit(report)
-            if (token === null) throw new EvictionRefused(report)
-            if (source.mode !== 'unobligated')
-              submit = {
-                validate(context) {
-                  if (!admission.validate(token, context)) throw new EvictionRefused(report)
-                },
-              }
-          }
           return persist(
             candidate,
             inboundCommitContext(

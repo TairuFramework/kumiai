@@ -1,5 +1,10 @@
 import { decodeClientState, type MemberCredential } from '@kumiai/mls'
-import type { AdoptionExpected, LogPosition } from '@kumiai/rpc'
+import {
+  type AdoptionExpected,
+  type AdoptionWrite,
+  digestAppliedCommit,
+  type LogPosition,
+} from '@kumiai/rpc'
 
 import { decodeStoredValue, encodeStoredValue } from './persistence-codec.js'
 
@@ -71,4 +76,15 @@ export function decodeControlJournal(bytes: Uint8Array): ControlJournal {
   const value = decodeStoredValue(bytes)
   assertJournal(value)
   return value
+}
+
+/** The attempt ID and occurrence payload are not the commit's semantic identity. */
+export function ownCommitTransition(write: AdoptionWrite): string {
+  const bytes = write.expected?.journal
+  if (bytes === undefined) throw new TypeError('Own adoption requires a journal')
+  const journal = decodeControlJournal(bytes)
+  return (
+    write.changes.putApplied?.find((row) => row.epoch === journal.source.identity?.epoch)?.digest ??
+    digestAppliedCommit(journal.candidate)
+  )
 }

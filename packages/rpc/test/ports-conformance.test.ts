@@ -19,6 +19,7 @@ import { expect, test } from 'vitest'
 
 import { testReplacementAdmissionConformance } from '../../rpc-conformance/src/group-mls.js'
 import type { AppOutbox } from '../src/app-outbox.js'
+import { digestAppliedCommit } from '../src/classify.js'
 import {
   type GroupCrypto,
   type GroupMLS,
@@ -724,6 +725,7 @@ testReplacementAdmissionConformance({
       install: (admission) =>
         pending.onAccepted(() => ({ mutationID: requestID, changes: {} }), admission),
       readable: [mls.epoch()],
+      transition: digestAppliedCommit(pending.candidateIdentity.authenticator),
       snapshot: () => mls.database().snapshot('replacement-admission'),
       beforeWrite: (fn) => mls.database().seam('before-save', fn),
     }

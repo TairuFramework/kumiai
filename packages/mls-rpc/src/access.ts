@@ -27,6 +27,7 @@ import {
 } from '@kumiai/rpc'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
+import { ownCommitTransition } from './control-journal.js'
 import { propagateDurableClock } from './durable-clock.js'
 import { admitHandleEviction } from './eviction-report.js'
 import { DisplacedGroupHandleError, SubmissionFenceError } from './persistence-errors.js'
@@ -215,7 +216,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         candidate: handle,
         admission,
         transition: own
-          ? (write.expected?.occurrence?.payloadDigest ?? write.mutationID)
+          ? ownCommitTransition(write)
           : digestAppliedCommit(handle.state.keySchedule.epochAuthenticator),
         path: own ? 'own' : 'replacement',
         removal: handle.state.groupActiveState.kind === 'removedFromGroup',

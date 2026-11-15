@@ -43,7 +43,11 @@ import {
 } from '../access.js'
 import { currentCheckpointFact, prepareCheckpointInstallation } from '../checkpoint-capture.js'
 import { controlCompatible } from '../control-compat.js'
-import { type ControlJournal, decodeControlJournal } from '../control-journal.js'
+import {
+  type ControlJournal,
+  decodeControlJournal,
+  ownCommitTransition,
+} from '../control-journal.js'
 import { controlBuildContexts } from '../control-write-context.js'
 import { groupDurableVersion } from '../durable-clock.js'
 import { type EntryCapability, type EntryReads, entryReadsAttempt } from '../entry-capability.js'
@@ -814,8 +818,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       before: handle,
                       candidate: destination,
                       path: 'own',
-                      transition:
-                        proposed.expected.occurrence?.payloadDigest ?? proposed.mutationID,
+                      transition: ownCommitTransition(proposed),
                       removal: destination.state.groupActiveState.kind === 'removedFromGroup',
                       admission: admission ?? admissionOf(input),
                     })

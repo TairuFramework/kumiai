@@ -188,3 +188,5 @@ Unobligated portable hosts retain two-argument persistence compatibility. Fence 
 
 Admit own eviction after receive-progress reconciliation and before persistence. Own refusal preserves the saved journal, slot, cursor and publication evidence.
 Confirmed portable recovery replacement admits every readable source epoch, validates at submission and keeps the same candidate pending on refusal.
+
+`RegistryHandleAccess.adopt` fails closed with `AdmissionMissingError` when an evicting own adoption omits admission.

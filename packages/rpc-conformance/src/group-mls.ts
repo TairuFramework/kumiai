@@ -581,6 +581,7 @@ export function testReplacementAdmissionConformance(params: {
     install(admission: ConformanceAdmissionContext): Promise<unknown>
     snapshot(): Promise<unknown>
     readable: Array<number>
+    transition: string
     beforeWrite(fn: () => void): void
     dispose?(): void | Promise<void>
   }>
@@ -598,6 +599,7 @@ export function testReplacementAdmissionConformance(params: {
         expect(admit).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({
             path: 'replacement',
+            transition: f.transition,
             evicted: f.readable,
           }),
         )
@@ -644,11 +646,11 @@ export function testReplacementAdmissionConformance(params: {
           })
           .catch((error: unknown) => error)
         expect(validate).toHaveBeenCalledTimes(1)
-        expect(result).toSatisfy((value: unknown) =>
-          value instanceof Error
-            ? value.name === 'EvictionRefused'
-            : typeof value === 'object' && value !== null && 'prerequisite' in value,
-        )
+        expect(result).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
         expect(await f.snapshot()).toEqual(before)
       } finally {
         await f.dispose?.()

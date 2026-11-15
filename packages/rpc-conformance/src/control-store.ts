@@ -332,6 +332,9 @@ export function testOwnAdmissionConformance(params: {
     adopt(admission: ConformanceAdmissionContext): Promise<unknown>
     snapshot(): Promise<unknown>
     candidateEpoch: number
+    commitDigest: string
+    /** Generic managed batch prepare results cannot be replaced with a different result type. */
+    writeTickRefusal?: 'result' | 'throws'
     reconciled(): boolean
     beforeWrite(fn: () => void): void
     dispose?(): void | Promise<void>
@@ -348,7 +351,11 @@ export function testOwnAdmissionConformance(params: {
         const admit = vi.fn((report: ConformanceEvictionReport) => {
           expect(f.reconciled(), 'receive progress reconciled before admission').toBe(true)
           expect(writes, 'admission precedes persist').toBe(0)
-          expect(report).toMatchObject({ path: 'own', toEpoch: f.candidateEpoch })
+          expect(report).toMatchObject({
+            path: 'own',
+            toEpoch: f.candidateEpoch,
+            transition: f.commitDigest,
+          })
           return null
         })
         expect(await f.adopt({ admit, validate: () => true })).toMatchObject({
@@ -372,6 +379,34 @@ export function testOwnAdmissionConformance(params: {
           prerequisite: { kind: 'app-drain' },
         })
         expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('own transition is the commit digest across refusal and retry', async () => {
+      const f = await params.createFixture()
+      try {
+        const transitions: Array<string> = []
+        let refuse = true
+        const admission: ConformanceAdmissionContext = {
+          admit: (report) => {
+            transitions.push(report.transition)
+            return refuse
+              ? null
+              : {
+                  ...report,
+                  basis: 'coverage',
+                  version: 0,
+                  observationHealth: 0,
+                  durable: { writeVersion: 0, retainedIngress: 0 },
+                }
+          },
+          validate: () => true,
+        }
+        expect(await f.adopt(admission)).toMatchObject({ prerequisite: { kind: 'app-drain' } })
+        refuse = false
+        expect(await f.adopt(admission)).toBe('installed')
+        expect(transitions).toEqual([f.commitDigest, f.commitDigest])
       } finally {
         await f.dispose?.()
       }
@@ -401,11 +436,14 @@ export function testOwnAdmissionConformance(params: {
           })
           .catch((error: unknown) => error)
         expect(validate).toHaveBeenCalledTimes(1)
-        expect(result).toSatisfy((value: unknown) =>
-          value instanceof Error
-            ? value.name === 'EvictionRefused'
-            : typeof value === 'object' && value !== null && 'prerequisite' in value,
-        )
+        if (f.writeTickRefusal === 'throws')
+          expect(result).toMatchObject({ name: 'EvictionRefused' })
+        else
+          expect(result).toMatchObject({
+            applied: false,
+            advanced: false,
+            prerequisite: { kind: 'app-drain' },
+          })
         expect(await f.snapshot()).toEqual(before)
       } finally {
         await f.dispose?.()

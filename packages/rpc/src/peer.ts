@@ -2299,6 +2299,11 @@ export function createGroupPeerWithControlWalk<
       return advanced
     } catch (error) {
       if (safetyRefusal(error) || safetyHold() !== null) throw error
+      if (error instanceof EvictionRefused) {
+        // Admission and write-tick refusal prove that no ratchet was submitted.
+        await resolveAnchorRotation({ port, knownUnlanded: true })
+        throw error
+      }
       try {
         if (await observe()) await resolveAnchorRotation({ port })
       } catch (repairError) {
@@ -4216,10 +4221,18 @@ export function createGroupPeerWithControlWalk<
                 },
                 admission,
               )
+              if (typeof adoptionResult.value === 'object')
+                throw new EvictionRefused(adoptionResult.value.prerequisite.report)
               if (adoptionResult.value !== 'installed') throw skipped
             },
           })
         } catch (error) {
+          if (error instanceof EvictionRefused)
+            return {
+              applied: false,
+              advanced: false,
+              prerequisite: { kind: 'app-drain', report: error.report },
+            }
           if (error instanceof Error && error.name === 'SavedControlCompatibilityError') {
             await haltFork({
               kind: 'unexplained-own-commit',

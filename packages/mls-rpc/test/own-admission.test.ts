@@ -5,8 +5,11 @@ import {
   testOwnAdmissionConformance,
   testReplacementAdmissionConformance,
 } from '@kumiai/rpc-conformance'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { decodeControlJournal, ownCommitTransition } from '../src/control-journal.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import { bindAdmissionAccess } from '../src/registry/admission-configuration.js'
@@ -59,6 +62,10 @@ for (const kind of ['simple', 'transactional'] as const) {
   test(`own admission sees the reconciled candidate (${kind})`, async () => {
     const f = await ownAdmissionFixture(kind)
     const admission = refusing()
+    vi.mocked(admission.admit).mockImplementation(() => {
+      expect(f.reconciled(), 'reconciliation finished at admission').toBe(true)
+      return null
+    })
     await f.adopt(admission)
     expect(f.reconciled()).toBe(true)
     expect(admission.admit).toHaveBeenCalledWith(
@@ -173,6 +180,7 @@ async function replacement(mode: 'real-mls' | 'double' = 'real-mls') {
     store,
     install,
     readable,
+    transition: digestAppliedCommit(pending.candidateIdentity.authenticator),
     snapshot: async () => structuredClone(store.snapshot()),
     beforeWrite: (fn: () => void) => {
       store.beforeWrite = fn
@@ -187,17 +195,30 @@ for (const mode of ['real-mls', 'double'] as const)
   })
 test('replacement refused stays accepted and retries with the same recovery id', async () => {
   const f = await replacement()
-  const identity = f.pending.candidateIdentity
+  const transitions: Array<string> = []
+  const admission = refusing()
+  vi.mocked(admission.admit).mockImplementation((report) => {
+    transitions.push(report.transition)
+    return null
+  })
   const before = await f.snapshot()
-  expect(await f.install(refusing())).toMatchObject({
+  expect(await f.install(admission)).toMatchObject({
     applied: false,
     advanced: false,
     prerequisite: { kind: 'app-drain' },
   })
   expect(await f.snapshot()).toEqual(before)
-  expect(f.pending.candidateIdentity).toEqual(identity)
   expect((await f.store.control.load()).rejoin).toEqual(before.control.rejoin)
-  await f.install(admitting())
+  const retry = admitting()
+  const admit = retry.admit
+  retry.admit = (report) => {
+    transitions.push(report.transition)
+    return admit(report)
+  }
+  await f.install(retry)
+  expect(transitions).toHaveLength(2)
+  expect(transitions[1]).toBe(transitions[0])
+  expect((await f.store.control.load()).rejoin).toBeNull()
   expect(await f.mls.readEpoch()).toBe(f.pending.epoch)
 })
 
@@ -210,24 +231,27 @@ for (const mode of ['real-mls', 'double'] as const) {
   }
 }
 
-for (const gap of [false, true])
-  test(`own buffered refusal keeps anchor and never skips (gap=${gap})`, async () => {
-    const f = await managedOwnAdmissionFixture('real-mls', 'absent')
-    try {
-      const before = await f.snapshot()
-      const { result, skipped } = await f.prepareOccurrence(refusing(), gap)
-      expect(result).toMatchObject({
-        consumed: false,
-        advanced: false,
-        prerequisite: 'app-drain',
-        report: { path: 'own' },
-      })
-      expect(skipped()).toBe(0)
-      expect(await f.snapshot()).toEqual(before)
-    } finally {
-      await f.dispose()
-    }
-  })
+for (const mode of ['real-mls', 'double'] as const)
+  for (const gap of [false, true])
+    test(`own buffered refusal keeps anchor and never skips (${mode}, gap=${gap})`, async () => {
+      const f = await managedOwnAdmissionFixture(mode, 'absent')
+      try {
+        const before = await f.snapshot()
+        const writeVersion = f.clock.current()
+        const { result, skipped } = await f.prepareOccurrence(refusing(), gap)
+        expect(result).toMatchObject({
+          consumed: false,
+          advanced: false,
+          prerequisite: 'app-drain',
+          report: { path: 'own' },
+        })
+        expect(skipped()).toBe(0)
+        expect(f.clock.current(), 'refusal commits zero writes').toBe(writeVersion)
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose()
+      }
+    })
 
 test('own obligated adoption without admission fails closed', async () => {
   const f = await ownAdmissionFixture()
@@ -304,6 +328,7 @@ async function rootReplacement(mode: 'real-mls' | 'double', ownership: 'supplied
         () => ({ mutationID: requestID, changes: { deleteRejoin: true } }),
         admission,
       ),
+    transition: digestAppliedCommit(pending.candidateIdentity.authenticator),
     readable: [
       ...new Set([
         Number(member.handle.epoch),
@@ -323,3 +348,42 @@ for (const mode of ['real-mls', 'double'] as const)
       label: `root persistence / ${mode} / ownership ${ownership}`,
       createFixture: () => rootReplacement(mode, ownership),
     })
+
+for (const mode of ['real-mls', 'double'] as const)
+  for (const ownership of ['supplied', 'absent'] as const)
+    for (const kind of ['journal', 'reference'] as const)
+      test(`managed ${kind} adoption converts write-tick refusal (${mode}, ${ownership})`, async () => {
+        const f = await managedOwnAdmissionFixture(mode, ownership)
+        try {
+          const adopt = await f.prepareCommandAdopt(kind)
+          const before = await f.snapshot()
+          const context = admitting()
+          context.validate = () => false
+          expect(await adopt(context).catch((error: unknown) => error)).toMatchObject({
+            applied: false,
+            advanced: false,
+            prerequisite: { kind: 'app-drain', report: { path: 'own' } },
+          })
+          expect(await f.snapshot()).toEqual(before)
+          expect(await adopt(admitting())).toBe('installed')
+        } finally {
+          await f.dispose()
+        }
+      })
+
+test('own transition without an applied row derives from the saved candidate', async () => {
+  const f = await ownAdmissionFixture()
+  try {
+    const write = {
+      ...f.write,
+      expected: { ...(await f.expected()), journal: f.slot.journal },
+      changes: {},
+    }
+    const candidate = decodeControlJournal(f.slot.journal).candidate
+    const expected = toB64U(sha256(candidate))
+    expect(ownCommitTransition(write)).toBe(expected)
+    expect(ownCommitTransition({ ...write, mutationID: 'another-attempt' })).toBe(expected)
+  } finally {
+    f.dispose()
+  }
+})

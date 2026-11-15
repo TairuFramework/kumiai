@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { EvictionRefused } from '../src/admission.js'
 import { reportLiveBuild } from '../src/control/operations.js'
 import { forkEventID } from '../src/control/safety.js'
 import { closeControlBuild, consumeOwnOccurrence } from '../src/control/slot.js'
@@ -269,3 +270,44 @@ test.each(['landed', 'lost', 'unknown'] as const)(
     }
   },
 )
+
+test('own consumption converts a thrown eviction refusal before reporting outcomes', async () => {
+  const member = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(84))
+  peers.push(member)
+  await member.peer.replay()
+  const saved = await seedBuiltOperation(member, buildInviteCommit(member, 'guest'))
+  const before = await member.control.load()
+  const report = {
+    key: member.control.key,
+    lifecycleGeneration: 0,
+    transition: saved.slot.digest,
+    path: 'own' as const,
+    fromEpoch: 1,
+    toEpoch: 2,
+    removal: false,
+    evicted: [1],
+  }
+  const emit = vi.fn()
+  const result = await consumeOwnOccurrence(
+    {
+      control: member.control,
+      validation: member.validation,
+      adoption: {
+        adopt: async () => {
+          throw new EvictionRefused(report)
+        },
+      },
+      now: () => 1,
+      newID: () => crypto.randomUUID(),
+      emit,
+    },
+    { position: asLogPosition('000001'), payload: saved.slot.payload, senderDID: 'alice' },
+  ).catch((error: unknown) => error)
+  expect(result).toEqual({
+    applied: false,
+    advanced: false,
+    prerequisite: { kind: 'app-drain', report },
+  })
+  expect(await member.control.load()).toEqual(before)
+  expect(emit).not.toHaveBeenCalled()
+})

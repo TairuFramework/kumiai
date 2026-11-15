@@ -63,10 +63,14 @@ export function admitHandleEviction(
   params: Omit<EvictionReportParams, 'lifecycleGeneration'> & {
     access: object
     admission?: AdmissionContext
+    capture?: ReturnType<typeof captureEvictionReport>
   },
 ): SubmitHook | undefined {
   const source = admissionAccess(params.access)
-  const report = evictionReport({ ...params, lifecycleGeneration: source.lifecycleGeneration })
+  const report = (params.capture ?? captureEvictionReport(params.before))({
+    ...params,
+    lifecycleGeneration: source.lifecycleGeneration,
+  })
   if (!report.removal && report.evicted.length === 0) return
   const request = {}
   if (params.admission !== undefined) setAdmission(request, params.admission)

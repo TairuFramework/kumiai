@@ -1,5 +1,9 @@
 import { throwIfAborted } from '../abort.js'
-import type { AdmissionContext, EvictionPrerequisiteResult } from '../admission.js'
+import {
+  type AdmissionContext,
+  type EvictionPrerequisiteResult,
+  EvictionRefused,
+} from '../admission.js'
 import { DeliveredEntryCopyError } from '../ledger-entries.js'
 import { closeControlBuild } from './closure.js'
 
@@ -125,6 +129,12 @@ export async function consumeOwnOccurrence(
       deps.admission,
     )
   } catch (error) {
+    if (error instanceof EvictionRefused)
+      return {
+        applied: false,
+        advanced: false,
+        prerequisite: { kind: 'app-drain', report: error.report },
+      }
     if (!(error instanceof Error) || error.name !== 'StorageOutcomeUnknownError') throw error
     await resolveControlMutation(deps.control, mutationID, undefined, deps.signal)
     result = 'installed'

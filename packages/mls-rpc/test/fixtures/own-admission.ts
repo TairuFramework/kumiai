@@ -1,7 +1,8 @@
 import { GroupHandle } from '@kumiai/mls'
-import type { AdmissionContext } from '@kumiai/rpc'
+import type { AdmissionContext, DurableClock } from '@kumiai/rpc'
 import {
   asLogPosition,
+  closeControlBuild,
   controlBatch,
   digestAppliedCommit,
   durableClockOf,
@@ -13,8 +14,8 @@ import { expect, vi } from 'vitest'
 
 import { prepareControlOccurrence } from '../../../rpc/lib/control-prepare.js'
 import { createControlAdoptionPort } from '../../src/control-adoption.js'
-import { createControlBuildPort } from '../../src/control-build.js'
 import { bindAdmissionAccess } from '../../src/registry/admission-configuration.js'
+import { controlCommands } from '../../src/registry/source-control-commands.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import { rotationIntent } from './authoring-access.js'
 import { controlAdoptionFixture } from './control-adoption.js'
@@ -63,6 +64,7 @@ export async function ownAdmissionFixture(kind: 'simple' | 'transactional' = 'si
     ...f,
     access,
     adopt,
+    commitDigest: f.slot.digest,
     candidateEpoch: Number(f.rotation.newGroup.epoch),
     snapshot: async () => structuredClone(f.store.snapshot()),
     reconciled: () => reconciled,
@@ -122,22 +124,32 @@ export async function managedOwnAdmissionFixture(
   }
   const control = fixture.device.groups.ports(group.key).control
   await control.apply({ putOperations: [rotationIntent] }, crypto.randomUUID())
-  const build = createControlBuildPort({
-    access: group.access(),
-    control,
-    resolveBuild: async () => ({ kind: 'rotation' }),
-    now: () => 1,
-    newID: () => crypto.randomUUID(),
-  })
+  const commands = controlCommands(group.access())
+  if (commands === undefined) throw new Error('Missing managed commands')
+  const built = await commands.execute(
+    'control.build',
+    { op: rotationIntent, input: { kind: 'rotation' } },
+    { now: 1 },
+  )
   expect(
-    await build.prepareBuild(rotationIntent, async (built, entries) => ({
-      publishID: crypto.randomUUID(),
-      expectedHead: asLogPosition('1'),
-      payload: encodeHandshakeFrame({
-        kind: HANDSHAKE_KIND.commit,
-        payload: encodeCommitFrame({ commit: built.commit, sealedEntries: entries.sealed }),
-      }),
-    })),
+    await commands.execute(
+      'control.save',
+      {
+        id: built.id,
+        frame: {
+          publishID: crypto.randomUUID(),
+          expectedHead: asLogPosition('1'),
+          payload: encodeHandshakeFrame({
+            kind: HANDSHAKE_KIND.commit,
+            payload: encodeCommitFrame({
+              commit: built.built.commit,
+              sealedEntries: built.entries.sealed,
+            }),
+          }),
+        },
+      },
+      { now: 1 },
+    ),
   ).toMatchObject({ kind: 'saved' })
   const slot = (await control.load()).commitOnce
   if (slot === null) throw new Error('Missing slot')
@@ -223,6 +235,48 @@ export async function managedOwnAdmissionFixture(
       })
       return { result: result.value, skipped: () => skipped.mock.calls.length }
     },
+    clock: Reflect.get(group.access(), durableClockOf) as DurableClock,
+    prepareCommandAdopt: async (kind: 'journal' | 'reference') => {
+      const expected = (await group.access().read()).source
+      const position = asLogPosition('2')
+      const occurrence = {
+        source: expected,
+        position,
+        payloadDigest: slot.payloadDigest,
+        coverage: 'complete' as const,
+      }
+      const write = {
+        mutationID: crypto.randomUUID(),
+        expected: { ...expected, occurrence, journal: slot.journal },
+        changes: {
+          ...closeControlBuild(
+            await control.load(),
+            { kind: 'landed', position },
+            1,
+            crypto.randomUUID(),
+          ),
+          spentSource: null,
+          putApplied: [
+            {
+              epoch: slot.epoch,
+              digest: slot.digest,
+              payloadDigest: slot.payloadDigest,
+              sequenceID: position,
+              opID: slot.opID,
+              removed: false,
+            },
+          ],
+          cursor: { position, epoch: slot.epoch + 1 },
+        },
+      }
+      const port = createControlAdoptionPort({ access: group.access(), control })
+      return (admission: AdmissionContext) =>
+        kind === 'reference'
+          ? group.access().adopt({ id: built.id }, expected, write, admission)
+          : port.adopt(slot.journal, { ...expected, occurrence }, write, admission)
+    },
+    writeTickRefusal: 'throws' as const,
+    commitDigest: slot.digest,
     candidateEpoch: group.access().epoch() + 1,
     reconciled: () => reconciled,
     snapshot: () => fixture.inspectRows(),

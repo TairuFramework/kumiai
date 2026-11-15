@@ -86,7 +86,7 @@ export type MemoryGroupMLS = GroupMLS & {
   setReceiveState: (state: Uint8Array) => void
   setReceiveHistory: (history: Array<[number, { identity: string; state: Uint8Array }]>) => void
   receiveHistory: () => Array<[number, { identity: string; state: Uint8Array }]>
-  carryReceiveProgress: (candidate: MemoryGroupMLS) => void
+  carryReceiveProgress: (candidate: Pick<MemoryGroupMLS, 'serializeState' | 'restoreState'>) => void
   adoptOperation: ControlAdoptionPort['adopt']
   epoch: () => number
   /** Commits APPLIED — the ones this member was at the epoch to apply. */
@@ -1375,7 +1375,12 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             recoveryAuthenticator: toB64U(authenticator),
             freshLeaves: [...nextFreshLeaves],
           })
-          const admitted = admitCandidate(state, 'replacement', toB64U(authenticator), admission)
+          const admitted = admitCandidate(
+            state,
+            'replacement',
+            digestAppliedCommit(authenticator),
+            admission,
+          )
           if (admitted.refusal !== undefined) return admitted.refusal
           try {
             await hostDB.saveState(storageID, state, write, admitted.context)
@@ -1406,6 +1411,12 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           })
           .catch((error: unknown) => {
             accepted = undefined
+            if (error instanceof EvictionRefused)
+              return {
+                applied: false as const,
+                advanced: false as const,
+                prerequisite: { kind: 'app-drain' as const, report: error.report },
+              }
             throw error
           })
         return accepted
@@ -2270,7 +2281,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
     }
   }
 
-  return bindDurableClock(hostDB.clock(storageID), {
+  const api: MemoryGroupMLS = bindDurableClock(hostDB.clock(storageID), {
     ...(options.onSafetyChanged === undefined ? {} : { onSafetyChanged: options.onSafetyChanged }),
     ...(options.onSafetyHold === undefined ? {} : { onSafetyHold: options.onSafetyHold }),
     capturedRecovery,
@@ -2405,8 +2416,14 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             : final?.kind !== 'unknown' || obligation !== undefined)
         )
           return 'moved'
-        if (receiveState !== undefined) state = reconcileReceiveState(state)
-        const admitted = admitCandidate(state, 'own', expected.occurrence.payloadDigest, admission)
+        if (receiveState !== undefined)
+          api.carryReceiveProgress({
+            serializeState: () => state,
+            restoreState: (next) => {
+              state = next
+            },
+          })
+        const admitted = admitCandidate(state, 'own', built.digest, admission)
         if (admitted.refusal !== undefined) return admitted.refusal
         try {
           await hostDB.saveState(
@@ -2419,6 +2436,12 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             admitted.context,
           )
         } catch (error) {
+          if (error instanceof EvictionRefused)
+            return {
+              applied: false,
+              advanced: false,
+              prerequisite: { kind: 'app-drain', report: error.report },
+            }
           if (error instanceof Error && error.name === 'ControlAdoptionMovedError') return 'moved'
           if (
             !(error instanceof Error) ||
@@ -3074,6 +3097,7 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
       return recoverySecret
     },
   })
+  return api
 }
 
 export function memoryAuthenticator(mls: Pick<MemoryGroupMLS, 'authenticator'>): Uint8Array {

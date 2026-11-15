@@ -36,6 +36,7 @@ import {
   controlSafetyHeld,
   digestAppliedCommit,
   type EpochIdentity,
+  EvictionRefused,
   encodeCommitFrame,
   encodeHandshakeFrame,
   type GroupMLS,
@@ -589,6 +590,15 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
     result = await registration.batch.run(request)
   } catch (error) {
     for (const id of created) discardBuild(registration, id)
+    if (
+      (params.command === 'control.adopt' || params.command === 'control.adoptRef') &&
+      error instanceof EvictionRefused
+    )
+      return {
+        applied: false,
+        advanced: false,
+        prerequisite: { kind: 'app-drain', report: error.report },
+      } as ControlCommands[TName]['output']
     throw error
   }
   if (params.command === 'control.save') {

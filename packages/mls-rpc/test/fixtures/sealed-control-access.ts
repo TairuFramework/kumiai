@@ -6,12 +6,16 @@ import {
   restoreGroup,
   restrictCommitAuthoring,
 } from '@kumiai/mls'
-import type { AdoptionWrite, ControlStore } from '@kumiai/rpc'
-import { bindDurableClock } from '@kumiai/rpc'
+import {
+  type AdoptionWrite,
+  bindDurableClock,
+  type ControlStore,
+  digestAppliedCommit,
+} from '@kumiai/rpc'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
-import { decodeControlJournal } from '../../src/control-journal.js'
+import { decodeControlJournal, ownCommitTransition } from '../../src/control-journal.js'
 import { groupDurableVersion } from '../../src/durable-clock.js'
 import { admitHandleEviction } from '../../src/eviction-report.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
@@ -190,7 +194,9 @@ export async function createSealedControlAccess(
           candidate: next,
           path: write?.expected?.journal === undefined ? 'replacement' : 'own',
           transition:
-            write?.expected?.occurrence?.payloadDigest ?? write?.mutationID ?? crypto.randomUUID(),
+            write?.expected?.journal !== undefined
+              ? ownCommitTransition(write)
+              : digestAppliedCommit(next.state.keySchedule.epochAuthenticator),
           removal: next.state.groupActiveState.kind === 'removedFromGroup',
           admission,
         })
