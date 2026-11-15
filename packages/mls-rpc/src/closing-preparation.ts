@@ -122,6 +122,9 @@ export function createClosingPreparation(params: {
   }
   return {
     closing: {
+      discard(mutationID) {
+        originalExpectations.get(coordinator)?.delete(JSON.stringify([request.groupID, mutationID]))
+      },
       async freeze(input) {
         assertPrepare()
         if (issued !== undefined || input.prepared.closing !== undefined)

@@ -246,6 +246,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       vi.spyOn(capability, 'run').mockImplementationOnce(async (request, prepare) => {
         await capability.read(request.groupID, (reads) =>
           prepare(reads, {
+            discard() {
+              throw new Error('Read cannot discard closure')
+            },
             async freeze() {
               throw new Error('Read cannot declare closure')
             },
@@ -1381,6 +1384,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       vi.spyOn(capability, 'run').mockImplementationOnce(async (request, prepare) => {
         await capability.read(request.groupID, (reads) =>
           prepare(reads, {
+            discard() {
+              throw new Error('Read cannot discard closure')
+            },
             async freeze() {
               throw new Error('Read cannot declare closure')
             },

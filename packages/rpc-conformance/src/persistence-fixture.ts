@@ -401,6 +401,7 @@ export type ConformanceClosingDomain = {
   lifetime: ConformanceGroupLifetime | null
 }
 export type ConformanceClosingPreparation = {
+  discard(mutationID: string): void
   freeze<TPrepared extends ConformancePrepared<unknown>>(request: {
     source: ConformanceGroupKey
     reason: 'terminal' | 'switch' | 'readmission' | 'delete' | 'successor'

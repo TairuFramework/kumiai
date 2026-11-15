@@ -75,7 +75,7 @@ export type AppDeliveryStalled = {
   topicID: string
   position: string
   error: Error
-  reason?: 'unknown-protocol' | 'future-epoch'
+  reason?: 'unknown-protocol' | 'future-epoch' | 'missing-log'
 }
 
 export type AppDeliveryResumed = Omit<AppDeliveryStalled, 'error'> & {
@@ -1009,8 +1009,17 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                   !isWalkExempt(record) &&
                   (result.head === null ||
                     compareLogPositions(result.head, record.frame.position) < 0)
-                )
+                ) {
+                  reportBlocked(
+                    record.frame.protocol,
+                    topic.topicID,
+                    record.frame.position,
+                    record.frame.id,
+                    new Error('Saved app record is beyond the hub log head'),
+                    'missing-log',
+                  )
                   traverseDelivery(topic.topicID, record.frame.position)
+                }
               }
             }
             deliveryWalk.fetched(topic.topicID, result.head)

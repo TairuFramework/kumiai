@@ -7,7 +7,7 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
 import * as appFrame from '../src/app-frame.js'
-import { createAppLane, frameID } from '../src/app-lane.js'
+import { type AppDeliveryStalled, createAppLane, frameID } from '../src/app-lane.js'
 import type { SafetyHold } from '../src/control/safety.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import { createDeliveryWalk } from '../src/delivery-walk.js'
@@ -31,6 +31,7 @@ function fixture(
     segments?: boolean
     claim?: (record: PendingAppFrame, invoke: () => Promise<void>) => Promise<boolean>
     handler?: () => Promise<void>
+    onAppDeliveryStalled?: (event: AppDeliveryStalled) => void
   } = {},
 ) {
   vi.useFakeTimers()
@@ -115,6 +116,7 @@ function fixture(
       scheduleDelivery: (start) => starts.push(start),
       // Tests drive each pull explicitly, including continuations.
       scheduleDrain: async () => {},
+      onAppDeliveryStalled: options.onAppDeliveryStalled,
       ...(options.claim === undefined ? {} : { claimOpened: options.claim }),
       deliver: async (record) => {
         seen.push(record.frame.position)
@@ -910,6 +912,32 @@ test('unknown-protocol restored records remain pending without registering a wal
   await f.lane.dropFrame(record.frame.topicID, record.frame.position)
   expect(f.rows.size).toBe(0)
 })
+
+test.each([null, position(10)])(
+  'unreachable saved record reports missing log and releases later records (head=%s)',
+  async (head) => {
+    const notice = vi.fn()
+    const f = fixture({ segments: true, onAppDeliveryStalled: notice })
+    const saved = await f.stage(await f.make(20))
+    const later = await f.make(5, 2)
+    await f.stage(later, 2)
+    if (head !== null) f.heads.set(f.topic(1), head)
+    f.messages.set(f.topic(2), [later])
+    await f.lane.deliver()
+    await f.workers()
+    expect(f.seen).toEqual([position(20), position(5)])
+    expect(f.rows.size).toBe(0)
+    expect(notice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        protocol: 'chat',
+        topicID: saved.frame.topicID,
+        position: position(20),
+        reason: 'missing-log',
+      }),
+    )
+    expect(notice).toHaveBeenCalledTimes(1)
+  },
+)
 
 test('completion releases a withdrawn expired frontier without another pull', async () => {
   const release = defer<void>()

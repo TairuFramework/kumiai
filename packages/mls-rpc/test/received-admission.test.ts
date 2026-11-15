@@ -1018,7 +1018,11 @@ for (const ownership of ['supplied', 'absent'] as const) {
       const outcome = await f.mls
         .processCommit({ ...f.input, admission })
         .catch((error: unknown) => error)
-      expect(outcome).toMatchObject({ name: 'EvictionRefused' })
+      expect(outcome).toMatchObject({
+        applied: false,
+        advanced: false,
+        prerequisite: { kind: 'app-drain', report: expect.objectContaining({ path: 'received' }) },
+      })
       expect(admission.validate).toHaveBeenCalledTimes(1)
       expect(await f.f.inspectRows()).toEqual(before)
     } finally {

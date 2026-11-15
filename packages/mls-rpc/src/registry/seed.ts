@@ -280,6 +280,7 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
             const prepared = await prepare(
               reads.group,
               {
+                discard: closing.discard,
                 freeze: (request) =>
                   closing.freeze({
                     ...request,

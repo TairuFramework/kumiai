@@ -72,6 +72,88 @@ function admission() {
   }
 }
 
+test.each(['EvictionRefused', 'SubmissionFenceError'] as const)(
+  'portable fence abort clears anchor.pending (%s)',
+  async (name) => {
+    const gate = admission()
+    const hub = new FakeHub()
+    const member = makeMLSPeer(hub, 'alice', secret, {
+      mls: createMemoryGroupMLS({
+        groupID: 'portable-fence-abort',
+        localDID: 'alice',
+        recoverySecret: secret,
+        epoch: 2,
+        members: ['alice', 'bob'],
+        retainKeysForEpochs: 0,
+      }),
+    })
+    peers.push(member)
+    await member.peer.replay()
+    const built = await seedBuiltOperation(member, buildLedgerCommit(member, []))
+    await hub.publish({
+      topicID: commitTopic(secret),
+      senderDID: 'alice',
+      payload: built.slot.payload,
+      retain: 'log',
+    })
+    const before = await member.anchorStore.load()
+    const beforeState = await member.database.loadState(member.control.key.groupID)
+    let refuse = true
+    let validations = 0
+    let sealed = false
+    let sealing: Promise<void> | undefined
+    member.database.bindTransactions(async (_groupID, work) =>
+      work(async (_record, publish, context) => {
+        if (context !== undefined) {
+          validations++
+          if (refuse) {
+            if (sealing === undefined) {
+              if (capturedEpoch.seal === undefined) throw new Error('Missing ephemeral seal')
+              sealing = capturedEpoch.seal('chat', new Uint8Array([1])).then(() => {
+                sealed = true
+              })
+              void sealing.catch(() => {})
+              expect(sealed, 'seal waits behind the tentative anchor').toBe(false)
+            }
+            if (name === 'SubmissionFenceError') {
+              // A portable provider rejects synchronously at its atomic write boundary.
+              const error = new Error('Submission fence refused')
+              error.name = name
+              throw error
+            }
+            const validate = gate.context.validate
+            gate.context.validate = () => false
+            try {
+              context.fence()
+            } finally {
+              gate.context.validate = validate
+            }
+          } else context.fence()
+        }
+        publish()
+      }),
+    )
+    gate.allow()
+    const result = await member.controlWalk.walkCommits().catch((error: unknown) => error)
+    if (name === 'SubmissionFenceError') expect(result).toMatchObject({ name })
+    else expect(result).toBe(false)
+    expect(validations).toBeGreaterThan(0)
+    expect(await member.database.loadState(member.control.key.groupID)).toEqual(beforeState)
+    expect((await member.anchorStore.load())?.pending).toBeUndefined()
+    expect(await member.anchorStore.load()).toEqual(before)
+    expect(capturedEpoch.sealError?.()).toBeUndefined()
+    if (capturedEpoch.seal === undefined) throw new Error('Missing ephemeral seal')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(sealed, 'known-unlanded abort releases the seal barrier').toBe(true)
+    await sealing
+    await capturedEpoch.seal('chat', new Uint8Array([1]))
+    refuse = false
+    expect(await member.controlWalk.walkCommits()).toBe(true)
+    expect(member.mls.epoch()).toBe(3)
+    expect((await member.control.load()).commitOnce).toBeNull()
+  },
+)
+
 for (const route of ['own walk', 'operation adoption'] as const)
   for (const thrown of [false, true])
     test(`${route} refusal restores anchor and releases delivery (throws=${thrown})`, async () => {

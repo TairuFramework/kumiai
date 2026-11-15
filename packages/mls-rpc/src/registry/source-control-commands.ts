@@ -591,7 +591,9 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
   } catch (error) {
     for (const id of created) discardBuild(registration, id)
     if (
-      (params.command === 'control.adopt' || params.command === 'control.adoptRef') &&
+      (params.command === 'control.processCommit' ||
+        params.command === 'control.adopt' ||
+        params.command === 'control.adoptRef') &&
       error instanceof EvictionRefused
     )
       return {
