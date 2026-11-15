@@ -31,3 +31,5 @@ Verify ordered, once-only submission hooks, validation rollback, non-vetoing clo
 
 Require two-stage own admission, exact replacement eviction reports, unchanged durable state on refusal and write-tick validation.
 Exercise real MLS and strict doubles across portable and managed ownership contexts.
+
+Require managed own-adoption callers to translate whole-attempt eviction refusal into an app-drain prerequisite.

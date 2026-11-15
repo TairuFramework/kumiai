@@ -35,6 +35,7 @@ export type DrainAttemptParams = {
   ) => Promise<HubFetchTopicResult>
   deadlineMs: number
   reservation: DrainReservation
+  stageAllowed?: () => boolean
   stage: (occurrence: Occurrence) => Promise<'staged' | 'settled'>
   /** With several evicted epochs, return the frame's exact epoch. */
   classify: (message: StoredMessage) => DrainClassification
@@ -101,6 +102,7 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
     prefixUnknown,
   })
   const stageHeld = async () => {
+    if (!state.active() || params.stageAllowed?.() === false) return
     for (const retained of state.retained()) {
       const id = JSON.stringify([retained.position, frameID(retained.topicID, retained.bytes)])
       if (!obligation.occurrences.has(id)) obligation.occurrences.set(id, retained)
@@ -112,7 +114,7 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
     }
   }
   const observe = (page: HubFetchTopicResult, ticket: IntakeRequest) => {
-    if (!Array.isArray(page?.messages)) return
+    if (!state.active() || !Array.isArray(page?.messages)) return
     let observerFailed = false
     for (const message of page.messages) {
       if (
@@ -205,6 +207,7 @@ export async function runDrainAttempt(params: DrainAttemptParams): Promise<Drain
     }
     targetHead ??= response.head
     previousHead = response.head
+    if (!state.active()) return result({ kind: 'continue', reason: 'budget', frontier })
     try {
       await stageHeld()
     } catch {

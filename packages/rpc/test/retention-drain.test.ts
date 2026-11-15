@@ -1,0 +1,1039 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { encodeEventFrame } from '@kumiai/broadcast'
+import type { HubFetchTopicParams, HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import type { CoverageToken, EvictionReport } from '../src/admission.js'
+import { encodeAppAAD } from '../src/app-aad.js'
+import * as laneModule from '../src/app-lane.js'
+import { createAppLane, type DrainAuthority } from '../src/app-lane.js'
+import type { PendingAppFrame } from '../src/crypto.js'
+import * as coordinatorModule from '../src/drain-coordinator.js'
+import { createDrainCoordinator } from '../src/drain-coordinator.js'
+import type { Obligation } from '../src/drain-obligations.js'
+import { createDrainReservation } from '../src/drain-reservation.js'
+import * as traversalModule from '../src/drain-traversal.js'
+import { runDrainAttempt } from '../src/drain-traversal.js'
+import { createHostBoundary, peerHostFields, wrapPeerHost } from '../src/host-boundary.js'
+import { createHubMux } from '../src/hub-mux.js'
+import { createIntakeBudget } from '../src/intake-budget.js'
+import { createRetainedIngress } from '../src/retained-ingress.js'
+import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { testAppLaneParams } from './fixtures/app-lane.js'
+import { publishNextCommit } from './fixtures/commits.js'
+import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
+import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
+import { FakeHub } from './fixtures/fake-hub.js'
+import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
+import { chat, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+
+const peers: Array<TestPeer> = []
+afterEach(async () => {
+  await Promise.all(
+    peers.splice(0).map(async ({ peer }) => {
+      await peer.dispose()
+      await peer.drained()
+    }),
+  )
+  vi.restoreAllMocks()
+})
+
+test('fetch failure stays pending, never drops; serving frames resumes without a push', async () => {
+  const secret = new Uint8Array(32).fill(191)
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
+  class Hub extends DurableFakeHub {
+    fail = false
+    override async fetchTopic(params: HubFetchTopicParams): Promise<HubFetchTopicResult> {
+      if (this.fail && params.topicID === topicID) throw new Error('app log offline')
+      return super.fetchTopic(params)
+    }
+  }
+  const hub = new Hub()
+  const records = new Map<string, PendingAppFrame>()
+  const reader = createFakeCrypto({
+    epoch: 1,
+    localDID: 'bob',
+    retainedEpochs: 4,
+    pending: {
+      persistOpened: async (_state, record) => {
+        records.set(record.frame.id, record)
+      },
+      list: async () => [...records.values()],
+      complete: async (id) => {
+        records.delete(id)
+      },
+    },
+  })
+  const seen = vi.fn()
+  const bob = makeMLSPeer(hub, 'bob', secret, { crypto: reader, handlers: { 'chat/posted': seen } })
+  peers.push(bob)
+  await bob.peer.replay()
+  hub.detach('bob')
+  hub.fail = true
+  await hub.publish({
+    topicID,
+    senderDID: 'alice',
+    retain: 'log',
+    payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'retained' } }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    }),
+  })
+  const author = createMemoryGroupMLS({ recoverySecret: secret })
+  author.restoreState(bob.mls.serializeState())
+  for (const epoch of [1, 2, 3, 4, 5, 6]) {
+    await publishNextCommit(author, { hub, senderDID: 'alice', recoverySecret: secret, epoch })
+    await bob.controlWalk.reconcileCommitPrefix()
+  }
+  expect(bob.mls.epoch(), 'eviction must yield while the retained app log is offline').toBe(5)
+  expect(seen).not.toHaveBeenCalled()
+  await expect(bob.peer.outcomes()).resolves.toBeDefined()
+  hub.fail = false
+  await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
+  await vi.waitFor(() => expect(bob.mls.epoch()).toBe(7))
+})
+
+test('duplicate retained ingress does not churn its version or subscription', () => {
+  const holder = createRetainedIngress()
+  const observed = vi.fn()
+  holder.subscribe(observed)
+  const entry = { topicID: 'topic:chat', logPosition: '001', bytes: new Uint8Array([1]) }
+  holder.add(entry)
+  const version = holder.version()
+  holder.add({ ...entry })
+  expect(holder.version()).toBe(version)
+  expect(observed).toHaveBeenCalledTimes(1)
+})
+
+// The coordinator uses real mux observation, fake crypto and durable app staging.
+
+const cleanups: Array<() => void | Promise<void>> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  vi.useRealTimers()
+})
+async function coordinatorFixture(
+  options: {
+    holder?: ReturnType<typeof createRetainedIngress>
+    pause?: () => boolean
+    clock?: { current(): number }
+    deferInitialised?: boolean
+  } = {},
+) {
+  const hub = new FakeHub()
+  const holder = options.holder ?? createRetainedIngress()
+  const records = new Map<string, PendingAppFrame>()
+  const crypto = createFakeCrypto({
+    epoch: 1,
+    localDID: 'bob',
+    retainedEpochs: 4,
+    pending: {
+      persistOpened: async (_state, record) => {
+        records.set(record.frame.id, record)
+      },
+      list: async () => [...records.values()],
+      complete: async (id) => {
+        records.delete(id)
+      },
+    },
+  })
+  crypto.setEpoch(2)
+  const mux = createHubMux({
+    hub,
+    sourceWire: createMemorySourceWire(),
+    localDID: 'bob',
+    retainedIngress: holder,
+    networkAllowed: options.pause,
+    onReceiveEnded: () => {},
+  })
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
+  const cursors = createMemoryAppCursorStore()
+  const baseline = await hub.publish({
+    topicID,
+    senderDID: 'bob',
+    payload: new Uint8Array([0]),
+    retain: 'log',
+  })
+  await cursors.save({ topicID, position: baseline.sequenceID })
+  let authority: DrainAuthority = 'open'
+  const lane = createAppLane(
+    testAppLaneParams({
+      mux,
+      crypto,
+      localDID: 'bob',
+      protocols: { chat },
+      retentionSeconds: 3600,
+      appCursorStore: cursors,
+      groupID: () => 'drain:group',
+      groupKey: { groupID: 'drain:group', incarnation: 1 },
+      anchor: () => ({ epoch: 1, secret: fakeEpochSecret(1, APP_TOPIC_LABEL) }),
+      appliedEpoch: () => 2,
+      drainAuthority: () => authority,
+    }),
+  )
+  const initialised = defer<void>()
+  const coordinator = createDrainCoordinator({
+    mux,
+    lane,
+    crypto,
+    relevantProtocols: new Set(['chat']),
+    initialised: initialised.promise,
+    now: () => Date.now(),
+  })
+  const report: EvictionReport = {
+    key: { groupID: 'drain:group', incarnation: 1 },
+    transition: 'next:commit',
+    lifecycleGeneration: 1,
+    path: 'received',
+    fromEpoch: 2,
+    toEpoch: 3,
+    removal: false,
+    evicted: [1],
+  }
+  const context = coordinator.context()
+  const fenceContext = { startVersion: () => 0 }
+  const admit = () => context.admit(report)
+  const settle = async () => {
+    coordinator.yielded(report)
+    await vi.waitFor(() => expect(admit()).not.toBeNull())
+    const token = admit()
+    if (token === null) throw new Error('missing coverage')
+    return token
+  }
+  const append = async (epoch = 1, topic = topicID, publisher = 'alice') => {
+    const payload = await createFakeCrypto({ epoch, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: `at ${epoch}` } }),
+      aad: encodeAppAAD({ topicID: topic, intent: 'log' }),
+    })
+    const { sequenceID } = await hub.publish({
+      topicID: topic,
+      senderDID: publisher,
+      payload,
+      retain: 'log',
+    })
+    return { topicID: topic, sequenceID, logPosition: sequenceID, senderDID: 'alice', payload }
+  }
+  if (!options.deferInitialised) {
+    initialised.resolve()
+    await initialised.promise
+  }
+  cleanups.push(async () => {
+    coordinator.dispose()
+    lane.dispose()
+    await mux.dispose()
+  })
+  return {
+    hub,
+    mux,
+    holder,
+    lane,
+    crypto,
+    records,
+    topicID,
+    cursors,
+    report,
+    coordinator,
+    context,
+    admit,
+    settle,
+    append,
+    fenceContext,
+    initialised,
+    setAuthority: (value: DrainAuthority) => {
+      authority = value
+    },
+  }
+}
+
+test('relevant push between admit and validate aborts and retries', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  f.mux.onInbound(f.topicID, (_message, ack) => ack())
+  await f.append()
+  await vi.waitFor(() => expect(f.context.validate(token, f.fenceContext)).toBe(false))
+  expect(f.records.size).toBe(0)
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(f.records.size).toBe(1))
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull())
+})
+
+test('irrelevant push does not abort: future epoch and unobligated protocol', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  f.mux.onInbound(f.topicID, (_message, ack) => ack())
+  f.mux.onInbound('other:protocol', (_message, ack) => ack())
+  await f.append(99)
+  await f.append(1, 'other:protocol')
+  expect(f.context.validate(token, f.fenceContext)).toBe(true)
+})
+
+for (const [name, change] of [
+  [
+    'transition',
+    (token: CoverageToken) => {
+      token.transition = 'another'
+    },
+  ],
+  [
+    'key',
+    (token: CoverageToken) => {
+      token.key = { ...token.key, incarnation: 2 }
+    },
+  ],
+  [
+    'generation',
+    (token: CoverageToken) => {
+      token.lifecycleGeneration++
+    },
+  ],
+] as const)
+  test(`token from another ${name} fails validate`, async () => {
+    const f = await coordinatorFixture()
+    const token = await f.settle()
+    change(token)
+    expect(() => f.context.validate(token, f.fenceContext)).not.toThrow()
+    expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  })
+
+test('receive lane end after admission aborts with observation-lost across backoff retries', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  vi.useFakeTimers()
+  await f.mux.dispose()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  f.coordinator.yielded(f.report)
+  for (const delay of [100, 200, 400]) {
+    await vi.advanceTimersByTimeAsync(delay)
+    expect(f.admit()).toBeNull()
+    expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
+    expect(f.records.size).toBe(0)
+  }
+})
+
+for (const once of [false, true])
+  test(`${once ? 'one-shot' : 'controlled generic'} observer throw latches until a new peer`, async () => {
+    const f = await coordinatorFixture()
+    await f.settle()
+    let fail = true
+    f.mux.observeIngress(() => {
+      if (fail) {
+        if (once) fail = false
+        throw new Error('observer failed')
+      }
+    })
+    await f.append()
+    const abort = new AbortController()
+    const fetch = f.mux.fetchTopic({
+      topicID: f.topicID,
+      after: '000000000001',
+      signal: abort.signal,
+    })
+    abort.abort()
+    await fetch.catch(() => {})
+    await vi.waitFor(() => expect(f.mux.observing()).toBe(false))
+    expect(f.holder.entries()).toHaveLength(1)
+    fail = false
+    vi.useFakeTimers()
+    f.coordinator.yielded(f.report)
+    for (const delay of [100, 200, 400]) {
+      await vi.advanceTimersByTimeAsync(delay)
+      expect(f.admit()).toBeNull()
+      expect(f.records.size).toBe(0)
+      expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
+    }
+  })
+
+test('frameEpoch throw latches observation-lost; no token until a new peer', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  const epoch = vi.spyOn(f.crypto, 'frameEpoch').mockImplementation(() => {
+    throw new Error('decoder failed')
+  })
+  await f.append()
+  await f.mux.fetchTopic({
+    topicID: f.topicID,
+    after: '000000000001',
+    signal: new AbortController().signal,
+  })
+  epoch.mockRestore()
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  expect(f.admit()).toBeNull()
+  expect(f.holder.entries()).toHaveLength(1)
+})
+
+test('frameEpoch null adds an unknown-epoch occurrence, invalid processing settles on the same peer', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  const invalid = await f.hub.publish({
+    topicID: f.topicID,
+    senderDID: 'alice',
+    payload: new Uint8Array([0]),
+    retain: 'log',
+  })
+  await f.mux.fetchTopic({
+    topicID: f.topicID,
+    after: '000000000001',
+    signal: new AbortController().signal,
+  })
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  expect(f.mux.observing()).toBe(true)
+  const replacement = await f.settle()
+  expect(replacement.observationHealth).toBeGreaterThan(token.observationHealth)
+  expect(f.records.size).toBe(0)
+  expect(invalid.sequenceID).toBeDefined()
+})
+
+test('late holder addition refuses a token and keeps a reservation charge after holder release', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  const message = await f.append()
+  f.holder.add({ topicID: f.topicID, logPosition: message.sequenceID, bytes: message.payload })
+  f.holder.release(f.topicID, message.sequenceID)
+  expect(f.holder.budget.bytes()).toBeGreaterThan(0)
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  await f.settle()
+  expect(f.records.size).toBe(1)
+  await vi.waitFor(() => expect(f.holder.budget.bytes()).toBe(0))
+})
+
+test('inherited entry that throws again latches the new peer', async () => {
+  const f = await coordinatorFixture()
+  const message = await f.append()
+  f.holder.add({ topicID: f.topicID, logPosition: message.sequenceID, bytes: message.payload })
+  vi.spyOn(f.crypto, 'frameEpoch').mockImplementation(() => {
+    throw new Error('still broken')
+  })
+  expect(() => f.admit()).not.toThrow()
+  expect(f.admit()).toBeNull()
+  expect(f.holder.entries()).toHaveLength(1)
+})
+
+for (const authority of ['held', 'unreadable'] as const)
+  test(`${authority} authority is rechecked, clearing it resumes`, async () => {
+    const f = await coordinatorFixture()
+    await f.append()
+    f.admit()
+    const fetched = vi.spyOn(f.mux, 'fetchTopic')
+    f.setAuthority(authority)
+    f.coordinator.yielded(f.report)
+    await vi.waitFor(() => expect(f.coordinator.detail()?.attempts).toBeGreaterThan(0))
+    expect(f.records.size).toBe(0)
+    expect(f.admit()).toBeNull()
+    if (authority === 'held') expect(fetched).not.toHaveBeenCalled()
+    else {
+      await vi.waitFor(() =>
+        expect(f.coordinator.detail()?.topics[0]?.reason).toBe('source-unreadable'),
+      )
+      const count = fetched.mock.calls.length
+      f.coordinator.retryNow()
+      await vi.waitFor(() => expect(fetched.mock.calls.length).toBeGreaterThan(count))
+    }
+    f.setAuthority('open')
+    f.coordinator.retryNow()
+    await vi.waitFor(() => expect(f.records.size).toBe(1))
+    await vi.waitFor(() => expect(f.admit()).not.toBeNull())
+  })
+
+test('late stalled response after later settlement cannot repopulate a released obligation', async () => {
+  vi.useFakeTimers()
+  const reservation = createDrainReservation({ softBudget: 100, frameBytes: 1 })
+  const obligation: Obligation = {
+    key: { groupID: 'released', incarnation: 1 },
+    lifecycleGeneration: 1,
+    transition: 'release',
+    protocol: 'chat',
+    segmentAnchorEpoch: 1,
+    topicID: 'released:topic',
+    evicted: [1],
+    occurrences: new Map(),
+  }
+  reservation.open([], [])
+  const response = defer<HubFetchTopicResult>()
+  const attempt = runDrainAttempt({
+    obligation,
+    reservation,
+    frontier: null,
+    deadlineMs: 10,
+    budget: { pages: 1 },
+    fetch: () => response.promise,
+    classify: () => 'evicted',
+    stage: async () => 'staged',
+  })
+  await vi.advanceTimersByTimeAsync(10)
+  expect((await attempt).kind).toBe('failed')
+  reservation.releaseObligation(obligation)
+  const fresh = reservation.state(obligation)
+  expect(fresh.prefixUnknown).toBe(false)
+  response.resolve({
+    head: '001',
+    oldest: '001',
+    gap: false,
+    messages: [
+      {
+        topicID: obligation.topicID,
+        sequenceID: '001',
+        senderDID: 'alice',
+        payload: new Uint8Array([1]),
+      },
+    ],
+  })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(obligation.occurrences.size).toBe(0)
+  expect(fresh.retained()).toEqual([])
+  reservation.close()
+  reservation.open([], [])
+  expect(reservation.state(obligation).retained()).toEqual([])
+  reservation.close()
+})
+
+test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce', async () => {
+  const f = await coordinatorFixture()
+  await f.mux.dispose()
+  vi.useFakeTimers()
+  f.coordinator.yielded(f.report)
+  for (const delay of [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000]) {
+    const before = f.coordinator.detail()?.attempts
+    expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + delay)
+    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.report)
+    expect(f.coordinator.detail()?.attempts).toBe(before)
+    await vi.advanceTimersByTimeAsync(delay)
+    expect(f.coordinator.detail()?.attempts).toBe((before ?? 0) + 1)
+    expect(f.admit()).toBeNull()
+  }
+})
+
+test('ceiling reports fetch-capacity and retryNow never bypasses it', async () => {
+  const f = await coordinatorFixture()
+  await f.settle()
+  const outstanding: Array<Promise<unknown>> = []
+  const gate = defer<HubFetchTopicResult>()
+  vi.spyOn(f.hub, 'fetchTopic').mockImplementation(() => gate.promise)
+  for (let index = 0; index < 4; index++) {
+    const controller = new AbortController()
+    const task = f.mux.fetchTopic({ topicID: f.topicID, limit: 1, signal: controller.signal })
+    outstanding.push(task.catch(() => {}))
+    controller.abort()
+  }
+  const entry = await f.append()
+  f.holder.add({ topicID: f.topicID, logPosition: entry.sequenceID, bytes: entry.payload })
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(f.coordinator.detail()?.topics[0]?.reason).toBe('fetch-capacity'))
+  expect(f.mux.outstandingAppRequests()).toHaveLength(4)
+  f.coordinator.retryNow()
+  expect(f.mux.outstandingAppRequests()).toHaveLength(4)
+  gate.resolve({ messages: [], head: null, oldest: null, gap: false })
+  await Promise.all(outstanding)
+})
+
+test('networking pause between admit and submit aborts; no token while paused, resume adopts', async () => {
+  let allowed = true
+  const f = await coordinatorFixture({ pause: () => allowed })
+  const token = await f.settle()
+  allowed = false
+  f.mux.resume()
+  await f.append()
+  await vi.waitFor(() => expect(f.context.validate(token, f.fenceContext)).toBe(false))
+  f.coordinator.yielded(f.report)
+  expect(f.admit()).toBeNull()
+  expect(f.records.size).toBe(0)
+  allowed = true
+  f.mux.resume()
+  f.coordinator.retryNow()
+  await vi.waitFor(() => expect(f.records.size).toBe(1))
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull())
+})
+
+test('terminal removal closes obligations, discards late results and keeps staged plaintext', async () => {
+  const f = await coordinatorFixture()
+  await f.append()
+  await f.settle()
+  expect(f.records.size).toBe(1)
+  const before = [...f.records.keys()]
+  f.setAuthority('closed')
+  expect(f.admit()).toBeNull()
+  f.coordinator.yielded(f.report)
+  f.coordinator.retryNow()
+  expect(f.coordinator.detail()).toBeNull()
+  expect([...f.records.keys()]).toEqual(before)
+})
+
+test('late response from a disposed predecessor invalidates replacement coverage and survives pruning', async () => {
+  const a = await coordinatorFixture()
+  await a.settle()
+  const frame = await a.append(1, a.topicID, 'bob')
+  const response = defer<HubFetchTopicResult>()
+  vi.spyOn(a.hub, 'fetchTopic').mockImplementation(() => response.promise)
+  const controller = new AbortController()
+  const request = a.mux.fetchTopic({ topicID: a.topicID, limit: 1, signal: controller.signal })
+  controller.abort()
+  await request.catch(() => {})
+  a.coordinator.dispose()
+  await a.mux.dispose()
+  const b = await coordinatorFixture({ holder: a.holder })
+  const token = await b.settle()
+  response.resolve({
+    messages: [frame],
+    head: frame.sequenceID,
+    oldest: frame.sequenceID,
+    gap: false,
+  })
+  await vi.waitFor(() => expect(b.holder.entries()).toHaveLength(1))
+  expect(b.context.validate(token, b.fenceContext)).toBe(false)
+  b.coordinator.yielded(b.report)
+  await vi.waitFor(() => expect(b.records.size).toBe(1))
+  await vi.waitFor(() => expect(b.holder.entries().map((entry) => entry.logPosition)).toEqual([]))
+  await vi.waitFor(() => expect(b.admit()).not.toBeNull())
+})
+
+test('aggregate intake stays bounded across three replacements and resumes when predecessors settle', async () => {
+  const holder = createRetainedIngress()
+  const requests = []
+  const budget = holder.budget
+  let total = 0
+  for (let replacement = 0; replacement < 3; replacement++) {
+    const owner = {}
+    budget.open({
+      owner,
+      softBudget: 16 * 1024 * 1024,
+      frameBytes: 786432,
+      inherited: [],
+      inventoryBytes: [],
+    })
+    for (;;) {
+      const request = budget.reserve()
+      if (request === null) break
+      requests.push(request)
+      total += request.limit * 786432
+    }
+    expect(budget.reserve()).toBeNull()
+    expect(total).toBeLessThanOrEqual(16 * 1024 * 1024 + 786432)
+    budget.close(owner)
+  }
+  for (const request of requests) request.release(0)
+  expect(budget.bytes()).toBe(0)
+  expect(budget.reserve(1)).not.toBeNull()
+})
+
+test('irrelevant inherited arrival still refuses the retained-ingress durable fence', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  const frame = await f.append(99)
+  f.holder.add({ topicID: f.topicID, logPosition: frame.sequenceID, bytes: frame.payload })
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+})
+
+test('authenticated self frames settle without adding handler records behind a paused earlier handler', async () => {
+  const f = await coordinatorFixture()
+  const payload = await createFakeCrypto({ epoch: 1, localDID: 'bob' }).wrap({
+    bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'own' } }),
+    aad: encodeAppAAD({ topicID: f.topicID, intent: 'log' }),
+  })
+  await f.hub.publish({ topicID: f.topicID, senderDID: 'alice', payload, retain: 'log' })
+  await f.settle()
+  expect(f.records.size).toBe(0)
+})
+
+test('the coordinator replaces every interim admission and retained ingress crosses the boundary as data', () => {
+  expect(existsSync(new URL('../src/interim-admission.ts', import.meta.url))).toBe(false)
+  expect(readFileSync(new URL('../src/peer.ts', import.meta.url), 'utf8')).not.toContain(
+    'createInterimAdmission',
+  )
+  const holder = createRetainedIngress()
+  const boundary = createHostBoundary()
+  const host = wrapPeerHost(boundary, { retainedIngress: holder })
+  expect(peerHostFields.retainedIngress).toBe('data')
+  expect(host.retainedIngress).toBe(holder)
+  boundary.close()
+  expect(host.retainedIngress.version()).toBe(0)
+})
+
+test('a resumed observer still invalidates tokens from before the pause by health generation', async () => {
+  let allowed = true
+  const f = await coordinatorFixture({ pause: () => allowed })
+  const token = await f.settle()
+  allowed = false
+  f.mux.resume()
+  await f.append(99)
+  await vi.waitFor(() => expect(f.mux.observing()).toBe(false))
+  allowed = true
+  f.mux.resume()
+  await vi.waitFor(() => expect(f.mux.observing()).toBe(true))
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  expect(f.admit()).not.toBeNull()
+})
+
+test('the drain waits on initialised while ready can remain pending', async () => {
+  const f = await coordinatorFixture({ deferInitialised: true })
+  const fetched = vi.spyOn(f.mux, 'fetchTopic')
+  await f.append()
+  f.coordinator.yielded(f.report)
+  f.coordinator.retryNow()
+  await Promise.resolve()
+  expect(f.coordinator.detail()?.attempts).toBe(0)
+  expect(fetched).not.toHaveBeenCalled()
+  f.initialised.resolve()
+  await vi.waitFor(() => expect(f.records.size).toBe(1))
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull())
+})
+
+test('a hold acquired during fetch prevents staging until it clears', async () => {
+  const f = await coordinatorFixture()
+  const frame = await f.append()
+  const response = defer<HubFetchTopicResult>()
+  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
+  f.setAuthority('held')
+  response.resolve({
+    messages: [frame],
+    head: frame.sequenceID,
+    oldest: frame.sequenceID,
+    gap: false,
+  })
+  await vi.waitFor(() => expect(f.coordinator.detail()?.nextRetryAt).not.toBeNull())
+  expect(f.records.size).toBe(0)
+  expect(f.admit()).toBeNull()
+  f.setAuthority('open')
+  f.coordinator.retryNow()
+  await vi.waitFor(() => expect(f.records.size).toBe(1))
+})
+
+test('a hard control or safety hold prevents fetching an empty local inventory', async () => {
+  const f = await coordinatorFixture()
+  const fetched = vi.spyOn(f.mux, 'fetchTopic')
+  f.setAuthority('held')
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(f.coordinator.detail()?.nextRetryAt).toBeTypeOf('number'))
+  expect(fetched).not.toHaveBeenCalled()
+  expect(f.admit()).toBeNull()
+})
+
+test('intake accounting computes each frame ID once across holder and obligation ownership', async () => {
+  const hash = vi.spyOn(laneModule, 'frameID')
+  const budget = createIntakeBudget()
+  const owner = {}
+  const entry = {
+    topicID: 'cached:topic',
+    logPosition: '001',
+    bytes: new Uint8Array([1]),
+    epoch: 1,
+  }
+  const settled = defer<void>()
+  budget.open({ owner, softBudget: 100, frameBytes: 1, inherited: [], inventoryBytes: [] })
+  budget.charge(1, entry)
+  budget.retain({ ...entry, settled: settled.promise }, owner)
+  const state = budget.obligationState('cached')
+  state.retain(entry)
+  budget.release(1, { ...entry })
+  state.settle({ ...entry })
+  budget.releaseObligation('cached')
+  settled.resolve()
+  await settled.promise
+  budget.close(owner)
+  expect(hash).toHaveBeenCalledTimes(1)
+})
+
+test('a token with another group ID fails validation', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  token.key = { ...token.key, groupID: 'different:group' }
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+})
+
+test('proven durable opens satisfy coverage while the pending reload remains unavailable', async () => {
+  const f = await coordinatorFixture()
+  await f.append()
+  const pending = f.crypto.pending
+  if (pending === undefined) throw new Error('Missing pending store')
+  vi.spyOn(pending, 'list').mockRejectedValue(new Error('Reload offline'))
+  await expect(f.lane.deliver()).rejects.toMatchObject({ name: 'AppFrameStorageError' })
+  expect(f.records.size).toBe(1)
+  await f.settle()
+  expect(f.admit()).not.toBeNull()
+  expect(f.records.size).toBe(1)
+})
+
+test('ingress registers saved-only segments without scanning every eligible pending record', async () => {
+  const f = await coordinatorFixture()
+  const oldTopic = 'saved:old:topic'
+  const frame = {
+    groupID: f.report.key.groupID,
+    incarnation: 1,
+    protocol: 'chat',
+    segment: 0,
+    topicID: oldTopic,
+    position: 'old:001',
+  }
+  const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+    bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'older' } }),
+    aad: encodeAppAAD({ topicID: oldTopic, intent: 'log' }),
+  })
+  await f.crypto.unwrap({
+    bytes: payload,
+    expectedAAD: encodeAppAAD({ topicID: oldTopic, intent: 'log' }),
+    frame: { ...frame, id: laneModule.frameID(oldTopic, payload) },
+  })
+  const record = [...f.records.values()][0]
+  if (record === undefined || f.crypto.pending === undefined)
+    throw new Error('Missing saved record')
+  const complete = defer<void>()
+  const completing = vi
+    .spyOn(f.crypto.pending, 'complete')
+    .mockImplementation(async () => complete.promise)
+  try {
+    await f.lane.restore([record])
+    const walk = f.lane.deliveryWalk()
+    walk.traversed(oldTopic, record.frame.position)
+    walk.fetched(oldTopic, record.frame.position)
+    f.lane.retryDelivery()
+    await vi.waitFor(() => expect(completing).toHaveBeenCalled())
+    const eligible = vi.spyOn(walk, 'eligible')
+    f.mux.onInbound(f.topicID, (_message, ack) => ack())
+    await f.append(99)
+    await vi.waitFor(() => expect(f.mux.observing()).toBe(true))
+    expect(eligible).not.toHaveBeenCalled()
+  } finally {
+    complete.resolve()
+  }
+})
+
+test('a replacement cannot bypass remaining intake debt before opening its own reservation', () => {
+  const budget = createIntakeBudget()
+  const owner = {}
+  budget.open({
+    owner,
+    softBudget: 16 * 1024 * 1024,
+    frameBytes: 786432,
+    inherited: [],
+    inventoryBytes: [],
+  })
+  const predecessor = budget.reserve()
+  expect(predecessor?.limit).toBe(21)
+  budget.close(owner)
+  const successor = budget.reserve(100)
+  expect(successor?.limit).toBe(1)
+  expect(budget.reserve()).toBeNull()
+  expect(budget.bytes()).toBeLessThanOrEqual(16 * 1024 * 1024 + 786432)
+  predecessor?.release(0)
+  successor?.release(0)
+  expect(budget.bytes()).toBe(0)
+})
+
+test('retained obligation bytes remain charged between replacement reservations', async () => {
+  const budget = createIntakeBudget()
+  const owner = {}
+  budget.open({ owner, softBudget: 100, frameBytes: 1, inherited: [], inventoryBytes: [] })
+  const state = budget.obligationState('replacement:held')
+  state.retain({
+    topicID: 'retained:topic',
+    logPosition: '001',
+    bytes: new Uint8Array(99),
+    epoch: 1,
+  })
+  budget.close(owner)
+  expect(budget.bytes()).toBe(99)
+  const request = budget.reserve()
+  expect(request?.limit).toBe(1)
+  expect(budget.reserve()).toBeNull()
+  budget.releaseObligation('replacement:held')
+  request?.release(0)
+  await Promise.resolve()
+  expect(budget.bytes()).toBe(0)
+})
+
+test('a post-open pending reload failure stays pending and retries the proven record without reopening', async () => {
+  const f = await coordinatorFixture()
+  await f.append()
+  const pending = f.crypto.pending
+  if (pending === undefined) throw new Error('Missing pending store')
+  const list = pending.list
+  let fail = true
+  vi.spyOn(pending, 'list').mockImplementation(async () => {
+    if (f.records.size > 0 && fail) throw new Error('Reload unavailable after commit')
+    return list()
+  })
+  const unwrap = vi.spyOn(f.crypto, 'unwrap')
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(f.records.size).toBe(1))
+  await vi.waitFor(() => expect(f.coordinator.detail()?.topics[0]?.reason).toBe('storage-failed'))
+  expect(f.admit()).toBeNull()
+  fail = false
+  f.coordinator.retryNow()
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull())
+  expect(unwrap).toHaveBeenCalledTimes(1)
+  expect(f.lane.pendingRecords()).toHaveLength(1)
+})
+
+test('a new ingress attempt preserves prefix-unknown after releasing the prior attempt state', async () => {
+  const f = await coordinatorFixture()
+  const load = f.cursors.load
+  vi.spyOn(f.cursors, 'load')
+    .mockImplementationOnce(async () => null)
+    .mockImplementation(load)
+  const attempts = vi.spyOn(traversalModule, 'runDrainAttempt')
+  await f.settle()
+  const first = attempts.mock.results.at(-1)
+  expect(first?.type).toBe('return')
+  if (first?.type !== 'return') throw new Error('Missing first attempt')
+  expect((await first.value).prefixUnknown).toBe(true)
+  await f.append()
+  await f.settle()
+  const last = attempts.mock.results.at(-1)
+  if (last?.type !== 'return') throw new Error('Missing refreshed attempt')
+  expect((await last.value).prefixUnknown).toBe(true)
+})
+
+test('an unreadable source keeps its obligation pending even after an earlier coverage proof', async () => {
+  const f = await coordinatorFixture()
+  await f.settle()
+  f.setAuthority('unreadable')
+  expect(f.admit()).toBeNull()
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() =>
+    expect(f.coordinator.detail()?.topics[0]?.reason).toBe('source-unreadable'),
+  )
+  f.setAuthority('open')
+  f.coordinator.retryNow()
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull())
+})
+
+test('recovery in flight keeps fetching and staging outside the commit queue', async () => {
+  const createLane = laneModule.createAppLane
+  vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) =>
+    createLane({ ...params, scheduleDrain: async () => {} }),
+  )
+  const hub = new DurableFakeHub()
+  const secret = new Uint8Array(32).fill(87)
+  let coordinator: ReturnType<typeof createDrainCoordinator> | undefined
+  const create = coordinatorModule.createDrainCoordinator
+  vi.spyOn(coordinatorModule, 'createDrainCoordinator').mockImplementation((params) => {
+    coordinator = create(params)
+    return coordinator
+  })
+  const member = makeMLSPeer(hub, 'bob', secret, { handlers: { 'chat/posted': async () => {} } })
+  peers.push(member)
+  await member.peer.replay()
+  const release = defer<void>()
+  const request = member.mls.createRecoveryRequest
+  const creating = vi
+    .spyOn(member.mls, 'createRecoveryRequest')
+    .mockImplementation(async (params) => {
+      await release.promise
+      return request(params)
+    })
+  let settled = false
+  const recovering = member.peer.recover().finally(() => {
+    settled = true
+  })
+  void recovering.catch(() => {})
+  try {
+    await vi.waitFor(() => expect(creating).toHaveBeenCalled())
+    hub.detach('bob')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
+    const fetched = vi.spyOn(hub, 'fetchTopic')
+    await hub.publish({
+      topicID,
+      senderDID: 'alice',
+      retain: 'log',
+      payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'while recovering' } }),
+        aad: encodeAppAAD({ topicID, intent: 'log' }),
+      }),
+    })
+    if (coordinator === undefined) throw new Error('Missing recovering coordinator')
+    const report: EvictionReport = {
+      key: member.control.key,
+      lifecycleGeneration: 0,
+      transition: 'recovery:pending',
+      path: 'replacement',
+      fromEpoch: 1,
+      toEpoch: 2,
+      evicted: [1],
+      removal: false,
+    }
+    coordinator.yielded(report)
+    await vi.waitFor(async () => expect(await member.crypto.pending?.list()).toHaveLength(1))
+    expect(fetched.mock.calls.some(([request]) => request.topicID === topicID)).toBe(true)
+    expect(coordinator.context().admit(report)).not.toBeNull()
+    expect(settled).toBe(false)
+  } finally {
+    release.resolve()
+    await member.peer.dispose()
+    await recovering.catch(() => {})
+  }
+})
+
+test('a quarantined unreadable source fetches retained frames without staging them', async () => {
+  const createLane = laneModule.createAppLane
+  vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) =>
+    createLane({ ...params, scheduleDrain: async () => {} }),
+  )
+  const create = coordinatorModule.createDrainCoordinator
+  let coordinator: ReturnType<typeof createDrainCoordinator> | undefined
+  vi.spyOn(coordinatorModule, 'createDrainCoordinator').mockImplementation((params) => {
+    coordinator = create(params)
+    return coordinator
+  })
+  const hub = new DurableFakeHub()
+  const secret = new Uint8Array(32).fill(86)
+  const member = makeMLSPeer(hub, 'bob', secret, { handlers: { 'chat/posted': async () => {} } })
+  peers.push(member)
+  await member.peer.replay()
+  hub.detach('bob')
+  vi.spyOn(member.mls, 'sendAdmission').mockReturnValue({
+    epoch: 1,
+    admissible: false,
+    reason: 'backup-restored',
+  })
+  const unwrap = vi.spyOn(member.crypto, 'unwrap')
+  const fetch = vi.spyOn(hub, 'fetchTopic')
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
+  await hub.publish({
+    topicID,
+    senderDID: 'alice',
+    retain: 'log',
+    payload: await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'quarantined' } }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    }),
+  })
+  if (coordinator === undefined) throw new Error('Missing source coordinator')
+  const report: EvictionReport = {
+    key: member.control.key,
+    lifecycleGeneration: 0,
+    transition: 'quarantined:source',
+    path: 'replacement',
+    fromEpoch: 1,
+    toEpoch: 2,
+    evicted: [1],
+    removal: false,
+  }
+  coordinator.yielded(report)
+  await vi.waitFor(() =>
+    expect(fetch.mock.calls.some(([request]) => request.topicID === topicID)).toBe(true),
+  )
+  expect(unwrap).not.toHaveBeenCalled()
+  expect(coordinator.context().admit(report)).toBeNull()
+  expect(coordinator.detail()?.topics[0]?.reason).toBe('source-unreadable')
+})

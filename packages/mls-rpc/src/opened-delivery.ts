@@ -1,10 +1,12 @@
 import {
   assertOpenedDeliveryEntry,
   bindOpenedDelivery,
+  createRetainedIngress,
   normaliseOpenedAppHandler,
   type OpenedAppHandler,
   type OpenedDeliveryBinding,
   type OpenedDeliveryContext,
+  type RetainedIngress,
   requireOpenedDeliveryContext,
   sortPendingAppFrames,
 } from '@kumiai/rpc'
@@ -246,4 +248,20 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
   } finally {
     state.drain = undefined
   }
+}
+
+const registryIngress = new WeakMap<object, Map<string, RetainedIngress>>()
+export function registryRetainedIngress(registry: object, key: GroupKey): RetainedIngress {
+  let holders = registryIngress.get(registry)
+  if (holders === undefined) {
+    holders = new Map()
+    registryIngress.set(registry, holders)
+  }
+  const id = JSON.stringify([key.groupID, key.incarnation])
+  let holder = holders.get(id)
+  if (holder === undefined) {
+    holder = createRetainedIngress()
+    holders.set(id, holder)
+  }
+  return holder
 }

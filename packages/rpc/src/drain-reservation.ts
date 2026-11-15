@@ -15,6 +15,7 @@ export type DrainFetchTicket = IntakeRequest & {
 }
 
 export type DrainObligationState = {
+  active(): boolean
   prefixUnknown: boolean
   retained(): Array<Occurrence>
   retain(occurrence: Occurrence): void
@@ -31,6 +32,7 @@ export type DrainReservation = {
   ): DrainFetchTicket | null
   state(obligation: Obligation): DrainObligationState
   releaseObligation(obligation: Obligation): void
+  /** Detach this reservation. Obligation bytes and request debt remain owned until settlement. */
   close(): void
   active(): boolean
 }
@@ -56,6 +58,7 @@ export function createDrainReservation(params: {
     state: (obligation) => {
       const state = budget.obligationState(obligationKey(obligation))
       return {
+        active: state.active,
         get prefixUnknown() {
           return state.prefixUnknown
         },

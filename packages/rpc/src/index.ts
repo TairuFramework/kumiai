@@ -424,6 +424,12 @@ export {
   type StoredRejoinRecord,
   validateCaptureHead,
 } from './recovery-types.js'
+export {
+  createRetainedIngress,
+  type RetainedIngress,
+  type RetainedIngressEntry,
+  retainedIngressFor,
+} from './retained-ingress.js'
 export { detectLeafAdmission, detectRosterChange } from './roster.js'
 export type { SourceBinding, SourceWireGate } from './source-wire.js'
 export {

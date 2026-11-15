@@ -20,13 +20,13 @@ import {
 import { describe, expect, test, vi } from 'vitest'
 
 import { isFrameAhead } from '../../rpc/lib/crypto.js'
-import { createInterimAdmission } from '../../rpc/lib/interim-admission.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto, ENTRY_SEAL_LABEL } from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { DisplacedGroupHandleError, RegistryRetiringError } from '../src/persistence-errors.js'
 import { MAX_OPEN_BATCH_FRAMES, type OpenAppInput } from '../src/persistence-types.js'
 import { gateRegistryMaintenance } from '../src/testing.js'
+import { testAdmission } from './fixtures/admission.js'
 import {
   createRegistryFixture,
   failRegistrySeal,
@@ -109,9 +109,7 @@ async function setup(mode: 'real-mls' | 'double') {
     },
     async advance() {
       const { candidate, expected, write } = await f.acceptedOrdinary(access)
-      expect(await access.adopt(candidate, expected, write, createInterimAdmission())).toBe(
-        'installed',
-      )
+      expect(await access.adopt(candidate, expected, write, testAdmission)).toBe('installed')
     },
     async snapshot() {
       return {

@@ -6,6 +6,7 @@ import {
   controlBatch,
   digestAppliedCommit,
   durableClockOf,
+  EvictionRefused,
   encodeCommitFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
@@ -172,24 +173,35 @@ export async function managedOwnAdmissionFixture(
     reconciled = true
   })
   return {
-    adopt: async (admission: AdmissionContext) =>
-      (
-        await batch.run({
-          source: 'own',
-          admission,
-          prepare: (scope) =>
-            scope.consumeOwnOccurrence(
-              {
-                position: asLogPosition('2'),
-                payload: slot.payload,
-                senderDID: fixture.identity.id,
-              },
-              1,
-              crypto.randomUUID(),
-              crypto.randomUUID(),
-            ),
-        })
-      ).value,
+    adopt: async (admission: AdmissionContext) => {
+      try {
+        return (
+          await batch.run({
+            source: 'own',
+            admission,
+            prepare: (scope) =>
+              scope.consumeOwnOccurrence(
+                {
+                  position: asLogPosition('2'),
+                  payload: slot.payload,
+                  senderDID: fixture.identity.id,
+                },
+                1,
+                crypto.randomUUID(),
+                crypto.randomUUID(),
+              ),
+          })
+        ).value
+      } catch (error) {
+        if (error instanceof EvictionRefused)
+          return {
+            applied: false as const,
+            advanced: false as const,
+            prerequisite: { kind: 'app-drain' as const, report: error.report },
+          }
+        throw error
+      }
+    },
     prepareOccurrence: async (admission: AdmissionContext, gap: boolean) => {
       const skipped = vi.fn()
       const beforeAnchor = await fixture.device.groups.ports(group.key).anchor.load()
@@ -278,7 +290,6 @@ export async function managedOwnAdmissionFixture(
           ? group.access().adopt({ id: built.id }, expected, write, admission)
           : port.adopt(slot.journal, { ...expected, occurrence }, write, admission)
     },
-    writeTickRefusal: 'throws' as const,
     commitDigest: slot.digest,
     candidateEpoch: group.access().epoch() + 1,
     reconciled: () => reconciled,

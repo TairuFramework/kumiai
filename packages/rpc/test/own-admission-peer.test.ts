@@ -9,10 +9,11 @@ import * as rejoin from '../src/control/rejoin.js'
 import * as slot from '../src/control/slot.js'
 import { asLogPosition } from '../src/cursor.js'
 import * as directed from '../src/directed.js'
+import * as coordinators from '../src/drain-coordinator.js'
 import type { GroupTransaction } from '../src/handler-completion.js'
-import * as interim from '../src/interim-admission.js'
 import type * as EpochRuntime from '../src/peer-epoch.js'
 import { commitTopic } from '../src/topic.js'
+import { testAdmission } from './fixtures/admission.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import {
@@ -58,12 +59,17 @@ afterEach(async () => {
 })
 function admission() {
   let refuse = true
-  const base = interim.createInterimAdmission()
+  const base = testAdmission
   const context: AdmissionContext = {
     admit: vi.fn((report) => (refuse ? null : base.admit(report))),
     validate: base.validate,
   }
-  vi.spyOn(interim, 'createInterimAdmission').mockReturnValue(context)
+  const create = coordinators.createDrainCoordinator
+  vi.spyOn(coordinators, 'createDrainCoordinator').mockImplementation((params) => ({
+    ...create(params),
+    context: () => context,
+    yielded: () => {},
+  }))
   return {
     context,
     allow: () => {

@@ -33,6 +33,7 @@ import {
   type LogPosition,
 } from './cursor.js'
 import type { DeliverySegment, DeliveryWalk } from './delivery-walk.js'
+import type { Obligation, ObligationSegment, Occurrence } from './drain-obligations.js'
 import { GroupSafetyHeldError, PeerDisposedError } from './errors.js'
 import type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
 import { type BusHandlerMaps, groupHandlerMetadata } from './handlers.js'
@@ -123,6 +124,7 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
   batch?: AppBatchBinding
   /** Shared with the retention drain coordinator. */
   deliveryWalk: DeliveryWalk
+  drainAuthority?: () => DrainAuthority
   openedHandler?: OpenedAppHandler<TTx>
   mux: HubMux
   crypto: GroupCrypto
@@ -175,7 +177,18 @@ export type HeldAppFrame = {
   segment: number | null
 }
 
+export type DrainAuthority = 'open' | 'held' | 'unreadable' | 'closed'
+export type RetentionDrainLane = {
+  /** Coverage may inspect the delivery walk, but may never advance its traversal. */
+  walk: Pick<DeliveryWalk, 'frontier' | 'version'>
+  segments(): Array<ObligationSegment>
+  frontier(obligation: Obligation): Promise<string | null>
+  authority(): DrainAuthority
+  stage(obligation: Obligation, occurrence: Occurrence): Promise<'staged' | 'settled'>
+}
+
 export type AppLane = {
+  retentionDrain(): RetentionDrainLane
   deliveryWalk: () => DeliveryWalk
   /** Saved segments outside the active anchor window, including records awaiting completion. */
   stagedOnlySegments: () => Array<{ incarnation: number; anchorEpoch: number; topicID: string }>
@@ -309,8 +322,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const pendingRecords: Array<PendingAppFrame> = []
   const restoredIDs = new Set<string>()
   const fixedWalkExemptIDs = new Set<string>()
+  const pendingByID = new Map<string, PendingAppFrame>()
   const pendingByTopic = new Map<string, Set<PendingAppFrame>>()
   const addPendingRecord = (record: PendingAppFrame): void => {
+    pendingByID.set(record.frame.id, record)
     pendingRecords.push(record)
     let records = pendingByTopic.get(record.frame.topicID)
     if (records === undefined) {
@@ -327,6 +342,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (pending !== undefined) records?.delete(pending)
       if (records?.size === 0) pendingByTopic.delete(record.frame.topicID)
     }
+    pendingByID.delete(record.frame.id)
     restoredIDs.delete(record.frame.id)
     fixedWalkExemptIDs.delete(record.frame.id)
   }
@@ -766,7 +782,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     return [...identities.values()].map(({ identity }) => identity)
   }
   const registerDeliverySegments = (): void => {
-    for (const identity of deliverySegments()) deliveryWalk.register(identity)
+    for (const identity of deliverySegments(true)) deliveryWalk.register(identity)
   }
   const traverseDelivery = (topicID: string, position: string): void => {
     const retained = new Set<string>()
@@ -788,7 +804,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     const id = frameID(message.topicID, message.payload)
     if (
       openedFrameIDs.has(id) ||
-      pendingRecords.some((record) => record.frame.id === id) ||
+      pendingByID.has(id) ||
       completedIDs.has(id) ||
       (segment.get(message.topicID) ?? []).some(
         (frame) => frame.ref?.id === id && frame.sealed.state !== 'sealed',
@@ -1001,8 +1017,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               if (restored != null || oversized || normalizeDID(message.senderDID) === localDID)
                 deliveryWalk.settled(topic.topicID, frameID(topic.topicID, message.payload))
             }
+            let highest: string | null = null
             if (result.messages.length === 0) {
-              if (result.gap && result.head !== null) traverseDelivery(topic.topicID, result.head)
+              if (result.gap) highest = result.head
               // A reset hub asserts an empty prefix through locally saved positions too.
               for (const record of pendingByTopic.get(topic.topicID) ?? []) {
                 if (
@@ -1018,10 +1035,12 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                     new Error('Hub has no log for saved record; delivering from saved plaintext'),
                     'missing-log',
                   )
-                  traverseDelivery(topic.topicID, record.frame.position)
+                  if (highest === null || compareLogPositions(record.frame.position, highest) > 0)
+                    highest = record.frame.position
                 }
               }
             }
+            if (highest !== null) traverseDelivery(topic.topicID, highest)
             deliveryWalk.fetched(topic.topicID, result.head)
             return {
               ...topic,
@@ -1923,6 +1942,126 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   }
 
   return {
+    retentionDrain: () => ({
+      walk: { frontier: deliveryWalk.frontier, version: deliveryWalk.version },
+      authority: () =>
+        disposed || openedOnly
+          ? 'closed'
+          : safetyHold() !== null
+            ? 'held'
+            : (params.drainAuthority?.() ?? 'open'),
+      segments: () => [
+        ...departing().map(({ anchor, departedAt }) => ({
+          anchorEpoch: anchor.epoch,
+          departedAt,
+          topics: new Map(
+            Object.keys(protocols).map((protocol) => [
+              protocol,
+              protocolTopic({ ...anchor, protocol }),
+            ]),
+          ),
+        })),
+        {
+          anchorEpoch: anchor().epoch,
+          departedAt: null,
+          topics: new Map(
+            Object.keys(protocols).map((protocol) => [
+              protocol,
+              protocolTopic({ ...anchor(), protocol }),
+            ]),
+          ),
+        },
+      ],
+      frontier: async (obligation) => (await appCursorStore?.load(obligation.topicID)) ?? null,
+      stage: async (obligation, occurrence) => {
+        if (
+          disposed ||
+          openedOnly ||
+          safetyHold() !== null ||
+          (params.drainAuthority?.() ?? 'open') !== 'open'
+        )
+          throw new Error('Drain staging is unavailable')
+        if (crypto.pending === undefined)
+          throw new Error('Drain staging requires durable pending storage')
+        const id = frameID(occurrence.topicID, occurrence.bytes)
+        if (pendingByID.has(id) || openedFrameIDs.has(id) || completedIDs.has(id)) return 'settled'
+        if (obligation.segmentAnchorEpoch === null) throw new Error('Drain segment is unknown')
+        const input: OpenAppInput = {
+          frame: {
+            ...params.groupKey,
+            id,
+            topicID: occurrence.topicID,
+            protocol: obligation.protocol,
+            segment: obligation.segmentAnchorEpoch,
+            position: occurrence.position,
+          },
+          ciphertext: occurrence.bytes,
+          expectedAAD: encodeAppAAD({ topicID: occurrence.topicID, intent: 'log' }),
+        }
+        let record: PendingAppFrame | undefined
+        try {
+          record = (await crypto.pending.list()).find((saved) => saved.frame.id === id)
+        } catch (cause) {
+          throw new AppFrameStorageError('Failed to reload drain frame', { cause })
+        }
+        const batch = params.batch
+        if (record === undefined && batch !== undefined) {
+          const opened = await batch.scheduler.schedule({
+            source: JSON.stringify(['kumiai/app-drain/v1', occurrence.topicID]),
+            kind: 'open',
+            signal: openCancellation.signal,
+            run: (budget) => batch.openReady([input], budget),
+          })
+          if (opened.consumed !== 1 || opened.results.length !== 1)
+            throw new AppFrameStorageError('Invalid drain open result')
+          const result = opened.results[0]
+          if (
+            result?.kind === 'held' ||
+            (result?.kind === 'refused' && result.reason === 'past-epoch')
+          )
+            throw new Error('Drain frame is unreadable')
+          if (result?.kind === 'opened') record = result.record
+        } else if (record === undefined) {
+          try {
+            const aad = crypto.frameAAD(input.ciphertext)
+            const decoded = aad === null ? null : decodeAppAAD(aad)
+            if (
+              crypto.frameEpoch(input.ciphertext) !== null &&
+              decoded?.topicID === occurrence.topicID &&
+              decoded.intent === 'log'
+            ) {
+              await crypto.unwrap({
+                bytes: input.ciphertext,
+                expectedAAD: input.expectedAAD,
+                frame: input.frame,
+              })
+              try {
+                record = (await crypto.pending.list()).find((saved) => saved.frame.id === id)
+              } catch (cause) {
+                throw new AppFrameStorageError('Failed to reload saved drain frame', { cause })
+              }
+              if (record === undefined)
+                throw new AppFrameStorageError('Durable drain open has no saved frame')
+            }
+          } catch (error) {
+            if (
+              isAppFrameStorageError(error) ||
+              error instanceof GroupSafetyHeldError ||
+              (error instanceof Error && error.name === 'FrameEpochError')
+            )
+              throw error
+          }
+        }
+        if (record !== undefined && normalizeDID(record.senderDID) === localDID) {
+          await crypto.pending.complete(record.frame.id)
+          record = undefined
+        }
+        if (record !== undefined && !pendingByID.has(record.frame.id)) addPendingRecord(record)
+        deliveryWalk.settled(occurrence.topicID, id)
+        retryDelivery()
+        return record === undefined ? 'settled' : 'staged'
+      },
+    }),
     deliveryWalk: () => deliveryWalk,
     stagedOnlySegments: () => {
       const active = activeTopics()

@@ -190,3 +190,6 @@ Admit own eviction after receive-progress reconciliation and before persistence.
 Confirmed portable recovery replacement admits every readable source epoch, validates at submission and keeps the same candidate pending on refusal.
 
 `RegistryHandleAccess.adopt` fails closed with `AdmissionMissingError` when an evicting own adoption omits admission.
+
+Share retained ingress across RegistryPeer instances for the same registry and source key.
+Export `registryRetainedIngress(registry, key)` and pass the holder through each peer build.

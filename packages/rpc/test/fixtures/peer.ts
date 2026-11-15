@@ -266,8 +266,14 @@ export function makeMLSPeer(
       ...(options.members != null ? { members: options.members } : {}),
       ...(options.acceptsCommitter != null ? { acceptsCommitter: options.acceptsCommitter } : {}),
       openEntries: crypto.openEntries,
-      onAdvance: (e) => crypto.setEpoch(e),
+      retainKeysForEpochs: crypto.keyRetention,
+      onAdvance: (e) => {
+        crypto.setEpoch(e)
+        if (crypto.pending !== undefined) mls.setReceiveState(crypto.saveState())
+      },
     })
+  if (options.mls === undefined && crypto.pending !== undefined)
+    mls.setReceiveState(crypto.saveState())
   if (crypto.pending != null) requireMemoryMLSAdmission(mls)
   const control = options.control ?? mls.control()
   const initialState = restartOf?.initialState ?? mls.serializeState()

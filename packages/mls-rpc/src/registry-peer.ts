@@ -18,6 +18,7 @@ import type {
   RecoveryEvent,
   RecoveryReconciliation,
   ResyncProof,
+  RetainedIngress,
   SourceWireGate,
 } from '@kumiai/rpc'
 import {
@@ -42,7 +43,7 @@ import {
 } from './manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
 import type { RecoveryRouting } from './mls.js'
-import { registryOpenedDeliveryContext } from './opened-delivery.js'
+import { registryOpenedDeliveryContext, registryRetainedIngress } from './opened-delivery.js'
 import {
   GroupStateConflictError,
   GroupUnavailableError,
@@ -95,6 +96,7 @@ export type RegistryPeerOptions<TTx extends GroupTransaction = GroupTransaction>
   onSourceRevoked(error: Error): void
   onReceiveEnded: (ended: ReceiveLaneEnded) => void
   completion: HandlerCompletion<TTx>
+  retainedIngress: RetainedIngress
   openedDeliveryContext?: OpenedDeliveryContext
   internalOperations?: InternalOperations
   hub?: RecoveryTarget['hub']
@@ -652,6 +654,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           key: requested,
         }),
         openedDeliveryContext,
+        retainedIngress: registryRetainedIngress(registry, requested),
         internalOperations: startingScheduler ?? undefined,
         ...(authority === undefined
           ? {}

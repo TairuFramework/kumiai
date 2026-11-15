@@ -446,7 +446,7 @@ describe('departing app topics', () => {
       .spyOn(params.mux, 'fetchTopic')
       .mockImplementation((request) =>
         request.topicID === topic(1)
-          ? Promise.resolve({ ...empty(), head: pos(5), oldest: pos(5), gap: true })
+          ? Promise.resolve({ ...empty(), head: pos(5), oldest: null, gap: true })
           : fetchTopic(request),
       )
     for (let epoch = 3; epoch <= 33; epoch++) await bob.peer.commit(buildLedgerCommit(bob, []))

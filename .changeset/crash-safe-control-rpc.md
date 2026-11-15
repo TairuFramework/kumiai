@@ -60,3 +60,9 @@ Require root submission hooks with validation before closure and a starting writ
 
 Own adoption and recovery installation ports accept an admission context and can return an `app-drain` prerequisite.
 Keep refused own occurrences and confirmed recoveries pending without consuming their cursor, slot or recovery identity.
+
+Yield catch-up before key eviction until retained application frames have durable coverage.
+Coalesce drain retries from 100 ms to 15 seconds, and retry immediately on host delivery retries.
+Retain bounded ingress and unsettled request debt across peers sharing a durable clock.
+The coordinator supplies admission on direct, buffered, managed and portable paths.
+The buffered peer-lifetime `AdmissionMissingError` latch remains a reported, fail-closed invariant guard through the rpc reporter.

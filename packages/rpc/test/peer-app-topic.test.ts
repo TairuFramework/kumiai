@@ -78,8 +78,13 @@ function makeRoomPeer(
     epoch,
     localDID,
     members: options.members ?? MEMBERS,
-    onAdvance: (e) => crypto.setEpoch(e),
+    retainKeysForEpochs: crypto.keyRetention,
+    onAdvance: (e) => {
+      crypto.setEpoch(e)
+      mls.setReceiveState(crypto.saveState())
+    },
   })
+  mls.setReceiveState(crypto.saveState())
   const persisted = mls.persistInitialState()
   const readEpoch = mls.readEpoch.bind(mls)
   mls.readEpoch = async () => {
@@ -546,7 +551,7 @@ describe('a rejoining member and the group agree on one app topic', () => {
 
     const rejoined = await eve.peer.recover()
     await flush()
-    expect(rejoined.advanced).toBe(true)
+    if (!rejoined.advanced) await vi.waitFor(() => expect(eve.mls.epoch()).toBe(4))
 
     // The rejoin was framed at 3 — the epoch Alice's GroupInfo described — so applying it carries
     // her to 4, and Eve's rejoined handle starts there too. The anchor is the POST-commit epoch,

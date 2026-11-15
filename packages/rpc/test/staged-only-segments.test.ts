@@ -264,6 +264,8 @@ test('removal straight after staging delivers in position order only after commi
   f.rows.clear()
   for (const record of saved) f.rows.set(record.frame.id, record)
   const { member } = await f.start()
+  f.allowed.add(topicAt(1))
+  f.allowed.add(topicAt(2))
   let entered = false
   const commit = defer<void>()
   const save = member.database.saveState.bind(member.database)
@@ -339,6 +341,8 @@ test('a running-source revocation whose terminal write rolls back keeps records 
   const f = await fixture(2)
   const frame = await f.stage(1, 1)
   const { member, lane } = await f.start()
+  f.allowed.add(topicAt(1))
+  f.allowed.add(topicAt(2))
   const rejected = new Error('Terminal write rolled back')
   const save = vi.spyOn(member.database, 'saveState').mockImplementation(async () => {
     f.authority.revoke(new Error('Removal source closed at submission'))
@@ -353,7 +357,7 @@ test('a running-source revocation whose terminal write rolls back keeps records 
     removes: ['bob'],
   })
   await member.peer.resync().catch(() => {})
-  expect(save).toHaveBeenCalled()
+  await vi.waitFor(() => expect(save).toHaveBeenCalled())
   expect(member.database.terminal('bob')).toBe(false)
   expect(member.mls.sendAdmission()).toMatchObject({ admissible: true, epoch: 2 })
   await member.peer.retryAppDelivery()

@@ -145,6 +145,7 @@ type ParamKind =
   | 'transport'
   | 'runtime'
 export const peerHostFields = {
+  retainedIngress: 'data',
   durableVersion: 'data',
   hub: 'transport',
   sourceWire: 'data',
@@ -201,6 +202,7 @@ export const peerHostFields = {
 
 export type DurableWriterKind = 'writer' | 'none'
 export const peerDurableWriters = {
+  retainedIngress: 'none', // Shared ingress inventory.
   durableVersion: 'none', // Clock identity only.
   hub: 'none', // Transport only.
   sourceWire: 'none', // Source authority only.

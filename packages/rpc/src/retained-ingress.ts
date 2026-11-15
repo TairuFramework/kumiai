@@ -29,15 +29,13 @@ export function createRetainedIngress(): RetainedIngress {
   return {
     budget,
     add: (entry) => {
-      version += 1
       const id = key(entry.topicID, entry.logPosition)
-      let stored = entries.get(id)
-      if (stored == null) {
-        stored = { ...entry }
-        entries.set(id, stored)
-        bytes += stored.bytes.byteLength
-        budget.charge(stored.bytes.byteLength, stored)
-      }
+      if (entries.has(id)) return
+      version += 1
+      const stored = { ...entry }
+      entries.set(id, stored)
+      bytes += stored.bytes.byteLength
+      budget.charge(stored.bytes.byteLength, stored)
       subscriber?.notify(stored)
     },
     entries: () => [...entries.values()],

@@ -47,6 +47,14 @@ describe('durable pending restoration', () => {
     const first = makeMLSPeer(hub, 'bob', recoverySecret, {
       members: ['alice', 'bob'],
       crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+      // The drain now discovers saved plaintext before removal; keep host delivery unavailable
+      // until the restart so this remains a crash with an owed opened record.
+      openedDeliveryContext: {
+        get: () => undefined,
+        run: () => {
+          throw new Error('Host delivery unavailable before crash')
+        },
+      },
       handlers: {
         'chat/posted': ({ data }: { data: { text: string } }) => {
           firstSeen.push(data.text)
@@ -99,6 +107,9 @@ describe('durable pending restoration', () => {
       await first.controlWalk.walkCommits().catch((error: unknown) => {
         if (!(error instanceof Error) || error.name !== 'PeerDisposedError') throw error
       })
+      await vi.waitFor(async () =>
+        expect((await first.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }]),
+      )
       await first.peer.dispose()
       await first.peer.drained()
       const terminal = await first.control.load()

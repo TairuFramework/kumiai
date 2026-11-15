@@ -716,7 +716,7 @@ test('a yielded no-cursor traversal never later claims a known prefix', async ()
   expect(f.staged.map((value) => value.position)).toEqual(['000000000004', '000000000005'])
 })
 
-test('closing releases traversal charges without another attempt', async () => {
+test('dropping releases traversal charges without another attempt', async () => {
   const f = fixture()
   expect(
     await f.run({
@@ -728,13 +728,15 @@ test('closing releases traversal charges without another attempt', async () => {
   ).toEqual({ prefixUnknown: false, kind: 'failed', reason: 'storage-failed' })
   expect(f.obligation.occurrences.size).toBe(2)
   expect(f.holder.budget.bytes()).toBe(2)
+  f.reservation.releaseObligation(f.obligation)
   f.reservation.close()
+  await Promise.resolve()
   expect(f.holder.budget.bytes()).toBe(0)
   expect(f.obligation.occurrences.size).toBe(2)
 })
 
 test.each(['before late fulfilment', 'after late fulfilment'] as const)(
-  'closing %s releases all traversal charges after the underlying request settles',
+  'closing %s retains traversal charges until the obligation is released after the underlying request settles',
   async (when) => {
     vi.useFakeTimers()
     const f = fixture()
@@ -754,6 +756,9 @@ test.each(['before late fulfilment', 'after late fulfilment'] as const)(
       expect(f.holder.budget.bytes()).toBe(2)
       f.reservation.close()
     }
+    expect(f.holder.budget.bytes()).toBe(2)
+    f.reservation.releaseObligation(f.obligation)
+    await vi.advanceTimersByTimeAsync(0)
     expect(f.holder.budget.bytes()).toBe(0)
   },
 )
@@ -816,7 +821,7 @@ test('attempt results explicitly report prefix knowledge on failures and known c
 })
 
 test.each(['reopen', 'replacement'] as const)(
-  'unstaged occurrences are charged again on reservation %s',
+  'unstaged occurrences stay charged on reservation %s',
   async (lifecycle) => {
     const f = fixture()
     expect(
@@ -829,7 +834,7 @@ test.each(['reopen', 'replacement'] as const)(
     ).toMatchObject({ kind: 'failed', reason: 'storage-failed' })
     expect(f.holder.budget.bytes()).toBe(2)
     f.reservation.close()
-    expect(f.holder.budget.bytes()).toBe(0)
+    expect(f.holder.budget.bytes()).toBe(2)
     const active =
       lifecycle === 'replacement'
         ? createDrainReservation({
@@ -868,7 +873,7 @@ test.each([
     if (lateBeforeOpen) {
       response.resolve(page([1, 2], 2))
       await vi.advanceTimersByTimeAsync(0)
-      expect(f.holder.budget.bytes()).toBe(0)
+      expect(f.holder.budget.bytes()).toBe(2)
     }
     const active = replacement
       ? createDrainReservation({
@@ -1131,7 +1136,7 @@ test('dropping an obligation releases its charges and never recharges its late r
   f.reservation.releaseObligation({ ...f.obligation, key: { ...f.obligation.key } })
   response.resolve(page([1], 1))
   await vi.advanceTimersByTimeAsync(0)
-  expect(f.obligation.occurrences.size).toBe(1)
+  expect(f.obligation.occurrences.size).toBe(0)
   expect(f.holder.budget.bytes()).toBe(1)
   expect(f.reservation.active()).toBe(true)
   f.reservation.releaseObligation(other)
@@ -1217,6 +1222,8 @@ test.each([
   ])
   expect(f.staged).toEqual([])
   expect(f.holder.budget.bytes()).toBe(2)
+  f.reservation.releaseObligation(f.obligation)
   f.reservation.close()
+  await Promise.resolve()
   expect(f.holder.budget.bytes()).toBe(0)
 })

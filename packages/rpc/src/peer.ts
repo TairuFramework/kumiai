@@ -2,6 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
@@ -98,6 +99,7 @@ import {
   type LogPosition,
 } from './cursor.js'
 import { createDeliveryWalk } from './delivery-walk.js'
+import { createDrainCoordinator } from './drain-coordinator.js'
 import { type DurableClock, DurableClockError, durableClockOf } from './durable-clock.js'
 import {
   ControlSafetyImmutableError,
@@ -125,7 +127,6 @@ import {
 } from './host-boundary.js'
 import { notifyHost } from './host-notice.js'
 import { createHubMux, type HubMux } from './hub-mux.js'
-import { createInterimAdmission } from './interim-admission.js'
 import {
   DeliveredEntryCopyError,
   encodeLedgerEntries,
@@ -194,6 +195,7 @@ import type {
   CapturedRejoinRecord,
   StoredRejoinRecord,
 } from './recovery-types.js'
+import { createRetainedIngress, retainedIngressFor } from './retained-ingress.js'
 import { detectLeafAdmission, detectRosterChange } from './roster.js'
 import {
   APP_TOPIC_LABEL,
@@ -436,7 +438,11 @@ export function createGroupPeerWithControlWalk<
       }
     }
   }
-  const evictionAdmission = createInterimAdmission()
+  const holder =
+    input.retainedIngress ??
+    (durableClock === undefined ? createRetainedIngress() : retainedIngressFor(durableClock))
+  const initialised = defer<void>()
+  const openOnceInventory = createOpenOnceInventory()
   const completion = input.completion
   const originalBatch = appBatch(input.crypto)
   const batch = originalBatch === undefined ? undefined : sourcePort(originalBatch)
@@ -678,7 +684,7 @@ export function createGroupPeerWithControlWalk<
   let unresolvedControlSlot = false
   let operationDeadline: number | null = null
   const logSubmissions = new Set<Promise<unknown>>()
-  const logSendsHeld = (): boolean => revokeHold
+  const logSendsHeld = (): boolean => revokeHold || drainCoordinator.detail() !== null
   const settleLogSubmissions = async (): Promise<void> => {
     await Promise.allSettled([...logSubmissions])
   }
@@ -705,6 +711,7 @@ export function createGroupPeerWithControlWalk<
     sourceWire,
     hub,
     localDID,
+    retainedIngress: holder,
     deferredStart: true,
     sourceAllowed: () =>
       sourceRevocation === undefined &&
@@ -804,6 +811,15 @@ export function createGroupPeerWithControlWalk<
   const deliveryWalk = createDeliveryWalk()
   const appLane = createAppLane({
     deliveryWalk,
+    drainAuthority: () => {
+      if (sourceStopped() || locallyRemoved) return 'closed'
+      if (hardControlHeld()) return 'held'
+      const admission = mls?.sendAdmission()
+      return revokeHold ||
+        (admission?.admissible === false && admission.reason === 'backup-restored')
+        ? 'unreadable'
+        : 'open'
+    },
     mux,
     crypto,
     localDID,
@@ -862,6 +878,40 @@ export function createGroupPeerWithControlWalk<
         }
       : {}),
     scheduleDelivery: enqueueApp,
+  })
+
+  const relevantProtocols = new Set<string>()
+  for (const [name, protocol] of Object.entries(input.protocols)) {
+    if (
+      Object.entries(protocol).some(
+        ([procedure, definition]) =>
+          definition.type === 'event' &&
+          definition.retain === 'log' &&
+          input.handlers[name]?.[procedure] != null,
+      )
+    )
+      relevantProtocols.add(name)
+  }
+  const drainCoordinator = createDrainCoordinator({
+    mux,
+    lane: appLane,
+    crypto,
+    relevantProtocols,
+    initialised: initialised.promise,
+    now: createMonotoneClock(),
+    openOnce: openOnceInventory,
+  })
+  const evictionAdmission = drainCoordinator.context()
+  drainCoordinator.onSettled(() => {
+    if (disposed || removalCommitted()) return
+    appLane.kick()
+    continueSource(() => {
+      retryAppPull()
+      advertiseBufferedControl()
+      scheduleOperations()
+      scheduleControlSlotRetry(0)
+      if (recoveryRetryPending || anchorRecoveryPending || healRequested) retryRecovery()
+    })
   })
 
   const detachOpened =
@@ -1139,7 +1189,6 @@ export function createGroupPeerWithControlWalk<
     armAppPull(0)
   }
 
-  const openOnceInventory = createOpenOnceInventory()
   const epochRuntime = createEpochRuntime<Record<string, GroupProtocolDefinition>, TTx>({
     inventory: openOnceInventory,
     boundary,
@@ -2703,7 +2752,11 @@ export function createGroupPeerWithControlWalk<
                 },
                 { position, payload: message.payload, senderDID: message.senderDID },
               )
-              if (typeof result === 'object') return advancedEpoch
+              if (typeof result === 'object') {
+                commitLaneCaughtUp = false
+                drainCoordinator.yielded(result.prerequisite.report)
+                return advancedEpoch
+              }
               if (result === 'installed' || result === 'noop') {
                 ownLocalRetry = null
                 advancedEpoch = true
@@ -2894,6 +2947,8 @@ export function createGroupPeerWithControlWalk<
           if (disposed) return false
           if (safetyHold() !== null) return advancedEpoch || applied.advanced
           if (applied.prerequisite !== undefined) {
+            commitLaneCaughtUp = false
+            drainCoordinator.yielded(applied.prerequisite.report)
             await resolveAnchorRotation({ port, knownUnlanded: true })
             return advancedEpoch
           }
@@ -3178,6 +3233,7 @@ export function createGroupPeerWithControlWalk<
       activeRecovery !== null ||
       controlPrepareTimer !== undefined ||
       controlPrerequisite !== undefined ||
+      drainCoordinator.detail() !== null ||
       controlAttempt !== undefined
     )
       return
@@ -3235,7 +3291,10 @@ export function createGroupPeerWithControlWalk<
           flushHostOutbox()
         }
         if (!value.consumed) {
-          if (value.prerequisite === 'ledger' && mls != null) {
+          if (value.prerequisite === 'app-drain') {
+            commitLaneCaughtUp = false
+            drainCoordinator.yielded(value.report)
+          } else if (value.prerequisite === 'ledger' && mls != null) {
             const port = mls
             const prerequisite = runSerial(async () => {
               if (
@@ -3288,6 +3347,11 @@ export function createGroupPeerWithControlWalk<
         }
       })
       .catch((error: unknown) => {
+        if (error instanceof EvictionRefused) {
+          commitLaneCaughtUp = false
+          drainCoordinator.yielded(error.report)
+          return
+        }
         if (error instanceof Error && error.name === 'AdmissionMissingError') {
           controlPreparationError = error
           reportControlPreparationFailure('buffered control requires eviction admission', error)
@@ -3324,7 +3388,12 @@ export function createGroupPeerWithControlWalk<
       if (checks.length === 0) break
       await Promise.all(checks)
       // Prerequisites may need this caller's serial lane. A fresh turn follows their release.
-      if (controlPrerequisite !== undefined || controlPrepareTimer !== undefined) break
+      if (
+        controlPrerequisite !== undefined ||
+        controlPrepareTimer !== undefined ||
+        drainCoordinator.detail() !== null
+      )
+        break
       if (controlFetch !== undefined) await controlFetch
       else if (controlFetchNeeded) await fetchBufferedControl()
     }
@@ -4237,12 +4306,15 @@ export function createGroupPeerWithControlWalk<
             },
           })
         } catch (error) {
-          if (error instanceof EvictionRefused)
+          if (error instanceof EvictionRefused) {
+            commitLaneCaughtUp = false
+            drainCoordinator.yielded(error.report)
             return {
               applied: false,
               advanced: false,
               prerequisite: { kind: 'app-drain', report: error.report },
             }
+          }
           if (error instanceof Error && error.name === 'SavedControlCompatibilityError') {
             await haltFork({
               kind: 'unexplained-own-commit',
@@ -5330,12 +5402,15 @@ export function createGroupPeerWithControlWalk<
             floorPosition: record.position,
           })
         } catch (error) {
-          if (error instanceof EvictionRefused)
+          if (error instanceof EvictionRefused) {
+            commitLaneCaughtUp = false
+            drainCoordinator.yielded(error.report)
             return {
               applied: false,
               advanced: false,
               prerequisite: { kind: 'app-drain', report: error.report },
             }
+          }
           throw error
         } finally {
           const saved = (await control.load()).rejoin
@@ -5618,12 +5693,15 @@ export function createGroupPeerWithControlWalk<
             }
           })
         } catch (error) {
-          if (error instanceof EvictionRefused)
+          if (error instanceof EvictionRefused) {
+            commitLaneCaughtUp = false
+            drainCoordinator.yielded(error.report)
             return {
               applied: false,
               advanced: false,
               prerequisite: { kind: 'app-drain', report: error.report },
             }
+          }
           throw error
         }
         awaitingBootstrap = {
@@ -6410,6 +6488,7 @@ export function createGroupPeerWithControlWalk<
               await refreshControl()
               if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
               mux.resume()
+              drainCoordinator.retryNow()
               if (!startupComplete) await initialise()
               await runSerial(async () => {
                 if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
@@ -6631,7 +6710,7 @@ export function createGroupPeerWithControlWalk<
       }
     }
   }
-  const ready = initialise()
+  const ready = initialise().finally(() => initialised.resolve())
   params.internalOperations?.bind({
     async enqueue(request) {
       if (!request.id.startsWith('kumiai/internal/'))
@@ -6769,6 +6848,7 @@ export function createGroupPeerWithControlWalk<
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
       if (!pendingRestored) await ensurePendingRestored()
       if (disposed) return
+      drainCoordinator.retryNow()
       appLane.retryDelivery(topicID)
       continueSource(retryAppPull)
     }, true),
@@ -6832,6 +6912,7 @@ export function createGroupPeerWithControlWalk<
       // refused, so it cannot subscribe anything a normal retain would not have.
       if (removalCommitted()) return
       mux.rearmRefusedTopics()
+      drainCoordinator.retryNow()
       void checkpointWorker?.resume()
       scheduleControlSlotRetry(0)
     },
@@ -6907,6 +6988,7 @@ export function createGroupPeerWithControlWalk<
       boundary.close()
       abortPendingRestore?.()
       if (pendingRestoreTimer != null) clearTimeout(pendingRestoreTimer)
+      drainCoordinator.dispose()
       appLane.dispose()
       if (appPullTimer != null) clearTimeout(appPullTimer)
       if (ledgerRetryTimer != null) clearTimeout(ledgerRetryTimer)

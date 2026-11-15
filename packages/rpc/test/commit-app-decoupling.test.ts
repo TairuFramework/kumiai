@@ -674,10 +674,13 @@ describe('app work leaves the commit queue', () => {
     expect(seen).toHaveBeenCalledTimes(1)
   })
 
-  test('lag beyond retention leaves frames undelivered without a stall', async () => {
+  test('lag beyond retention yields until app drainage and keeps the late-injection boundary', async () => {
     const seen = vi.fn()
     const stalled = vi.fn()
     const f = await setup({ handlers: { 'chat/posted': seen }, onAppDeliveryStalled: stalled })
+    const pause = gate()
+    f.hub.appGate = pause
+    await append(f.hub, 1, 'before eviction')
     const author = createMemoryGroupMLS({ recoverySecret: secret })
     author.restoreState(f.bob.mls.serializeState())
     for (const epoch of [1, 2, 3]) {
@@ -689,11 +692,16 @@ describe('app work leaves the commit queue', () => {
       })
       await f.bob.controlWalk.reconcileCommitPrefix()
     }
-    expect(f.bob.mls.epoch()).toBe(4)
-    await append(f.hub)
-    await f.lane.deliver()
-    expect(f.bob.appCursorStore.stored(topicID)).toBeNull()
+    expect(f.bob.mls.epoch()).toBe(3)
     expect(seen).not.toHaveBeenCalled()
+    pause.release.resolve()
+    f.hub.appGate = undefined
+    await f.bob.peer.retryAppDelivery()
+    await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(f.bob.mls.epoch()).toBe(4))
+    await append(f.hub, 1, 'first published after eviction')
+    await f.lane.deliver()
+    expect(seen).toHaveBeenCalledTimes(1)
     expect(stalled).not.toHaveBeenCalled()
   })
 })

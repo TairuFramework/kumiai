@@ -19,6 +19,7 @@ export type IntakeInventoryEntry = IntakeOccurrence & { settled: Promise<void> }
 export type IntakeInventory = Array<IntakeInventoryEntry>
 type IntakeObligationOccurrence = IntakeOccurrence & { epoch: number | null }
 export type IntakeObligationState = {
+  active(): boolean
   prefixUnknown: boolean
   retained(): Array<IntakeObligationOccurrence>
   retain(occurrence: IntakeObligationOccurrence): void
@@ -40,7 +41,7 @@ export type IntakeBudget = {
   release(bytes: number, occurrence?: IntakeOccurrence): void
   /** Inventory ownership ends on settlement or reservation closure. */
   retain(occurrence: IntakeInventoryEntry, owner: object): void
-  /** Semantic state survives reservation closure until the obligation is explicitly released. */
+  /** Semantic retention stays charged until release, including between reservations. */
   obligationState(key: string): IntakeObligationState
   releaseObligation(key: string): void
   available(): boolean
@@ -63,7 +64,7 @@ export function createIntakeBudget(): IntakeBudget {
   let frameBytes = APP_DRAIN_FRAME_BYTES
   let owner: object | undefined
   const requests = new Map<object, RequestDebt>()
-  const states = new Map<string, IntakeObligationState & { reopen(): void; release(): void }>()
+  const states = new Map<string, IntakeObligationState & { release(): void }>()
   const charges = new Map<
     string,
     {
@@ -72,8 +73,20 @@ export function createIntakeBudget(): IntakeBudget {
       bytes: number
     }
   >()
-  const occurrenceKey = (entry: IntakeOccurrence) =>
-    JSON.stringify([entry.topicID, entry.logPosition, frameID(entry.topicID, entry.bytes)])
+  const frameIDs = new WeakMap<Uint8Array, Map<string, string>>()
+  const occurrenceKey = (entry: IntakeOccurrence) => {
+    let topics = frameIDs.get(entry.bytes)
+    if (topics === undefined) {
+      topics = new Map()
+      frameIDs.set(entry.bytes, topics)
+    }
+    let id = topics.get(entry.topicID)
+    if (id === undefined) {
+      id = frameID(entry.topicID, entry.bytes)
+      topics.set(entry.topicID, id)
+    }
+    return JSON.stringify([entry.topicID, entry.logPosition, id])
+  }
   const listeners = new Set<() => void>()
   const bytes = () => held + [...requests.values()].reduce((sum, request) => sum + request.debt, 0)
   const notify = () => {
@@ -88,8 +101,8 @@ export function createIntakeBudget(): IntakeBudget {
     charge.bytes = amount
     if (charge.holder == null && charge.inventory.size === 0) charges.delete(key)
   }
-  const retain = (occurrence: IntakeInventoryEntry, inventoryOwner: object) => {
-    if (owner !== inventoryOwner) return
+  const retain = (occurrence: IntakeInventoryEntry, inventoryOwner: object, persistent = false) => {
+    if (!persistent && owner !== inventoryOwner) return
     const key = occurrenceKey(occurrence)
     let charge = charges.get(key)
     if (charge == null) {
@@ -133,7 +146,9 @@ export function createIntakeBudget(): IntakeBudget {
         { occurrence: IntakeInventoryEntry & IntakeObligationOccurrence; settle(): void }
       >()
       let released = false
+      const stateOwner = {}
       state = {
+        active: () => !released,
         prefixUnknown: false,
         retained: () => [...unsettled.values()].map((entry) => entry.occurrence),
         retain: (occurrence) => {
@@ -142,16 +157,13 @@ export function createIntakeBudget(): IntakeBudget {
           const settled = defer<void>()
           const entry = { ...occurrence, settled: settled.promise }
           unsettled.set(id, { occurrence: entry, settle: () => settled.resolve() })
-          if (owner != null) budget.retain(entry, owner)
+          retain(entry, stateOwner, true)
+          notify()
         },
         settle: (occurrence) => {
           const id = occurrenceKey(occurrence)
           unsettled.get(id)?.settle()
           unsettled.delete(id)
-        },
-        reopen: () => {
-          if (owner == null) return
-          for (const { occurrence } of unsettled.values()) retain(occurrence, owner)
         },
         release: () => {
           released = true
@@ -206,7 +218,6 @@ export function createIntakeBudget(): IntakeBudget {
       softBudget = params.softBudget
       frameBytes = params.frameBytes
       for (const occurrence of params.inventoryBytes) retain(occurrence, owner)
-      for (const state of states.values()) state.reopen()
       for (const inherited of params.inherited) {
         // Public mux snapshots identify a request by settlement, never expose its ticket.
         if (
@@ -247,16 +258,17 @@ export function createIntakeBudget(): IntakeBudget {
     reserve: (requested = 100) => {
       const remaining = softBudget - bytes()
       if (remaining <= 0) return null
-      const limit =
-        owner == null
-          ? requested
-          : Math.min(requested, Math.max(1, Math.min(100, Math.floor(remaining / frameBytes))))
+      const reserved =
+        owner != null || held > 0 || [...requests.values()].some((request) => request.reserved)
+      const limit = reserved
+        ? Math.min(requested, Math.max(1, Math.min(100, Math.floor(remaining / frameBytes))))
+        : requested
       const settlement = defer<void>()
       const settled = settlement.promise
       const request: RequestDebt = {
         limit,
-        debt: owner == null ? 0 : limit * frameBytes,
-        reserved: owner != null,
+        debt: reserved ? limit * frameBytes : 0,
+        reserved,
         settled,
       }
       const ticket: IntakeRequest = {

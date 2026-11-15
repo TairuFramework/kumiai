@@ -11,13 +11,13 @@ import { appFrameIdempotencyKey, encodeAppAAD, frameID } from '@kumiai/rpc'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
-import { createInterimAdmission } from '../../rpc/lib/interim-admission.js'
 import { createClearReportedHold } from '../src/clear-hold.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createGroupBatchScheduler } from '../src/group-batch.js'
 import type { OpenAppInput } from '../src/persistence-types.js'
 import { registryStreamingOpen } from '../src/registry/app-open-binding.js'
 import { registrySafety } from '../src/registry/safety.js'
+import { testAdmission } from './fixtures/admission.js'
 import {
   createGatedRegistryFixture as createRegistryFixture,
   type RegistryFixture,
@@ -115,9 +115,7 @@ async function setup(mode: 'real-mls' | 'double') {
     },
     async advance() {
       const { candidate, expected, write } = await f.acceptedOrdinary(access)
-      expect(await access.adopt(candidate, expected, write, createInterimAdmission())).toBe(
-        'installed',
-      )
+      expect(await access.adopt(candidate, expected, write, testAdmission)).toBe('installed')
     },
     async restart() {
       f = await f.reopen()

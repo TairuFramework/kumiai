@@ -328,7 +328,7 @@ test('a redelivered message is retained once', async () => {
   ])
   expect(holder.bytes()).toBe(2)
   expect(holder.budget.bytes()).toBe(2)
-  expect(holder.version()).toBe(2)
+  expect(holder.version()).toBe(1)
 })
 
 test('unmatched pending appears in inventory', async () => {

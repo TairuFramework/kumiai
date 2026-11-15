@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { publishCommit } from './fixtures/commits.js'
@@ -22,7 +22,7 @@ const flush = () => new Promise((r) => setTimeout(r, 50))
  * double models it that way for the same reason.
  *
  * Count saves carrying a different anchor, excluding pre-advance records and their clears.
- * Terminal removal keeps the existing anchor and drains only already opened plaintext.
+ * Terminal removal keeps the existing anchor after staging retained ciphertext.
  */
 describe('a member removed by a commit it applies keeps its anchor', () => {
   test('the removal writes no new anchor, because nothing rotated', async () => {
@@ -88,8 +88,8 @@ describe('a member removed by a commit it applies keeps its anchor', () => {
     expect(anchorStore.stored()?.epoch).toBe(1)
     expect(anchorStore.stored()?.secret).toEqual(anchoredAt?.secret)
 
-    // The terminal transaction forbids opening the encrypted backlog after removal.
-    expect(seen).toEqual([])
+    // The drain stages the backlog before the terminal transaction.
+    await vi.waitFor(() => expect(seen).toEqual([{ text: 'owed to bob' }]))
 
     await alice.peer.dispose()
     await restarted.peer.dispose()

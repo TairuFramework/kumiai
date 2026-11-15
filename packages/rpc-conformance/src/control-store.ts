@@ -333,8 +333,6 @@ export function testOwnAdmissionConformance(params: {
     snapshot(): Promise<unknown>
     candidateEpoch: number
     commitDigest: string
-    /** Generic managed batch prepare results cannot be replaced with a different result type. */
-    writeTickRefusal?: 'result' | 'throws'
     reconciled(): boolean
     beforeWrite(fn: () => void): void
     dispose?(): void | Promise<void>
@@ -436,14 +434,11 @@ export function testOwnAdmissionConformance(params: {
           })
           .catch((error: unknown) => error)
         expect(validate).toHaveBeenCalledTimes(1)
-        if (f.writeTickRefusal === 'throws')
-          expect(result).toMatchObject({ name: 'EvictionRefused' })
-        else
-          expect(result).toMatchObject({
-            applied: false,
-            advanced: false,
-            prerequisite: { kind: 'app-drain' },
-          })
+        expect(result).toMatchObject({
+          applied: false,
+          advanced: false,
+          prerequisite: { kind: 'app-drain' },
+        })
         expect(await f.snapshot()).toEqual(before)
       } finally {
         await f.dispose?.()

@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 
 import type { EvictionReport } from '../src/admission.js'
 import { bindControlBatch } from '../src/control-batch.js'
-import { createInterimAdmission } from '../src/interim-admission.js'
+import { testAdmission } from './fixtures/admission.js'
 import { publishCommit } from './fixtures/commits.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS, memoryAuthenticator } from './fixtures/memory-group-mls.js'
@@ -202,7 +202,7 @@ test('obligated memory double reports the exact non-removal eviction set', async
     const commit = author.buildCommit()
     await author.adopt(commit)
     expect(
-      await mls.processCommit({ commit, context: {}, admission: createInterimAdmission() }),
+      await mls.processCommit({ commit, context: {}, admission: testAdmission }),
     ).toMatchObject({ applied: true })
     if (i === 1) {
       mls.setReceiveHistory(mls.receiveHistory().filter(([epoch]) => epoch !== 1))

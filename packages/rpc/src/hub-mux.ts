@@ -172,6 +172,7 @@ export type MuxFetchTopicParams = {
 }
 
 export type HubMux = {
+  retainedIngress: () => RetainedIngress
   /** Synchronous raw ingress, before policy waits, cancellation or response slicing. */
   observeIngress: (observer: (message: StoredMessage, via: 'push' | 'fetch') => void) => () => void
   observationHealth: () => number
@@ -1389,6 +1390,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
   if (!params.deferredStart) start()
 
   return {
+    retainedIngress: () => retainedIngress,
     observeIngress: (observer) => {
       observers.add(observer)
       return () => {
