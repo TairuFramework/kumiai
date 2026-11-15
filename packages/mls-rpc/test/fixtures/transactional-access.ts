@@ -626,20 +626,18 @@ export async function createTransactionalAccess(
             .some((entry) => entry.leafIndex === installed.state.privatePath.leafIndex),
           epochAuthenticator: installed.state.keySchedule.epochAuthenticator.slice(),
         })
-        if (write?.expected?.journal !== undefined && write.expected.occurrence !== undefined)
-          await current.carryReceiveProgress(installed)
         const own =
           write?.expected?.journal !== undefined && write.expected.occurrence !== undefined
+        if (own) await current.carryReceiveProgress(installed)
         const submit = admitHandleEviction({
           access,
           key,
           before: current,
           candidate: installed,
           path: own ? 'own' : 'replacement',
-          transition:
-            write?.expected?.journal !== undefined
-              ? ownCommitTransition(write)
-              : digestAppliedCommit(installed.state.keySchedule.epochAuthenticator),
+          transition: own
+            ? ownCommitTransition(write)
+            : digestAppliedCommit(installed.state.keySchedule.epochAuthenticator),
           removal: installed.state.groupActiveState.kind === 'removedFromGroup',
           admission,
         })

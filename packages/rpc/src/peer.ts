@@ -958,7 +958,9 @@ export function createGroupPeerWithControlWalk<
     await saveResolvedAnchor({ anchor, ...(departing.length === 0 ? {} : { departing }) })
     if (disposed || safetyHold() !== null) return
     anchorPending = undefined
-    sealError = undefined
+    sealError = anchorRecoveryPending
+      ? new Error('app anchor requires confirmed recovery')
+      : undefined
     finishSealBarrier()
   }
   const requireAnchorRecovery = (): void => {
@@ -2301,7 +2303,15 @@ export function createGroupPeerWithControlWalk<
       if (safetyRefusal(error) || safetyHold() !== null) throw error
       if (error instanceof EvictionRefused) {
         // Admission and write-tick refusal prove that no ratchet was submitted.
-        await resolveAnchorRotation({ port, knownUnlanded: true })
+        try {
+          await resolveAnchorRotation({ port, knownUnlanded: true })
+        } catch (repairError) {
+          if (safetyRefusal(repairError)) throw repairError
+          sealError = new Error('app anchor unavailable after failed epoch advance', {
+            cause: repairError,
+          })
+          throw error
+        }
         throw error
       }
       try {

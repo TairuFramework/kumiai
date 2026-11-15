@@ -8,7 +8,10 @@ import { type AdmissionContext, EvictionRefused } from '../src/admission.js'
 import * as rejoin from '../src/control/rejoin.js'
 import * as slot from '../src/control/slot.js'
 import { asLogPosition } from '../src/cursor.js'
+import * as directed from '../src/directed.js'
+import type { GroupTransaction } from '../src/handler-completion.js'
 import * as interim from '../src/interim-admission.js'
+import type * as EpochRuntime from '../src/peer-epoch.js'
 import { commitTopic } from '../src/topic.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
@@ -20,6 +23,31 @@ import {
   seedBuiltOperation,
   type TestPeer,
 } from './fixtures/peer.js'
+
+const capturedEpoch = vi.hoisted(() => ({
+  sealError: undefined as undefined | (() => Error | undefined),
+  build: undefined as undefined | (() => Promise<void>),
+  seal: undefined as
+    | undefined
+    | ReturnType<typeof EpochRuntime.createEpochRuntime>['sealForSegment'],
+}))
+vi.mock('../src/peer-epoch.js', async (original) => {
+  const module = await original<typeof EpochRuntime>()
+  return {
+    ...module,
+    createEpochRuntime: (
+      params: Parameters<
+        typeof module.createEpochRuntime<Record<never, never>, GroupTransaction>
+      >[0],
+    ) => {
+      capturedEpoch.sealError = params.sealError
+      const runtime = module.createEpochRuntime<Record<never, never>, GroupTransaction>(params)
+      capturedEpoch.build = runtime.buildEpoch
+      capturedEpoch.seal = runtime.sealForSegment
+      return runtime
+    },
+  }
+})
 
 const secret = new Uint8Array(32).fill(83)
 const peers: Array<TestPeer> = []
@@ -132,106 +160,165 @@ for (const route of ['own walk', 'operation adoption'] as const)
     })
 
 for (const kind of ['legacy', 'captured'] as const)
-  test(`${kind} replacement refusal restores anchor and releases delivery`, async () => {
-    const gate = admission()
-    const hub = new FakeHub()
-    const mls = createMemoryGroupMLS({
-      groupID: 'replacement-refusal',
-      localDID: 'alice',
-      recoverySecret: secret,
-      members: ['alice', 'bob'],
-    })
-    if (kind === 'legacy') Reflect.deleteProperty(mls, 'capturedRecovery')
-    const member = makeMLSPeer(hub, 'alice', secret, {
-      mls,
-      members: ['alice', 'bob'],
-      recovery: { deadlineMs: 10_000, timeoutMs: 1000, getDelayMs: () => 0 },
-    })
-    peers.push(member)
-    await member.peer.replay()
-    const record =
-      kind === 'legacy'
-        ? await buildLegacyRejoinRecord(member)
-        : await buildCapturedRejoinRecord(member.mls, null)
-    const confirmed = {
-      ...record,
-      stage: 'confirmed' as const,
-      position: asLogPosition('000000000001'),
-      verdict: new Uint8Array([1]),
-      ...('format' in record ? { switchMutationID: 'replacement-write' } : {}),
-    }
-    if ('format' in confirmed) {
-      const port = member.mls.capturedRecovery
-      if (port === undefined) throw new Error('Missing captured recovery')
-      const pending = await port.restoreRecovery(confirmed.candidate, confirmed.requestKey)
-      const key = await pending.confirmationKey({
-        position: confirmed.position,
-        commitDigest: confirmed.digest,
+  for (const anchorState of ['ready', 'recovery-required', 'restore-failed'] as const)
+    test(`${kind} replacement refusal preserves anchor safety (${anchorState})`, async () => {
+      let sealReply:
+        | Parameters<typeof directed.createUnroutedTagResponder>[0]['sealReply']
+        | undefined
+      const createResponder = directed.createUnroutedTagResponder
+      vi.spyOn(directed, 'createUnroutedTagResponder').mockImplementation((params) => {
+        sealReply = params.sealReply
+        return createResponder(params)
       })
-      const responder = createMemoryGroupMLS({
+      const gate = admission()
+      const hub = new FakeHub()
+      const mls = createMemoryGroupMLS({
         groupID: 'replacement-refusal',
-        localDID: 'bob',
+        localDID: 'alice',
         recoverySecret: secret,
         members: ['alice', 'bob'],
       })
-      confirmed.verdict = new Uint8Array(
-        await responder.sealRecoveryVerdict({
-          request: confirmed.request,
-          verdict: {
-            groupID: 'replacement-refusal',
-            requestID: confirmed.requestID,
-            position: confirmed.position,
-            commitDigest: confirmed.digest,
-            verdict: 'confirmed',
-            epoch: confirmed.epochAfter,
-            tag: encodeMultibase(hmac(sha256, key, fromUTF(confirmed.requestID))),
+      if (kind === 'legacy') Reflect.deleteProperty(mls, 'capturedRecovery')
+      let member = makeMLSPeer(hub, 'alice', secret, {
+        mls,
+        members: ['alice', 'bob'],
+        recovery: { deadlineMs: 10_000, timeoutMs: 1000, getDelayMs: () => 0 },
+      })
+      peers.push(member)
+      await member.peer.replay()
+      const record =
+        kind === 'legacy'
+          ? await buildLegacyRejoinRecord(member)
+          : await buildCapturedRejoinRecord(member.mls, null)
+      const confirmed = {
+        ...record,
+        stage: 'confirmed' as const,
+        position: asLogPosition('000000000001'),
+        verdict: new Uint8Array([1]),
+        ...('format' in record ? { switchMutationID: 'replacement-write' } : {}),
+      }
+      if ('format' in confirmed) {
+        const port = member.mls.capturedRecovery
+        if (port === undefined) throw new Error('Missing captured recovery')
+        const pending = await port.restoreRecovery(confirmed.candidate, confirmed.requestKey)
+        const key = await pending.confirmationKey({
+          position: confirmed.position,
+          commitDigest: confirmed.digest,
+        })
+        const responder = createMemoryGroupMLS({
+          groupID: 'replacement-refusal',
+          localDID: 'bob',
+          recoverySecret: secret,
+          members: ['alice', 'bob'],
+        })
+        confirmed.verdict = new Uint8Array(
+          await responder.sealRecoveryVerdict({
+            request: confirmed.request,
+            verdict: {
+              groupID: 'replacement-refusal',
+              requestID: confirmed.requestID,
+              position: confirmed.position,
+              commitDigest: confirmed.digest,
+              verdict: 'confirmed',
+              epoch: confirmed.epochAfter,
+              tag: encodeMultibase(hmac(sha256, key, fromUTF(confirmed.requestID))),
+            },
+          }),
+        )
+        confirmed.candidate = pending.serialize()
+      }
+      await member.control.apply({ putRejoin: confirmed }, 'confirmed')
+      const results: Array<unknown> = []
+      // Drive the peer's adoption closure directly, keeping the confirmed record fixed.
+      let adopt: (() => Promise<unknown>) | undefined
+      if (kind === 'legacy')
+        vi.spyOn(rejoin, 'stepLegacyRejoin').mockImplementation(async (deps, saved) => {
+          adopt = () =>
+            deps.adopt(saved, () => ({
+              mutationID: 'legacy-write',
+              anchorLanded: saved.digest,
+              changes: { putRejoin: { ...saved, stage: 'adopted' } },
+            }))
+          results.push(await adopt())
+          return { ...saved, stage: 'refused', refusal: 'binding' }
+        })
+      else
+        vi.spyOn(rejoin, 'stepRejoin').mockImplementation(async (deps, saved) => {
+          adopt = () =>
+            deps.adopt(saved, () => {
+              throw new Error('Peer owns captured write')
+            })
+          results.push(await adopt())
+          return saved
+        })
+      if (anchorState === 'recovery-required') {
+        await member.peer.dispose()
+        await member.peer.drained()
+        const saved = await member.anchorStore.load()
+        if (saved === null) throw new Error('Missing anchor')
+        await member.anchorStore.save({
+          ...saved,
+          pending: {
+            epochBefore: 0,
+            epochAfter: 1 + member.mls.epoch(),
+            rosterBefore: ['alice', 'bob'],
+            forced: true,
+            advance: 'lost-anchor-rotation',
+            landed: true,
+          },
+        })
+        member = makeMLSPeer(hub, 'alice', secret, { mls, restartOf: member })
+        peers.push(member)
+        await member.peer.replay()
+        // Startup with a captured recovery leaves runtimes unbuilt; exercise their real seal callbacks.
+        if (kind === 'captured') await capturedEpoch.build?.()
+      }
+      let restoreFails = anchorState === 'restore-failed'
+      const save = member.anchorStore.save
+      vi.spyOn(member.anchorStore, 'save').mockImplementation(async (value) => {
+        if (restoreFails && value.pending === undefined) throw new Error('anchor restore failed')
+        await save(value)
+      })
+      const beforeControl = await member.control.load()
+      const beforeAnchor = await member.anchorStore.load()
+      expect(await member.peer.recover().catch((error: unknown) => error)).toMatchObject({
+        advanced: false,
+      })
+      expect(results).toContainEqual(
+        expect.objectContaining({
+          prerequisite: {
+            kind: 'app-drain',
+            report: expect.objectContaining({ path: 'replacement' }),
           },
         }),
       )
-      confirmed.candidate = pending.serialize()
-    }
-    await member.control.apply({ putRejoin: confirmed }, 'confirmed')
-    const results: Array<unknown> = []
-    // Drive the peer's adoption closure directly, keeping the confirmed record fixed.
-    let adopt: (() => Promise<unknown>) | undefined
-    if (kind === 'legacy')
-      vi.spyOn(rejoin, 'stepLegacyRejoin').mockImplementation(async (deps, saved) => {
-        adopt = () =>
-          deps.adopt(saved, () => ({
-            mutationID: 'legacy-write',
-            changes: { putRejoin: { ...saved, stage: 'adopted' } },
-          }))
-        results.push(await adopt())
-        return { ...saved, stage: 'refused', refusal: 'binding' }
-      })
-    else
-      vi.spyOn(rejoin, 'stepRejoin').mockImplementation(async (deps, saved) => {
-        adopt = () =>
-          deps.adopt(saved, () => {
-            throw new Error('Peer owns captured write')
-          })
-        results.push(await adopt())
-        return saved
-      })
-    const beforeControl = await member.control.load()
-    const beforeAnchor = await member.anchorStore.load()
-    expect(await member.peer.recover().catch((error: unknown) => error)).toMatchObject({
-      advanced: false,
+      expect(await member.control.load()).toEqual(beforeControl)
+      if (anchorState === 'ready') {
+        expect(await member.anchorStore.load()).toEqual(beforeAnchor)
+        await member.peer.protocol('chat').dispatch('chat/changed', { data: { delivered: true } })
+      } else {
+        const message =
+          anchorState === 'recovery-required'
+            ? 'app anchor requires confirmed recovery'
+            : 'app anchor unavailable after failed epoch advance'
+        // Check the real peer latch first, so a missing error fails without waiting on its barrier.
+        expect(capturedEpoch.sealError?.()?.message).toBe(message)
+        if (capturedEpoch.seal === undefined) throw new Error('Missing ephemeral seal')
+        await expect(capturedEpoch.seal('chat', new Uint8Array([1]))).rejects.toThrow(message)
+        if (sealReply === undefined) throw new Error('Missing directed seal')
+        await expect(sealReply('bob', new Uint8Array([1]))).rejects.toThrow(message)
+        if (anchorState === 'restore-failed')
+          expect((await member.anchorStore.load())?.pending).toBeDefined()
+      }
+      restoreFails = false
+      gate.allow()
+      if (adopt === undefined) throw new Error('Recovery did not reach adoption')
+      await adopt()
+      expect(member.mls.epoch()).toBe(confirmed.epochAfter)
+      expect((await member.control.load()).rejoin?.stage).toBe('adopted')
+      expect(capturedEpoch.sealError?.()).toBeUndefined()
+      if (capturedEpoch.seal === undefined) throw new Error('Missing ephemeral seal')
+      await capturedEpoch.seal('chat', new Uint8Array([1]))
+      if (sealReply === undefined) throw new Error('Missing directed seal')
+      await sealReply('bob', new Uint8Array([1]))
     })
-    expect(results).toContainEqual(
-      expect.objectContaining({
-        prerequisite: {
-          kind: 'app-drain',
-          report: expect.objectContaining({ path: 'replacement' }),
-        },
-      }),
-    )
-    expect(await member.control.load()).toEqual(beforeControl)
-    expect(await member.anchorStore.load()).toEqual(beforeAnchor)
-    await member.peer.protocol('chat').dispatch('chat/changed', { data: { delivered: true } })
-    gate.allow()
-    if (adopt === undefined) throw new Error('Recovery did not reach adoption')
-    await adopt()
-    expect(member.mls.epoch()).toBe(confirmed.epochAfter)
-    expect((await member.control.load()).rejoin?.stage).toBe('adopted')
-  })

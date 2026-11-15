@@ -185,18 +185,18 @@ export async function createSealedControlAccess(
           epochAuthenticator: next.state.keySchedule.epochAuthenticator.slice(),
           removed: false,
         })
-        if (write?.expected?.journal !== undefined && write.expected.occurrence !== undefined)
-          await current.handle.carryReceiveProgress(next)
+        const own =
+          write?.expected?.journal !== undefined && write.expected.occurrence !== undefined
+        if (own) await current.handle.carryReceiveProgress(next)
         const submit = admitHandleEviction({
           access,
           key,
           before: current.handle,
           candidate: next,
-          path: write?.expected?.journal === undefined ? 'replacement' : 'own',
-          transition:
-            write?.expected?.journal !== undefined
-              ? ownCommitTransition(write)
-              : digestAppliedCommit(next.state.keySchedule.epochAuthenticator),
+          path: own ? 'own' : 'replacement',
+          transition: own
+            ? ownCommitTransition(write)
+            : digestAppliedCommit(next.state.keySchedule.epochAuthenticator),
           removal: next.state.groupActiveState.kind === 'removedFromGroup',
           admission,
         })

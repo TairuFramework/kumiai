@@ -10,10 +10,16 @@ import {
   type AdoptionWrite,
   asLogPosition,
   type ControlSlot,
+  digestAppliedCommit,
   durableClockOf,
+  encodeCommitFrame,
+  encodeHandshakeFrame,
+  HANDSHAKE_KIND,
   type Operation,
   type OwnOccurrence,
 } from '@kumiai/rpc'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { toB64U } from '@sozai/codec'
 import { expect } from 'vitest'
 
 import { createControlAdoptionPort } from '../../src/control-adoption.js'
@@ -21,7 +27,7 @@ import { encodeControlJournal } from '../../src/control-journal.js'
 import { createRealGroup } from './real-group.js'
 import { createTransactionalAccess, createTransactionalStore } from './transactional-access.js'
 
-export async function controlAdoptionFixture(evictingRemoval = false) {
+export async function controlAdoptionFixture(evictingRemoval = false, framed = false) {
   const group = await createRealGroup(1, 'control-adoption')
   const member = evictingRemoval ? group.committer : group.members[0]
   if (member === undefined) throw new Error('missing member')
@@ -67,6 +73,15 @@ export async function controlAdoptionFixture(evictingRemoval = false) {
   await store.control.apply({ putOperations: [intent] }, 'enqueue')
   const source = (await store.readEvidence()).source
   const position = asLogPosition('000001')
+  const payload = framed
+    ? encodeHandshakeFrame({
+        kind: HANDSHAKE_KIND.commit,
+        payload: encodeCommitFrame({
+          commit: rotation.commitMessage,
+          sealedEntries: new Uint8Array(),
+        }),
+      })
+    : new Uint8Array([1, 2, 3])
   const slot: ControlSlot = {
     opID: intent.id,
     kind: intent.kind,
@@ -79,9 +94,9 @@ export async function controlAdoptionFixture(evictingRemoval = false) {
     head: null,
     expectedHead: null,
     publishID: 'rotation-publish',
-    payload: new Uint8Array([1, 2, 3]),
-    payloadDigest: 'exact-full-payload',
-    digest: 'rotation-commit',
+    payload,
+    payloadDigest: framed ? toB64U(sha256(payload)) : 'exact-full-payload',
+    digest: framed ? digestAppliedCommit(rotation.commitMessage) : 'rotation-commit',
     bodies: [],
     welcome: null,
     journal: encodeControlJournal({

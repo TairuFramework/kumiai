@@ -2,6 +2,7 @@ import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
+import type { SafetyHold } from '../src/control/safety.js'
 import type * as Directed from '../src/directed.js'
 import { PeerDisposedError } from '../src/errors.js'
 import { createHostBoundary } from '../src/host-boundary.js'
@@ -28,6 +29,54 @@ vi.mock('../src/directed.js', async (original) => {
 })
 
 describe('directed reply lifecycle', () => {
+  test('directed reply rechecks safety after sealing', async () => {
+    const crypto = createFakeCrypto({ epoch: 1, localDID: 'local' })
+    const anchor = { epoch: 1, secret: new Uint8Array(32).fill(7) }
+    let hold: SafetyHold = null
+    const wrap = crypto.wrap.bind(crypto)
+    vi.spyOn(crypto, 'wrap').mockImplementation(async (...args) => {
+      const sealed = await wrap(...args)
+      hold = 'fork-halted'
+      return sealed
+    })
+    const mux = createHubMux({
+      sourceWire: createMemorySourceWire(),
+      hub: new FakeHub(),
+      localDID: 'local',
+    })
+    const epoch = createEpochRuntime({
+      inventory: createOpenOnceInventory(),
+      boundary: createHostBoundary(),
+      mux,
+      crypto,
+      localDID: 'local',
+      protocols: {},
+      handlers: {},
+      completion: createTestCompletion(),
+      suppress: undefined,
+      runtime: undefined,
+      appLogRetentionSeconds: 100,
+      anchor: () => anchor,
+      sealBarrier: () => undefined,
+      sealError: () => undefined,
+      isDisposed: () => false,
+      safetyHold: () => hold,
+      note: () => {},
+      requestAppPull: async () => {},
+    })
+    try {
+      await epoch.buildEpoch()
+      if (!captured.sealReply) throw new Error('Missing directed reply callback')
+      await expect(captured.sealReply('recipient', new Uint8Array([1]))).rejects.toMatchObject({
+        name: 'SendNotAdmissibleError',
+        reason: 'fork-halted',
+      })
+    } finally {
+      await epoch.teardownEpoch()
+      await mux.dispose()
+    }
+  })
+
   test('directed reply disposal ends anchor-change retries', async () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'local' })
     let resume!: () => void

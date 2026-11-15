@@ -1,6 +1,12 @@
-import { restoreGroup } from '@kumiai/mls'
-import type { AdmissionContext } from '@kumiai/rpc'
-import { asLogPosition, bindDurableClock, digestAppliedCommit, durableClockOf } from '@kumiai/rpc'
+import { encodeClientState, restoreGroup } from '@kumiai/mls'
+import type { AdmissionContext, AnchorSlot } from '@kumiai/rpc'
+import {
+  asLogPosition,
+  bindDurableClock,
+  controlBatch,
+  digestAppliedCommit,
+  durableClockOf,
+} from '@kumiai/rpc'
 import {
   testOwnAdmissionConformance,
   testReplacementAdmissionConformance,
@@ -9,10 +15,19 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
-import { decodeControlJournal, ownCommitTransition } from '../src/control-journal.js'
+import { prepareControlOccurrence } from '../../rpc/lib/control-prepare.js'
+import {
+  decodeControlJournal,
+  encodeControlJournal,
+  ownCommitTransition,
+} from '../src/control-journal.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
-import { bindAdmissionAccess } from '../src/registry/admission-configuration.js'
+import { admissionOf, bindAdmissionAccess } from '../src/registry/admission-configuration.js'
+import {
+  bindControlCandidateRestore,
+  bindRegistryControlBatch,
+} from '../src/registry/control-batch.js'
 import { managedOwnAdmissionFixture, ownAdmissionFixture } from './fixtures/own-admission.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { portAccess } from './fixtures/port-group.js'
@@ -323,6 +338,32 @@ async function rootReplacement(mode: 'real-mls' | 'double', ownership: 'supplied
   })
   if (pending === null || 'renewalRequired' in pending) throw new Error('Missing replacement')
   return {
+    journalOnly: async (admission: AdmissionContext) => {
+      const current = await sealed.access.readControl(async (value) => value)
+      const journal = encodeControlJournal({
+        version: 1,
+        source: current.source,
+        checkpoint: null,
+        sourceState: encodeClientState(current.handle.state),
+        sourceCredential: current.handle.credential,
+        sourceLedger: current.handle.ledgerTokens,
+        candidate: encodeClientState(current.handle.state),
+      })
+      const transition = digestAppliedCommit(current.handle.state.keySchedule.epochAuthenticator)
+      const result = await sealed.access
+        .replace(
+          current.handle,
+          () => ({
+            mutationID: crypto.randomUUID(),
+            expected: { ...current.source, journal },
+            changes: {},
+          }),
+          undefined,
+          admission,
+        )
+        .catch((error: unknown) => error)
+      return { result, transition }
+    },
     install: (admission: AdmissionContext) =>
       pending.onAccepted(
         () => ({ mutationID: requestID, changes: { deleteRejoin: true } }),
@@ -387,3 +428,158 @@ test('own transition without an applied row derives from the saved candidate', a
     f.dispose()
   }
 })
+
+for (const kind of ['simple', 'transactional'] as const)
+  test(`journal without occurrence uses replacement identity (${kind})`, async () => {
+    const f = await ownAdmissionFixture(kind)
+    try {
+      const source = await f.access.readControl(async ({ source }) => source)
+      const next = await f.restoreCandidate(decodeControlJournal(f.slot.journal).candidate)
+      const admission = refusing()
+      await expect(
+        f.access.replace(
+          next,
+          () => ({
+            ...f.write,
+            expected: { ...source, journal: f.slot.journal },
+          }),
+          undefined,
+          admission,
+        ),
+      ).rejects.toMatchObject({ name: 'EvictionRefused' })
+      expect(admission.admit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: 'replacement',
+          transition: digestAppliedCommit(next.state.keySchedule.epochAuthenticator),
+        }),
+      )
+      expect(f.reconciled()).toBe(false)
+    } finally {
+      f.dispose()
+    }
+  })
+
+for (const gap of [false, true])
+  test(`standalone buffered own refusal restores rows without skipping (gap=${gap})`, async () => {
+    const f = await ownAdmissionFixture('simple', true)
+    try {
+      const slot = f.slot
+      const payload = slot.payload
+      let anchor: AnchorSlot | null = {
+        anchor: { epoch: slot.epoch, secret: new Uint8Array(32).fill(9) },
+      }
+      const anchorStore = {
+        load: async () => structuredClone(anchor),
+        save: async (value: AnchorSlot) => {
+          anchor = structuredClone(value)
+        },
+      }
+      bindControlCandidateRestore(f.access, f.restoreCandidate)
+      bindRegistryControlBatch(f.access, {
+        key: f.store.control.key,
+        entryLabelKey: f.access,
+        run: async (input) => {
+          const value = await input.prepare({
+            execution: { admission: admissionOf(input) },
+            access: f.access,
+            control: f.store.control,
+            anchor: anchorStore,
+            saveBuilt: f.store.saveBuilt,
+            sourceScope: {
+              assertLive: () => {},
+              call: (fn) => fn(),
+              onRevoke: () => () => {},
+              authority: (value) => value,
+              protect: (handle) => handle,
+            },
+          })
+          return { value, epoch: slot.epoch, control: await f.store.control.load(), anchor }
+        },
+      })
+      const mls = createGroupMLS({
+        ...testGroupMLSDependencies(f.access, f.store.control),
+        identity: f.member.identity,
+        entrySlot: f.member.slot,
+      })
+      const batch = controlBatch(mls)
+      if (batch === undefined) throw new Error('Missing standalone batch')
+      const before = structuredClone(f.store.snapshot())
+      const beforeAnchor = await anchorStore.load()
+      const skip = vi.fn()
+      const skipped = () => skip.mock.calls.length
+      const admission = refusing()
+      const result = await batch.run({
+        source: 'standalone-own',
+        admission,
+        prepare: async (scope) => {
+          const stage = scope.stageControl
+          scope.stageControl = (...args) => {
+            if (args[2] !== undefined) skip()
+            stage(...args)
+          }
+          return prepareControlOccurrence({
+            scope,
+            page: {
+              topicID: 'commits',
+              after: null,
+              generation: 0,
+              result: {
+                head: f.proof.position,
+                oldest: null,
+                gap,
+                messages: [
+                  {
+                    topicID: 'commits',
+                    sequenceID: f.proof.position,
+                    senderDID: f.member.identity.id,
+                    payload,
+                  },
+                ],
+              },
+            },
+            index: 0,
+            localDID: f.member.identity.id,
+            ownCommitDigest: mls.ownCommitDigest,
+            adoption: () => {
+              throw new Error('Own occurrence must use its saved journal')
+            },
+            newID: () => crypto.randomUUID(),
+          })
+        },
+      })
+      expect(result.value).toMatchObject({
+        consumed: false,
+        advanced: false,
+        prerequisite: 'app-drain',
+        report: { path: 'own' },
+      })
+      expect(admission.admit).toHaveBeenCalledTimes(1)
+      expect(skipped()).toBe(0)
+      await f.store.settled()
+      expect(f.store.snapshot()).toMatchObject({
+        control: before.control,
+        state: before.state,
+        ledger: before.ledger,
+        anchorSlot: before.anchorSlot,
+        checkpoints: before.checkpoints,
+      })
+      expect(await anchorStore.load()).toEqual(beforeAnchor)
+    } finally {
+      f.dispose()
+    }
+  })
+
+for (const mode of ['real-mls', 'double'] as const)
+  test(`journal without occurrence uses replacement identity (sealed ${mode})`, async () => {
+    const f = await rootReplacement(mode, 'absent')
+    try {
+      const admission = refusing()
+      const { result, transition } = await f.journalOnly(admission)
+      expect(result).toMatchObject({ name: 'EvictionRefused' })
+      expect(admission.admit).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'replacement', transition }),
+      )
+    } finally {
+      await f.dispose()
+    }
+  })

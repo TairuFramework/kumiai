@@ -200,15 +200,10 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         .some((member) => member.leafIndex === handle.state.privatePath.leafIndex),
       epochAuthenticator: handle.state.keySchedule.epochAuthenticator.slice(),
     })
-    if (
-      current !== undefined &&
-      write?.expected?.journal !== undefined &&
-      write.expected.occurrence !== undefined
-    )
-      await current.carryReceiveProgress(handle)
+    const own = write?.expected?.journal !== undefined && write.expected.occurrence !== undefined
+    if (current !== undefined && own) await current.carryReceiveProgress(handle)
     let submit = context?.submit
     if (current !== undefined) {
-      const own = write?.expected?.journal !== undefined && write.expected.occurrence !== undefined
       submit = admitHandleEviction({
         access,
         key,

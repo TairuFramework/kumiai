@@ -24,8 +24,11 @@ import { persistedTestAccess } from './real-group.js'
 import { createRegistryCryptoGroup } from './registry-crypto.js'
 import { MemoryControlHandle } from './sealed-memory-mls.js'
 
-export async function ownAdmissionFixture(kind: 'simple' | 'transactional' = 'simple') {
-  const f = await controlAdoptionFixture(true)
+export async function ownAdmissionFixture(
+  kind: 'simple' | 'transactional' = 'simple',
+  framed = false,
+) {
+  const f = await controlAdoptionFixture(true, framed)
   await f.store.control.apply(
     { commitOnce: { ...f.slot, acceptedAs: f.proof.position } },
     'publication-accepted',

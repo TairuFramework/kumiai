@@ -38,6 +38,7 @@ import {
   type UnmanagedHandleAccess,
 } from '@kumiai/mls-rpc'
 import type {
+  AdmissionContext,
   AdoptionWrite,
   Anchor,
   AnchorSlot,
@@ -306,7 +307,7 @@ export type Member = {
   peer: GroupPeer<Protocols>
   handle: () => GroupHandle
   mutate: UnmanagedHandleAccess['mutate']
-  adopt: (handle: GroupHandle) => Promise<void>
+  adopt: (handle: GroupHandle, admission: AdmissionContext) => Promise<void>
   anchorStore: ReturnType<typeof createMemoryAnchorStore>
   appOutbox: AppOutbox
   appCursorStore: ReturnType<typeof createMemoryAppCursorStore>
@@ -389,7 +390,8 @@ export function makeMember(params: MakeMemberParams): Member {
   })
   operationStores.set(access, stateStore)
   operationPersistence.set(access, memberPersistence)
-  const adopt = (next: GroupHandle) => access.replace(next)
+  const adopt = (next: GroupHandle, admission: AdmissionContext) =>
+    access.replace(next, undefined, undefined, admission)
   const pending = params.durablePending === false ? undefined : memberPersistence.pending
   const crypto = createGroupCrypto({ access, pending })
   const mls = createGroupMLS({

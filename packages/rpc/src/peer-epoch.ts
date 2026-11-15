@@ -391,8 +391,8 @@ export function createEpochRuntime<
   }
 
   /** Wait while an advance can move the handle before its new anchor is captured. */
-  const sealForSegment = async (
-    name: string,
+  const sealForTopic = async (
+    topicFor: (at: Anchor) => string,
     bytes: Uint8Array,
     intent: 'ephemeral' | 'log' = 'ephemeral',
     assertAdmissible: () => void = () => {},
@@ -407,12 +407,13 @@ export function createEpochRuntime<
         continue
       }
       const at = anchor()
-      const topicID = protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name })
+      const topicID = topicFor(at)
       assertAdmissible()
       const payload = await crypto.wrap({ bytes, aad: encodeAppAAD({ topicID, intent }) })
       if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
       const refusedAfter = sealError()
       if (refusedAfter != null) throw refusedAfter
+      assertAdmissible()
       if (anchor() === at && sealBarrier() == null) {
         assertFrameFits(payload)
         return { topicID, payload }
@@ -420,32 +421,27 @@ export function createEpochRuntime<
     }
   }
 
-  /**
-   * Seal a directed reply (the unrouted-tag NACK) to a recipient's inbox under ONE anchor snapshot.
-   * The reply topic and the seal must agree on the epoch: were the topic read from the live anchor
-   * and the seal taken as a separate step, a rotation landing between them would address an
-   * old-epoch inbox with new-epoch ciphertext, published onto a topic the recipient no longer reads
-   * and silently lost. Re-read the anchor after the seal and re-seal if it moved — same identity
-   * (not epoch-equality) guard as {@link sealForSegment}.
-   */
-  const sealDirectedReply = async (
-    recipientDID: string,
-    tagged: Uint8Array,
-  ): Promise<SegmentFrame> => {
-    while (true) {
-      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
-      assertSend()
-      const at = anchor()
-      const topicID = inboxTopic({ secret: at.secret, epoch: at.epoch, memberDID: recipientDID })
-      const payload = await crypto.wrap({
-        bytes: tagged,
-        aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
-      })
-      if (isDisposed()) throw new PeerDisposedError('Peer is disposed')
-      assertSend()
-      if (anchor() === at) return { topicID, payload }
-    }
-  }
+  const sealForSegment = (
+    name: string,
+    bytes: Uint8Array,
+    intent: 'ephemeral' | 'log' = 'ephemeral',
+    assertAdmissible: () => void = () => {},
+  ): Promise<SegmentFrame> =>
+    sealForTopic(
+      (at) => protocolTopic({ secret: at.secret, epoch: at.epoch, protocol: name }),
+      bytes,
+      intent,
+      assertAdmissible,
+    )
+
+  // Directed replies share the anchor error, barrier and snapshot checks with protocol seals.
+  const sealDirectedReply = (recipientDID: string, tagged: Uint8Array): Promise<SegmentFrame> =>
+    sealForTopic(
+      (at) => inboxTopic({ secret: at.secret, epoch: at.epoch, memberDID: recipientDID }),
+      tagged,
+      'ephemeral',
+      assertSend,
+    )
 
   const surfaceFor = (name: string): InternalSurface => {
     const runtime = runtimes.get(name)

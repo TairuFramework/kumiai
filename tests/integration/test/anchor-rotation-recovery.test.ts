@@ -15,6 +15,7 @@ import {
 import { testAnchorStoreConformance } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { testAdmission } from '../../../packages/mls-rpc/test/fixtures/admission.js'
 import {
   buildLedgerCommit,
   buildRemoveCommit,
@@ -23,6 +24,7 @@ import {
   createMemoryAnchorStore,
   customOperation,
   joinFromWelcome,
+  type MakeMemberParams,
   type Member,
   makeMember,
   mintInvite,
@@ -50,7 +52,7 @@ async function setup({
   adminBob = false,
 }: {
   deadlineMs: number
-  beforeAdopt?: Member['adopt']
+  beforeAdopt?: MakeMemberParams['beforeAdopt']
   adminBob?: boolean
 }) {
   const hub = createWireHub()
@@ -275,10 +277,11 @@ test('fresh startup with a lost anchor secret keeps consumed work closed while o
         keyRetention: alice.handle().context.clientConfig?.keyRetentionConfig,
       },
     }),
+    testAdmission,
   )
   bob.entrySlot.install(async () => next.bodies)
   await bob.handle().processMessage({ message: next.commit })
-  await bob.adopt(bob.handle())
+  await bob.adopt(bob.handle(), testAdmission)
   await bob.anchorStore.save({
     anchor: original,
     pending: {
@@ -451,6 +454,7 @@ test.each([false, true])(
           keyRetention: alice.handle().context.clientConfig?.keyRetentionConfig,
         },
       }),
+      testAdmission,
     )
     await alice.control.apply(
       {
@@ -463,7 +467,7 @@ test.each([false, true])(
     )
     bob.entrySlot.install(async () => next.bodies)
     await bob.handle().processMessage({ message: next.commit })
-    await bob.adopt(bob.handle())
+    await bob.adopt(bob.handle(), testAdmission)
     let releaseReply: (() => void) | undefined
     if (unwalked) {
       const replyReady = new Promise<void>((resolve) => {

@@ -256,6 +256,7 @@ export async function prepareControlOccurrence(params: {
       newID(),
     )
     if (typeof result === 'object') {
+      // Paired net-zero staging is tolerated: crash residue only marks coverage incomplete.
       if (page.result.gap) scope.stageControl({ cursor: initial.cursor }, newID())
       if (initialAnchor !== null) scope.stageAnchor(initialAnchor)
       return {

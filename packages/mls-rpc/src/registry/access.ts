@@ -20,6 +20,7 @@ import {
   controlOccurrenceCoverage,
   controlOwnConsumptionAllowed,
   controlSafetyHeld,
+  digestAppliedCommit,
   EvictionRefused,
   executableOperations,
   GroupSafetyHeldError,
@@ -797,6 +798,9 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   )
                   assertActive()
                   let destination = candidate
+                  const own =
+                    proposed?.expected?.journal !== undefined &&
+                    proposed.expected.occurrence !== undefined
                   if (proposed?.expected?.journal !== undefined) {
                     const result = await ordinaryDestination(
                       reads,
@@ -811,14 +815,16 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     if (result === null) return
                     destination = sourceScope.protect(result)
                     retainsKnownEffects(destination)(handle)
-                    await handle.carryReceiveProgress(destination)
+                    if (own) await handle.carryReceiveProgress(destination)
                     const submit = admitHandleEviction({
                       access: local,
                       key: owner.key,
                       before: handle,
                       candidate: destination,
-                      path: 'own',
-                      transition: ownCommitTransition(proposed),
+                      path: own ? 'own' : 'replacement',
+                      transition: own
+                        ? ownCommitTransition(proposed)
+                        : digestAppliedCommit(destination.state.keySchedule.epochAuthenticator),
                       removal: destination.state.groupActiveState.kind === 'removedFromGroup',
                       admission: admission ?? admissionOf(input),
                     })
