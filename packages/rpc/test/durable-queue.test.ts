@@ -292,6 +292,12 @@ describe('durable delivery queue', () => {
     })
     await vi.waitFor(() => expect(failedReads).toBeGreaterThan(0))
     hub.detach('bob')
+    const publish = hub.publish.bind(hub)
+    vi.spyOn(hub, 'publish').mockImplementation((params) => {
+      if (params.senderDID === 'bob' && params.topicID === topicID)
+        return Promise.reject(new Error('app publication unavailable'))
+      return publish(params)
+    })
     await publishCommit({
       authenticator: memoryAuthenticator(bob.mls),
       hub,
@@ -302,7 +308,6 @@ describe('durable delivery queue', () => {
     })
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'unsent' } })
     await vi.waitFor(async () => expect((await bob.control.load()).applied).toHaveLength(1))
-    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(records.size).toBe(1)
     expect(await bob.appOutbox.list()).toHaveLength(1)
     expect(cleared).not.toHaveBeenCalled()

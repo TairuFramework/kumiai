@@ -111,7 +111,7 @@ export function obligationKey(obligation: Obligation): string {
   ])
 }
 
-export function createObligationSet(): ObligationSet {
+export function createObligationSet(identifyFrame: typeof frameID = frameID): ObligationSet {
   const obligations = new Map<string, Obligation>()
   let version = 0
   const add = (occurrence: Occurrence): void => {
@@ -124,7 +124,10 @@ export function createObligationSet(): ObligationSet {
       )
         continue
       // Position alone cannot identify conflicting ciphertext returned by an untrusted hub.
-      id ??= JSON.stringify([occurrence.position, frameID(occurrence.topicID, occurrence.bytes)])
+      id ??= JSON.stringify([
+        occurrence.position,
+        identifyFrame(occurrence.topicID, occurrence.bytes),
+      ])
       if (obligation.occurrences.has(id)) continue
       obligation.occurrences.set(id, occurrence)
       added = true

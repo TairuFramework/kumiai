@@ -566,6 +566,7 @@ for (const retention of [1, 2, 4, 32])
     })
     const process = f.first.mls.processCommit
     const validations = vi.fn()
+    const issued = vi.fn()
     let ended = false
     vi.spyOn(f.first.mls, 'processCommit').mockImplementation((input) => {
       const admission = input.admission
@@ -575,6 +576,7 @@ for (const retention of [1, 2, 4, 32])
         admission: {
           admit: (report) => {
             const token = admission.admit(report)
+            if (token !== null) issued(token)
             if (token !== null && !ended) {
               ended = true
               void f.first.mux?.dispose()
@@ -594,9 +596,12 @@ for (const retention of [1, 2, 4, 32])
       await f.rotate()
       await f.first.controlWalk.reconcileCommitPrefix()
       await vi.waitFor(() => expect(validations).toHaveBeenCalledWith(false))
+      expect(issued).toHaveBeenCalledTimes(1)
+      issued.mockClear()
       for (const delay of [100, 200, 400]) {
         await vi.advanceTimersByTimeAsync(delay)
         expect(writes).not.toHaveBeenCalled()
+        expect(issued).not.toHaveBeenCalled()
         expect(f.store.snapshot().revision).toBe(before)
       }
       await f.first.peer.dispose()
@@ -609,62 +614,84 @@ for (const retention of [1, 2, 4, 32])
     }
   }, 30000)
 
-test('late portable predecessor response after replacement admission refuses phase 1, stages retained bytes and retries', async () => {
-  const f = await portable(1)
-  f.hub.detach(f.member.identity.id)
-  await f.append('late predecessor response')
-  const page = await f.hub.fetchTopic({ subscriberDID: f.member.identity.id, topicID: f.topicID })
-  const raw = defer<HubFetchTopicResult>()
-  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => raw.promise)
-  const mux = f.first.mux
-  if (mux === undefined) throw new Error('Missing predecessor mux')
-  mux.observeIngress(() => {
-    throw new Error('predecessor observer failed')
-  })
-  const controller = new AbortController()
-  const pending = mux.fetchTopic({ topicID: f.topicID, limit: 1, signal: controller.signal })
-  controller.abort()
-  await pending.catch(() => {})
-  f.hub.trim(f.topicID, '999999999999')
-  fetch.mockRestore()
-  await f.first.peer.dispose()
-  await f.first.peer.drained()
-  const second = f.build()
-  await second.peer.replay()
-  await f.rotate()
-  await second.controlWalk.reconcileCommitPrefix()
-  const coordinator = second.coordinator
-  if (coordinator === undefined) throw new Error('Missing replacement coordinator')
-  const context = coordinator.context()
-  const admit = context.admit
-  let admitted = false
-  vi.spyOn(context, 'admit').mockImplementation((report) => {
-    const token = admit(report)
-    if (token !== null) admitted = true
-    return token
-  })
-  const holder = retainedIngressFor(f.clock)
-  const validate = context.validate
-  const refused = vi.fn()
-  vi.spyOn(context, 'validate').mockImplementation((token, scope) => {
-    const result = validate(token, scope)
-    if (!result && token.durable.retainedIngress !== holder.version()) refused('durable-changed')
-    return result
-  })
-  let fulfilled = false
-  f.store.beforeWrite = async () => {
-    if (!admitted || fulfilled) return
-    fulfilled = true
-    raw.resolve(page)
-    await vi.waitFor(() => expect(holder.version()).toBeGreaterThan(0))
-  }
-  await f.rotate()
-  await second.controlWalk.reconcileCommitPrefix()
-  await vi.waitFor(() => expect(refused).toHaveBeenCalledWith('durable-changed'))
-  await vi.waitFor(() => expect(f.seen).toHaveBeenCalledTimes(1))
-  await vi.waitFor(() => expect(holder.entries()).toHaveLength(0))
-  await vi.waitFor(() => expect(second.crypto.epoch()).toBe(f.epoch + 2))
-})
+test.each(['new', 'duplicate'] as const)(
+  'late portable predecessor %s response after replacement admission causes fence-retry, stages retained bytes and retries',
+  async (kind) => {
+    const f = await portable(1)
+    f.hub.detach(f.member.identity.id)
+    await f.append('late predecessor response')
+    const page = await f.hub.fetchTopic({ subscriberDID: f.member.identity.id, topicID: f.topicID })
+    const raw = defer<HubFetchTopicResult>()
+    const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => raw.promise)
+    const mux = f.first.mux
+    if (mux === undefined) throw new Error('Missing predecessor mux')
+    mux.observeIngress(() => {
+      throw new Error('predecessor observer failed')
+    })
+    const controller = new AbortController()
+    const pending = mux.fetchTopic({ topicID: f.topicID, limit: 1, signal: controller.signal })
+    controller.abort()
+    await pending.catch(() => {})
+    f.hub.trim(f.topicID, '999999999999')
+    fetch.mockRestore()
+    await f.first.peer.dispose()
+    await f.first.peer.drained()
+    const holder = retainedIngressFor(f.clock)
+    if (kind === 'duplicate') {
+      for (const message of page.messages)
+        holder.add({ topicID: f.topicID, logPosition: message.sequenceID, bytes: message.payload })
+    }
+    const second = f.build()
+    await second.peer.replay()
+    await f.rotate()
+    await second.controlWalk.reconcileCommitPrefix()
+    const coordinator = second.coordinator
+    if (coordinator === undefined) throw new Error('Missing replacement coordinator')
+    const context = coordinator.context()
+    const admit = context.admit
+    let admitted = false
+    let selected: Parameters<typeof admit>[0] | undefined
+    vi.spyOn(context, 'admit').mockImplementation((report) => {
+      const token = admit(report)
+      if (token !== null) {
+        admitted = true
+        selected = report
+      }
+      return token
+    })
+    const validate = context.validate
+    const refused = vi.fn()
+    vi.spyOn(context, 'validate').mockImplementation((token, scope) => {
+      const result = validate(token, scope)
+      if (!result && token.durable.retainedIngress !== holder.version()) {
+        if (kind === 'duplicate') {
+          if (selected === undefined) throw new Error('Missing selected report')
+          const fresh = admit(selected)
+          expect(fresh).toEqual({
+            ...token,
+            durable: { ...token.durable, retainedIngress: holder.version() },
+          })
+        }
+        refused()
+      }
+      return result
+    })
+    let fulfilled = false
+    f.store.beforeWrite = async () => {
+      if (!admitted || fulfilled) return
+      fulfilled = true
+      const version = holder.version()
+      raw.resolve(page)
+      await vi.waitFor(() => expect(holder.version()).toBeGreaterThan(version))
+    }
+    await f.rotate()
+    await second.controlWalk.reconcileCommitPrefix()
+    await vi.waitFor(() => expect(refused).toHaveBeenCalled())
+    await vi.waitFor(() => expect(f.seen).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(holder.entries()).toHaveLength(0))
+    await vi.waitFor(() => expect(second.crypto.epoch()).toBe(f.epoch + 2))
+  },
+)
 
 test('late registry predecessor response refuses replacement submission in phase 1 and retries from retained bytes', async () => {
   const f = await registryFixture()

@@ -37,6 +37,8 @@ type RequestDebt = {
 /** Shared accounting for retained ciphertext and unsettled requests, across mux lifetimes. */
 export type IntakeBudget = {
   bytes(): number
+  identifyFrame(topicID: string, bytes: Uint8Array): string
+  obligations(): Array<{ key: string; state: IntakeObligationState }>
   charge(bytes: number, occurrence?: IntakeOccurrence): void
   release(bytes: number, occurrence?: IntakeOccurrence): void
   /** Inventory ownership ends on settlement or reservation closure. */
@@ -74,19 +76,21 @@ export function createIntakeBudget(): IntakeBudget {
     }
   >()
   const frameIDs = new WeakMap<Uint8Array, Map<string, string>>()
-  const occurrenceKey = (entry: IntakeOccurrence) => {
-    let topics = frameIDs.get(entry.bytes)
+  const identifyFrame = (topicID: string, bytes: Uint8Array): string => {
+    let topics = frameIDs.get(bytes)
     if (topics === undefined) {
       topics = new Map()
-      frameIDs.set(entry.bytes, topics)
+      frameIDs.set(bytes, topics)
     }
-    let id = topics.get(entry.topicID)
+    let id = topics.get(topicID)
     if (id === undefined) {
-      id = frameID(entry.topicID, entry.bytes)
-      topics.set(entry.topicID, id)
+      id = frameID(topicID, bytes)
+      topics.set(topicID, id)
     }
-    return JSON.stringify([entry.topicID, entry.logPosition, id])
+    return id
   }
+  const occurrenceKey = (entry: IntakeOccurrence) =>
+    JSON.stringify([entry.topicID, entry.logPosition, identifyFrame(entry.topicID, entry.bytes)])
   const listeners = new Set<() => void>()
   const bytes = () => held + [...requests.values()].reduce((sum, request) => sum + request.debt, 0)
   const notify = () => {
@@ -134,6 +138,8 @@ export function createIntakeBudget(): IntakeBudget {
   }
   const budget: IntakeBudget = {
     bytes,
+    identifyFrame,
+    obligations: () => [...states].map(([key, state]) => ({ key, state })),
     retain: (occurrence, inventoryOwner) => {
       retain(occurrence, inventoryOwner)
       notify()

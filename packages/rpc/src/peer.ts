@@ -684,7 +684,7 @@ export function createGroupPeerWithControlWalk<
   let unresolvedControlSlot = false
   let operationDeadline: number | null = null
   const logSubmissions = new Set<Promise<unknown>>()
-  const logSendsHeld = (): boolean => revokeHold || drainCoordinator.detail() !== null
+  const logSendsHeld = (): boolean => revokeHold
   const settleLogSubmissions = async (): Promise<void> => {
     await Promise.allSettled([...logSubmissions])
   }

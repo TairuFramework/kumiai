@@ -2,7 +2,7 @@ import type { StoredMessage } from '@kumiai/hub-protocol'
 import { onAbort, ScheduledTimeout } from '@sozai/async'
 
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
-import { APP_PULL_DEADLINE_MS, type AppLane, frameID } from './app-lane.js'
+import { APP_PULL_DEADLINE_MS, type AppLane } from './app-lane.js'
 import type { GroupCrypto } from './crypto.js'
 import {
   createObligationSet,
@@ -66,7 +66,8 @@ export function createDrainCoordinator(params: {
     softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
     frameBytes: APP_DRAIN_FRAME_BYTES,
   })
-  let set = createObligationSet()
+  const identifyFrame = holder.budget.identifyFrame
+  let set = createObligationSet(identifyFrame)
   let current: EvictionReport | undefined
   let admitted: EvictionReport | undefined
   let disposed = false
@@ -87,7 +88,7 @@ export function createDrainCoordinator(params: {
   const health = () => mux.observationHealth() + observerFailures
   const observing = () => mux.observing() && !failed
   const idOf = (entry: Occurrence) =>
-    JSON.stringify([entry.topicID, entry.position, frameID(entry.topicID, entry.bytes)])
+    JSON.stringify([entry.topicID, entry.position, identifyFrame(entry.topicID, entry.bytes)])
   const reason = (value: string) => {
     for (const item of progress.values()) item.reason = value
   }
@@ -219,8 +220,25 @@ export function createDrainCoordinator(params: {
     timer?.cancel()
     timer = undefined
     nextRetryAt = null
+    for (const { key, state } of holder.budget.obligations()) {
+      const [groupID, incarnation, generation, transition] = JSON.parse(key) as [
+        string,
+        number,
+        number,
+        string,
+      ]
+      if (
+        groupID !== report.key.groupID ||
+        incarnation !== report.key.incarnation ||
+        (generation === report.lifecycleGeneration && transition === report.transition)
+      )
+        continue
+      // Supersession retires accounting ownership, never the only copy of received bytes.
+      for (const entry of state.retained()) holder.add(entry)
+      holder.budget.releaseObligation(key)
+    }
     release()
-    set = createObligationSet()
+    set = createObligationSet(identifyFrame)
     progress.clear()
     settled.clear()
     current = { ...report, key: { ...report.key }, evicted: [...report.evicted] }
@@ -248,6 +266,7 @@ export function createDrainCoordinator(params: {
     }
     running = true
     const selected = current
+    let madeProgress = false
     attempts++
     try {
       if (view.authority() === 'closed') {
@@ -255,7 +274,10 @@ export function createDrainCoordinator(params: {
         waiting = false
         return
       }
-      if (view.authority() === 'held') return
+      if (view.authority() === 'held') {
+        reason('held')
+        return
+      }
       resnapshot()
       if (!observing()) {
         reason('observation-lost')
@@ -266,10 +288,14 @@ export function createDrainCoordinator(params: {
         const item = progress.get(obligationKey(obligation))
         if (item === undefined || item.complete) continue
         if (view.authority() === 'closed') return
-        if (view.authority() === 'held') return
+        if (view.authority() === 'held') {
+          reason('held')
+          return
+        }
         // A null cursor keeps prefix-unknown visible but does not prevent staging known bytes.
         if (item.frontier === null) item.frontier = await view.frontier(obligation)
         reservation.state(obligation).prefixUnknown ||= item.prefixUnknown
+        const frontier = item.frontier
         const result = await runDrainAttempt({
           obligation,
           frontier: item.frontier,
@@ -311,6 +337,7 @@ export function createDrainCoordinator(params: {
               throw new Error('Drain source held')
             if (view.authority() === 'unreadable') throw new Error('Drain source unreadable')
             const result = await view.stage(obligation, occurrence)
+            madeProgress = true
             settled.add(idOf(occurrence))
             holder.release(occurrence.topicID, occurrence.position)
             return result
@@ -321,8 +348,15 @@ export function createDrainCoordinator(params: {
           reason('observation-lost')
           return
         }
+        if (view.authority() === 'held') {
+          reason('held')
+          return
+        }
         item.prefixUnknown ||= result.prefixUnknown
-        if ('frontier' in result) item.frontier = result.frontier
+        if ('frontier' in result) {
+          item.frontier = result.frontier
+          madeProgress ||= result.frontier !== frontier
+        }
         if (view.authority() === 'unreadable') item.reason = 'source-unreadable'
         else if (result.kind === 'settled') {
           item.complete = true
@@ -349,7 +383,11 @@ export function createDrainCoordinator(params: {
     } finally {
       running = false
       if (waiting && !disposed) {
-        const delay = rerun ? 0 : backoff
+        const pending = [...progress.values()].filter((item) => !item.complete)
+        const budgetProgress =
+          madeProgress && pending.length > 0 && pending.every((item) => item.reason === 'budget')
+        if (budgetProgress) backoff = 100
+        const delay = rerun || budgetProgress ? 0 : backoff
         rerun = false
         schedule(delay)
         if (delay !== 0) backoff = Math.min(backoff * 2, 15_000)
@@ -368,7 +406,11 @@ export function createDrainCoordinator(params: {
         reason('source-unreadable')
         return null
       }
-      if (view.authority() === 'held' || view.authority() === 'closed' || !covered()) return null
+      if (view.authority() === 'held') {
+        reason('held')
+        return null
+      }
+      if (view.authority() === 'closed' || !covered()) return null
       admitted = { ...report, key: { ...report.key } }
       return {
         basis: 'coverage',
@@ -403,6 +445,30 @@ export function createDrainCoordinator(params: {
       )
     },
   }
+  let budgetBytes = holder.budget.bytes()
+  let unsettledRequests = mux.outstandingAppRequests().length
+  const unsubscribeBudget = holder.budget.subscribe(() => {
+    const previous = budgetBytes
+    const previousRequests = unsettledRequests
+    unsettledRequests = mux.outstandingAppRequests().length
+    budgetBytes = holder.budget.bytes()
+    if (
+      disposed ||
+      !waiting ||
+      budgetBytes >= previous ||
+      !holder.budget.available() ||
+      ![...progress.values()].some((item) => !item.complete && item.reason === 'fetch-capacity')
+    )
+      return
+    if (running) {
+      if (unsettledRequests < previousRequests) rerun = true
+      return
+    }
+    timer?.cancel()
+    timer = undefined
+    backoff = 100
+    schedule(0)
+  })
   void params.initialised.then(
     () => {
       initialised = true
@@ -460,6 +526,7 @@ export function createDrainCoordinator(params: {
       disposed = true
       timer?.cancel()
       subscription.unsubscribe()
+      unsubscribeBudget()
       reservation.close()
       listeners.clear()
       const requests = mux.outstandingAppRequests()

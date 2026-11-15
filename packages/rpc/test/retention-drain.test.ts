@@ -12,7 +12,7 @@ import { createAppLane, type DrainAuthority } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import * as coordinatorModule from '../src/drain-coordinator.js'
 import { createDrainCoordinator } from '../src/drain-coordinator.js'
-import type { Obligation } from '../src/drain-obligations.js'
+import { type Obligation, obligationKey } from '../src/drain-obligations.js'
 import { createDrainReservation } from '../src/drain-reservation.js'
 import * as traversalModule from '../src/drain-traversal.js'
 import { runDrainAttempt } from '../src/drain-traversal.js'
@@ -182,10 +182,11 @@ async function coordinatorFixture(
       drainAuthority: () => authority,
     }),
   )
+  const drainView = lane.retentionDrain()
   const initialised = defer<void>()
   const coordinator = createDrainCoordinator({
     mux,
-    lane,
+    lane: { heldFrames: lane.heldFrames, retentionDrain: () => drainView },
     crypto,
     relevantProtocols: new Set(['chat']),
     initialised: initialised.promise,
@@ -211,9 +212,15 @@ async function coordinatorFixture(
     if (token === null) throw new Error('missing coverage')
     return token
   }
-  const append = async (epoch = 1, topic = topicID, publisher = 'alice') => {
-    const payload = await createFakeCrypto({ epoch, localDID: 'alice' }).wrap({
-      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: `at ${epoch}` } }),
+  const authors = new Map<number, ReturnType<typeof createFakeCrypto>>()
+  const append = async (epoch = 1, topic = topicID, publisher = 'alice', text = `at ${epoch}`) => {
+    let author = authors.get(epoch)
+    if (author === undefined) {
+      author = createFakeCrypto({ epoch, localDID: 'alice' })
+      authors.set(epoch, author)
+    }
+    const payload = await author.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { text } }),
       aad: encodeAppAAD({ topicID: topic, intent: 'log' }),
     })
     const { sequenceID } = await hub.publish({
@@ -242,6 +249,7 @@ async function coordinatorFixture(
     records,
     topicID,
     cursors,
+    drainView,
     report,
     coordinator,
     context,
@@ -254,6 +262,63 @@ async function coordinatorFixture(
       authority = value
     },
   }
+}
+
+async function replacementRefetchesAndAdopts(
+  f: Awaited<ReturnType<typeof coordinatorFixture>>,
+  position: string,
+) {
+  vi.useRealTimers()
+  f.coordinator.dispose()
+  f.lane.dispose()
+  await f.mux.dispose()
+  const fetched: Array<string> = []
+  const fetch = f.hub.fetchTopic.bind(f.hub)
+  vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async (params) => {
+    const result = await fetch(params)
+    if (params.topicID === f.topicID)
+      fetched.push(...result.messages.map((entry) => entry.sequenceID))
+    return result
+  })
+  const staged = vi.fn()
+  const crypto = createFakeCrypto({
+    epoch: 1,
+    localDID: 'bob',
+    retainedEpochs: 1,
+    pending: {
+      persistOpened: async (_state, record) => {
+        f.records.set(record.frame.id, record)
+        staged(record.frame.position)
+      },
+      list: async () => [...f.records.values()],
+      complete: async (id) => {
+        f.records.delete(id)
+      },
+    },
+  })
+  const secret = new Uint8Array(32).fill(81)
+  const seen = vi.fn()
+  const replacement = makeMLSPeer(f.hub, 'bob', secret, {
+    crypto,
+    handlers: { 'chat/posted': seen },
+  })
+  peers.push(replacement)
+  await replacement.peer.replay()
+  const author = createMemoryGroupMLS({ recoverySecret: secret })
+  author.restoreState(replacement.mls.serializeState())
+  for (const epoch of [1, 2]) {
+    await publishNextCommit(author, {
+      hub: f.hub,
+      senderDID: 'alice',
+      recoverySecret: secret,
+      epoch,
+    })
+    await replacement.controlWalk.reconcileCommitPrefix()
+  }
+  await vi.waitFor(() => expect(replacement.mls.epoch()).toBe(3))
+  await vi.waitFor(() => expect(seen).toHaveBeenCalledTimes(1))
+  expect(fetched).toContain(position)
+  expect(staged).toHaveBeenCalledWith(position)
 }
 
 test('relevant push between admit and validate aborts and retries', async () => {
@@ -309,6 +374,7 @@ for (const [name, change] of [
 test('receive lane end after admission aborts with observation-lost across backoff retries', async () => {
   const f = await coordinatorFixture()
   const token = await f.settle()
+  const frame = await f.append()
   vi.useFakeTimers()
   await f.mux.dispose()
   await vi.advanceTimersByTimeAsync(0)
@@ -320,6 +386,7 @@ test('receive lane end after admission aborts with observation-lost across backo
     expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
     expect(f.records.size).toBe(0)
   }
+  await replacementRefetchesAndAdopts(f, frame.sequenceID)
 })
 
 for (const once of [false, true])
@@ -333,7 +400,7 @@ for (const once of [false, true])
         throw new Error('observer failed')
       }
     })
-    await f.append()
+    const frame = await f.append()
     const abort = new AbortController()
     const fetch = f.mux.fetchTopic({
       topicID: f.topicID,
@@ -353,6 +420,7 @@ for (const once of [false, true])
       expect(f.records.size).toBe(0)
       expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
     }
+    await replacementRefetchesAndAdopts(f, frame.sequenceID)
   })
 
 test('frameEpoch throw latches observation-lost; no token until a new peer', async () => {
@@ -361,7 +429,7 @@ test('frameEpoch throw latches observation-lost; no token until a new peer', asy
   const epoch = vi.spyOn(f.crypto, 'frameEpoch').mockImplementation(() => {
     throw new Error('decoder failed')
   })
-  await f.append()
+  const frame = await f.append()
   await f.mux.fetchTopic({
     topicID: f.topicID,
     after: '000000000001',
@@ -371,6 +439,14 @@ test('frameEpoch throw latches observation-lost; no token until a new peer', asy
   expect(f.context.validate(token, f.fenceContext)).toBe(false)
   expect(f.admit()).toBeNull()
   expect(f.holder.entries()).toHaveLength(1)
+  vi.useFakeTimers()
+  f.coordinator.yielded(f.report)
+  for (const delay of [100, 200, 400]) {
+    await vi.advanceTimersByTimeAsync(delay)
+    expect(f.admit()).toBeNull()
+    expect(f.records.size).toBe(0)
+  }
+  await replacementRefetchesAndAdopts(f, frame.sequenceID)
 })
 
 test('frameEpoch null adds an unknown-epoch occurrence, invalid processing settles on the same peer', async () => {
@@ -431,8 +507,10 @@ for (const authority of ['held', 'unreadable'] as const)
     await vi.waitFor(() => expect(f.coordinator.detail()?.attempts).toBeGreaterThan(0))
     expect(f.records.size).toBe(0)
     expect(f.admit()).toBeNull()
-    if (authority === 'held') expect(fetched).not.toHaveBeenCalled()
-    else {
+    if (authority === 'held') {
+      expect(fetched).not.toHaveBeenCalled()
+      expect(f.coordinator.detail()?.topics[0]?.reason).toBe('held')
+    } else {
       await vi.waitFor(() =>
         expect(f.coordinator.detail()?.topics[0]?.reason).toBe('source-unreadable'),
       )
@@ -498,6 +576,64 @@ test('late stalled response after later settlement cannot repopulate a released 
   reservation.close()
 })
 
+test('budget slices with progress drain more than four pages of 21 frames before 100 ms', async () => {
+  const f = await coordinatorFixture()
+  for (let index = 0; index < 105; index++) await f.append(1, f.topicID, 'alice', `frame ${index}`)
+  vi.useFakeTimers()
+  const start = Date.now()
+  f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.records.size).toBeGreaterThan(0)
+  await vi.advanceTimersByTimeAsync(99)
+  expect(f.records.size).toBe(105)
+  expect(f.coordinator.detail()).toBeNull()
+  expect(f.admit()).not.toBeNull()
+  expect(Date.now() - start).toBeLessThan(100)
+})
+
+test('budget exhaustion without progress backs off instead of looping', async () => {
+  const f = await coordinatorFixture()
+  const attempt = vi.spyOn(traversalModule, 'runDrainAttempt').mockResolvedValue({
+    kind: 'continue',
+    reason: 'budget',
+    frontier: '000000000001',
+    prefixUnknown: false,
+  })
+  vi.useFakeTimers()
+  f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(attempt).toHaveBeenCalledTimes(1)
+  expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
+  await vi.advanceTimersByTimeAsync(99)
+  expect(attempt).toHaveBeenCalledTimes(1)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(attempt).toHaveBeenCalledTimes(2)
+  expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 200)
+})
+
+test('progressing budget slices reset the failure backoff to 100 ms', async () => {
+  const f = await coordinatorFixture()
+  const attempt = vi
+    .spyOn(traversalModule, 'runDrainAttempt')
+    .mockResolvedValueOnce({ kind: 'failed', reason: 'fetch-failed', prefixUnknown: false })
+    .mockResolvedValueOnce({ kind: 'failed', reason: 'fetch-failed', prefixUnknown: false })
+    .mockResolvedValueOnce({
+      kind: 'continue',
+      reason: 'budget',
+      frontier: '000000000002',
+      prefixUnknown: false,
+    })
+    .mockResolvedValue({ kind: 'failed', reason: 'fetch-failed', prefixUnknown: false })
+  vi.useFakeTimers()
+  f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(300)
+  expect(attempt).toHaveBeenCalledTimes(3)
+  expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now())
+  await vi.advanceTimersByTimeAsync(1)
+  expect(attempt).toHaveBeenCalledTimes(4)
+  expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
+})
+
 test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce', async () => {
   const f = await coordinatorFixture()
   await f.mux.dispose()
@@ -515,28 +651,40 @@ test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce'
   }
 })
 
-test('ceiling reports fetch-capacity and retryNow never bypasses it', async () => {
-  const f = await coordinatorFixture()
-  await f.settle()
-  const outstanding: Array<Promise<unknown>> = []
-  const gate = defer<HubFetchTopicResult>()
-  vi.spyOn(f.hub, 'fetchTopic').mockImplementation(() => gate.promise)
-  for (let index = 0; index < 4; index++) {
-    const controller = new AbortController()
-    const task = f.mux.fetchTopic({ topicID: f.topicID, limit: 1, signal: controller.signal })
-    outstanding.push(task.catch(() => {}))
-    controller.abort()
-  }
-  const entry = await f.append()
-  f.holder.add({ topicID: f.topicID, logPosition: entry.sequenceID, bytes: entry.payload })
-  f.coordinator.yielded(f.report)
-  await vi.waitFor(() => expect(f.coordinator.detail()?.topics[0]?.reason).toBe('fetch-capacity'))
-  expect(f.mux.outstandingAppRequests()).toHaveLength(4)
-  f.coordinator.retryNow()
-  expect(f.mux.outstandingAppRequests()).toHaveLength(4)
-  gate.resolve({ messages: [], head: null, oldest: null, gap: false })
-  await Promise.all(outstanding)
-})
+test.each(['idle', 'running'] as const)(
+  'ceiling reports fetch-capacity, never bypasses it and wakes when a slot settles while %s',
+  async (state) => {
+    const f = await coordinatorFixture()
+    await f.settle()
+    vi.useFakeTimers()
+    const outstanding: Array<Promise<unknown>> = []
+    const gate = defer<HubFetchTopicResult>()
+    const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementation(() => gate.promise)
+    for (let index = 0; index < 4; index++) {
+      const controller = new AbortController()
+      const task = f.mux.fetchTopic({ topicID: f.topicID, limit: 1, signal: controller.signal })
+      outstanding.push(task.catch(() => {}))
+      controller.abort()
+    }
+    const entry = await f.append()
+    f.holder.add({ topicID: f.topicID, logPosition: entry.sequenceID, bytes: entry.payload })
+    f.coordinator.yielded(f.report)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.coordinator.detail()?.topics[0]?.reason).toBe('fetch-capacity')
+    expect(f.mux.outstandingAppRequests()).toHaveLength(4)
+    f.coordinator.retryNow()
+    expect(f.mux.outstandingAppRequests()).toHaveLength(4)
+    if (state === 'idle') await vi.advanceTimersByTimeAsync(0)
+    const now = Date.now()
+    fetch.mockRestore()
+    gate.resolve({ messages: [], head: null, oldest: null, gap: false })
+    await Promise.all(outstanding)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.admit()).not.toBeNull()
+    expect(f.records.size).toBe(1)
+    expect(Date.now()).toBe(now)
+  },
+)
 
 test('networking pause between admit and submit aborts; no token while paused, resume adopts', async () => {
   let allowed = true
@@ -562,11 +710,28 @@ test('terminal removal closes obligations, discards late results and keeps stage
   await f.settle()
   expect(f.records.size).toBe(1)
   const before = [...f.records.keys()]
+  const stage = vi.spyOn(f.drainView, 'stage')
+  const frame = await f.append(1, f.topicID, 'bob')
+  f.report.transition = 'terminal:pending'
+  const response = defer<HubFetchTopicResult>()
+  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
   f.setAuthority('closed')
   expect(f.admit()).toBeNull()
   f.coordinator.yielded(f.report)
   f.coordinator.retryNow()
-  expect(f.coordinator.detail()).toBeNull()
+  response.resolve({
+    messages: [frame],
+    head: frame.sequenceID,
+    oldest: frame.sequenceID,
+    gap: false,
+  })
+  await vi.waitFor(() => expect(f.mux.outstandingAppRequests()).toHaveLength(0))
+  await vi.waitFor(() => expect(f.coordinator.detail()).toBeNull())
+  expect(stage).not.toHaveBeenCalled()
+  expect(f.holder.entries()).toEqual([])
+  await vi.waitFor(() => expect(f.holder.budget.bytes()).toBe(0))
   expect([...f.records.keys()]).toEqual(before)
 })
 
@@ -706,6 +871,7 @@ test('a hold acquired during fetch prevents staging until it clears', async () =
   await vi.waitFor(() => expect(f.coordinator.detail()?.nextRetryAt).not.toBeNull())
   expect(f.records.size).toBe(0)
   expect(f.admit()).toBeNull()
+  expect(f.coordinator.detail()?.topics[0]?.reason).toBe('held')
   f.setAuthority('open')
   f.coordinator.retryNow()
   await vi.waitFor(() => expect(f.records.size).toBe(1))
@@ -1037,3 +1203,161 @@ test('a quarantined unreadable source fetches retained frames without staging th
   expect(coordinator.context().admit(report)).toBeNull()
   expect(coordinator.detail()?.topics[0]?.reason).toBe('source-unreadable')
 })
+
+for (const changed of ['transition', 'lifecycleGeneration'] as const)
+  test(`select releases predecessor obligation charges for a different ${changed}, retaining their bytes`, async () => {
+    const f = await coordinatorFixture()
+    const frame = await f.append()
+    const obligation: Obligation = {
+      ...f.report,
+      protocol: 'chat',
+      segmentAnchorEpoch: 1,
+      topicID: f.topicID,
+      occurrences: new Map(),
+    }
+    const old = {
+      ...obligation,
+      ...(changed === 'transition'
+        ? { transition: 'predecessor:own' }
+        : { lifecycleGeneration: 0 }),
+    }
+    const stale = f.holder.budget.obligationState(obligationKey(old))
+    stale.retain({
+      topicID: f.topicID,
+      logPosition: frame.sequenceID,
+      bytes: frame.payload,
+      epoch: 1,
+    })
+    const matching = f.holder.budget.obligationState(obligationKey(obligation))
+    const otherGroup = f.holder.budget.obligationState(
+      obligationKey({
+        ...old,
+        key: { ...old.key, groupID: 'another:group' },
+      }),
+    )
+    const otherIncarnation = f.holder.budget.obligationState(
+      obligationKey({
+        ...old,
+        key: { ...old.key, incarnation: 2 },
+      }),
+    )
+    f.hub.trim(f.topicID, '999999999999')
+    expect(f.admit()).toBeNull()
+    expect(stale.active()).toBe(false)
+    expect(stale.retained()).toEqual([])
+    expect(matching.active()).toBe(true)
+    expect(otherGroup.active()).toBe(true)
+    expect(otherIncarnation.active()).toBe(true)
+    await f.settle()
+    expect(f.records.size).toBe(1)
+    expect(f.holder.entries()).toEqual([])
+    await vi.waitFor(() => expect(f.holder.budget.bytes()).toBe(0))
+  })
+
+test('admission caches frame IDs across repeated inventory snapshots', async () => {
+  const f = await coordinatorFixture()
+  const frame = await f.append()
+  f.holder.add({ topicID: f.topicID, logPosition: frame.sequenceID, bytes: frame.payload })
+  const hash = vi.spyOn(laneModule, 'frameID')
+  f.admit()
+  const first = hash.mock.calls.length
+  f.admit()
+  f.admit()
+  expect(hash.mock.calls.length).toBe(first)
+})
+
+for (const state of ['pending', 'latched'] as const)
+  test(`retained sends publish while the retention drain is ${state}`, async () => {
+    let coordinator: ReturnType<typeof createDrainCoordinator> | undefined
+    let mux: ReturnType<typeof createHubMux> | undefined
+    const create = coordinatorModule.createDrainCoordinator
+    vi.spyOn(coordinatorModule, 'createDrainCoordinator').mockImplementation((params) => {
+      mux = params.mux
+      coordinator = create(params)
+      return coordinator
+    })
+    const hub = new DurableFakeHub()
+    const member = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(82), {
+      handlers: { 'chat/posted': async () => {} },
+    })
+    peers.push(member)
+    await member.peer.replay()
+    if (coordinator === undefined || mux === undefined) throw new Error('Missing peer drain')
+    const topicID = protocolTopic({
+      secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+      epoch: 1,
+      protocol: 'chat',
+    })
+    const report: EvictionReport = {
+      key: member.control.key,
+      lifecycleGeneration: 0,
+      transition: 'send:draining',
+      path: 'received',
+      fromEpoch: 1,
+      toEpoch: 2,
+      evicted: [1],
+      removal: false,
+    }
+    coordinator.context().admit(report)
+    if (state === 'latched') {
+      mux.observeIngress(() => {
+        throw new Error('observer failed')
+      })
+      await hub.publish({ topicID, senderDID: 'bob', retain: 'log', payload: new Uint8Array([0]) })
+      await mux.fetchTopic({ topicID, signal: new AbortController().signal })
+      expect(mux.observing()).toBe(false)
+    } else {
+      const fetch = hub.fetchTopic.bind(hub)
+      vi.spyOn(hub, 'fetchTopic').mockImplementation((params) => {
+        if (params.topicID === topicID) return Promise.reject(new Error('app log unavailable'))
+        return fetch(params)
+      })
+    }
+    coordinator.yielded(report)
+    await vi.waitFor(() => expect(coordinator?.detail()?.nextRetryAt).toBeTypeOf('number'))
+    const before = hub.published.length
+    await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: state } })
+    await vi.waitFor(() =>
+      expect(
+        hub.published
+          .slice(before)
+          .some((message) => message.topicID === topicID && message.senderDID === 'bob'),
+      ).toBe(true),
+    )
+    expect(coordinator.detail()).not.toBeNull()
+    expect(coordinator.context().admit(report)).toBeNull()
+  })
+
+test.each(['budget', 'fetch-failed'] as const)(
+  'staging without frontier advancement uses the %s retry policy',
+  async (reason) => {
+    const f = await coordinatorFixture()
+    const frame = await f.append(1, f.topicID, 'bob')
+    const attempt = vi
+      .spyOn(traversalModule, 'runDrainAttempt')
+      .mockImplementationOnce(async (params) => {
+        await params.stage({
+          topicID: f.topicID,
+          position: frame.sequenceID,
+          bytes: frame.payload,
+          epoch: 1,
+        })
+        return reason === 'budget'
+          ? { kind: 'continue', reason, frontier: params.frontier, prefixUnknown: false }
+          : { kind: 'failed', reason, prefixUnknown: false }
+      })
+      .mockResolvedValue({ kind: 'settled', frontier: frame.sequenceID, prefixUnknown: false })
+    vi.useFakeTimers()
+    f.coordinator.yielded(f.report)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(f.records.size).toBe(1)
+    if (reason === 'budget') {
+      expect(attempt).toHaveBeenCalledTimes(2)
+      expect(f.admit()).not.toBeNull()
+    } else {
+      expect(attempt).toHaveBeenCalledTimes(1)
+      expect(f.admit()).toBeNull()
+      expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 1)
+    }
+  },
+)
