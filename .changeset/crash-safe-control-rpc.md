@@ -66,3 +66,6 @@ Coalesce drain retries from 100 ms to 15 seconds, and retry immediately on host 
 Retain bounded ingress and unsettled request debt across peers sharing a durable clock.
 The coordinator supplies admission on direct, buffered, managed and portable paths.
 The buffered peer-lifetime `AdmissionMissingError` latch remains a reported, fail-closed invariant guard through the rpc reporter.
+
+Wake retention drains immediately when observation resumes after an inherited delivery pull releases its budget reservation.
+Keep authenticated recovery confirmations pending across a yielded retention drain, then answer from the applied outcome without another request.

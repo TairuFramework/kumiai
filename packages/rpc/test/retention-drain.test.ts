@@ -16,19 +16,27 @@ import { type Obligation, obligationKey } from '../src/drain-obligations.js'
 import { createDrainReservation } from '../src/drain-reservation.js'
 import * as traversalModule from '../src/drain-traversal.js'
 import { runDrainAttempt } from '../src/drain-traversal.js'
+import { decodeHandshakeFrame, encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHostBoundary, peerHostFields, wrapPeerHost } from '../src/host-boundary.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { createIntakeBudget } from '../src/intake-budget.js'
+import { decodeRecoveryVerdict } from '../src/recovery.js'
 import { createRetainedIngress } from '../src/retained-ingress.js'
-import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
+import { APP_TOPIC_LABEL, protocolTopic, rendezvousTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { testAppLaneParams } from './fixtures/app-lane.js'
-import { publishNextCommit } from './fixtures/commits.js'
+import {
+  encodeSignedRecoveryConfirmation,
+  publishedCommitBytes,
+  publishedCommitDigest,
+  publishNextCommit,
+} from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { chat, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+import { drainUntil } from './fixtures/recovery-clock.js'
 
 const peers: Array<TestPeer> = []
 afterEach(async () => {
@@ -117,6 +125,7 @@ test('duplicate retained ingress does not churn its version or subscription', ()
 const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 async function coordinatorFixture(
@@ -634,23 +643,190 @@ test('progressing budget slices reset the failure backoff to 100 ms', async () =
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
 })
 
-test('an explicit retry drains while the backoff clock stays frozen', async () => {
+test('observation resumes after an inherited delivery pull settles and wakes the drain without advancing time', async () => {
   const f = await coordinatorFixture()
   await f.append()
+  const response = defer<HubFetchTopicResult>()
+  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
+  const pull = f.mux.fetchTopic({
+    topicID: f.topicID,
+    limit: 100,
+    signal: new AbortController().signal,
+  })
+  expect(f.mux.outstandingAppRequests().map((request) => request.limit)).toEqual([100])
+  expect(f.holder.budget.bytes()).toBe(0)
   vi.useFakeTimers()
   const now = Date.now()
-  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockRejectedValue(new Error('app log offline'))
+  const health = f.mux.observationHealth()
   f.coordinator.yielded(f.report)
   await vi.advanceTimersByTimeAsync(0)
+  expect(f.holder.budget.bytes()).toBe(78_643_200)
+  expect(f.mux.observing()).toBe(false)
+  expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
   expect(f.coordinator.detail()?.nextRetryAt).toBe(now + 100)
   expect(f.records.size).toBe(0)
   expect(f.admit()).toBeNull()
-  fetch.mockRestore()
-  f.coordinator.retryNow()
+
+  response.resolve({ messages: [], head: null, oldest: null, gap: false })
+  await pull
+  expect(f.mux.observing()).toBe(true)
   await vi.advanceTimersByTimeAsync(0)
   expect(f.records.size).toBe(1)
   expect(f.admit()).not.toBeNull()
   expect(f.coordinator.detail()).toBeNull()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(f.mux.observationHealth()).toBe(health + 1)
+  expect(Date.now()).toBe(now)
+})
+
+test('observation resume during a returning capacity refusal wakes before its reason is recorded', async () => {
+  const f = await coordinatorFixture()
+  await f.append()
+  const response = defer<HubFetchTopicResult>()
+  vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
+  const pull = f.mux.fetchTopic({
+    topicID: f.topicID,
+    limit: 100,
+    signal: new AbortController().signal,
+  })
+  const returning = defer<void>()
+  const attempt = traversalModule.runDrainAttempt
+  vi.spyOn(traversalModule, 'runDrainAttempt').mockImplementationOnce(async (params) => {
+    const result = await attempt(params)
+    expect(result).toMatchObject({ kind: 'continue', reason: 'fetch-capacity' })
+    await returning.promise
+    return result
+  })
+  vi.useFakeTimers()
+  const now = Date.now()
+  f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.mux.observing()).toBe(false)
+  response.resolve({ messages: [], head: null, oldest: null, gap: false })
+  await pull
+  expect(f.mux.observing()).toBe(true)
+  returning.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.records.size).toBe(1)
+  expect(f.admit()).not.toBeNull()
+  expect(f.coordinator.detail()).toBeNull()
+  expect(Date.now()).toBe(now)
+})
+
+test('a confirmation received during a retention yield answers after adoption without another request', async () => {
+  const hub = new DurableFakeHub()
+  const secret = new Uint8Array(32).fill(193)
+  const records = new Map<string, PendingAppFrame>()
+  const crypto = createFakeCrypto({
+    epoch: 1,
+    localDID: 'alice',
+    retainedEpochs: 1,
+    pending: {
+      persistOpened: async (_state, record) => {
+        records.set(record.frame.id, record)
+      },
+      list: async () => [...records.values()],
+      complete: async (id) => {
+        records.delete(id)
+      },
+    },
+  })
+  const alice = makeMLSPeer(hub, 'alice', secret, {
+    crypto,
+    members: ['alice', 'bob'],
+    handlers: { 'chat/posted': async () => {} },
+    recovery: { getDelayMs: () => 0 },
+  })
+  peers.push(alice)
+  const bob = createMemoryGroupMLS({
+    epoch: 1,
+    recoverySecret: secret,
+    localDID: 'bob',
+    members: ['alice', 'bob'],
+  })
+  const author = createMemoryGroupMLS({
+    epoch: 1,
+    recoverySecret: secret,
+    members: ['alice', 'bob'],
+  })
+  await alice.peer.replay()
+  await publishNextCommit(author, { hub, recoverySecret: secret, senderDID: 'bob', epoch: 1 })
+  await alice.peer.resync()
+  bob.restoreState(author.serializeState())
+  const response = defer<HubFetchTopicResult>()
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
+  const fetch = hub.fetchTopic.bind(hub)
+  vi.spyOn(hub, 'fetchTopic').mockImplementation((params) =>
+    params.topicID === topicID ? response.promise : fetch(params),
+  )
+  const external = await publishNextCommit(author, {
+    hub,
+    recoverySecret: secret,
+    senderDID: 'bob',
+    epoch: 2,
+    external: true,
+  })
+  const requestID = 'confirmation:retention-yield'
+  const { request } = await bob.createRecoveryRequest({ requestID })
+  const validate = vi.spyOn(alice.mls, 'validateRecoveryCommit')
+  const seal = vi.spyOn(alice.mls, 'sealRecoveryVerdict')
+  await hub.publish({
+    senderDID: 'bob',
+    topicID: rendezvousTopic(secret),
+    payload: encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+      payload: await encodeSignedRecoveryConfirmation(bob, {
+        requestID,
+        request,
+        position: external.sequenceID,
+        commitDigest: publishedCommitDigest(hub, external.sequenceID),
+        commit: publishedCommitBytes(hub, external.sequenceID),
+      }),
+    }),
+  })
+  await vi.waitFor(() => expect(validate).toHaveBeenCalled())
+  const immediateTimeout = globalThis.setTimeout
+  vi.useFakeTimers({
+    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    shouldClearNativeTimers: true,
+  })
+  const timedTimeout = globalThis.setTimeout
+  vi.stubGlobal(
+    'setTimeout',
+    vi
+      .fn(timedTimeout)
+      .mockImplementation((callback, delay, ...args) =>
+        delay === 0
+          ? immediateTimeout(callback, delay, ...args)
+          : timedTimeout(callback, delay, ...args),
+      ),
+  )
+  const now = Date.now()
+  response.resolve({ messages: [], head: null, oldest: null, gap: false })
+  await drainUntil(
+    async () => (await alice.control.load()).responses.length > 0,
+    'external adoption',
+  )
+  await alice.peer.resync()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(seal).toHaveBeenCalledTimes(1)
+  expect(seal.mock.calls[0]?.[0].verdict).toMatchObject({
+    requestID,
+    verdict: 'confirmed',
+    position: external.sequenceID,
+  })
+  const verdicts = () =>
+    hub.published
+      .filter((message) => message.topicID === rendezvousTopic(secret))
+      .map((message) => decodeHandshakeFrame(message.payload))
+      .filter((frame) => frame.kind === HANDSHAKE_KIND.recoveryVerdict)
+      .map((frame) => decodeRecoveryVerdict(frame.payload))
+  await drainUntil(() => verdicts().length > 0, 'confirmation verdict')
+  expect(verdicts().map((verdict) => verdict.requestID)).toEqual([requestID])
   expect(Date.now()).toBe(now)
 })
 

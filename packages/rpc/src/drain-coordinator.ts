@@ -445,9 +445,12 @@ export function createDrainCoordinator(params: {
       )
     },
   }
+  let budgetAvailable = holder.budget.available()
   let budgetBytes = holder.budget.bytes()
   let unsettledRequests = mux.outstandingAppRequests().length
   const unsubscribeBudget = holder.budget.subscribe(() => {
+    const observationResumed = !budgetAvailable && holder.budget.available() && observing()
+    budgetAvailable = holder.budget.available()
     const previous = budgetBytes
     const previousRequests = unsettledRequests
     unsettledRequests = mux.outstandingAppRequests().length
@@ -456,12 +459,22 @@ export function createDrainCoordinator(params: {
       disposed ||
       !waiting ||
       budgetBytes >= previous ||
-      !holder.budget.available() ||
-      ![...progress.values()].some((item) => !item.complete && item.reason === 'fetch-capacity')
+      !budgetAvailable ||
+      (!observationResumed &&
+        ![...progress.values()].some(
+          (item) =>
+            !item.complete &&
+            (item.reason === 'fetch-capacity' ||
+              (item.reason === 'observation-lost' && observing())),
+        ))
     )
       return
     if (running) {
-      if (unsettledRequests < previousRequests) rerun = true
+      // Capacity may return before the attempt records its refusal reason.
+      if (observationResumed || unsettledRequests < previousRequests) {
+        backoff = 100
+        rerun = true
+      }
       return
     }
     timer?.cancel()

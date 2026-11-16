@@ -2,7 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { defer } from '@sozai/async'
+import { defer, raceSignal } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
@@ -1940,6 +1940,26 @@ export function createGroupPeerWithControlWalk<
           validation = await evaluation
         }
         record = commitOutcomes.get(responseKey)
+      }
+      if (validation?.valid === true && record?.digest !== request.commitDigest) {
+        // Reconcile yielded for retention coverage. Keep this authenticated request until adoption.
+        do {
+          if (drainCoordinator.detail() !== null) {
+            const settled = defer<void>()
+            const unsubscribe = drainCoordinator.onSettled(settled.resolve)
+            try {
+              await raceSignal(settled.promise, controlAbort.signal)
+            } finally {
+              unsubscribe()
+            }
+          }
+          await runSerial(async () => {
+            if (sourceStopped() || blocked()) return
+            await settleOperations()
+            await reconcileCommits()
+          })
+          record = commitOutcomes.get(responseKey)
+        } while (!sourceStopped() && !blocked() && drainCoordinator.detail() !== null)
       }
       if (
         disposed ||

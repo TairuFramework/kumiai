@@ -274,16 +274,7 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   // publishes: a request sent first reaches nobody and fails as no-responder.
   await Promise.all(subscribes)
   async function waitForRecovery(done: () => boolean, description: string) {
-    await drainUntil(async () => {
-      if (done()) return true
-      // Keep confirmation deadlines frozen while explicitly retrying source app drains.
-      await Promise.all([
-        alice.retryAppDelivery(),
-        bob.retryAppDelivery(),
-        carol?.retryAppDelivery(),
-      ])
-      return done()
-    }, description)
+    await drainUntil(done, description)
   }
   async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recover']>) {
     let settled = false
