@@ -6947,7 +6947,10 @@ export function createGroupPeerWithControlWalk<
   const peer: GroupPeer<Protocols> = {
     status: () => {
       if (disposed) return { kind: 'disposed' }
-      if (removalCommitted()) return { kind: 'removed' }
+      if (locallyRemoved) return { kind: 'removed' }
+      const admission = input.mls?.sendAdmission()
+      if (admission?.admissible === false && admission.reason === 'terminal')
+        return { kind: 'removed' }
       return drainCoordinator.detail() ?? { kind: initialisationComplete ? 'running' : 'starting' }
     },
     appDrain: () => drainCoordinator.detail(),

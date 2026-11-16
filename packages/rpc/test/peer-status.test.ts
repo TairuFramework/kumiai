@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { EvictionReport } from '../src/admission.js'
+import type { AppLane } from '../src/app-lane.js'
 import * as drainModule from '../src/drain-coordinator.js'
 import type { RetainedIngress } from '../src/retained-ingress.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -19,10 +20,13 @@ afterEach(async () => {
 async function fixture(obligated = true) {
   let coordinator: drainModule.DrainCoordinator | undefined
   let holder: RetainedIngress | undefined
+  let view: ReturnType<AppLane['retentionDrain']> | undefined
   const create = drainModule.createDrainCoordinator
   vi.spyOn(drainModule, 'createDrainCoordinator').mockImplementation((params) => {
     holder = params.mux.retainedIngress()
-    coordinator = create(params)
+    view = params.lane.retentionDrain()
+    const drainView = view
+    coordinator = create({ ...params, lane: { ...params.lane, retentionDrain: () => drainView } })
     return coordinator
   })
   const hub = new DurableFakeHub()
@@ -31,7 +35,8 @@ async function fixture(obligated = true) {
   })
   members.push(member)
   await member.peer.replay()
-  if (coordinator === undefined || holder === undefined) throw new Error('Missing coordinator')
+  if (coordinator === undefined || holder === undefined || view === undefined)
+    throw new Error('Missing coordinator')
   const report: EvictionReport = {
     key: member.control.key,
     lifecycleGeneration: 0,
@@ -47,7 +52,7 @@ async function fixture(obligated = true) {
     const method: unknown = Reflect.get(member.peer, name)
     return typeof method === 'function' ? method() : undefined
   }
-  return { hub, member, coordinator, holder, report, read }
+  return { hub, member, coordinator, holder, view, report, read }
 }
 
 test('GroupPeer.status reports pending-app-drain with detail', async () => {
@@ -146,7 +151,10 @@ test('GroupPeer reports committed removal', async () => {
     reason: 'terminal',
     epoch: 1,
   })
+  const retry = vi.spyOn(f.coordinator, 'retryNow')
   expect(f.read('status')).toEqual({ kind: 'removed' })
+  expect(f.read('status')).toEqual({ kind: 'removed' })
+  expect(retry, 'status reads never tear down source work').not.toHaveBeenCalled()
   expect(f.read('appDrain')).toBeNull()
 })
 
@@ -170,4 +178,37 @@ test('repeated fence refusals with settled coverage retain exponential backoff',
     await vi.advanceTimersByTimeAsync(delay)
     expect(f.read('appDrain')).toBeNull()
   }
+})
+
+test('retryAppDelivery immediately retries a fence-retry hold', async () => {
+  const f = await fixture()
+  const context = f.coordinator.context()
+  f.coordinator.yielded(f.report)
+  await vi.waitFor(() => expect(context.admit(f.report)).not.toBeNull())
+  const token = context.admit(f.report)
+  if (token === null) throw new Error('Missing settled coverage')
+  vi.useFakeTimers()
+  f.holder.add({ topicID: 'unobligated', logPosition: 'foreign', bytes: new Uint8Array([1]) })
+  expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
+  const authority = vi.spyOn(f.view, 'authority').mockReturnValue('held')
+  f.coordinator.yielded(f.report)
+  expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
+  authority.mockReturnValue('open')
+  await f.member.peer.retryAppDelivery()
+  expect(f.member.peer.appDrain()).toBeNull()
+})
+
+test('committed removal status no longer reads closed source admission', async () => {
+  const f = await fixture(false)
+  const admission = vi.spyOn(f.member.mls, 'sendAdmission').mockReturnValue({
+    admissible: false,
+    reason: 'terminal',
+    epoch: 1,
+  })
+  f.member.peer.reauthorize()
+  admission.mockImplementation(() => {
+    throw new Error('Source authority closed')
+  })
+  expect(() => f.member.peer.status()).not.toThrow()
+  expect(f.member.peer.status()).toEqual({ kind: 'removed' })
 })

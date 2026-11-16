@@ -284,13 +284,15 @@ type PendingAppDrain = {
   key: GroupKey; transition: string; path: 'received' | 'own' | 'replacement'
   fromEpoch: number; toEpoch: number; evicted: Array<number>
   topics: Array<{
-    protocol: string; topicID: string; segmentAnchorEpoch: number
+    protocol: string; topicID: string; segmentAnchorEpoch: number | null
     after: string | null; targetHead: string | null
     reason: 'fetching' | 'fetch-failed' | 'fetch-stalled' | 'fetch-capacity' | 'opening' | 'storage-failed' | 'source-unreadable' | 'held' | 'prefix-unknown' | 'fence-retry' | 'observation-lost'
   }>
   attempts: number; nextRetryAt: number | null; lastError?: unknown
 }
 ```
+
+`segmentAnchorEpoch: null` means the anchor is unknown for in-doubt frames.
 
 ## 12. Crash seams
 

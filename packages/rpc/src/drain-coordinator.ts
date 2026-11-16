@@ -404,6 +404,7 @@ export function createDrainCoordinator(params: {
         return
       }
       if (covered()) {
+        fenceRetry = false
         waiting = false
         reservation.close()
         if (madeProgress) backoff = 100
@@ -549,6 +550,7 @@ export function createDrainCoordinator(params: {
       timer = undefined
       nextRetryAt = null
       backoff = 100
+      fenceRetry = false
       if (waiting) void run()
     },
     detail: () =>

@@ -1826,3 +1826,34 @@ test.each(['budget', 'fetch-failed'] as const)(
     }
   },
 )
+
+test('an in-flight run completing coverage clears its fence-retry hold', async () => {
+  const f = await coordinatorFixture()
+  const token = await f.settle()
+  const entered = defer<void>()
+  const release = defer<void>()
+  const stage = f.drainView.stage
+  const staging = vi.spyOn(f.drainView, 'stage').mockImplementation(async (...args) => {
+    entered.resolve()
+    await release.promise
+    return stage(...args)
+  })
+  try {
+    await f.append()
+    f.coordinator.yielded(f.report)
+    await entered.promise
+    expect(f.context.validate(token, f.fenceContext)).toBe(false)
+    release.resolve()
+    await vi.waitFor(() => expect(f.coordinator.detail()).toBeNull())
+    staging.mockClear()
+    await f.append()
+    vi.useFakeTimers()
+    f.coordinator.yielded(f.report)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(staging, 'fresh work starts without an idle fence-retry cycle').toHaveBeenCalled()
+    expect(f.records.size).toBe(2)
+    expect(f.coordinator.detail()).toBeNull()
+  } finally {
+    release.resolve()
+  }
+})

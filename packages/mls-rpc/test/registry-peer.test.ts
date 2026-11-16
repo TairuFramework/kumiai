@@ -45,6 +45,7 @@ import { registryRetirement } from '../src/registry/retirement.js'
 import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import * as verdictAPI from '../src/registry/verdict.js'
+import { registryPeerExpectedClosure } from '../src/registry-peer-build.js'
 import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance } from '../src/testing.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
@@ -3014,7 +3015,7 @@ const pendingDrain = {
 }
 
 function markClosure(options: api.RegistryPeerOptions, transition = 'switch:destination') {
-  const mark: unknown = Reflect.get(options, 'markExpectedClosure')
+  const mark = registryPeerExpectedClosure.get(options)
   expect(mark).toBeTypeOf('function')
   if (typeof mark === 'function') mark(transition)
 }
@@ -3025,6 +3026,112 @@ function readRegistryDrain(owner: api.RegistryPeer): unknown {
 }
 
 describe('registry peer drain status and expected closure', () => {
+  test('live manual recovery reports pending when its selected target is unresolved', async () => {
+    const s = await setup(false)
+    const owner = await s.start({
+      resolveTarget: async () => {
+        throw new Error('Target unavailable')
+      },
+    })
+    try {
+      await owner.ready
+      expect(owner.status()).toEqual({ kind: 'running' })
+      const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+        mode: 'resync',
+        targetID: 'unresolved-target',
+        commitTopicID: 'unresolved-commits',
+        allowOpenFork: false,
+      })
+      const recovering = owner.runManualRecovery(saved)
+      void recovering.catch(() => {})
+      await vi.waitFor(async () =>
+        expect((await s.f.safety().status(source)).manualRecovery).toMatchObject({
+          kind: 'paused',
+          reason: 'target-unresolved',
+        }),
+      )
+      expect(owner.status()).toEqual({
+        kind: 'pending',
+        reason: 'target-unresolved',
+        authorisationID: saved.id,
+      })
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test.each(['no-reply', 'no-eligible-responder', 'target-behind'] as const)(
+    'onRecovery replaces switching with pending: %s',
+    async (pendingReason) => {
+      const s = await setup(false)
+      const completion = deferred<void>()
+      const owner = await s.start()
+      try {
+        await owner.ready
+        const options = s.created[0]?.options
+        if (options === undefined) throw new Error('Missing source build')
+        options.onConfirmedRecovery({ record: s.recovery.record, completion: completion.promise })
+        expect(owner.status()).toEqual({ kind: 'switching' })
+        await options.onRecovery?.({
+          groupID,
+          attemptID: s.recovery.record.id,
+          trigger: 'automatic',
+          phase: 'failed',
+          reason: 'error',
+          pendingReason,
+        })
+        expect(owner.status()).toEqual({ kind: 'pending', reason: pendingReason })
+      } finally {
+        owner.dispose()
+        completion.resolve()
+        await owner.drained()
+        await s.f.close()
+      }
+    },
+  )
+
+  test('an unresolved live switch replaces switching with pending', async () => {
+    const s = await setup(false)
+    const coordinator = registryRecoveryCoordinator(s.f.registry)
+    const resolve = vi
+      .spyOn(coordinator, 'resolveRecoverySwitch')
+      .mockResolvedValue({ kind: 'pending' })
+    const owner = await s.start()
+    try {
+      await owner.ready
+      await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+      const options = s.created[0]?.options
+      if (options === undefined) throw new Error('Missing source build')
+      vi.useFakeTimers()
+      options.onConfirmedRecovery({ record: s.recovery.record, completion: Promise.resolve() })
+      expect(owner.status()).toEqual({ kind: 'switching' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(resolve).toHaveBeenCalled()
+      expect(owner.status()).toEqual({ kind: 'pending' })
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      vi.useRealTimers()
+      resolve.mockRestore()
+      await s.f.close()
+    }
+  })
+
+  test('host factory options do not expose expected-closure authority', async () => {
+    const s = await setup(false)
+    const owner = await s.start()
+    try {
+      await owner.ready
+      expect(s.created[0]?.options).not.toHaveProperty('markExpectedClosure')
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
   test('pending-app-drain ranks below pending', async () => {
     const s = await setup(false)
     const owner = await s.start({
@@ -3095,7 +3202,16 @@ describe('registry peer drain status and expected closure', () => {
       completion.reject(error)
       await vi.waitFor(() => expect(owner.peer()).toBeNull())
       expect(owner.status()).toEqual({ kind: 'failed', error })
-      expect(readRegistryDrain(owner)).toEqual(pendingDrain)
+      expect(owner.appDrain()).toEqual({ ...pendingDrain, nextRetryAt: null })
+      const detail = owner.appDrain()
+      if (detail === null) throw new Error('Missing stopped drain detail')
+      detail.key.incarnation = 99
+      detail.evicted.push(99)
+      const topic = detail.topics[0]
+      if (topic === undefined) throw new Error('Missing stopped drain topic')
+      topic.topicID = 'caller mutation'
+      detail.topics.push({ ...topic })
+      expect(owner.appDrain()).toEqual({ ...pendingDrain, nextRetryAt: null })
       owner.dispose()
       await expect(owner.drained()).rejects.toBe(error)
     } finally {
