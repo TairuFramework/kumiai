@@ -34,6 +34,7 @@ import {
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
+import * as memoryMLSModule from './fixtures/memory-group-mls.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import { chat, makeMLSPeer, type TestPeer } from './fixtures/peer.js'
 import { drainUntil } from './fixtures/recovery-clock.js'
@@ -134,10 +135,20 @@ async function coordinatorFixture(
     pause?: () => boolean
     clock?: { current(): number }
     deferInitialised?: boolean
+    coordinatorFirst?: boolean
   } = {},
 ) {
   const hub = new FakeHub()
   const holder = options.holder ?? createRetainedIngress()
+  const budgetSubscriptions: Array<{ listener: () => void; unsubscribe: () => void }> = []
+  const subscribeBudget = holder.budget.subscribe
+  if (options.coordinatorFirst) {
+    vi.spyOn(holder.budget, 'subscribe').mockImplementation((listener) => {
+      const entry = { listener, unsubscribe: subscribeBudget(listener) }
+      budgetSubscriptions.push(entry)
+      return () => entry.unsubscribe()
+    })
+  }
   const records = new Map<string, PendingAppFrame>()
   const crypto = createFakeCrypto({
     epoch: 1,
@@ -201,6 +212,12 @@ async function coordinatorFixture(
     initialised: initialised.promise,
     now: () => Date.now(),
   })
+  if (options.coordinatorFirst) {
+    const muxSubscription = budgetSubscriptions[0]
+    if (muxSubscription === undefined) throw new Error('Missing mux budget subscription')
+    muxSubscription.unsubscribe()
+    muxSubscription.unsubscribe = subscribeBudget(muxSubscription.listener)
+  }
   const report: EvictionReport = {
     key: { groupID: 'drain:group', incarnation: 1 },
     transition: 'next:commit',
@@ -643,41 +660,44 @@ test('progressing budget slices reset the failure backoff to 100 ms', async () =
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
 })
 
-test('observation resumes after an inherited delivery pull settles and wakes the drain without advancing time', async () => {
-  const f = await coordinatorFixture()
-  await f.append()
-  const response = defer<HubFetchTopicResult>()
-  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
-  const pull = f.mux.fetchTopic({
-    topicID: f.topicID,
-    limit: 100,
-    signal: new AbortController().signal,
-  })
-  expect(f.mux.outstandingAppRequests().map((request) => request.limit)).toEqual([100])
-  expect(f.holder.budget.bytes()).toBe(0)
-  vi.useFakeTimers()
-  const now = Date.now()
-  const health = f.mux.observationHealth()
-  f.coordinator.yielded(f.report)
-  await vi.advanceTimersByTimeAsync(0)
-  expect(f.holder.budget.bytes()).toBe(78_643_200)
-  expect(f.mux.observing()).toBe(false)
-  expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
-  expect(f.coordinator.detail()?.nextRetryAt).toBe(now + 100)
-  expect(f.records.size).toBe(0)
-  expect(f.admit()).toBeNull()
+test.each([false, true])(
+  'observation resumes after an inherited delivery pull settles and wakes the drain without advancing time (coordinator first: %s)',
+  async (coordinatorFirst) => {
+    const f = await coordinatorFixture({ coordinatorFirst })
+    await f.append()
+    const response = defer<HubFetchTopicResult>()
+    const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
+    const pull = f.mux.fetchTopic({
+      topicID: f.topicID,
+      limit: 100,
+      signal: new AbortController().signal,
+    })
+    expect(f.mux.outstandingAppRequests().map((request) => request.limit)).toEqual([100])
+    expect(f.holder.budget.bytes()).toBe(0)
+    vi.useFakeTimers()
+    const now = Date.now()
+    const health = f.mux.observationHealth()
+    f.coordinator.yielded(f.report)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.holder.budget.bytes()).toBe(78_643_200)
+    expect(f.mux.observing()).toBe(false)
+    expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
+    expect(f.coordinator.detail()?.nextRetryAt).toBe(now + 100)
+    expect(f.records.size).toBe(0)
+    expect(f.admit()).toBeNull()
 
-  response.resolve({ messages: [], head: null, oldest: null, gap: false })
-  await pull
-  expect(f.mux.observing()).toBe(true)
-  await vi.advanceTimersByTimeAsync(0)
-  expect(f.records.size).toBe(1)
-  expect(f.admit()).not.toBeNull()
-  expect(f.coordinator.detail()).toBeNull()
-  expect(fetch).toHaveBeenCalledTimes(2)
-  expect(f.mux.observationHealth()).toBe(health + 1)
-  expect(Date.now()).toBe(now)
-})
+    response.resolve({ messages: [], head: null, oldest: null, gap: false })
+    await pull
+    expect(f.mux.observing()).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.records.size).toBe(1)
+    expect(f.admit()).not.toBeNull()
+    expect(f.coordinator.detail()).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(f.mux.observationHealth()).toBe(health + 1)
+    expect(Date.now()).toBe(now)
+  },
+)
 
 test('observation resume during a returning capacity refusal wakes before its reason is recorded', async () => {
   const f = await coordinatorFixture()
@@ -713,7 +733,7 @@ test('observation resume during a returning capacity refusal wakes before its re
   expect(Date.now()).toBe(now)
 })
 
-test('a confirmation received during a retention yield answers after adoption without another request', async () => {
+async function confirmationDrainFixture(safetySubscription: 'changed' | 'hold' = 'changed') {
   const hub = new DurableFakeHub()
   const secret = new Uint8Array(32).fill(193)
   const records = new Map<string, PendingAppFrame>()
@@ -731,6 +751,36 @@ test('a confirmation received during a retention yield answers after adoption wi
       },
     },
   })
+  const create = vi.spyOn(coordinatorModule, 'createDrainCoordinator')
+  const createLane = vi.spyOn(laneModule, 'createAppLane')
+  let safetyChanged: (reason: 'fork-halted' | null) => void = () => {}
+  const createMLS = memoryMLSModule.createMemoryGroupMLS
+  const mlsFactory = vi
+    .spyOn(memoryMLSModule, 'createMemoryGroupMLS')
+    .mockImplementationOnce((options) =>
+      createMLS({
+        ...options,
+        ...(safetySubscription === 'changed'
+          ? {
+              onSafetyChanged: (listener) => {
+                safetyChanged = listener
+                return () => {
+                  safetyChanged = () => {}
+                }
+              },
+            }
+          : {
+              onSafetyHold: (listener) => {
+                safetyChanged = (reason) => {
+                  if (reason !== null) listener(reason)
+                }
+                return () => {
+                  safetyChanged = () => {}
+                }
+              },
+            }),
+      }),
+    )
   const alice = makeMLSPeer(hub, 'alice', secret, {
     crypto,
     members: ['alice', 'bob'],
@@ -738,6 +788,23 @@ test('a confirmation received during a retention yield answers after adoption wi
     recovery: { getDelayMs: () => 0 },
   })
   peers.push(alice)
+  mlsFactory.mockRestore()
+  const mux = create.mock.calls[0]?.[0].mux
+  if (mux === undefined) throw new Error('Missing confirmation mux')
+  const coordinator = create.mock.results[0]?.value as ReturnType<typeof createDrainCoordinator>
+  create.mockRestore()
+  const lane = createLane.mock.results[0]?.value as ReturnType<typeof createAppLane>
+  createLane.mockRestore()
+  const listeners = new Set<() => void>()
+  const onSettled = coordinator.onSettled
+  const subscriptions = vi.spyOn(coordinator, 'onSettled').mockImplementation((listener) => {
+    listeners.add(listener)
+    const unsubscribe = onSettled(listener)
+    return () => {
+      listeners.delete(listener)
+      unsubscribe()
+    }
+  })
   const bob = createMemoryGroupMLS({
     epoch: 1,
     recoverySecret: secret,
@@ -750,46 +817,16 @@ test('a confirmation received during a retention yield answers after adoption wi
     members: ['alice', 'bob'],
   })
   await alice.peer.replay()
-  await publishNextCommit(author, { hub, recoverySecret: secret, senderDID: 'bob', epoch: 1 })
-  await alice.peer.resync()
-  bob.restoreState(author.serializeState())
-  const response = defer<HubFetchTopicResult>()
-  const topicID = protocolTopic({
-    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
-    epoch: 1,
-    protocol: 'chat',
-  })
-  const fetch = hub.fetchTopic.bind(hub)
-  vi.spyOn(hub, 'fetchTopic').mockImplementation((params) =>
-    params.topicID === topicID ? response.promise : fetch(params),
-  )
-  const external = await publishNextCommit(author, {
+  const applied = await publishNextCommit(author, {
     hub,
     recoverySecret: secret,
     senderDID: 'bob',
-    epoch: 2,
+    epoch: 1,
     external: true,
   })
-  const requestID = 'confirmation:retention-yield'
-  const { request } = await bob.createRecoveryRequest({ requestID })
-  const validate = vi.spyOn(alice.mls, 'validateRecoveryCommit')
-  const seal = vi.spyOn(alice.mls, 'sealRecoveryVerdict')
-  await hub.publish({
-    senderDID: 'bob',
-    topicID: rendezvousTopic(secret),
-    payload: encodeHandshakeFrame({
-      kind: HANDSHAKE_KIND.recoveryConfirmRequest,
-      payload: await encodeSignedRecoveryConfirmation(bob, {
-        requestID,
-        request,
-        position: external.sequenceID,
-        commitDigest: publishedCommitDigest(hub, external.sequenceID),
-        commit: publishedCommitBytes(hub, external.sequenceID),
-      }),
-    }),
-  })
-  await vi.waitFor(() => expect(validate).toHaveBeenCalled())
-  const immediateTimeout = globalThis.setTimeout
+  await alice.peer.resync()
+  bob.restoreState(author.serializeState())
+  const nativeTimeout = globalThis.setTimeout
   vi.useFakeTimers({
     toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
     shouldClearNativeTimers: true,
@@ -801,33 +838,265 @@ test('a confirmation received during a retention yield answers after adoption wi
       .fn(timedTimeout)
       .mockImplementation((callback, delay, ...args) =>
         delay === 0
-          ? immediateTimeout(callback, delay, ...args)
+          ? nativeTimeout(callback, delay, ...args)
           : timedTimeout(callback, delay, ...args),
       ),
   )
-  const now = Date.now()
-  response.resolve({ messages: [], head: null, oldest: null, gap: false })
-  await drainUntil(
-    async () => (await alice.control.load()).responses.length > 0,
-    'external adoption',
-  )
-  await alice.peer.resync()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(seal).toHaveBeenCalledTimes(1)
-  expect(seal.mock.calls[0]?.[0].verdict).toMatchObject({
-    requestID,
-    verdict: 'confirmed',
-    position: external.sequenceID,
+  const received = new Set<string>()
+  mux.onInbound(rendezvousTopic(secret), (message, ack) => {
+    received.add(message.sequenceID)
+    ack()
   })
+  const response = defer<HubFetchTopicResult>()
+  const topicID = protocolTopic({
+    secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
+    epoch: 1,
+    protocol: 'chat',
+  })
+  const fetch = hub.fetchTopic.bind(hub)
+  let held = false
+  let released = false
+  vi.spyOn(hub, 'fetchTopic').mockImplementation((params) => {
+    if (!held && params.topicID === topicID && coordinator.detail() !== null) {
+      held = true
+      return response.promise
+    }
+    if (!released && params.topicID === topicID && coordinator.detail() !== null) {
+      return Promise.reject(new Error('retained log still unavailable'))
+    }
+    return fetch(params)
+  })
+  const external = await publishNextCommit(author, {
+    hub,
+    recoverySecret: secret,
+    senderDID: 'bob',
+    epoch: 2,
+    external: true,
+  })
+  const validate = vi.spyOn(alice.mls, 'validateRecoveryCommit')
+  const seal = vi.spyOn(alice.mls, 'sealRecoveryVerdict')
+  const verified = vi.spyOn(alice.mls, 'verifyRecoveryConfirmation')
+  const confirmation = async (requestID: string, target = external) => {
+    const { request } = await bob.createRecoveryRequest({ requestID })
+    const payload = encodeHandshakeFrame({
+      kind: HANDSHAKE_KIND.recoveryConfirmRequest,
+      payload: await encodeSignedRecoveryConfirmation(bob, {
+        requestID,
+        request,
+        position: target.sequenceID,
+        commitDigest: publishedCommitDigest(hub, target.sequenceID),
+        commit: publishedCommitBytes(hub, target.sequenceID),
+      }),
+    })
+    return async () => {
+      const receipt = await hub.publish({
+        senderDID: 'bob',
+        topicID: rendezvousTopic(secret),
+        payload,
+      })
+      await drainUntil(() => received.has(receipt.sequenceID), 'confirmation received')
+    }
+  }
   const verdicts = () =>
     hub.published
       .filter((message) => message.topicID === rendezvousTopic(secret))
       .map((message) => decodeHandshakeFrame(message.payload))
       .filter((frame) => frame.kind === HANDSHAKE_KIND.recoveryVerdict)
       .map((frame) => decodeRecoveryVerdict(frame.payload))
-  await drainUntil(() => verdicts().length > 0, 'confirmation verdict')
-  expect(verdicts().map((verdict) => verdict.requestID)).toEqual([requestID])
+  const release = () => {
+    released = true
+    response.resolve({ messages: [], head: null, oldest: null, gap: false })
+  }
+  const parked = () => listeners.size
+  return {
+    alice,
+    applied,
+    external,
+    coordinator,
+    lane,
+    confirmation,
+    seal,
+    validate,
+    verified,
+    verdicts,
+    release,
+    parked,
+    subscriptions,
+    safetyChanged,
+  }
+}
+
+test('a confirmation received during a retention yield answers after adoption without another request', async () => {
+  const f = await confirmationDrainFixture()
+  const requestID = 'confirmation:retention-yield'
+  await (await f.confirmation(requestID))()
+  await drainUntil(() => f.parked() === 1, 'confirmation parked')
+  const now = Date.now()
+  f.release()
+  await drainUntil(() => f.seal.mock.calls.length > 0, 'confirmation seal without host action')
+  expect(f.seal).toHaveBeenCalledTimes(1)
+  expect(f.seal.mock.calls[0]?.[0].verdict).toMatchObject({
+    requestID,
+    verdict: 'confirmed',
+    position: f.external.sequenceID,
+  })
+  await drainUntil(() => f.verdicts().length > 0, 'confirmation verdict')
+  expect(f.verdicts().map((verdict) => verdict.requestID)).toEqual([requestID])
   expect(Date.now()).toBe(now)
+})
+
+test('confirmation resends coalesce while an already-applied request is answered during a long drain', async () => {
+  const f = await confirmationDrainFixture()
+  const resend = await f.confirmation('confirmation:resend')
+  await resend()
+  await drainUntil(() => f.parked() === 1, 'first confirmation parked')
+  for (let i = 0; i < 10; i++) await resend()
+  const immediateID = 'confirmation:already-applied'
+  await (await f.confirmation(immediateID, f.applied))()
+  await drainUntil(
+    () => f.parked() > 1 || f.verdicts().some((verdict) => verdict.requestID === immediateID),
+    'resends processed',
+  )
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.parked(), 'resends share one continuation').toBe(1)
+  await drainUntil(
+    () => f.verdicts().some((verdict) => verdict.requestID === immediateID),
+    'already-applied confirmation',
+  )
+  expect(f.seal.mock.calls.map(([params]) => params.verdict.requestID)).toEqual([immediateID])
+  f.release()
+  await drainUntil(() => f.verdicts().length >= 2, 'coalesced confirmation')
+  expect(f.verdicts().map((verdict) => verdict.requestID)).toEqual([
+    immediateID,
+    'confirmation:resend',
+  ])
+})
+
+test('deferred confirmations have a separate eight-waiter cap and leave admission available', async () => {
+  const f = await confirmationDrainFixture()
+  for (let index = 0; index < 8; index++) {
+    await (await f.confirmation(`confirmation:bounded:${index}`))()
+    await drainUntil(() => f.parked() === index + 1, 'distinct confirmation parked')
+  }
+  await (await f.confirmation('confirmation:overflow'))()
+  const immediateID = 'confirmation:capacity-available'
+  await (await f.confirmation(immediateID, f.applied))()
+  await drainUntil(
+    () => f.verdicts().some((verdict) => verdict.requestID === immediateID),
+    'admission remains available',
+  )
+  expect(f.parked(), 'the ninth distinct waiter is refused').toBe(8)
+  await f.alice.peer.dispose()
+  expect(f.parked()).toBe(0)
+  f.release()
+  expect(f.seal.mock.calls.map(([params]) => params.verdict.requestID)).toEqual([immediateID])
+})
+
+test('resumed confirmations re-enter admission before sealing their replies', async () => {
+  const f = await confirmationDrainFixture()
+  for (let index = 0; index < 8; index++) {
+    await (await f.confirmation(`confirmation:resume:${index}`))()
+    await drainUntil(() => f.parked() === index + 1, 'distinct confirmation parked')
+  }
+  f.seal.mockRestore()
+  const sealVerdict = f.alice.mls.sealRecoveryVerdict.bind(f.alice.mls)
+  const gate = defer<void>()
+  const seal = vi.spyOn(f.alice.mls, 'sealRecoveryVerdict').mockImplementation(async (params) => {
+    await gate.promise
+    return sealVerdict(params)
+  })
+  try {
+    f.release()
+    await drainUntil(() => seal.mock.calls.length === 8, 'resumed confirmations sealing')
+    expect(f.parked()).toBe(0)
+    for (let index = 0; index < 8; index++) {
+      await (await f.confirmation(`confirmation:during-seal:${index}`))()
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    expect(
+      f.verified,
+      'resumed replies occupy the eight active admission slots',
+    ).toHaveBeenCalledTimes(8)
+    expect(seal).toHaveBeenCalledTimes(8)
+  } finally {
+    gate.resolve()
+  }
+  await drainUntil(() => f.verdicts().length === 8, 'bounded resumed verdicts')
+})
+
+test('deferred confirmations expire at the recovery deadline without answering after adoption', async () => {
+  const f = await confirmationDrainFixture()
+  const resend = await f.confirmation('confirmation:expired')
+  await resend()
+  await drainUntil(() => f.parked() === 1, 'confirmation parked')
+  await vi.advanceTimersByTimeAsync(29_999)
+  expect(f.parked()).toBe(1)
+  expect(f.seal).not.toHaveBeenCalled()
+  const before = f.verified.mock.calls.length
+  await resend()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.verified.mock.calls.length, 'an exact resend joins before admission').toBe(before)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(f.parked(), 'deadline releases the continuation').toBe(0)
+  f.release()
+  f.coordinator.retryNow()
+  await drainUntil(
+    async () =>
+      (await f.alice.control.load()).responses.some(
+        (response) => response.position === f.external.sequenceID,
+      ),
+    'adoption after expiry',
+  )
+  expect(f.seal).not.toHaveBeenCalled()
+  expect(f.verdicts()).toEqual([])
+})
+
+test('dispose while a confirmation is waiting releases its subscriptions without answering', async () => {
+  const f = await confirmationDrainFixture()
+  await (await f.confirmation('confirmation:dispose'))()
+  await drainUntil(() => f.parked() === 1, 'confirmation parked')
+  await f.alice.peer.dispose()
+  expect(f.parked()).toBe(0)
+  f.release()
+  await f.alice.peer.drained()
+  expect(f.seal).not.toHaveBeenCalled()
+  expect(f.verdicts()).toEqual([])
+})
+
+test.each(['close', 'cancel', 'hold', 'legacy-hold'] as const)(
+  'a deferred confirmation wakes on drain %s without answering',
+  async (change) => {
+    const f = await confirmationDrainFixture(change === 'legacy-hold' ? 'hold' : 'changed')
+    await (await f.confirmation(`confirmation:${change}`))()
+    await drainUntil(() => f.parked() === 1, 'confirmation parked')
+    if (change === 'close') {
+      f.lane.stopOpening()
+      f.coordinator.retryNow()
+    } else if (change === 'cancel') f.coordinator.dispose()
+    else f.safetyChanged('fork-halted')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.parked(), 'authority changes release the continuation').toBe(0)
+    expect(f.seal).not.toHaveBeenCalled()
+    f.release()
+  },
+)
+
+test('an adopted confirmation does not wait for a later unrelated drain', async () => {
+  const f = await confirmationDrainFixture()
+  await (await f.confirmation('confirmation:specific-record'))()
+  await drainUntil(() => f.parked() === 1, 'confirmation parked')
+  const pending = f.coordinator.detail()
+  expect(pending).not.toBeNull()
+  f.coordinator.onSettled(() => {
+    vi.spyOn(f.coordinator, 'detail').mockReturnValue(pending)
+  })
+  f.release()
+  await drainUntil(
+    () => f.seal.mock.calls.length > 0 || f.subscriptions.mock.calls.length > 2,
+    'confirmation resumed',
+  )
+  expect(f.seal, 'the awaited record is already applied').toHaveBeenCalledTimes(1)
+  expect(f.seal.mock.calls[0]?.[0].verdict.position).toBe(f.external.sequenceID)
 })
 
 test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce', async () => {

@@ -2,7 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { defer, raceSignal } from '@sozai/async'
+import { defer, onAbort, raceSignal, ScheduledTimeout } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
@@ -1818,6 +1818,7 @@ export function createGroupPeerWithControlWalk<
   // Admission includes signature checks and work waiting for the commit lane.
   let pendingConfirmations = 0
   const maxPendingConfirmations = 8
+  const deferredConfirmations = new Map<string, string>()
   const verdictTimers = new Set<ReturnType<typeof setTimeout>>()
   /**
    * Ledger-gather waiters, keyed by requestID. Called for EVERY reply, not just the first: a
@@ -1839,8 +1840,26 @@ export function createGroupPeerWithControlWalk<
       removalCommitted()
     )
       return
+    const requestKey = JSON.stringify([
+      request.requestID,
+      request.position,
+      request.commitDigest,
+      toB64U(sha256(request.request)),
+    ])
+    if (
+      commitOutcomes.get(request.position)?.digest !== request.commitDigest &&
+      [...deferredConfirmations.values()].includes(requestKey)
+    )
+      return
     if (pendingConfirmations >= maxPendingConfirmations) return
     pendingConfirmations++
+    let admitted = true
+    const releaseAdmission = () => {
+      if (!admitted) return
+      admitted = false
+      pendingConfirmations--
+    }
+    const requestDeadline = Date.now() + recoveryDeadlineMs
     const port = mls
     const topicID = rendezvousTopicID
     void (async () => {
@@ -1880,12 +1899,19 @@ export function createGroupPeerWithControlWalk<
         (rejoinPosition != null && request.position >= rejoinPosition) ||
         (pendingRecovery != null && request.position >= pendingRecovery.position)
       if (blocked()) return
+      const deferredKey = JSON.stringify([
+        normalizeDID(verified.requesterDID),
+        request.requestID,
+        request.position,
+        request.commitDigest,
+      ])
       const responseKey = request.position
       await ready
       if (disposed || blocked()) return
       let record = commitOutcomes.get(responseKey)
       let validation: RecoveryCommitValidation | undefined
       if (record?.digest !== request.commitDigest) {
+        if (deferredConfirmations.has(deferredKey)) return
         const epoch = await port.readEpoch()
         if (disposed || blocked()) return
         const memoKey = JSON.stringify([epoch, request.commitDigest])
@@ -1942,24 +1968,70 @@ export function createGroupPeerWithControlWalk<
         record = commitOutcomes.get(responseKey)
       }
       if (validation?.valid === true && record?.digest !== request.commitDigest) {
-        // Reconcile yielded for retention coverage. Keep this authenticated request until adoption.
-        do {
-          if (drainCoordinator.detail() !== null) {
-            const settled = defer<void>()
-            const unsubscribe = drainCoordinator.onSettled(settled.resolve)
-            try {
-              await raceSignal(settled.promise, controlAbort.signal)
-            } finally {
-              unsubscribe()
+        if (
+          deferredConfirmations.has(deferredKey) ||
+          deferredConfirmations.size >= maxPendingConfirmations ||
+          Date.now() >= requestDeadline
+        )
+          return
+        const waiting = new AbortController()
+        const deadline = ScheduledTimeout.in(requestDeadline - Date.now())
+        const stopOnDispose = onAbort(controlAbort.signal, () =>
+          waiting.abort(controlAbort.signal.reason),
+        )
+        const stopAtDeadline = onAbort(deadline.signal, () => waiting.abort(deadline.signal.reason))
+        deferredConfirmations.set(deferredKey, requestKey)
+        // A parked continuation has its own cap and never holds confirmation admission.
+        releaseAdmission()
+        const stopOnAuthorityChange = drainCoordinator.onAuthorityChanged((authority) => {
+          if (authority === 'closed' || authority === 'cancelled') waiting.abort()
+        })
+        try {
+          do {
+            if (drainCoordinator.detail() !== null) {
+              const changed = defer<void>()
+              const unsubscribe = drainCoordinator.onSettled(changed.resolve)
+              const unsubscribeAuthority = drainCoordinator.onAuthorityChanged(() =>
+                changed.resolve(),
+              )
+              try {
+                await raceSignal(changed.promise, waiting.signal)
+              } finally {
+                changed.resolve()
+                unsubscribe()
+                unsubscribeAuthority()
+              }
             }
-          }
-          await runSerial(async () => {
-            if (sourceStopped() || blocked()) return
-            await settleOperations()
-            await reconcileCommits()
-          })
-          record = commitOutcomes.get(responseKey)
-        } while (!sourceStopped() && !blocked() && drainCoordinator.detail() !== null)
+            await raceSignal(
+              runSerial(async () => {
+                if (sourceStopped() || blocked() || waiting.signal.aborted) return
+                await settleOperations()
+                if (sourceStopped() || blocked() || waiting.signal.aborted) return
+                await reconcileCommits()
+              }),
+              waiting.signal,
+            )
+            record = commitOutcomes.get(responseKey)
+          } while (
+            !sourceStopped() &&
+            !blocked() &&
+            !waiting.signal.aborted &&
+            record?.digest !== request.commitDigest &&
+            drainCoordinator.detail() !== null
+          )
+        } catch (error) {
+          if (!waiting.signal.aborted) throw error
+        } finally {
+          deadline.cancel()
+          stopOnDispose()
+          stopAtDeadline()
+          stopOnAuthorityChange()
+          deferredConfirmations.delete(deferredKey)
+        }
+        if (waiting.signal.aborted || Date.now() >= requestDeadline) return
+        if (pendingConfirmations >= maxPendingConfirmations) return
+        pendingConfirmations++
+        admitted = true
       }
       if (
         disposed ||
@@ -1987,7 +2059,14 @@ export function createGroupPeerWithControlWalk<
           refusalAuthority: 'authenticated-commit',
         }
       }
-      if (sourceStopped() || removalCommitted() || outcome == null || blocked()) return
+      if (
+        sourceStopped() ||
+        removalCommitted() ||
+        outcome == null ||
+        blocked() ||
+        Date.now() >= requestDeadline
+      )
+        return
       const cacheKey = JSON.stringify([
         verified.requesterDID,
         request.requestID,
@@ -2021,7 +2100,7 @@ export function createGroupPeerWithControlWalk<
       }
       if (outcome.kind === 'applied') outcome.key.fill(0)
       const sealed = await cached.value
-      const expiresAt = cached.expiresAt
+      const expiresAt = Math.min(cached.expiresAt, requestDeadline)
       if (disposed || blocked() || expiresAt <= Date.now()) return
       const response = record
       const confirmable = async () => {
@@ -2082,9 +2161,7 @@ export function createGroupPeerWithControlWalk<
       verdictTimers.add(timer)
     })()
       .catch(safetyRefusal)
-      .finally(() => {
-        pendingConfirmations--
-      })
+      .finally(releaseAdmission)
   }
 
   const reportResponderFailure = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
@@ -4027,6 +4104,7 @@ export function createGroupPeerWithControlWalk<
     for (const timer of recoveryTimers.values()) clearTimeout(timer)
     recoveryTimers.clear()
     appLane.stopOpening({ committed: locallyRemoved })
+    drainCoordinator.retryNow()
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
     appPullNeeded = false
@@ -6497,6 +6575,7 @@ export function createGroupPeerWithControlWalk<
           if (reason !== null) {
             latchSafetyHold(reason)
             safetyReason = internalForkHeld ? 'fork-halted' : reason
+            drainCoordinator.retryNow()
             return
           }
           if (internalForkHeld || pendingForkHalt !== null) return
@@ -6532,7 +6611,10 @@ export function createGroupPeerWithControlWalk<
               if (!safetyRefusal(error) && !disposed) scheduleOperations(operationBackoff)
             })
         })
-      : mls?.onSafetyHold?.(latchSafetyHold)
+      : mls?.onSafetyHold?.((reason) => {
+          latchSafetyHold(reason)
+          drainCoordinator.retryNow()
+        })
   const safetyReady = refreshControl()
   const initialise = async (): Promise<void> => {
     const stopped = () =>

@@ -69,3 +69,6 @@ The buffered peer-lifetime `AdmissionMissingError` latch remains a reported, fai
 
 Wake retention drains immediately when observation resumes after an inherited delivery pull releases its budget reservation.
 Keep authenticated recovery confirmations pending across a yielded retention drain, then answer from the applied outcome without another request.
+
+Bound and coalesce deferred recovery confirmations without consuming confirmation admission.
+Expire them at the recovery deadline, and wake them on drain closure, cancellation and authority changes.

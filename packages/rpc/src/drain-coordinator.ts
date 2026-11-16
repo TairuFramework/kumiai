@@ -2,7 +2,7 @@ import type { StoredMessage } from '@kumiai/hub-protocol'
 import { onAbort, ScheduledTimeout } from '@sozai/async'
 
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
-import { APP_PULL_DEADLINE_MS, type AppLane } from './app-lane.js'
+import { APP_PULL_DEADLINE_MS, type AppLane, type DrainAuthority } from './app-lane.js'
 import type { GroupCrypto } from './crypto.js'
 import {
   createObligationSet,
@@ -39,6 +39,7 @@ export type DrainCoordinator = {
   retryNow(): void
   detail(): PendingAppDrain | null
   onSettled(listener: () => void): () => void
+  onAuthorityChanged(listener: (authority: DrainAuthority | 'cancelled') => void): () => void
   dispose(): void
 }
 
@@ -85,6 +86,14 @@ export function createDrainCoordinator(params: {
   const progress = new Map<string, Progress>()
   const settled = new Set<string>()
   const listeners = new Set<() => void>()
+  const authorityListeners = new Set<(authority: DrainAuthority | 'cancelled') => void>()
+  let authority: DrainAuthority | undefined
+  const checkAuthority = () => {
+    const next = view.authority()
+    if (next === authority) return
+    authority = next
+    for (const listener of [...authorityListeners]) listener(next)
+  }
   const health = () => mux.observationHealth() + observerFailures
   const observing = () => mux.observing() && !failed
   const idOf = (entry: Occurrence) =>
@@ -260,6 +269,7 @@ export function createDrainCoordinator(params: {
   }
   const run = async () => {
     if (disposed || !waiting || !initialised) return
+    checkAuthority()
     if (running) {
       rerun = true
       return
@@ -381,6 +391,7 @@ export function createDrainCoordinator(params: {
       lastError = error
       reason('fetch-failed')
     } finally {
+      checkAuthority()
       running = false
       if (waiting && !disposed) {
         const pending = [...progress.values()].filter((item) => !item.complete)
@@ -449,38 +460,45 @@ export function createDrainCoordinator(params: {
   let budgetBytes = holder.budget.bytes()
   let unsettledRequests = mux.outstandingAppRequests().length
   const unsubscribeBudget = holder.budget.subscribe(() => {
-    const observationResumed = !budgetAvailable && holder.budget.available() && observing()
+    const wasAvailable = budgetAvailable
     budgetAvailable = holder.budget.available()
     const previous = budgetBytes
     const previousRequests = unsettledRequests
     unsettledRequests = mux.outstandingAppRequests().length
     budgetBytes = holder.budget.bytes()
-    if (
-      disposed ||
-      !waiting ||
-      budgetBytes >= previous ||
-      !budgetAvailable ||
-      (!observationResumed &&
-        ![...progress.values()].some(
-          (item) =>
-            !item.complete &&
-            (item.reason === 'fetch-capacity' ||
-              (item.reason === 'observation-lost' && observing())),
-        ))
-    )
-      return
-    if (running) {
-      // Capacity may return before the attempt records its refusal reason.
-      if (observationResumed || unsettledRequests < previousRequests) {
-        backoff = 100
-        rerun = true
+    const released = budgetBytes < previous
+    const requestsSettled = unsettledRequests < previousRequests
+    const capacityResumed = !wasAvailable && budgetAvailable
+    // The mux clears its observation pause in this notification, in either subscriber order.
+    void Promise.resolve().then(() => {
+      const observationResumed = capacityResumed && observing()
+      if (
+        disposed ||
+        !waiting ||
+        !released ||
+        !holder.budget.available() ||
+        (!observationResumed &&
+          ![...progress.values()].some(
+            (item) =>
+              !item.complete &&
+              (item.reason === 'fetch-capacity' ||
+                (item.reason === 'observation-lost' && observing())),
+          ))
+      )
+        return
+      if (running) {
+        // Capacity may return before the attempt records its refusal reason.
+        if (observationResumed || requestsSettled) {
+          backoff = 100
+          rerun = true
+        }
+        return
       }
-      return
-    }
-    timer?.cancel()
-    timer = undefined
-    backoff = 100
-    schedule(0)
+      timer?.cancel()
+      timer = undefined
+      backoff = 100
+      schedule(0)
+    })
   })
   void params.initialised.then(
     () => {
@@ -500,6 +518,7 @@ export function createDrainCoordinator(params: {
     },
     retryNow: () => {
       if (disposed) return
+      checkAuthority()
       timer?.cancel()
       timer = undefined
       nextRetryAt = null
@@ -535,8 +554,17 @@ export function createDrainCoordinator(params: {
         listeners.delete(listener)
       }
     },
+    onAuthorityChanged: (listener) => {
+      authorityListeners.add(listener)
+      return () => {
+        authorityListeners.delete(listener)
+      }
+    },
     dispose: () => {
+      if (disposed) return
       disposed = true
+      for (const listener of [...authorityListeners]) listener('cancelled')
+      authorityListeners.clear()
       timer?.cancel()
       subscription.unsubscribe()
       unsubscribeBudget()
