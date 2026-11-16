@@ -14,7 +14,7 @@ export function createPendingDrainDouble(
   } = {},
 ) {
   let exemptions = new Map<string, ConformanceAppDrainExemption>()
-  const adopted = new Set<string>()
+  const adopted = new Map<string, Array<ConformanceAppDrainExemption>>()
   const notices = new Map<string, ConformanceAppDrainNotice>()
   const done = new Map<string, { frameID: string; topicID: string; position: string }>()
   const cursors = new Map<string, string>()
@@ -42,14 +42,21 @@ export function createPendingDrainDouble(
         JSON.stringify(exemption.scope.key) !== JSON.stringify(exemption.key)
       )
         throw new Error('Exemption source key mismatch')
-      if (adopted.has(exemption.transition)) return
       const previous = exemptions.get(exemption.id)
       const notice = notices.get(exemption.id)
-      if (previous === undefined && notice !== undefined) return
       if (
         (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(exemption)) ||
         (notice !== undefined && JSON.stringify(notice.exemption) !== JSON.stringify(exemption))
       )
+        throw new Error('Conflicting app drain exemption')
+      const consumed = adopted.get(exemption.transition)
+      if (consumed !== undefined) {
+        if (!consumed.some((row) => JSON.stringify(row) === JSON.stringify(exemption)))
+          throw new Error('Conflicting app drain exemption')
+        return
+      }
+      if (previous !== undefined || notice !== undefined) return
+      if ([...adopted.values()].some((rows) => rows.some((row) => row.id === exemption.id)))
         throw new Error('Conflicting app drain exemption')
       if (drop !== undefined && params.records === undefined)
         throw new Error('Drop requires atomic pending-record participant')
@@ -102,6 +109,7 @@ export function createPendingDrainDouble(
   }
   return {
     ...port,
+    adoptedTransitionCount: () => adopted.size,
     done: (frame: { id: string; topicID: string; position: string }) =>
       done.has(JSON.stringify([frame.topicID, frame.position, frame.id])),
     cursor: async (topicID: string) => cursors.get(topicID) ?? null,
@@ -110,8 +118,10 @@ export function createPendingDrainDouble(
     },
     /** Called in the fixture's adopting write, before publication of its new state. */
     adoptTransition(transition: string) {
-      adopted.add(transition)
-      for (const [id, row] of exemptions) if (row.transition === transition) exemptions.delete(id)
+      const removed = [...exemptions.values()].filter((row) => row.transition === transition)
+      if (removed.length === 0) return
+      for (const row of removed) exemptions.delete(row.id)
+      adopted.set(transition, removed)
     },
   }
 }

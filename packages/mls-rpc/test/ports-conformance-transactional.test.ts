@@ -182,6 +182,7 @@ testPendingGroupCryptoConformance({
         }
       },
       failAbandonAfterFirstWrite: store.drain.failAfterFirstWrite,
+      appDrainAdoptedCount: async () => store.drain.adoptedTransitionCount(),
       appDrainCursor: store.drain.cursor,
       failPersist: (yes: boolean) => {
         store.beforeWrite = yes

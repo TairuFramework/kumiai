@@ -321,7 +321,11 @@ export type AppDrainExemption = {
 export type AppDrainNotice = { id: string; exemption: AppDrainExemption }
 
 export type PendingAppFrames = {
-  /** Atomically save the decision, immutable notice and optional done/cursor coverage. */
+  /**
+   * Atomically save the decision, immutable notice and optional done/cursor coverage.
+   * Identical replays write nothing, including after adoption and notice acknowledgement.
+   * Reused IDs or consumed transitions with different payloads conflict.
+   */
   abandon(params: {
     exemption: AppDrainExemption
     drop?: { frameID: string; topicID: string; position: string }

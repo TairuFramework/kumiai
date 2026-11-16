@@ -340,6 +340,8 @@ export async function createRegistryPendingCryptoFixture(
     failAbandonAfterFirstWrite: () => {
       group.fixture().armNextWorkFault('after-first-write')
     },
+    appDrainAdoptedCount: async () =>
+      (await group.fixture().inspectRows())['app-drain-adopted']?.size ?? 0,
     appDrainCursor: (topicID) =>
       group.fixture().device.groups.ports(group.key).cursor.load(topicID),
     failPersist: (yes) => {

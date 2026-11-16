@@ -129,6 +129,91 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
         }),
     )
 
+    test('adopted-transition tombstone count is bounded by decisions', () =>
+      run('drain-adopt-bound', async (fixture) => {
+        for (let index = 0; index < 3; index++) {
+          await (await fixture.prepareAppDrainAdoption()).adopt()
+          expect((await fixture.inspectRows())['app-drain-adopted']?.size ?? 0).toBe(0)
+        }
+        const adoption = await fixture.prepareAppDrainAdoption()
+        const row: ConformanceAppDrainExemption = {
+          id: 'adopted-give-up',
+          key: fixture.key,
+          transition: adoption.transition,
+          scope: { kind: 'source', key: fixture.key },
+          cause: 'abandon',
+          at: 17,
+        }
+        await (await fixture.access()).pending.abandon({ exemption: row })
+        await adoption.adopt()
+        expect(await (await fixture.access()).pending.exemptions(fixture.key)).toEqual([])
+        expect((await fixture.inspectRows())['app-drain-adopted']?.size).toBe(1)
+        const restarted = await fixture.reopen()
+        expect((await restarted.inspectRows())['app-drain-adopted']?.size).toBe(1)
+        await (await restarted.prepareAppDrainAdoption()).adopt()
+        expect((await restarted.inspectRows())['app-drain-adopted']?.size).toBe(1)
+      }))
+
+    test('first abandon refuses a transition still retained in applied commits', () =>
+      run('drain-already-applied', async (fixture) => {
+        const adoption = await fixture.prepareAppDrainAdoption()
+        await adoption.adopt()
+        const pending = (await fixture.access()).pending
+        const before = await fixture.inspectRows()
+        await expect(
+          pending.abandon({
+            exemption: {
+              id: 'late-give-up',
+              key: fixture.key,
+              transition: adoption.transition,
+              scope: { kind: 'source', key: fixture.key },
+              cause: 'abandon',
+              at: 17,
+            },
+          }),
+        ).rejects.toThrow('App drain transition already adopted')
+        expect(await pending.exemptions(fixture.key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([])
+        expect(await fixture.inspectRows()).toEqual(before)
+      }))
+
+    for (const change of ['payload', 'id', 'transition'] as const) {
+      test.each([false, true])(
+        `conflicting adopted exemption ${change} refuses without writes (acknowledged=%s)`,
+        (acknowledged) =>
+          run('drain-adopt-conflict', async (fixture) => {
+            const adoption = await fixture.prepareAppDrainAdoption()
+            const row: ConformanceAppDrainExemption = {
+              id: 'adopted-give-up',
+              key: fixture.key,
+              transition: adoption.transition,
+              scope: { kind: 'source', key: fixture.key },
+              cause: 'abandon',
+              at: 17,
+            }
+            await (await fixture.access()).pending.abandon({ exemption: row })
+            await adoption.adopt()
+            const restarted = await fixture.reopen()
+            const pending = (await restarted.access()).pending
+            if (acknowledged) await pending.ackAppDrainNotice(row.id)
+            const before = await restarted.inspectRows()
+            const conflict = {
+              ...row,
+              ...(change === 'payload' ? { at: 99 } : { [change]: `different-${change}` }),
+            }
+            await expect(pending.abandon({ exemption: conflict })).rejects.toThrow(
+              'Conflicting app drain exemption',
+            )
+            await pending.abandon({ exemption: row })
+            expect(await pending.exemptions(fixture.key)).toEqual([])
+            expect(await pending.listAppDrainNotices()).toEqual(
+              acknowledged ? [] : [{ id: row.id, exemption: row }],
+            )
+            expect(await restarted.inspectRows()).toEqual(before)
+          }),
+      )
+    }
+
     test('pre-open reference carries no procedure; opened record derives it', () =>
       run('procedure', async (fixture) => {
         const frame = await input(fixture, '000000000001')

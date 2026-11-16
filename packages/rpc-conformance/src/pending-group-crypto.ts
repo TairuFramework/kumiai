@@ -128,6 +128,7 @@ export type PendingCryptoFixture = {
   prepareAppDrainAdoption(): Promise<{ transition: string; adopt(): Promise<void> }>
   failAbandonAfterFirstWrite(): void
   appDrainCursor(topicID: string): Promise<string | null>
+  appDrainAdoptedCount(): Promise<number>
   failPersist(yes: boolean): void
   saveHandle(): Promise<void>
   /** Make an otherwise valid frame resolve without an authenticated sender. */
@@ -234,7 +235,9 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       expect(clock.current()).toBe(before)
       await pending.abandon({ exemption: row })
       expect(clock.current()).toBeGreaterThan(before)
+      const afterAbandon = clock.current()
       await pending.abandon({ exemption: row })
+      expect(clock.current(), 'identical decisions perform no durable write').toBe(afterAbandon)
       row.scope = { kind: 'source', key: row.key }
       const restoredCrypto = await fixture.restore()
       const restored = restoredCrypto.pending
@@ -258,6 +261,10 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       await restored.ackAppDrainNotice(expected.id)
       expect(await restored.listAppDrainNotices()).toEqual([])
       expect(await restored.exemptions(expected.key)).toEqual([expected])
+      const afterAck = restoredClock.current()
+      await restored.abandon({ exemption: expected })
+      expect(await restored.listAppDrainNotices()).toEqual([])
+      expect(restoredClock.current(), 'identical decisions stay consumed after ack').toBe(afterAck)
     })
 
     test.each([false, true])(
@@ -291,6 +298,75 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         expect(clock.current(), 'consumed decisions perform no durable write').toBe(before)
       },
     )
+
+    test('adopted-transition tombstone count is bounded by decisions', async () => {
+      const fixture = await createFixture('drain-adopt-bound')
+      for (let index = 0; index < 3; index++) {
+        await (await fixture.prepareAppDrainAdoption()).adopt()
+        expect(await fixture.appDrainAdoptedCount()).toBe(0)
+      }
+      const adoption = await fixture.prepareAppDrainAdoption()
+      const ref = reference(fixture, new Uint8Array(), 'key')
+      const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+      const row: ConformanceAppDrainExemption = {
+        id: 'adopted-give-up',
+        key,
+        transition: adoption.transition,
+        scope: { kind: 'source', key },
+        cause: 'abandon',
+        at: 17,
+      }
+      await fixture.receiver.pending.abandon({ exemption: row })
+      await adoption.adopt()
+      expect(await fixture.receiver.pending.exemptions(key)).toEqual([])
+      expect(await fixture.appDrainAdoptedCount()).toBe(1)
+      await fixture.restore()
+      expect(await fixture.appDrainAdoptedCount()).toBe(1)
+      await (await fixture.prepareAppDrainAdoption()).adopt()
+      expect(await fixture.appDrainAdoptedCount()).toBe(1)
+    })
+
+    for (const change of ['payload', 'id', 'transition'] as const) {
+      test.each([false, true])(
+        `conflicting adopted exemption ${change} refuses without writes (acknowledged=%s)`,
+        async (acknowledged) => {
+          const fixture = await createFixture('drain-adopt-conflict')
+          const adoption = await fixture.prepareAppDrainAdoption()
+          const ref = reference(fixture, new Uint8Array(), 'key')
+          const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+          const row: ConformanceAppDrainExemption = {
+            id: 'adopted-give-up',
+            key,
+            transition: adoption.transition,
+            scope: { kind: 'source', key },
+            cause: 'abandon',
+            at: 17,
+          }
+          await fixture.receiver.pending.abandon({ exemption: row })
+          await adoption.adopt()
+          const restored = await fixture.restore()
+          if (acknowledged) await restored.pending.ackAppDrainNotice(row.id)
+          const clock = restored.durableClock
+          if (clock === undefined) throw new Error('Missing pending durable clock')
+          const before = clock.current()
+          const conflict = {
+            ...row,
+            ...(change === 'payload' ? { at: 99 } : { [change]: `different-${change}` }),
+          }
+          await expect(restored.pending.abandon({ exemption: conflict })).rejects.toThrow(
+            'Conflicting app drain exemption',
+          )
+          await restored.pending.abandon({ exemption: row })
+          expect(await restored.pending.exemptions(key)).toEqual([])
+          expect(await restored.pending.listAppDrainNotices()).toEqual(
+            acknowledged ? [] : [{ id: row.id, exemption: row }],
+          )
+          expect(clock.current(), 'rejected and identical replays perform no durable write').toBe(
+            before,
+          )
+        },
+      )
+    }
 
     test.each(['position', 'topic'] as const)(
       'drop preserves a saved record outside the exact occurrence: %s',

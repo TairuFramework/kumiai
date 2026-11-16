@@ -284,7 +284,9 @@ export function createUnlockedIncarnationStores(params: {
   const outbox = table<AppOutboxEntry>('outbox')
   const meta = table<AppSettlementObligation | PersistenceEvent>('meta')
   const exemptions = table<AppDrainExemption>('app-drain-exemption')
-  const adopted = table<{ transition: string }>('app-drain-adopted')
+  const adopted = table<{ transition: string; exemptions: Array<AppDrainExemption> }>(
+    'app-drain-adopted',
+  )
   const done = table<{ frameID: string; topicID: string; position: string }>('app-drain-done')
   const notices = memoryRecordTable<AppDrainNotice>({
     tx,
@@ -530,11 +532,30 @@ export function createUnlockedIncarnationStores(params: {
               exemption.scope.position !== drop.position))
         )
           throw new GroupStateConflictError('Drop must match its drop-frame exemption')
-        if ((await adopted.load(exemption.transition)) !== null) return false
         const previous = await exemptions.load(exemption.id)
         const notice = await notices.load(exemption.id)
+        if (
+          (previous !== null && !sameStoredValue(previous, exemption)) ||
+          (notice !== null && !sameStoredValue(notice.exemption, exemption))
+        )
+          throw new GroupStateConflictError('Conflicting app drain exemption')
+        const consumed = await adopted.load(exemption.transition)
+        if (consumed !== null) {
+          if (!consumed.exemptions.some((row) => sameStoredValue(row, exemption)))
+            throw new GroupStateConflictError('Conflicting app drain exemption')
+          return false
+        }
         // A surviving notice also covers decisions consumed before transition tombstones existed.
-        if (previous === null && notice !== null) return false
+        if (previous !== null || notice !== null) return false
+        if (
+          (await adopted.list()).some((row) =>
+            row.exemptions.some((old) => old.id === exemption.id),
+          )
+        )
+          throw new GroupStateConflictError('Conflicting app drain exemption')
+        const saved = await control.load('current')
+        if (saved?.snapshot.applied.some((row) => row.digest === exemption.transition))
+          throw new GroupStateConflictError('App drain transition already adopted')
         if (drop !== undefined && !isAppLogPosition(drop.position))
           throw new GroupStateConflictError('Invalid drop position')
         if (drop !== undefined) {
@@ -546,11 +567,6 @@ export function createUnlockedIncarnationStores(params: {
           if (earlier)
             throw new GroupStateConflictError('Drop would skip earlier application records')
         }
-        if (
-          (previous !== null && !sameStoredValue(previous, exemption)) ||
-          (notice !== null && !sameStoredValue(notice.exemption, exemption))
-        )
-          throw new GroupStateConflictError('Conflicting app drain exemption')
         if (previous === null) await exemptions.save(exemption.id, exemption)
         if (notice === null && previous === null)
           await notices.save(exemption.id, { id: exemption.id, exemption })
@@ -581,9 +597,10 @@ export function createUnlockedIncarnationStores(params: {
         notices.remove(id)
       },
       async adoptTransition(transition) {
-        await adopted.save(transition, { transition })
-        for (const row of await exemptions.list())
-          if (row.transition === transition) exemptions.remove(row.id)
+        const removed = (await exemptions.list()).filter((row) => row.transition === transition)
+        if (removed.length === 0) return
+        for (const row of removed) exemptions.remove(row.id)
+        await adopted.save(transition, { transition, exemptions: removed })
       },
       async done(frame) {
         return await done.load(JSON.stringify([frame.topicID, frame.position, frame.id]))

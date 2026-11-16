@@ -245,6 +245,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(await pending.exemptions(group.key)).toEqual([])
         expect(await pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
         const before = await group.fixture().inspectRows()
+        await expect(pending.abandon({ exemption: { ...row, at: 99 } })).rejects.toThrow(
+          'Conflicting app drain exemption',
+        )
         await pending.abandon({ exemption: row })
         expect(await pending.exemptions(group.key)).toEqual([])
         expect(await pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
@@ -253,6 +256,9 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('incarnation deletion removes adopted-transition tombstones', () =>
       run(async (group) => {
         const adoption = await group.prepareAppDrainAdoption()
+        await group
+          .access()
+          .pending.abandon({ exemption: exemption(group.key, adoption.transition) })
         await adoption.adopt()
         expect((await group.fixture().inspectRows())['app-drain-adopted']?.size).toBe(1)
         await group.fixture().registry.delete(group.key)

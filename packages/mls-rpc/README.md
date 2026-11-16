@@ -238,11 +238,16 @@ The portable forwarders delegate source-key validation for `abandon` and `exempt
 Acknowledgement removes only the notice. Transport clearing retains both decisions and notices.
 
 The state persistence callback receives `context.appDrainTransition` on adoption. Delete that
-transition's exemptions and record a per-incarnation adopted-transition tombstone in the same write as
-the new state, retaining its notices.
-Replaying `abandon` for an adopted transition writes nothing, even after notice acknowledgement.
-A notice without an exemption also makes the replay a no-op. Delete tombstones with the incarnation
-and retain them across transport clearing. Managed notices live at group lifetime:
+transition's exemptions in the same write as the new state, retaining its notices.
+Record an adopted-transition tombstone only when this write removes an exemption.
+Keep the removed payloads in that tombstone, so its count and payload are bounded by explicit decisions.
+Identical `abandon` replays write nothing, even after adoption and notice acknowledgement.
+Reused IDs or adopted transitions with different payloads throw a conflict error.
+A surviving notice also detects conflicting payloads and makes identical replay a no-op.
+Delete tombstones with the incarnation and retain them across transport clearing.
+Managed stores refuse first-time exemptions for transitions in their retained applied-commit window.
+Portable hosts without that evidence rely on entry-point validation for first-time decisions after adoption.
+Managed notices live at group lifetime:
 `persistence.listAppDrainNotices(groupID)` and `persistence.ackAppDrainNotice(groupID, id)` remain
 available after incarnation retirement and
 restart. Portable adapters keep notice rows in their pending store.
