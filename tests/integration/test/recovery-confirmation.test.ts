@@ -93,16 +93,6 @@ function controlRecoveryClock() {
   })
 }
 
-async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recover']>) {
-  let settled = false
-  const completion = recovery.finally(() => {
-    settled = true
-  })
-  void completion.catch(() => {})
-  await drainUntil(() => settled, 'recovery settlement')
-  return completion
-}
-
 async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?: number } = {}) {
   const hub = createWireHub()
   const subscribes: Array<Promise<unknown>> = []
@@ -283,7 +273,30 @@ async function setup(options: { third?: boolean; deadlineMs?: number; timeoutMs?
   // Resync does not wait for the rendezvous subscribe, and a mailbox subscriber only sees later
   // publishes: a request sent first reaches nobody and fails as no-responder.
   await Promise.all(subscribes)
+  async function waitForRecovery(done: () => boolean, description: string) {
+    await drainUntil(async () => {
+      if (done()) return true
+      // Keep confirmation deadlines frozen while explicitly retrying source app drains.
+      await Promise.all([
+        alice.retryAppDelivery(),
+        bob.retryAppDelivery(),
+        carol?.retryAppDelivery(),
+      ])
+      return done()
+    }, description)
+  }
+  async function completeRecovery(recovery: ReturnType<GroupPeer<Protocols>['recover']>) {
+    let settled = false
+    const completion = recovery.finally(() => {
+      settled = true
+    })
+    void completion.catch(() => {})
+    await waitForRecovery(() => settled, 'recovery settlement')
+    return completion
+  }
   return {
+    completeRecovery,
+    waitForRecovery,
     aliceHost,
     alice,
     bob,
@@ -351,7 +364,7 @@ test('publication keeps the old handle until a survivor confirms, then delivers 
   expect(s.strands).toHaveLength(0)
   expect(s.bobGroup()).toBe(s.initial)
   pause.release()
-  expect(await completeRecovery(recovery)).toEqual({ advanced: true, reenact: [] })
+  expect(await s.completeRecovery(recovery)).toEqual({ advanced: true, reenact: [] })
   expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.recoveryRequest)).toHaveLength(1)
   expect(s.published.filter((kind) => kind === HANDSHAKE_KIND.commit)).toHaveLength(1)
   expect(
@@ -394,7 +407,7 @@ test('lost confirmations through the deadline leave an orphan which the next rej
   ).toHaveLength(1)
   dropping = false
   await vi.advanceTimersByTimeAsync(1000)
-  await drainUntil(
+  await s.waitForRecovery(
     () => s.events.some((event) => event.phase === 'succeeded'),
     'recovery success event',
   )
@@ -428,9 +441,9 @@ test('simultaneous recovery releases both lanes while a third member confirms', 
   const recoveringBob = s.bob.recover()
   void recoveringBob.catch(() => {})
   await drainUntil(() => waiting, 'Bob recovery head read')
-  const alice = await completeRecovery(s.alice.recover())
+  const alice = await s.completeRecovery(s.alice.recover())
   pause.release()
-  const bob = await completeRecovery(recoveringBob)
+  const bob = await s.completeRecovery(recoveringBob)
   expect(alice.advanced).toBe(true)
   expect(bob.advanced).toBe(true)
   await s.alice.resync()
@@ -707,7 +720,7 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   expect(s.bobGroup()).toBe(s.initial)
   vi.mocked(s.aliceMLS.sealRecoveryVerdict).mockRestore()
   vi.mocked(s.bobMLS.openRecoveryVerdict).mockRestore()
-  expect((await completeRecovery(s.bob.recover())).advanced).toBe(true)
+  expect((await s.completeRecovery(s.bob.recover())).advanced).toBe(true)
 })
 
 test('a ratchet of the old handle while pending invalidates adoption on revalidation', async () => {
@@ -775,10 +788,10 @@ test('confirmation requests received during another recovery preflight pull afte
   const bob = s.bob.recover()
   void bob.catch(() => {})
   await drainUntil(() => preparing.mock.calls.length > 0, 'Bob recovery preflight')
-  expect((await completeRecovery(s.alice.recover())).advanced).toBe(true)
+  expect((await s.completeRecovery(s.alice.recover())).advanced).toBe(true)
   pause.release()
-  await completeRecovery(bob)
-  expect((await completeRecovery(s.bob.recover())).advanced).toBe(true)
+  await s.completeRecovery(bob)
+  expect((await s.completeRecovery(s.bob.recover())).advanced).toBe(true)
   await s.alice.resync()
   expect(s.aliceGroup().epoch).toBe(s.bobGroup().epoch)
 })

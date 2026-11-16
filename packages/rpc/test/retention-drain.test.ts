@@ -634,6 +634,26 @@ test('progressing budget slices reset the failure backoff to 100 ms', async () =
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
 })
 
+test('an explicit retry drains while the backoff clock stays frozen', async () => {
+  const f = await coordinatorFixture()
+  await f.append()
+  vi.useFakeTimers()
+  const now = Date.now()
+  const fetch = vi.spyOn(f.hub, 'fetchTopic').mockRejectedValue(new Error('app log offline'))
+  f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.coordinator.detail()?.nextRetryAt).toBe(now + 100)
+  expect(f.records.size).toBe(0)
+  expect(f.admit()).toBeNull()
+  fetch.mockRestore()
+  f.coordinator.retryNow()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.records.size).toBe(1)
+  expect(f.admit()).not.toBeNull()
+  expect(f.coordinator.detail()).toBeNull()
+  expect(Date.now()).toBe(now)
+})
+
 test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce', async () => {
   const f = await coordinatorFixture()
   await f.mux.dispose()
