@@ -63,6 +63,37 @@ export type ConformanceRecoveryPendingReason =
   | 'target-behind'
   | 'target-unresolved'
 export type ConformanceRegistryPeerStatus =
+  | {
+      kind: 'pending-app-drain'
+      key: ConformanceGroupKey
+      transition: string
+      path: 'received' | 'own' | 'replacement'
+      fromEpoch: number
+      toEpoch: number
+      evicted: Array<number>
+      topics: Array<{
+        protocol: string
+        topicID: string
+        segmentAnchorEpoch: number | null
+        after: string | null
+        targetHead: string | null
+        reason:
+          | 'fetching'
+          | 'fetch-failed'
+          | 'fetch-stalled'
+          | 'fetch-capacity'
+          | 'opening'
+          | 'storage-failed'
+          | 'source-unreadable'
+          | 'held'
+          | 'prefix-unknown'
+          | 'fence-retry'
+          | 'observation-lost'
+      }>
+      attempts: number
+      nextRetryAt: number | null
+      lastError?: unknown
+    }
   | { kind: 'source-revoked'; error: Error }
   | { kind: 'receive-ended'; error?: unknown }
   | { kind: 'starting' | 'running' | 'switching' | 'disposed' }

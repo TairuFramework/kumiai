@@ -193,3 +193,5 @@ Confirmed portable recovery replacement admits every readable source epoch, vali
 
 Share retained ingress across RegistryPeer instances for the same registry and source key.
 Export `registryRetainedIngress(registry, key)` and pass the holder through each peer build.
+
+Expose RegistryPeer.appDrain() independently of ranked lifecycle status. Scope expected closure and revocation to build tokens, and retain drain diagnostics after coordinator failure.

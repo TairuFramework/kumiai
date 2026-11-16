@@ -17,17 +17,31 @@ import { APP_DRAIN_FRAME_BYTES, APP_DRAIN_SOFT_BUDGET_BYTES } from './intake-bud
 import type { OpenOnceInventory } from './open-once.js'
 
 export type PendingAppDrain = {
+  kind: 'pending-app-drain'
   key: EvictionReport['key']
   transition: string
   path: EvictionReport['path']
-  epochs: Array<number>
+  fromEpoch: number
+  toEpoch: number
+  evicted: Array<number>
   topics: Array<{
     protocol: string
     topicID: string
     segmentAnchorEpoch: number | null
     after: string | null
     targetHead: string | null
-    reason: string
+    reason:
+      | 'fetching'
+      | 'fetch-failed'
+      | 'fetch-stalled'
+      | 'fetch-capacity'
+      | 'opening'
+      | 'storage-failed'
+      | 'source-unreadable'
+      | 'held'
+      | 'prefix-unknown'
+      | 'fence-retry'
+      | 'observation-lost'
   }>
   attempts: number
   nextRetryAt: number | null
@@ -47,7 +61,7 @@ type Progress = {
   prefixUnknown: boolean
   frontier: string | null
   complete: boolean
-  reason: string
+  reason: PendingAppDrain['topics'][number]['reason'] | 'budget'
   targetHead: string | null
 }
 export function createDrainCoordinator(params: {
@@ -78,6 +92,7 @@ export function createDrainCoordinator(params: {
   let attempts = 0
   let nextRetryAt: number | null = null
   let lastError: unknown
+  let fenceRetry = false
   let timer: ScheduledTimeout | undefined
   let backoff = 100
   let running = false
@@ -98,7 +113,7 @@ export function createDrainCoordinator(params: {
   const observing = () => mux.observing() && !failed
   const idOf = (entry: Occurrence) =>
     JSON.stringify([entry.topicID, entry.position, identifyFrame(entry.topicID, entry.bytes)])
-  const reason = (value: string) => {
+  const reason = (value: PendingAppDrain['topics'][number]['reason']) => {
     for (const item of progress.values()) item.reason = value
   }
   const observeOccurrence = (entry: Omit<Occurrence, 'epoch'>) => {
@@ -253,6 +268,8 @@ export function createDrainCoordinator(params: {
     current = { ...report, key: { ...report.key }, evicted: [...report.evicted] }
     admitted = undefined
     attempts = 0
+    lastError = undefined
+    fenceRetry = false
     backoff = 100
     resnapshot()
   }
@@ -286,6 +303,11 @@ export function createDrainCoordinator(params: {
       }
       if (view.authority() === 'held') {
         reason('held')
+        return
+      }
+      // A fence refusal remains visible for one backoff even with complete frame coverage.
+      if (fenceRetry) {
+        fenceRetry = false
         return
       }
       resnapshot()
@@ -384,7 +406,7 @@ export function createDrainCoordinator(params: {
       if (covered()) {
         waiting = false
         reservation.close()
-        backoff = 100
+        if (madeProgress) backoff = 100
         for (const listener of [...listeners]) listener()
       }
     } catch (error) {
@@ -440,10 +462,14 @@ export function createDrainCoordinator(params: {
       }
       if (token.durable.retainedIngress !== holder.version()) {
         reason('fence-retry')
+        fenceRetry = true
+        lastError = new Error('App drain fence invalidated by durable ingress change')
         return false
       }
       if (token.version !== set.version()) {
         reason('fence-retry')
+        fenceRetry = true
+        lastError = new Error('App drain fence invalidated by occurrence change')
         return false
       }
       return (
@@ -529,10 +555,13 @@ export function createDrainCoordinator(params: {
       current === undefined || !waiting
         ? null
         : {
-            key: current.key,
+            kind: 'pending-app-drain',
+            key: { ...current.key },
             transition: current.transition,
             path: current.path,
-            epochs: current.evicted,
+            fromEpoch: current.fromEpoch,
+            toEpoch: current.toEpoch,
+            evicted: [...current.evicted],
             attempts,
             nextRetryAt,
             lastError,
@@ -544,7 +573,11 @@ export function createDrainCoordinator(params: {
                 segmentAnchorEpoch: obligation.segmentAnchorEpoch,
                 after: item?.frontier ?? null,
                 targetHead: item?.targetHead ?? null,
-                reason: !observing() ? 'observation-lost' : (item?.reason ?? 'fetch-failed'),
+                reason: !observing()
+                  ? 'observation-lost'
+                  : item?.reason === 'budget'
+                    ? 'fetching'
+                    : (item?.reason ?? 'fetching'),
               }
             }),
           },

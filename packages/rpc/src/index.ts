@@ -263,6 +263,7 @@ export {
   type DeliveryPosition,
   type LogPosition,
 } from './cursor.js'
+export type { PendingAppDrain } from './drain-coordinator.js'
 export {
   bindDurableClock,
   type DurableClock,

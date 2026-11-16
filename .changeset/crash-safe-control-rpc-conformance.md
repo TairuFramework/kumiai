@@ -33,3 +33,5 @@ Require two-stage own admission, exact replacement eviction reports, unchanged d
 Exercise real MLS and strict doubles across portable and managed ownership contexts.
 
 Require managed own-adoption callers to translate whole-attempt eviction refusal into an app-drain prerequisite.
+
+Include pending-app-drain in the independent registry peer status contract.

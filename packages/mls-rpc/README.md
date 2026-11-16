@@ -904,6 +904,7 @@ await registryPeer.ready
 | `switching` | Recovery is switching the build. |
 | `switch-blocked` | Opened records or publication settlement must drain. |
 | `pending` | Recovery awaits proof or a target. |
+| `pending-app-drain` | Retained application coverage or a fence retry is pending. |
 | `spent-set-corrupt` | Retained spent trust is corrupt. |
 | `not-member` | Authenticated roster absence was observed. |
 | `source-revoked` | Captured source admission closed, with an `error`. |
@@ -912,6 +913,13 @@ await registryPeer.ready
 | `disposed` | The owner was disposed. |
 
 `disposed` takes precedence over every status. Otherwise, the first `failed`, `source-revoked` or `receive-ended` holds, including during blocked switches.
+Below terminals, precedence is `spent-set-corrupt`, `switch-blocked`, `switching`, `not-member`, `pending`, `pending-app-drain`, then `running`.
+`registryPeer.appDrain()` returns the inner peer's `PendingAppDrain` independently of the displayed status.
+It retains stopped-source detail until another build installs, including when a coordinator failure stops the peer.
+Detail includes the source key, transition, path, from/to and evicted epochs, per-topic progress, attempts, `nextRetryAt` and `lastError`.
+`observation-lost` reports missing ingress coverage. `fence-retry` reports invalidated coverage even when all frame obligations have settled.
+Expected switch revocation is build-scoped and projects `switching`. Unmarked external revocation remains terminal.
+Destination installation clears the expected-closure mark. Callbacks from replaced builds cannot classify the destination's closure.
 A successful manual recovery installation clears `failed` and consumes the held coordinator failure, so the new run's `drained()` does not rethrow it.
 A newly installed build clears the previous build's `receive-ended`. Its own lane can report `receive-ended` again, including during construction.
 Notices from stopped or replaced builds are ignored. `drained()` still rethrows a held coordinator failure after disposal.

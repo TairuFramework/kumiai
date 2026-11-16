@@ -24,6 +24,7 @@ import {
   createAsyncLocalOwnershipContext,
   openedDeliveryContext,
 } from './fixtures/ownership-context.js'
+import { createPeerDouble } from './fixtures/peerDouble.js'
 import {
   createNotMemberFixture,
   createRegistryFixture,
@@ -106,9 +107,7 @@ async function stubPeer(
       }),
     createPeer: async (_current, options) => {
       created.push(options)
-      return { dispose: async () => {}, drained: async () => {} } as unknown as NonNullable<
-        ReturnType<api.RegistryPeer['peer']>
-      >
+      return createPeerDouble()
     },
   })
   await owner.ready.catch(() => {})

@@ -10,14 +10,7 @@ import {
   encodeClientState,
   processWelcome,
 } from '@kumiai/mls'
-import type {
-  ConfirmedRecoveryHandoff,
-  GroupPeer,
-  GroupProtocolDefinition,
-  LogHub,
-  ReceiveLaneEnded,
-  RecoveryEvent,
-} from '@kumiai/rpc'
+import type { ConfirmedRecoveryHandoff, LogHub, ReceiveLaneEnded, RecoveryEvent } from '@kumiai/rpc'
 import {
   bindDurableClock,
   commitTopic,
@@ -60,6 +53,7 @@ import {
   createAsyncLocalOwnershipContext,
   openedDeliveryContext,
 } from './fixtures/ownership-context.js'
+import { createPeerDouble as peerDouble } from './fixtures/peerDouble.js'
 import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
   createNotMemberFixture,
@@ -80,49 +74,6 @@ const target = { targetID: 'registry-recovery-hub', topicID: `commits/${groupID}
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
 )) as { FakeHub: new () => LogHub }
-
-type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
-function peerDouble(onDrain: () => Promise<void> = async () => {}): Peer {
-  let disposed = false
-  const unavailable = () => {
-    throw new Error('No application work expected')
-  }
-  const mailbox: Peer['mailbox'] = {
-    get events() {
-      return unavailable()
-    },
-    publish: unavailable,
-    subscribe: unavailable,
-    unsubscribe: unavailable,
-    receive: unavailable,
-  }
-  return {
-    get mailbox() {
-      return mailbox
-    },
-    protocol: unavailable,
-    retryAppDelivery: unavailable,
-    dropAppFrame: unavailable,
-    enqueue: unavailable,
-    outcomes: unavailable,
-    ack: unavailable,
-    abandon: unavailable,
-    commit: unavailable,
-    replay: async () => ({}),
-    recover: unavailable,
-    resync: unavailable,
-    anchorEpoch: () => 0,
-    reauthorize: unavailable,
-    dispose: async () => {
-      disposed = true
-    },
-    drainOpened: async () => {},
-    drained: async () => {
-      expect(disposed).toBe(true)
-      await onDrain()
-    },
-  }
-}
 
 async function setup(
   confirmed = true,
@@ -3037,4 +2988,242 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       }
     })
   }
+})
+
+const pendingDrain = {
+  kind: 'pending-app-drain' as const,
+  key: source,
+  transition: 'source:eviction',
+  path: 'received' as const,
+  fromEpoch: 1,
+  toEpoch: 2,
+  evicted: [1],
+  topics: [
+    {
+      protocol: 'chat',
+      topicID: 'source:chat',
+      segmentAnchorEpoch: 1,
+      after: null,
+      targetHead: null,
+      reason: 'observation-lost' as const,
+    },
+  ],
+  attempts: 2,
+  nextRetryAt: 100,
+  lastError: new Error('observer ended'),
+}
+
+function markClosure(options: api.RegistryPeerOptions, transition = 'switch:destination') {
+  const mark: unknown = Reflect.get(options, 'markExpectedClosure')
+  expect(mark).toBeTypeOf('function')
+  if (typeof mark === 'function') mark(transition)
+}
+
+function readRegistryDrain(owner: api.RegistryPeer): unknown {
+  const read: unknown = Reflect.get(owner, 'appDrain')
+  return typeof read === 'function' ? read() : undefined
+}
+
+describe('registry peer drain status and expected closure', () => {
+  test('pending-app-drain ranks below pending', async () => {
+    const s = await setup(false)
+    const owner = await s.start({
+      createPeer: async (key, options) => {
+        s.created.push({ key, options })
+        return Object.assign(peerDouble(), { appDrain: () => pendingDrain })
+      },
+    })
+    try {
+      await owner.ready
+      expect(owner.status()).toEqual(pendingDrain)
+      await s.created[0]?.options.onRecovery?.({
+        groupID,
+        attemptID: 'pending:recovery',
+        trigger: 'automatic',
+        phase: 'failed',
+        reason: 'error',
+        pendingReason: 'no-reply',
+      })
+      expect(owner.status()).toEqual({ kind: 'pending', reason: 'no-reply' })
+      expect(readRegistryDrain(owner)).toEqual(pendingDrain)
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test('stronger status never hides appDrain detail', async () => {
+    const s = await setup(false)
+    const owner = await s.start({
+      createPeer: async (key, options) => {
+        s.created.push({ key, options })
+        return Object.assign(peerDouble(), { appDrain: () => pendingDrain })
+      },
+    })
+    try {
+      await owner.ready
+      endReceive(s.created[0]?.options)
+      expect(owner.status()).toEqual({ kind: 'receive-ended' })
+      expect(readRegistryDrain(owner)).toEqual(pendingDrain)
+      owner.dispose()
+      expect(owner.status()).toEqual({ kind: 'disposed' })
+      expect(readRegistryDrain(owner)).toEqual(pendingDrain)
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test('a held coordinator failure keeps appDrain detail after its peer stops', async () => {
+    const s = await setup(false)
+    const completion = deferred<void>()
+    const owner = await s.start({
+      createPeer: async (key, options) => {
+        s.created.push({ key, options })
+        return Object.assign(peerDouble(), { appDrain: () => pendingDrain })
+      },
+    })
+    const error = new Error('coordinator failed during drain')
+    try {
+      await owner.ready
+      s.created[0]?.options.onConfirmedRecovery({
+        record: s.recovery.record,
+        completion: completion.promise,
+      })
+      completion.reject(error)
+      await vi.waitFor(() => expect(owner.peer()).toBeNull())
+      expect(owner.status()).toEqual({ kind: 'failed', error })
+      expect(readRegistryDrain(owner)).toEqual(pendingDrain)
+      owner.dispose()
+      await expect(owner.drained()).rejects.toBe(error)
+    } finally {
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      await s.f.close()
+    }
+  })
+
+  test.each([false, true])(
+    '%s marked revocation classifies as switching; unmarked revocation is terminal',
+    async (marked) => {
+      const s = await setup(false)
+      const owner = await s.start()
+      try {
+        await owner.ready
+        const options = s.created[0]?.options
+        if (options === undefined) throw new Error('Missing source build')
+        if (marked) markClosure(options)
+        const error = new Error('source revoked')
+        options.onSourceRevoked(error)
+        expect(owner.status()).toEqual(
+          marked ? { kind: 'switching' } : { kind: 'source-revoked', error },
+        )
+      } finally {
+        owner.dispose()
+        await owner.drained()
+        await s.f.close()
+      }
+    },
+  )
+
+  test('installing a new build clears the mark', async () => {
+    const s = await setup(false)
+    const owner = await s.start({
+      createPeer: async (key, options) => {
+        s.created.push({ key, options })
+        if (key.incarnation === 2) markClosure(options, 'destination:construction')
+        return peerDouble()
+      },
+    })
+    try {
+      await owner.ready
+      const old = s.created[0]?.options
+      if (old === undefined) throw new Error('Missing source build')
+      markClosure(old)
+      old.onSourceRevoked(new Error('expected source closure'))
+      await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+      old.onConfirmedRecovery({ record: s.recovery.record, completion: Promise.resolve() })
+      await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination))
+      expect(owner.status()).toEqual({ kind: 'running' })
+      const fresh = s.created[1]?.options
+      if (fresh === undefined) throw new Error('Missing destination build')
+      const error = new Error('external destination closure')
+      fresh.onSourceRevoked(error)
+      expect(owner.status()).toEqual({ kind: 'source-revoked', error })
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test('stale-token revocation cannot poison a replacement build in the same retirement generation', async () => {
+    const s = await setup(false)
+    const owner = await s.start({
+      resolveTarget: async () => ({
+        id: target.targetID,
+        commitTopicID: target.topicID,
+        hub: new FakeHub(),
+      }),
+      createPeer: async (key, options) => {
+        if (s.created.length === 1) {
+          const old = s.created[0]?.options
+          if (old === undefined) throw new Error('Missing old build')
+          // start() already installed the new token, without any retirement generation change.
+          old.onSourceRevoked(new Error('late predecessor closure'))
+        }
+        s.created.push({ key, options })
+        return peerDouble()
+      },
+    })
+    try {
+      await owner.ready
+      const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+        mode: 'resync',
+        targetID: target.targetID,
+        commitTopicID: target.topicID,
+        allowOpenFork: false,
+      })
+      const recovering = owner.runManualRecovery(saved)
+      void recovering.catch(() => {})
+      await vi.waitFor(() => expect(s.created).toHaveLength(2))
+      expect(owner.status()).toEqual({ kind: 'running' })
+      expect(await recovering).toEqual(source)
+      // A stale mark must be ignored as well as stale revocation.
+      const old = s.created[0]?.options
+      const fresh = s.created[1]?.options
+      if (old === undefined || fresh === undefined) throw new Error('Missing replacement builds')
+      markClosure(old)
+      const error = new Error('current external closure')
+      fresh.onSourceRevoked(error)
+      expect(owner.status()).toEqual({ kind: 'source-revoked', error })
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
+
+  test('spent-set-corrupt outranks switch-blocked', async () => {
+    const s = await setup(false)
+    const capability = registrySafety(s.f.registry)
+    if (capability === null) throw new Error('Missing safety capability')
+    vi.spyOn(capability, 'onSwitchBlocked').mockImplementation((_key, sink) => {
+      sink({ key: source, reason: 'opened-records', pending: 1 })
+      return () => {}
+    })
+    await capability.persistGroupCondition(source, 'spent-set-corrupt', null)
+    await s.f.corruptTrust(groupID, 'empty-spent')
+    const owner = await s.start()
+    try {
+      await owner.ready
+      expect(owner.status()).toMatchObject({ kind: 'spent-set-corrupt' })
+    } finally {
+      owner.dispose()
+      await owner.drained()
+      await s.f.close()
+    }
+  })
 })

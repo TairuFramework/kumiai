@@ -40,6 +40,7 @@ import type {
   RecoveryRefusalReason,
 } from './crypto.js'
 import type { LogPosition } from './cursor.js'
+import type { PendingAppDrain } from './drain-coordinator.js'
 import type { DurableClock } from './durable-clock.js'
 import type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
 import type { GroupProcedureHandlers } from './handlers.js'
@@ -425,6 +426,8 @@ export type GroupPeerDropAppFrameParams = {
 }
 
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> = {
+  status(): { kind: 'starting' | 'running' | 'disposed' | 'removed' } | PendingAppDrain
+  appDrain(): PendingAppDrain | null
   /** Fixed-identity mailbox sharing this peer's receive lane for its lifetime. */
   readonly mailbox: PeerMailbox
   protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>

@@ -72,3 +72,5 @@ Keep authenticated recovery confirmations pending across a yielded retention dra
 
 Bound and coalesce deferred recovery confirmations without consuming confirmation admission.
 Expire them at the recovery deadline, and wake them on drain closure, cancellation and authority changes.
+
+Expose GroupPeer.status() and appDrain() with typed pending-app-drain detail and visible fence-retry backoff.

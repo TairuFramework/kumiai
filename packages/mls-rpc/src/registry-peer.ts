@@ -11,6 +11,7 @@ import type {
   InternalOperations,
   ManualRecoveryRecord,
   NotMemberEvidence,
+  PendingAppDrain,
   ReceiveLaneEnded,
   RecoveryCompletion,
   RecoveryContinuation,
@@ -85,7 +86,10 @@ class AcceptedRecoveryOriginMovedError extends GroupStateConflictError {}
 
 type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
 type RotationProducer = InternalOperations & { stop(): void }
-type BuildToken = { ended?: ReceiveLaneEnded }
+type BuildToken = {
+  ended?: ReceiveLaneEnded
+  expectedClosure: { transition: string } | null
+}
 export type RecoveryPendingReason =
   | 'no-reply'
   | 'no-eligible-responder'
@@ -94,6 +98,8 @@ export type RecoveryPendingReason =
 export type RegistryPeerOptions<TTx extends GroupTransaction = GroupTransaction> = {
   sourceWire: SourceWireGate
   onSourceRevoked(error: Error): void
+  /** Internal phase-2 hook. Call only after every submission validation succeeds. */
+  markExpectedClosure(transition: string): void
   onReceiveEnded: (ended: ReceiveLaneEnded) => void
   completion: HandlerCompletion<TTx>
   retainedIngress: RetainedIngress
@@ -125,6 +131,7 @@ export type RegistryPeerOptions<TTx extends GroupTransaction = GroupTransaction>
   recoveryCompletion?: RecoveryCompletion | null
 }
 export type RegistryPeerStatus =
+  | PendingAppDrain
   | { kind: 'source-revoked'; error: Error }
   | { kind: 'receive-ended'; error?: unknown }
   | { kind: 'starting' | 'running' | 'switching' | 'disposed' }
@@ -150,6 +157,7 @@ export type RegistryPeer = {
   peer(): Peer | null
   installedKey(): GroupKey
   status(): RegistryPeerStatus
+  appDrain(): PendingAppDrain | null
   ready: Promise<void>
   dispose(): void
   drained(): Promise<void>
@@ -195,7 +203,23 @@ function statusWithPrecedence(
     (current.kind === 'receive-ended' && !installedBuild)
   )
     return current
-  return next
+  // Installation releases the previous build's non-terminal progress and lane end.
+  if (installedBuild) return next
+  const rank: Record<RegistryPeerStatus['kind'], number> = {
+    disposed: 9,
+    failed: 8,
+    'source-revoked': 8,
+    'receive-ended': 8,
+    'spent-set-corrupt': 7,
+    'switch-blocked': 6,
+    switching: 5,
+    'not-member': 4,
+    pending: 3,
+    'pending-app-drain': 2,
+    running: 1,
+    starting: 0,
+  }
+  return rank[current.kind] > rank[next.kind] ? current : next
 }
 
 export async function createRegistryPeer<TTx extends GroupTransaction = GroupTransaction>(
@@ -231,6 +255,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
 
   let key = { ...params.key }
   let current: Peer | null = null
+  let stoppedAppDrain: PendingAppDrain | null = null
   let disposed = false
   let worker: Promise<void> | null = null
   let creating: Promise<Peer> | null = null
@@ -424,7 +449,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         ...(manual === null ? {} : { authorisationID: manual.id }),
       })
     else if (status.kind === 'not-member')
-      status = statusWithPrecedence(status, { kind: 'running' })
+      // The durable condition cleared, so it no longer participates in precedence.
+      status = { kind: 'running' }
   }
   function onRecovery(event: RecoveryEvent): void | Promise<void> {
     if (manual !== null && event.phase === 'failed' && event.reason === 'refused')
@@ -509,6 +535,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     return value
   }
   async function stopPeer(peer: Peer): Promise<void> {
+    if (current === peer) stoppedAppDrain = peer.appDrain()
     if (peerBuildTokens.get(peer) === buildToken) buildToken = null
     peerBuildTokens.delete(peer)
     schedulers.get(peer)?.stop()
@@ -610,7 +637,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       ...(authority === undefined ? {} : { manualRecovery: authority }),
     })
     let peer: Peer | undefined
-    const token: BuildToken = {}
+    const token: BuildToken = { expectedClosure: null }
     let installed = false
     try {
       if (disposed || generation !== retirementGeneration) return
@@ -630,11 +657,20 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       const options: RegistryPeerOptions<TTx> = {
         mls,
         sourceWire,
+        markExpectedClosure(transition) {
+          if (disposed || buildToken !== token) return
+          token.expectedClosure = { transition }
+        },
         onSourceRevoked(error) {
-          if (disposed || generation !== retirementGeneration) return
+          if (disposed || buildToken !== token) return
           revokedError = error
           // Completion survives closure; teardown would cancel the closing entry and its drain.
-          status = statusWithPrecedence(status, { kind: 'source-revoked', error })
+          status = statusWithPrecedence(
+            status,
+            token.expectedClosure === null
+              ? { kind: 'source-revoked', error }
+              : { kind: 'switching' },
+          )
           startingScheduler?.stop()
           for (const scheduler of schedulers.values()) scheduler.stop()
         },
@@ -767,6 +803,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     }
     key = { ...requested }
     current = peer
+    stoppedAppDrain = null
+    token.expectedClosure = null
     // Explicit manual installation consumes the previous run's coordinator failure.
     if (manualInstallation) failure = null
     // Only installation releases the previous lane's status, including synchronous factory notices.
@@ -1094,6 +1132,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     })
     return await promise
   }
+  const appDrain = () => (current === null ? stoppedAppDrain : current.appDrain())
   const unbindManual = bindRegistryManualRunner(registry, key.groupID, activateManual)
   const ready = track(registry.start().then(resume))
   void ready.catch((error: unknown) => {
@@ -1109,11 +1148,14 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     },
     peer: () => current,
     installedKey: () => ({ ...key }),
+    appDrain,
     status: () => {
+      const drain = appDrain()
+      const visible = drain == null ? status : statusWithPrecedence(status, drain)
       const projected =
         switchBlock === null
-          ? status
-          : statusWithPrecedence(status, {
+          ? visible
+          : statusWithPrecedence(visible, {
               kind: 'switch-blocked',
               ...copyStoredValue(switchBlock),
             })

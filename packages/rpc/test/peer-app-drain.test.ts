@@ -62,7 +62,7 @@ describe('app frames outlive the commits that leave their epoch', () => {
       handlers,
     })
     hub.reattach('bob')
-    await flush()
+    await vi.waitFor(() => expect(seen).toEqual([{ text: 'before lunch' }]))
 
     expect(restarted.mls.epoch()).toBe(11)
     expect(seen).toEqual([{ text: 'before lunch' }])

@@ -223,6 +223,16 @@ Unknown protocols/procedures or handler failures retain records and retry.
 registry lifecycle. The refusal check runs synchronously before any wait or mutation; Promise-returning
 entry points return a rejected Promise. Async context carries this protection across awaits.
 
+`peer.status()` reports `starting`, `running`, `removed`, `disposed` or `pending-app-drain`.
+`peer.appDrain()` returns drain detail independently of the displayed status, or `null` when no drain is pending.
+The exported `PendingAppDrain` includes the source key, transition, path, from/to epochs and evicted epochs.
+Each topic reports its protocol, segment anchor, frontier, target head and reason. Unknown segment anchors are `null`.
+Reasons include `fetch-failed`, `fetch-stalled`, `fetch-capacity`, `storage-failed`, `source-unreadable`,
+`held`, `prefix-unknown`, `observation-lost` and `fence-retry`.
+Attempts, `nextRetryAt` and `lastError` expose retry progress. A fence retry stays pending even after frame coverage settles.
+Retries back off from 100 ms to 15 seconds. `retryAppDelivery()` retries immediately.
+Drain detail does not hold ordinary sends. Existing source authority and send-admission rules still apply.
+
 Registry resync, readmission, successor retirement and deletion wait until opened work and certified
 publication settlement drain. There is no retirement timeout. `RegistryPeer.status()` can report
 `{ kind: 'switch-blocked', key, reason: 'opened-records' | 'publication-settlement', pending }`.

@@ -442,6 +442,7 @@ export function createGroupPeerWithControlWalk<
     input.retainedIngress ??
     (durableClock === undefined ? createRetainedIngress() : retainedIngressFor(durableClock))
   const initialised = defer<void>()
+  let initialisationComplete = false
   const openOnceInventory = createOpenOnceInventory()
   const completion = input.completion
   const originalBatch = appBatch(input.crypto)
@@ -6812,7 +6813,10 @@ export function createGroupPeerWithControlWalk<
       }
     }
   }
-  const ready = initialise().finally(() => initialised.resolve())
+  const ready = initialise().finally(() => {
+    initialisationComplete = true
+    initialised.resolve()
+  })
   params.internalOperations?.bind({
     async enqueue(request) {
       if (!request.id.startsWith('kumiai/internal/'))
@@ -6941,6 +6945,12 @@ export function createGroupPeerWithControlWalk<
   }
 
   const peer: GroupPeer<Protocols> = {
+    status: () => {
+      if (disposed) return { kind: 'disposed' }
+      if (removalCommitted()) return { kind: 'removed' }
+      return drainCoordinator.detail() ?? { kind: initialisationComplete ? 'running' : 'starting' }
+    },
+    appDrain: () => drainCoordinator.detail(),
     get mailbox() {
       return mailbox
     },

@@ -25,6 +25,7 @@ import {
   createAsyncLocalOwnershipContext,
   openedDeliveryContext,
 } from './fixtures/ownership-context.js'
+import { createPeerDouble } from './fixtures/peerDouble.js'
 import {
   createNotMemberFixture,
   createGatedRegistryFixture as createRegistryFixture,
@@ -91,9 +92,7 @@ async function start(
       }),
     createPeer: async (_current, options) => {
       created.push(options)
-      return { dispose: async () => {}, drained: async () => {} } as unknown as NonNullable<
-        ReturnType<api.RegistryPeer['peer']>
-      >
+      return createPeerDouble()
     },
   })
   await owner.ready
@@ -1076,9 +1075,7 @@ test('current move refuses every hold condition notice and active rejoin / not-m
         }),
       createPeer: async (_current, options) => {
         created.push(options)
-        return { dispose: async () => {}, drained: async () => {} } as unknown as NonNullable<
-          ReturnType<api.RegistryPeer['peer']>
-        >
+        return createPeerDouble()
       },
     })
     active = { owner, created }
@@ -1315,9 +1312,7 @@ test('restart mid move contacts only saved destination', async () => {
           created.push(options)
           // A host falls back to its old hub only when no destination is supplied.
           if (options.hub === undefined) void old.hub.publish
-          return { dispose: async () => {}, drained: async () => {} } as unknown as NonNullable<
-            ReturnType<api.RegistryPeer['peer']>
-          >
+          return createPeerDouble()
         },
       })
       await owner.ready.catch(() => {})
