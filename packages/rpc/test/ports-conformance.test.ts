@@ -145,6 +145,16 @@ testPendingGroupCryptoConformance({
       receiver,
       restore: async () =>
         createFakeCrypto({ epoch: 1, localDID: 'did:key:bob', pending, state: store.state }),
+      prepareAppDrainAdoption: async () => ({
+        transition: 'fake-adoption',
+        adopt: async () => {
+          if (store.fail) throw new Error('database unavailable')
+          drain.adoptTransition('fake-adoption')
+          receiver.setEpoch(receiver.epoch() + 1)
+          store.state = receiver.saveState()
+          versioned.externalWrite()
+        },
+      }),
       failAbandonAfterFirstWrite: drain.failAfterFirstWrite,
       appDrainCursor: drain.cursor,
       failPersist: (yes: boolean) => {

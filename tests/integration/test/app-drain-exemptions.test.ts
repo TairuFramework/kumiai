@@ -30,6 +30,19 @@ test('portable checkpoint host co-deletes transition exemptions with adoption', 
     ).toMatchObject({ applied: true })
     expect(await pending.exemptions(fixture.key)).toEqual([])
     expect(await pending.listAppDrainNotices()).toEqual([{ id: exemption.id, exemption }])
+    const clock = fixture.member.crypto.durableClock
+    if (clock === undefined) throw new Error('Missing portable durable clock')
+    const beforeReplay = clock.current()
+    await pending.abandon({ exemption })
+    expect(await pending.exemptions(fixture.key)).toEqual([])
+    expect(await pending.listAppDrainNotices()).toEqual([{ id: exemption.id, exemption }])
+    expect(clock.current()).toBe(beforeReplay)
+    await pending.ackAppDrainNotice(exemption.id)
+    const afterAck = clock.current()
+    await pending.abandon({ exemption })
+    expect(await pending.exemptions(fixture.key)).toEqual([])
+    expect(await pending.listAppDrainNotices()).toEqual([])
+    expect(clock.current()).toBe(afterAck)
   } finally {
     await fixture.close()
   }

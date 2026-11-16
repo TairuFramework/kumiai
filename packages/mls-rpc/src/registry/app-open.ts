@@ -330,26 +330,33 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
         params.assertSourceBinding(owner.sourceBinding)
         if (!sameKey(owned.exemption.key, owner.key))
           throw new DisplacedGroupHandleError('Exemption source key mismatch')
-        await capability.run(
-          { groupID: owner.key.groupID, mutationID: crypto.randomUUID() },
-          async (reads) => {
-            params.assertCurrent()
-            return { expected: await reads.lifetime(), value: owned }
-          },
-          async (stores, value) => {
-            params.assertCurrent()
-            params.assertSourceBinding(owner.sourceBinding)
-            await stores.incarnation(n).pending.abandon(value)
-          },
-        )
+        const consumed = new Error('App drain decision already consumed')
+        try {
+          await capability.run(
+            { groupID: owner.key.groupID, mutationID: crypto.randomUUID() },
+            async (reads) => {
+              params.assertCurrent()
+              return { expected: await reads.lifetime(), value: owned }
+            },
+            async (stores, value) => {
+              params.assertCurrent()
+              params.assertSourceBinding(owner.sourceBinding)
+              if (!(await stores.incarnation(n).pending.abandon(value))) throw consumed
+            },
+          )
+        } catch (error) {
+          if (error !== consumed) throw error
+        }
       },
       async exemptions(key) {
         params.assertAvailable()
         params.assertCurrent()
+        params.assertSourceBinding(owner.sourceBinding)
         if (!sameKey(key, owner.key))
           throw new DisplacedGroupHandleError('Exemption source key mismatch')
         return await capability.read(owner.key.groupID, async (reads) => {
           params.assertCurrent()
+          params.assertSourceBinding(owner.sourceBinding)
           return await reads.appDrainExemptions(n)
         })
       },

@@ -664,7 +664,11 @@ export function createUnlockedGroupStateStores(params: {
             initialIdentity,
           })
           if (value.deleted) {
-            for (const namespace of ['app-drain-exemption', 'app-drain-done']) {
+            for (const namespace of [
+              'app-drain-exemption',
+              'app-drain-done',
+              'app-drain-adopted',
+            ]) {
               for (const id of tx.rows[namespace]?.keys() ?? []) {
                 const address = JSON.parse(id)
                 if (address[0] === groupID && address[1] === incarnation)

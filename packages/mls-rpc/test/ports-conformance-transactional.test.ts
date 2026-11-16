@@ -4,6 +4,7 @@ import {
   type AuthenticatedRosterAbsence,
   bindDurableClock,
   type CapturedRecoveryPort,
+  digestAppliedCommit,
   durableClockOf,
   type GroupMLS,
   isAppFrameStorageError,
@@ -164,6 +165,21 @@ testPendingGroupCryptoConformance({
         latestStore = await store.fork()
         latestHost = await createTransactionalAccess(member, latestStore)
         return createGroupCrypto({ access: latestHost.access, pending: counted(latestHost) })
+      },
+      prepareAppDrainAdoption: async () => {
+        const commit = await buildRealCommit(group, {})
+        const transition = digestAppliedCommit(commit)
+        return {
+          transition,
+          adopt: async () => {
+            await latestHost.access.mutate((handle, persist) =>
+              handle.processMessage({
+                message: commit,
+                persist: (current) => persist(current, { appDrainTransition: transition }),
+              }),
+            )
+          },
+        }
       },
       failAbandonAfterFirstWrite: store.drain.failAfterFirstWrite,
       appDrainCursor: store.drain.cursor,

@@ -14,6 +14,7 @@ export function createPendingDrainDouble(
   } = {},
 ) {
   let exemptions = new Map<string, ConformanceAppDrainExemption>()
+  const adopted = new Set<string>()
   const notices = new Map<string, ConformanceAppDrainNotice>()
   const done = new Map<string, { frameID: string; topicID: string; position: string }>()
   const cursors = new Map<string, string>()
@@ -27,18 +28,29 @@ export function createPendingDrainDouble(
         exemption.key.incarnation !== params.key.incarnation
       )
         throw new Error('Exemption source key mismatch')
-      const previous = exemptions.get(exemption.id)
-      const notice = notices.get(exemption.id)
       if (
-        (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(exemption)) ||
-        (notice !== undefined && JSON.stringify(notice.exemption) !== JSON.stringify(exemption))
+        (drop !== undefined) !== (exemption.cause === 'drop-frame') ||
+        (drop !== undefined &&
+          (exemption.scope.kind !== 'occurrence' ||
+            exemption.scope.frameID !== drop.frameID ||
+            exemption.scope.topicID !== drop.topicID ||
+            exemption.scope.position !== drop.position))
       )
-        throw new Error('Conflicting app drain exemption')
+        throw new Error('Drop must match its drop-frame exemption')
       if (
         exemption.scope.kind === 'source' &&
         JSON.stringify(exemption.scope.key) !== JSON.stringify(exemption.key)
       )
         throw new Error('Exemption source key mismatch')
+      if (adopted.has(exemption.transition)) return
+      const previous = exemptions.get(exemption.id)
+      const notice = notices.get(exemption.id)
+      if (previous === undefined && notice !== undefined) return
+      if (
+        (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(exemption)) ||
+        (notice !== undefined && JSON.stringify(notice.exemption) !== JSON.stringify(exemption))
+      )
+        throw new Error('Conflicting app drain exemption')
       if (drop !== undefined && params.records === undefined)
         throw new Error('Drop requires atomic pending-record participant')
       if (drop !== undefined && (drop.position.length === 0 || drop.position.length > 64))
@@ -60,7 +72,9 @@ export function createPendingDrainDouble(
       if (previous === undefined) notices.set(exemption.id, { id: exemption.id, exemption })
       if (drop !== undefined) {
         done.set(JSON.stringify([drop.topicID, drop.position, drop.frameID]), drop)
-        params.records?.delete(drop.frameID)
+        const record = params.records?.get(drop.frameID)
+        if (record?.frame.topicID === drop.topicID && record.frame.position === drop.position)
+          params.records?.delete(drop.frameID)
         const cursor = cursors.get(drop.topicID)
         if (cursor === undefined || cursor < drop.position) cursors.set(drop.topicID, drop.position)
       }
@@ -96,6 +110,7 @@ export function createPendingDrainDouble(
     },
     /** Called in the fixture's adopting write, before publication of its new state. */
     adoptTransition(transition: string) {
+      adopted.add(transition)
       for (const [id, row] of exemptions) if (row.transition === transition) exemptions.delete(id)
     },
   }

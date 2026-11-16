@@ -10,6 +10,7 @@ import {
   type AuthenticatedRosterAbsence,
   bindDurableClock,
   type CapturedRecoveryPort,
+  digestAppliedCommit,
   type GroupCrypto,
   type GroupMLS,
   isAppFrameStorageError,
@@ -229,6 +230,25 @@ testPendingGroupCryptoConformance({
       }),
       receiver,
       restore,
+      prepareAppDrainAdoption: async () => {
+        const commit = await buildRealCommit(group, {})
+        const transition = digestAppliedCommit(commit)
+        return {
+          transition,
+          adopt: async () => {
+            await member.handle.processMessage({
+              message: commit,
+              persist: async (handle) => {
+                if (store.fail) throw new Error('database unavailable')
+                store.state = encodeClientState(handle.state)
+                drain.adoptTransition(transition)
+                store.revision++
+                store.commits++
+              },
+            })
+          },
+        }
+      },
       failAbandonAfterFirstWrite: drain.failAfterFirstWrite,
       appDrainCursor: drain.cursor,
       failPersist: (yes: boolean) => {

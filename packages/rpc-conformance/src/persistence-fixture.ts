@@ -303,7 +303,8 @@ export type ConformanceIncarnationStores<Position extends string = string> = {
     load(): Promise<ConformanceAnchorSlot | null>
     save(slot: ConformanceAnchorSlot | null): Promise<void>
   }
-  pending: Omit<ConformancePendingDrain, 'complete'> & {
+  pending: Omit<ConformancePendingDrain, 'complete' | 'abandon'> & {
+    abandon(input: Parameters<ConformancePendingDrain['abandon']>[0]): Promise<boolean>
     done(frame: {
       id: string
       topicID: string
@@ -828,6 +829,7 @@ export type RegistryLeaseFixture = {
 }
 
 export type RegistryCryptoFixture = {
+  prepareAppDrainAdoption(): Promise<{ transition: string; adopt(): Promise<void> }>
   clearTransport(): Promise<void>
   key: ConformanceGroupKey
   topicID: string

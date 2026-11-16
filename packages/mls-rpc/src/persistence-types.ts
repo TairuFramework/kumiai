@@ -117,7 +117,9 @@ export type IncarnationStores = {
     apply(changes: ControlChanges, mutationID: string): Promise<void>
   }
   anchor: { load(): Promise<AnchorSlot | null>; save(slot: AnchorSlot | null): Promise<void> }
-  pending: Omit<PendingAppFramesPort, 'complete'> & {
+  pending: Omit<PendingAppFramesPort, 'complete' | 'abandon'> & {
+    /** False means the decision was consumed. Abort the surrounding write without committing. */
+    abandon(input: Parameters<PendingAppFramesPort['abandon']>[0]): Promise<boolean>
     done(frame: {
       id: string
       topicID: string

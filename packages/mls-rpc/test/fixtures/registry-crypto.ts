@@ -5,7 +5,7 @@ import {
   type GroupOptions,
   restoreGroup,
 } from '@kumiai/mls'
-import { frameID, isAppLogPosition } from '@kumiai/rpc'
+import { digestAppliedCommit, frameID, isAppLogPosition } from '@kumiai/rpc'
 import type { PendingCryptoFixture, RegistryCryptoFixture } from '@kumiai/rpc-conformance'
 import { nodeTypes } from 'ts-mls'
 import { onTestFinished } from 'vitest'
@@ -161,6 +161,15 @@ export async function createRegistryCryptoGroup(
       return sender.handle.encrypt({ plaintext })
     },
     prepareCommit: (removed?: number) => rotate(removed),
+    async prepareAppDrainAdoption() {
+      const commit = await rotate()
+      return {
+        transition: digestAppliedCommit(commit),
+        adopt: async () => {
+          await applyManagedCommit(fixture, access, commit)
+        },
+      }
+    },
     async advance(removed?: number, applied?: (commit: Uint8Array) => Promise<void>) {
       const commit = outstanding ?? (await rotate(removed))
       await applyManagedCommit(fixture, access, commit)
@@ -183,6 +192,7 @@ export async function createRegistryCryptoFixture(
   const group = await createRegistryCryptoGroup(mode, id, 2, options)
   const topicID = 'app-topic'
   const result: RegistryCryptoFixture = {
+    prepareAppDrainAdoption: group.prepareAppDrainAdoption,
     async clearTransport() {
       const groups = group.fixture().device.groups
       await groups.transition(
@@ -326,6 +336,7 @@ export async function createRegistryPendingCryptoFixture(
         },
       }
     },
+    prepareAppDrainAdoption: group.prepareAppDrainAdoption,
     failAbandonAfterFirstWrite: () => {
       group.fixture().armNextWorkFault('after-first-write')
     },

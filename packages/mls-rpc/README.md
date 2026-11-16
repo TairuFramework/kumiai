@@ -232,13 +232,19 @@ record and resolves for an unknown id. Deduplicate inserts by `record.frame.id`.
 The pending adapter also implements `abandon`, `exemptions`, `listAppDrainNotices` and
 `ackAppDrainNotice`. `abandon` atomically records an `AppDrainExemption` and its full immutable
 `AppDrainNotice`; a drop also records the exact occurrence as done and covers its cursor without
-skipping earlier pending plaintext. Revalidate the source key for decisions. Acknowledgement
-removes only the notice. Transport clearing retains both decisions and notices.
+skipping earlier pending plaintext. Drops require a matching occurrence scope and the
+`drop-frame` cause.
+The portable forwarders delegate source-key validation for `abandon` and `exemptions` to the host.
+Acknowledgement removes only the notice. Transport clearing retains both decisions and notices.
 
 The state persistence callback receives `context.appDrainTransition` on adoption. Delete that
-transition's exemptions in the same write as the new state, retaining its notices. Managed notices
-live at group lifetime: `persistence.listAppDrainNotices(groupID)` and
-`persistence.ackAppDrainNotice(groupID, id)` remain available after incarnation retirement and
+transition's exemptions and record a per-incarnation adopted-transition tombstone in the same write as
+the new state, retaining its notices.
+Replaying `abandon` for an adopted transition writes nothing, even after notice acknowledgement.
+A notice without an exemption also makes the replay a no-op. Delete tombstones with the incarnation
+and retain them across transport clearing. Managed notices live at group lifetime:
+`persistence.listAppDrainNotices(groupID)` and `persistence.ackAppDrainNotice(groupID, id)` remain
+available after incarnation retirement and
 restart. Portable adapters keep notice rows in their pending store.
 
 ```ts

@@ -10,6 +10,7 @@ export const groupNamespaces = new Set([
   'anchor',
   'pending',
   'app-drain-exemption',
+  'app-drain-adopted',
   'app-drain-notice',
   'app-drain-done',
   'poison',

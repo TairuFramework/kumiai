@@ -11,14 +11,20 @@ export function storedPendingDrain<TTx extends GroupTransaction>(
   const entry = boundEntry ?? entryCapability(persistence)
   if (entry === null) throw new Error('Missing pending drain entry capability')
   return {
-    abandon: (input) =>
-      entry.run(
-        { groupID: key.groupID, mutationID: crypto.randomUUID() },
-        async (reads) => ({ expected: await reads.lifetime(), value: input }),
-        async (stores, value) => {
-          await stores.incarnation(key.incarnation).pending.abandon(value)
-        },
-      ),
+    async abandon(input) {
+      const consumed = new Error('App drain decision already consumed')
+      try {
+        await entry.run(
+          { groupID: key.groupID, mutationID: crypto.randomUUID() },
+          async (reads) => ({ expected: await reads.lifetime(), value: input }),
+          async (stores, value) => {
+            if (!(await stores.incarnation(key.incarnation).pending.abandon(value))) throw consumed
+          },
+        )
+      } catch (error) {
+        if (error !== consumed) throw error
+      }
+    },
     async exemptions(source) {
       if (source.groupID !== key.groupID || source.incarnation !== key.incarnation)
         throw new Error('Exemption source key mismatch')

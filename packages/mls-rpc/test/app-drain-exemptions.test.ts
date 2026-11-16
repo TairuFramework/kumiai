@@ -1,6 +1,8 @@
 import { type AppDrainExemption, digestAppliedCommit, type GroupKey } from '@kumiai/rpc'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
+import { entryCapability } from '../src/entry-capability.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { RegistryHandleAccess } from '../src/registry/types.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
 
@@ -170,6 +172,120 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(await group.access().pending.exemptions(group.key)).toEqual([])
         expect(await group.access().pending.listAppDrainNotices()).toEqual([])
       }))
+    test('dropping a poisoned occurrence keeps the same ciphertext pending at a later position', () =>
+      run(async (group) => {
+        const { encodeEventFrame } = await import('@kumiai/broadcast')
+        const { frameID } = await import('@kumiai/rpc')
+        const ciphertext = await group.sender.handle.encrypt({
+          plaintext: encodeEventFrame({ prc: 'posted', data: { text: 'later' } }),
+        })
+        const frame = {
+          ...group.key,
+          id: frameID('app-topic', ciphertext),
+          topicID: 'app-topic',
+          position: '000000000005',
+          protocol: 'chat',
+          segment: 1,
+        }
+        expect(await group.access().openBatch([{ ciphertext, frame }])).toMatchObject([
+          { kind: 'opened' },
+        ])
+        const groups = group.fixture().device.groups
+        const drop = { frameID: frame.id, topicID: frame.topicID, position: '000000000002' }
+        await groups.transition(
+          {
+            groupID: group.key.groupID,
+            mutationID: crypto.randomUUID(),
+            expected: await groups.load(group.key.groupID),
+          },
+          async (stores) => {
+            await stores.incarnation(group.key.incarnation).pending.poison([
+              {
+                frame: { ...frame, position: drop.position },
+                reason: 'malformed-plaintext',
+                keyConsumed: true,
+              },
+            ])
+          },
+        )
+        await group.access().pending.abandon({
+          exemption: {
+            ...exemption(group.key),
+            cause: 'drop-frame',
+            scope: { kind: 'occurrence', ...drop },
+          },
+          drop,
+        })
+        expect(await group.access().pending.list()).toMatchObject([{ frame }])
+        const capability = entryCapability(groups)
+        if (capability === null) throw new Error('Missing entry capability')
+        expect(
+          await capability.read(group.key.groupID, (reads) =>
+            reads.appFrame(group.key.incarnation, frame.id),
+          ),
+        ).toMatchObject({ poison: null, pending: { frame } })
+      }))
+    test('a surviving notice without an exemption makes replay a no-op', () =>
+      run(async (group) => {
+        const pending = group.access().pending
+        const row = exemption(group.key)
+        await pending.abandon({ exemption: row })
+        const groups = group.fixture().device.groups
+        await groups.transition(
+          {
+            groupID: group.key.groupID,
+            mutationID: crypto.randomUUID(),
+            expected: await groups.load(group.key.groupID),
+          },
+          async (stores) => {
+            // A persisted crash window from a store predating adoption tombstones.
+            stores.tx.rows['app-drain-exemption']?.clear()
+          },
+        )
+        expect(await pending.exemptions(group.key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+        const before = await group.fixture().inspectRows()
+        await pending.abandon({ exemption: row })
+        expect(await pending.exemptions(group.key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+        expect(await group.fixture().inspectRows()).toEqual(before)
+      }))
+    test('incarnation deletion removes adopted-transition tombstones', () =>
+      run(async (group) => {
+        const adoption = await group.prepareAppDrainAdoption()
+        await adoption.adopt()
+        expect((await group.fixture().inspectRows())['app-drain-adopted']?.size).toBe(1)
+        await group.fixture().registry.delete(group.key)
+        expect((await group.fixture().inspectRows())['app-drain-adopted']?.size).toBe(0)
+      }))
+    test.each(['before read', 'inside read'] as const)(
+      'exemptions refuses a revoked source binding %s',
+      (when) =>
+        run(async (group) => {
+          const pending = group.access().pending
+          await pending.abandon({ exemption: exemption(group.key) })
+          const { control } = registrySourceExecutor(group.fixture().registry)
+          const invalidate = () => control.invalidate(group.key, new Error('revoked source'))
+          const capability = entryCapability(group.fixture().device.groups)
+          if (capability === null) throw new Error('Missing entry capability')
+          let readsStarted = 0
+          const read = capability.read.bind(capability)
+          vi.spyOn(capability, 'read').mockImplementation((groupID, fn) => {
+            readsStarted++
+            return read(groupID, (reads) => {
+              if (when === 'inside read') invalidate()
+              return fn(reads)
+            })
+          })
+          if (when === 'before read') invalidate()
+          try {
+            await expect(pending.exemptions(group.key)).rejects.toThrow()
+            expect(readsStarted).toBe(when === 'before read' ? 0 : 1)
+          } finally {
+            vi.restoreAllMocks()
+          }
+        }),
+    )
     test('a mismatched source key refuses before any decision or notice write', () =>
       run(async (group) => {
         const pending = drain(group.access())
@@ -314,9 +430,15 @@ for (const host of ['simple', 'transactional'] as const) {
       pending: restarted.pending,
     }).pending
     expect(await pending.exemptions(key)).toEqual([other])
+    await pending.abandon({ exemption: row })
+    expect(await pending.exemptions(key)).toEqual([other])
     expect(await pending.listAppDrainNotices()).toEqual([
       { id: row.id, exemption: row },
       { id: other.id, exemption: other },
     ])
+    await pending.ackAppDrainNotice(row.id)
+    await pending.abandon({ exemption: row })
+    expect(await pending.exemptions(key)).toEqual([other])
+    expect(await pending.listAppDrainNotices()).toEqual([{ id: other.id, exemption: other }])
   })
 }

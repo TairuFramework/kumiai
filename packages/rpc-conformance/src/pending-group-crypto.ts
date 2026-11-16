@@ -125,6 +125,7 @@ export type PendingCryptoFixture = {
   receiver: PendingCrypto
   /** Construct a new port over the saved state and the same pending-record store. */
   restore(): Promise<PendingCrypto>
+  prepareAppDrainAdoption(): Promise<{ transition: string; adopt(): Promise<void> }>
   failAbandonAfterFirstWrite(): void
   appDrainCursor(topicID: string): Promise<string | null>
   failPersist(yes: boolean): void
@@ -257,6 +258,103 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       await restored.ackAppDrainNotice(expected.id)
       expect(await restored.listAppDrainNotices()).toEqual([])
       expect(await restored.exemptions(expected.key)).toEqual([expected])
+    })
+
+    test.each([false, true])(
+      'replayed abandon after adoption writes nothing (acknowledged=%s)',
+      async (acknowledged) => {
+        const fixture = await createFixture('drain-adopt-replay')
+        const adoption = await fixture.prepareAppDrainAdoption()
+        const ref = reference(fixture, new Uint8Array(), 'key')
+        const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+        const row: ConformanceAppDrainExemption = {
+          id: 'adopted-give-up',
+          key,
+          transition: adoption.transition,
+          scope: { kind: 'source', key },
+          cause: 'abandon',
+          at: 17,
+        }
+        await fixture.receiver.pending.abandon({ exemption: row })
+        await adoption.adopt()
+        const restored = await fixture.restore()
+        expect(await restored.pending.exemptions(key)).toEqual([])
+        if (acknowledged) await restored.pending.ackAppDrainNotice(row.id)
+        const clock = restored.durableClock
+        if (clock === undefined) throw new Error('Missing pending durable clock')
+        const before = clock.current()
+        await restored.pending.abandon({ exemption: row })
+        expect(await restored.pending.exemptions(key)).toEqual([])
+        expect(await restored.pending.listAppDrainNotices()).toEqual(
+          acknowledged ? [] : [{ id: row.id, exemption: row }],
+        )
+        expect(clock.current(), 'consumed decisions perform no durable write').toBe(before)
+      },
+    )
+
+    test.each(['position', 'topic'] as const)(
+      'drop preserves a saved record outside the exact occurrence: %s',
+      async (different) => {
+        const fixture = await createFixture('drain-exact-occurrence')
+        const ciphertext = await fixture.sender.wrap({ bytes: encode(fixture, 'owed delivery') })
+        const ref = reference(fixture, ciphertext, 'same-ciphertext', 1, '000000000005')
+        await fixture.receiver.unwrap({ bytes: ciphertext, frame: ref })
+        const before = await fixture.receiver.pending.list()
+        expect(before).toHaveLength(1)
+        const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+        const drop = {
+          frameID: ref.id,
+          topicID: different === 'topic' ? 'other-topic' : ref.topicID,
+          position: different === 'position' ? '000000000002' : ref.position,
+        }
+        await fixture.receiver.pending.abandon({
+          exemption: {
+            id: 'drop-other-occurrence',
+            key,
+            transition: 'transition',
+            scope: { kind: 'occurrence', ...drop },
+            cause: 'drop-frame',
+            at: 17,
+          },
+          drop,
+        })
+        expect(await fixture.receiver.pending.list()).toEqual(before)
+        expect(await (await fixture.restore()).pending.list()).toEqual(before)
+      },
+    )
+
+    test('drop requires its matching occurrence scope and drop-frame cause', async () => {
+      const fixture = await createFixture('drain-drop-scope')
+      const ref = reference(fixture, new Uint8Array(), 'drop', 1, '000000000002')
+      const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+      const drop = { frameID: ref.id, topicID: ref.topicID, position: ref.position }
+      const row: ConformanceAppDrainExemption = {
+        id: 'drop-scope',
+        key,
+        transition: 'transition',
+        scope: { kind: 'occurrence', ...drop },
+        cause: 'drop-frame',
+        at: 17,
+      }
+      const pending = fixture.receiver.pending
+      for (const input of [
+        { exemption: row },
+        { exemption: { ...row, cause: 'abandon' as const }, drop },
+        { exemption: { ...row, scope: { kind: 'source' as const, key } }, drop },
+        ...[
+          { frameID: 'other-frame' },
+          { topicID: 'other-topic' },
+          { position: '000000000003' },
+        ].map((changed) => ({
+          exemption: { ...row, scope: { kind: 'occurrence' as const, ...drop, ...changed } },
+          drop,
+        })),
+      ]) {
+        await expect(pending.abandon(input)).rejects.toThrow()
+        expect(await pending.exemptions(key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([])
+        expect(await fixture.appDrainCursor(drop.topicID)).toBeNull()
+      }
     })
 
     test('an oversized drop position refuses before any exemption or notice is saved', async () => {

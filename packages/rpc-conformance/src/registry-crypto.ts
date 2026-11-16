@@ -96,6 +96,39 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
         expect(await pending.exemptions(fixture.key)).toEqual([row])
       }))
 
+    test.each([false, true])(
+      'replayed abandon after adoption writes nothing (acknowledged=%s)',
+      (acknowledged) =>
+        run('drain-adopt-replay', async (fixture) => {
+          const adoption = await fixture.prepareAppDrainAdoption()
+          const row: ConformanceAppDrainExemption = {
+            id: 'adopted-give-up',
+            key: fixture.key,
+            transition: adoption.transition,
+            scope: { kind: 'source', key: fixture.key },
+            cause: 'abandon',
+            at: 17,
+          }
+          await (await fixture.access()).pending.abandon({ exemption: row })
+          await adoption.adopt()
+          const restarted = await fixture.reopen()
+          const pending = (await restarted.access()).pending
+          expect(await pending.exemptions(fixture.key)).toEqual([])
+          if (acknowledged) await pending.ackAppDrainNotice(row.id)
+          await restarted.clearTransport()
+          const before = await restarted.inspectRows()
+          await pending.abandon({ exemption: row })
+          expect(await pending.exemptions(fixture.key)).toEqual([])
+          expect(await pending.listAppDrainNotices()).toEqual(
+            acknowledged ? [] : [{ id: row.id, exemption: row }],
+          )
+          expect(
+            await restarted.inspectRows(),
+            'consumed decisions perform no durable write',
+          ).toEqual(before)
+        }),
+    )
+
     test('pre-open reference carries no procedure; opened record derives it', () =>
       run('procedure', async (fixture) => {
         const frame = await input(fixture, '000000000001')
