@@ -1,6 +1,7 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
+import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
@@ -53,6 +54,7 @@ describe('real MLS durable host save ordering', () => {
       })
     }
     const pending = {
+      ...createPendingDrainDouble(),
       persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         persistEntered.resolve()
         await serialized(async () => {

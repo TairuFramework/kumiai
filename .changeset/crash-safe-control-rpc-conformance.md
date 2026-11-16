@@ -35,3 +35,5 @@ Exercise real MLS and strict doubles across portable and managed ownership conte
 Require managed own-adoption callers to translate whole-attempt eviction refusal into an app-drain prerequisite.
 
 Include pending-app-drain in the independent registry peer status contract.
+
+Cover pending app-drain decisions, self-contained notices, acknowledgement, atomic drop rollback and restart across portable and managed stores and their doubles.

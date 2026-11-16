@@ -323,7 +323,7 @@ export async function processOwnedCommit(params: {
               before,
               candidate,
               commit,
-              { ...ctx, submit },
+              { ...ctx, submit, appDrainTransition: digestAppliedCommit(commit) },
               eligible.bindResult || candidate.state.groupActiveState.kind === 'removedFromGroup',
             ),
           )

@@ -1,6 +1,7 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { encodeClientState, type GroupHandle } from '@kumiai/mls'
 import { APP_TOPIC_LABEL, bindDurableClock, durableClockOf } from '@kumiai/rpc'
+import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { versionedPeerParams } from '@kumiai/rpc-conformance/testing'
 import { expect, test } from 'vitest'
 
@@ -126,6 +127,7 @@ test.each(['crypto', 'mls', 'control build'] as const)(
             createGroupCrypto({
               access,
               pending: bindDurableClock(second, {
+                ...createPendingDrainDouble(),
                 persistOpened: async () => {},
                 list: async () => [],
                 complete: async () => {},

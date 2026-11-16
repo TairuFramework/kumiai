@@ -22,6 +22,7 @@ import {
   type ConformanceCryptoMember,
   type ConformanceGroupMLS,
   type ConformanceMLSMember,
+  createPendingDrainDouble,
   testForkRecoveryConformance,
   testGroupCryptoConformance,
   testGroupMLSConformance,
@@ -159,9 +160,18 @@ testPendingGroupCryptoConformance({
       fail: false,
     }
     const clock = { current: () => store.commits }
+    const drain = createPendingDrainDouble({
+      key: { groupID: member.handle.groupID, incarnation: 1 },
+      records: store.records,
+      committed: () => {
+        store.commits++
+      },
+    })
     const pending = bindDurableClock(clock, {
+      ...drain,
       persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
+        if (drain.done(record.frame)) throw new Error('Dropped app frame')
         if (store.fail) throw new Error('database unavailable')
         store.state = state.slice()
         store.revision += 1
@@ -206,6 +216,7 @@ testPendingGroupCryptoConformance({
       return createGroupCrypto({ access: bindDurableClock(clock, access), pending })
     }
     return {
+      frame: (_ciphertext, ref) => ({ ...ref, groupID: member.handle.groupID }),
       encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),
       senderDID: group.committer.identity.id,
       sender: createGroupCrypto({
@@ -218,6 +229,8 @@ testPendingGroupCryptoConformance({
       }),
       receiver,
       restore,
+      failAbandonAfterFirstWrite: drain.failAfterFirstWrite,
+      appDrainCursor: drain.cursor,
       failPersist: (yes: boolean) => {
         store.fail = yes
       },
@@ -419,6 +432,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                       undefined,
                       write,
                       context.fence,
+                      context.appDrainTransition,
                     ),
                 })
                 return { ...portAccess(base, groupMode), epoch: () => base.epoch() + hintOffset }

@@ -148,6 +148,7 @@ testPendingGroupCryptoConformance({
       )
     }
     return {
+      frame: (_ciphertext, ref) => ({ ...ref, groupID: member.handle.groupID }),
       encode: (text: string) => encodeEventFrame({ prc: 'posted', data: { text } }),
       senderDID: group.committer.identity.id,
       sender: createGroupCrypto({
@@ -164,6 +165,8 @@ testPendingGroupCryptoConformance({
         latestHost = await createTransactionalAccess(member, latestStore)
         return createGroupCrypto({ access: latestHost.access, pending: counted(latestHost) })
       },
+      failAbandonAfterFirstWrite: store.drain.failAfterFirstWrite,
+      appDrainCursor: store.drain.cursor,
       failPersist: (yes: boolean) => {
         store.beforeWrite = yes
           ? () => {

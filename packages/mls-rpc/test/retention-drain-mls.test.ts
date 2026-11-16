@@ -15,7 +15,11 @@ import {
   protocolTopic,
   retainedIngressFor,
 } from '@kumiai/rpc'
-import { createMemoryAppOutbox, createMemorySourceWire } from '@kumiai/rpc-conformance'
+import {
+  createMemoryAppOutbox,
+  createMemorySourceWire,
+  createPendingDrainDouble,
+} from '@kumiai/rpc-conformance'
 import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -128,6 +132,7 @@ async function portable(retention: number) {
   const anchorStore = bindDurableClock(clock, createMemoryAnchorStore())
   const cursors = bindDurableClock(clock, createMemoryAppCursorStore())
   const pending = bindDurableClock(clock, {
+    ...createPendingDrainDouble(),
     persistOpened: async (state: Uint8Array, record: PendingAppFrame) =>
       store.save(store.snapshot().revision, state, member.handle.ledgerTokens, record),
     list: async () => [...store.records.values()],

@@ -88,6 +88,7 @@ import type { EpochRuntime, EpochRuntimeParams } from '../../../../packages/rpc/
 import { FakeHub } from '../../../../packages/rpc/test/fixtures/fake-hub.js'
 import { chat, type Protocols } from '../app-lane-e2e.js'
 import { openedDeliveryContext } from './opened-delivery.js'
+import { storedPendingDrain } from './pending-drain.js'
 import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './versioned-peer.js'
 
 export function observeCommitPreparation(mls: GroupMLS) {
@@ -263,6 +264,7 @@ export async function createCapturedRecoveryFixture(
             },
             openBatch: async (frames) => (await opened()).openBatch(frames),
             pending: {
+              ...storedPendingDrain(fixture.device.groups, current, capability),
               list: () =>
                 capability.read(current.groupID, (reads) =>
                   reads.pendingFrames(current.incarnation),
@@ -502,6 +504,8 @@ export async function makeCheckpointPeer(
           stores.tx.onSubmit({ validate: context.fence })
           const target = stores.incarnation(key.incarnation)
           await target.state.save(prepared.record, write?.expected)
+          if (context.appDrainTransition !== undefined)
+            await target.pending.adoptTransition(context.appDrainTransition)
           await stores.trust.save(prepared.trust)
           if (prepared.checkpoint !== null) {
             await stores.checkpoints.put(prepared.checkpoint)
@@ -529,6 +533,7 @@ export async function makeCheckpointPeer(
   const cryptoPort = createGroupCrypto({
     access,
     pending: bindDurableClock(clock, {
+      ...storedPendingDrain(groups, key, entry),
       async persistOpened(state: Uint8Array, record: PendingAppFrame) {
         await entry.run(
           { groupID: key.groupID, mutationID: crypto.randomUUID() },

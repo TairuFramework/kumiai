@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
+import type { ConformanceAppDrainExemption } from './pending-group-crypto.js'
 import type {
   ConformanceOpenAppInput,
   ConformanceOpenAppResult,
@@ -51,6 +52,50 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
   }
 
   describe(`Registry crypto conformance — ${params.label}`, () => {
+    test('abandon atomically writes exemption, full notice, done marker and cursor coverage', () =>
+      run('drain-atomic', async (fixture) => {
+        const access = await fixture.access()
+        expect(access.pending).toHaveProperty('abandon', expect.any(Function))
+        const inputFrame = await input(fixture, '000000000002')
+        const drop = {
+          frameID: inputFrame.frame.id,
+          topicID: fixture.topicID,
+          position: inputFrame.frame.position,
+        }
+        const row: ConformanceAppDrainExemption = {
+          id: 'drop',
+          key: fixture.key,
+          transition: 'transition',
+          scope: { kind: 'occurrence', ...drop },
+          cause: 'drop-frame',
+          at: 17,
+        }
+        const before = await fixture.inspectRows()
+        const fault = fixture.armNextWorkFault('after-first-write')
+        await expect(access.pending.abandon({ exemption: row, drop })).rejects.toThrow()
+        await fault.mutationID
+        const restarted = await fixture.reopen()
+        const pending = (await restarted.access()).pending
+        expect(await restarted.inspectRows()).toEqual(before)
+        expect(await pending.exemptions(fixture.key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([])
+        expect(opened(await (await restarted.access()).openBatch([inputFrame]))).toHaveLength(1)
+        await pending.abandon({ exemption: row, drop })
+        expect(await pending.list()).toEqual([])
+        expect(await (await restarted.access()).openBatch([inputFrame])).toMatchObject([
+          { kind: 'refused', reason: 'duplicate' },
+        ])
+        await fixture.clearTransport()
+        expect(await pending.exemptions(fixture.key)).toEqual([row])
+        expect(await pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+        expect(await (await restarted.access()).openBatch([inputFrame])).toMatchObject([
+          { kind: 'refused', reason: 'duplicate' },
+        ])
+        await pending.ackAppDrainNotice(row.id)
+        expect(await pending.listAppDrainNotices()).toEqual([])
+        expect(await pending.exemptions(fixture.key)).toEqual([row])
+      }))
+
     test('pre-open reference carries no procedure; opened record derives it', () =>
       run('procedure', async (fixture) => {
         const frame = await input(fixture, '000000000001')

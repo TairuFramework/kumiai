@@ -195,3 +195,5 @@ Share retained ingress across RegistryPeer instances for the same registry and s
 Export `registryRetainedIngress(registry, key)` and pass the holder through each peer build.
 
 Expose RegistryPeer.appDrain() independently of ranked lifecycle status. Scope expected closure and revocation to build tokens, and retain drain diagnostics after coordinator failure.
+
+Persist app-drain exemptions, notices and drop coverage atomically. Retain group-lifetime notices after adoption and incarnation retirement, with group-level replay and acknowledgement.

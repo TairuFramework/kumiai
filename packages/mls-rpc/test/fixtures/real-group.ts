@@ -655,6 +655,7 @@ export function persistedTestAccess(
         undefined,
         write,
         context.fence,
+        context.appDrainTransition,
       ),
   })
   controls.set(access, store.control)

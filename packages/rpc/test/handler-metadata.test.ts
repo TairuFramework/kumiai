@@ -1,5 +1,9 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
-import { createMemorySourceWire, createVersionedDoubles } from '@kumiai/rpc-conformance'
+import {
+  createMemorySourceWire,
+  createPendingDrainDouble,
+  createVersionedDoubles,
+} from '@kumiai/rpc-conformance'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { bindAppBatch } from '../src/app-batch.js'
@@ -56,6 +60,7 @@ test('peer captures original coordination before host wrapping', async () => {
   const crypto = createFakeCrypto({ localDID: 'bob' })
   crypto.durableClock = writes.clock
   crypto.pending = bindDurableClock(writes.clock, {
+    ...createPendingDrainDouble(),
     list: async () => (pending ? [record] : []),
     complete: writes.write(complete),
   })
@@ -109,6 +114,7 @@ describe('peer coordination key validation', () => {
     const untouched = vi.fn()
     if (kind === 'opened') {
       crypto.pending = bindDurableClock(writes.clock, {
+        ...createPendingDrainDouble(),
         list: async () => [],
         complete: writes.write(async () => {}),
       })

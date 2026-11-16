@@ -33,7 +33,11 @@ import { admitHandleEviction } from './eviction-report.js'
 import { DisplacedGroupHandleError, SubmissionFenceError } from './persistence-errors.js'
 import { runSubmitHooks } from './submit-hooks.js'
 
-export type PersistContext = { holding?: HoldingToken; submit?: SubmitHook }
+export type PersistContext = {
+  holding?: HoldingToken
+  submit?: SubmitHook
+  appDrainTransition?: string
+}
 
 type PersistOpened = (stagedState: Uint8Array, record: PendingAppFrame) => Promise<void>
 
@@ -145,7 +149,7 @@ export type SimpleHandleAccessParams = {
   persist?: (
     handle: GroupHandle,
     write: AdoptionWrite | undefined,
-    context: { fence: () => void },
+    context: { fence: () => void; appDrainTransition?: string },
   ) => void | Promise<void>
 }
 
@@ -244,7 +248,16 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
     if (params.persist === undefined) fence()
     else {
       try {
-        await params.persist(handle, write, { fence })
+        await params.persist(handle, write, {
+          fence,
+          appDrainTransition:
+            context?.appDrainTransition ??
+            (current === undefined
+              ? undefined
+              : own
+                ? ownCommitTransition(write)
+                : digestAppliedCommit(handle.state.keySchedule.epochAuthenticator)),
+        })
       } finally {
         settled = true
       }

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { encodeEventFrame } from '@kumiai/broadcast'
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { createMemorySourceWire, createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { EventEmitter } from '@sozai/event'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -148,7 +148,11 @@ describe('opened delivery', () => {
 
   test('durable peers require an async opened delivery context', () => {
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
-    crypto.pending = { list: async () => [], complete: async () => {} }
+    crypto.pending = {
+      ...createPendingDrainDouble(),
+      list: async () => [],
+      complete: async () => {},
+    }
     expect(() =>
       makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
         crypto,
@@ -168,6 +172,7 @@ describe('opened delivery', () => {
       await completion.promise
     })
     crypto.pending = {
+      ...createPendingDrainDouble(),
       list: async () => [
         completeTestRecord(
           {
@@ -235,6 +240,7 @@ describe('opened delivery', () => {
       ),
     )
     crypto.pending = {
+      ...createPendingDrainDouble(),
       list: async () => [...pending],
       complete: async (id) => {
         completing.resolve()
@@ -286,6 +292,7 @@ describe('opened delivery', () => {
       const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
       let pending = true
       crypto.pending = {
+        ...createPendingDrainDouble(),
         list: async () =>
           pending
             ? [
@@ -401,6 +408,7 @@ describe('opened completion policies', () => {
     })
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     crypto.pending = {
+      ...createPendingDrainDouble(),
       list: async () => (f.pending() === undefined ? [] : [record]),
       complete: async () => {},
     }

@@ -1,5 +1,7 @@
 import type {
   AnchorSlot,
+  AppDrainExemption,
+  AppDrainNotice,
   BatchBudget,
   CheckpointRecord,
   ControlSnapshot,
@@ -49,6 +51,12 @@ export type AccountedGroupObservation = {
   terminal: boolean | null
 }
 export type EntryReads = {
+  appDrainExemptions(incarnation: number): Promise<Array<AppDrainExemption>>
+  appDrainNotices(): Promise<Array<AppDrainNotice>>
+  appFrameDone(
+    incarnation: number,
+    frame: { id: string; topicID: string; position: string },
+  ): Promise<{ frameID: string; topicID: string; position: string } | null>
   anchor(incarnation: number): Promise<AnchorSlot | null>
   outbox(incarnation: number): Promise<Array<AppOutboxEntry>>
   settlement(incarnation: number, seq: number): Promise<AppSettlementObligation | null>

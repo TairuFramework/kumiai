@@ -18,6 +18,7 @@ import {
   recoveryTrustFor,
   sealRecord,
 } from '@kumiai/mls-rpc/testing'
+import type { PendingAppFrames } from '@kumiai/rpc'
 import {
   type AppCursorStore,
   bindDurableClock,
@@ -28,6 +29,7 @@ import {
 import { createDeterministicAtRestCodec } from '../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { MemoryHostTransaction } from '../../../packages/rpc/test/fixtures/host-db.js'
 import type { StateStore } from './app-lane-e2e.js'
+import { storedPendingDrain } from './fixtures/pending-drain.js'
 
 const members = new WeakMap<StateStore['database'], MemberPersistence>()
 type Commit = Parameters<Parameters<MemoryHostTransaction>[1]>[0]
@@ -69,7 +71,7 @@ export type MemberPersistence = {
   stateStore: StateStore
   completion: HandlerCompletion<MemoryTransaction>
   cursor: AppCursorStore & { stored: AppCursorStore['load'] }
-  pending: {
+  pending: PendingAppFrames & {
     persistOpened(state: Uint8Array, record: PendingAppFrame): Promise<void>
     list(): Promise<Array<PendingAppFrame>>
     complete(id: string): Promise<void>
@@ -100,6 +102,7 @@ export function createMemberPersistence(
   const writes = new AsyncLocalStorage<{
     handle?: GroupHandle
     record?: PendingAppFrame
+    appDrainTransition?: string
     initialising?: boolean
   }>()
   let ready = Promise.resolve()
@@ -223,6 +226,8 @@ export function createMemberPersistence(
             })
           await rows.state.save(plan.record)
         }
+        const transition = writes.getStore()?.appDrainTransition
+        if (transition !== undefined) await rows.pending.adoptTransition(transition)
         if (plan.trust !== null) await stores.trust.save(plan.trust)
         if (plan.checkpoint !== null) {
           await stores.checkpoints.put(plan.checkpoint)
@@ -278,7 +283,9 @@ export function createMemberPersistence(
     database,
     async save(handle, write, context) {
       await ready
-      await writes.run({ handle }, () => base.save(handle, write, context))
+      await writes.run({ handle, appDrainTransition: context?.appDrainTransition }, () =>
+        base.save(handle, write, context),
+      )
     },
     async prepareApp(...args) {
       await ready
@@ -300,6 +307,7 @@ export function createMemberPersistence(
     completion,
     cursor: { ...cursor, stored: cursor.load },
     pending: {
+      ...storedPendingDrain(persistence, key, entry),
       async persistOpened(state: Uint8Array, record: PendingAppFrame) {
         await ready
         const previous = await stateStore.saved()

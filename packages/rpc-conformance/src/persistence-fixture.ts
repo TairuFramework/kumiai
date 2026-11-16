@@ -15,6 +15,11 @@ import type {
 } from './control-store.js'
 import type { ConformanceGroupCrypto, ConformanceUnwrapResult } from './group-crypto.js'
 import type { ConformanceSendAdmission } from './group-mls.js'
+import type {
+  ConformanceAppDrainExemption,
+  ConformanceAppDrainNotice,
+  ConformancePendingDrain,
+} from './pending-group-crypto.js'
 
 export type ConformanceMemberCredential = { id: string; groupID: string }
 export type ConformanceSignedEvent = {
@@ -298,7 +303,13 @@ export type ConformanceIncarnationStores<Position extends string = string> = {
     load(): Promise<ConformanceAnchorSlot | null>
     save(slot: ConformanceAnchorSlot | null): Promise<void>
   }
-  pending: {
+  pending: Omit<ConformancePendingDrain, 'complete'> & {
+    done(frame: {
+      id: string
+      topicID: string
+      position: string
+    }): Promise<{ frameID: string; topicID: string; position: string } | null>
+    adoptTransition(transition: string): Promise<void>
     list(): Promise<Array<ConformanceStoragePendingAppFrame>>
     put(records: Array<ConformanceStoragePendingAppFrame>): Promise<void>
     poison(records: Array<ConformanceAppPoisonRecord>): Promise<void>
@@ -372,6 +383,12 @@ export type ConformanceAccountedGroupObservation<Position extends string = strin
   terminal: boolean | null
 }
 export type ConformanceEntryReads<Position extends string = string> = {
+  appDrainExemptions(incarnation: number): Promise<Array<ConformanceAppDrainExemption>>
+  appDrainNotices(): Promise<Array<ConformanceAppDrainNotice>>
+  appFrameDone(
+    incarnation: number,
+    frame: { id: string; topicID: string; position: string },
+  ): Promise<{ frameID: string; topicID: string; position: string } | null>
   anchor(incarnation: number): Promise<ConformanceAnchorSlot | null>
   outbox(incarnation: number): Promise<Array<ConformanceStorageAppOutboxEntry>>
   settlement(incarnation: number, seq: number): Promise<ConformanceAppSettlementObligation | null>
@@ -441,6 +458,8 @@ export type ConformanceGroupPersistence<
   TTx extends ConformanceGroupTransaction,
   Position extends string = string,
 > = {
+  listAppDrainNotices(groupID: string): Promise<Array<ConformanceAppDrainNotice>>
+  ackAppDrainNotice(groupID: string, id: string): Promise<void>
   load(groupID: string): Promise<ConformanceGroupLifetime | null>
   loadState(key: ConformanceGroupKey): Promise<ConformanceGroupStateRecord | null>
   readEvidence(key: ConformanceGroupKey): Promise<{
@@ -706,7 +725,7 @@ export type ConformanceHandlerCompletion<TTx extends ConformanceGroupTransaction
   ): Promise<void>
 }
 
-export type ConformancePendingAppFrames = {
+export type ConformancePendingAppFrames = ConformancePendingDrain & {
   list(): Promise<Array<ConformanceStoragePendingAppFrame>>
   complete(id: string): Promise<void>
 }
@@ -809,6 +828,7 @@ export type RegistryLeaseFixture = {
 }
 
 export type RegistryCryptoFixture = {
+  clearTransport(): Promise<void>
   key: ConformanceGroupKey
   topicID: string
   senderDID: string

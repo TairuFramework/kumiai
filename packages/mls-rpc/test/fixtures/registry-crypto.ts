@@ -183,6 +183,19 @@ export async function createRegistryCryptoFixture(
   const group = await createRegistryCryptoGroup(mode, id, 2, options)
   const topicID = 'app-topic'
   const result: RegistryCryptoFixture = {
+    async clearTransport() {
+      const groups = group.fixture().device.groups
+      await groups.transition(
+        {
+          groupID: group.key.groupID,
+          mutationID: crypto.randomUUID(),
+          expected: await groups.load(group.key.groupID),
+        },
+        async (stores) => {
+          await stores.incarnation(group.key.incarnation).clearTransport()
+        },
+      )
+    },
     key: group.key,
     topicID,
     senderDID: group.sender.identity.id,
@@ -313,6 +326,11 @@ export async function createRegistryPendingCryptoFixture(
         },
       }
     },
+    failAbandonAfterFirstWrite: () => {
+      group.fixture().armNextWorkFault('after-first-write')
+    },
+    appDrainCursor: (topicID) =>
+      group.fixture().device.groups.ports(group.key).cursor.load(topicID),
     failPersist: (yes) => {
       fail = yes
     },

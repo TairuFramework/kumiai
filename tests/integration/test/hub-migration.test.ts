@@ -53,6 +53,7 @@ import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
 import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { storedPendingDrain } from './fixtures/pending-drain.js'
 import { createVersionedGroupPeer as createGroupPeer } from './fixtures/versioned-peer.js'
 
 const key = { groupID: 'hub-migration-live', incarnation: 1 }
@@ -332,6 +333,7 @@ async function liveOwner(
         },
         openBatch: async (frames) => (await opened()).openBatch(frames),
         pending: {
+          ...storedPendingDrain(fixture.device.groups, current, capability),
           list: () =>
             capability.read(current.groupID, (reads) => reads.pendingFrames(current.incarnation)),
           complete: async (id) => {

@@ -42,6 +42,12 @@ import { sourceCryptoScope } from './source-crypto-commands.js'
 import type { SourceBinding } from './source-executor-types.js'
 import type { ReadableGroupState, RegistryHandleAccess } from './types.js'
 
+function sameKey(
+  a: { groupID: string; incarnation: number },
+  b: { groupID: string; incarnation: number },
+): boolean {
+  return a.groupID === b.groupID && a.incarnation === b.incarnation
+}
 function sameOccurrence(a: PreOpenAppFrameRef, b: PreOpenAppFrameRef): boolean {
   return (
     a.id === b.id && a.topicID === b.topicID && a.segment === b.segment && a.position === b.position
@@ -142,6 +148,7 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
                 const cursor = cursors.get(frame.topicID)
                 if (cursor != null && compareLogPositions(cursor, frame.position) >= 0)
                   return refuse('duplicate')
+                if ((await reads.appFrameDone(n, frame)) !== null) return refuse('duplicate')
                 const earlier = seen.get(frame.id)
                 if (earlier !== undefined)
                   return sameOccurrence(earlier.frame, frame) ? earlier.result : refuse('duplicate')
@@ -316,6 +323,51 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
       return { consumed: results.length, results }
     },
     pending: {
+      async abandon(input) {
+        const owned = copyStoredValue(input)
+        params.assertAvailable()
+        params.assertCurrent()
+        params.assertSourceBinding(owner.sourceBinding)
+        if (!sameKey(owned.exemption.key, owner.key))
+          throw new DisplacedGroupHandleError('Exemption source key mismatch')
+        await capability.run(
+          { groupID: owner.key.groupID, mutationID: crypto.randomUUID() },
+          async (reads) => {
+            params.assertCurrent()
+            return { expected: await reads.lifetime(), value: owned }
+          },
+          async (stores, value) => {
+            params.assertCurrent()
+            params.assertSourceBinding(owner.sourceBinding)
+            await stores.incarnation(n).pending.abandon(value)
+          },
+        )
+      },
+      async exemptions(key) {
+        params.assertAvailable()
+        params.assertCurrent()
+        if (!sameKey(key, owner.key))
+          throw new DisplacedGroupHandleError('Exemption source key mismatch')
+        return await capability.read(owner.key.groupID, async (reads) => {
+          params.assertCurrent()
+          return await reads.appDrainExemptions(n)
+        })
+      },
+      async listAppDrainNotices() {
+        return await capability.read(
+          owner.key.groupID,
+          async (reads) => await reads.appDrainNotices(),
+        )
+      },
+      async ackAppDrainNotice(id) {
+        await capability.run(
+          { groupID: owner.key.groupID, mutationID: crypto.randomUUID() },
+          async (reads) => ({ expected: await reads.lifetime(), value: id }),
+          async (stores, value) => {
+            await stores.incarnation(n).pending.ackAppDrainNotice(value)
+          },
+        )
+      },
       async list() {
         params.assertAvailable()
         try {

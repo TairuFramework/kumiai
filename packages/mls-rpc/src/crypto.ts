@@ -153,7 +153,7 @@ export type GroupCryptoParams = {
   /** Runtime providing platform primitives. Defaults to `createRuntime()`. */
   runtime?: Runtime
   /** Atomic host store for post-open handle state and the pending record. */
-  pending?: {
+  pending?: PendingAppFrames & {
     persistOpened(stagedState: Uint8Array, record: PendingAppFrame): Promise<void>
     list(): Promise<Array<PendingAppFrame>>
     complete(id: string): Promise<void>
@@ -305,6 +305,10 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
       ? {}
       : {
           pending: {
+            abandon: (input) => pending.abandon(input),
+            exemptions: (key) => pending.exemptions(key),
+            listAppDrainNotices: () => pending.listAppDrainNotices(),
+            ackAppDrainNotice: (id) => pending.ackAppDrainNotice(id),
             list: async () => sortPendingAppFrames(await pending.list()),
             complete: (id: string) => pending.complete(id),
           },

@@ -1,4 +1,4 @@
-import { createVersionedDoubles } from '@kumiai/rpc-conformance'
+import { createPendingDrainDouble, createVersionedDoubles } from '@kumiai/rpc-conformance'
 import { versionedDoublesFor } from '@kumiai/rpc-conformance/testing'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -404,6 +404,20 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     })()
   }
   const pending = options.pending
+  if (pending !== undefined && !('abandon' in pending)) {
+    const drain = createPendingDrainDouble({
+      committed: () => {
+        const clock = Reflect.get(pending, durableClockOf) as DurableClock | undefined
+        if (clock !== undefined) versionedDoublesFor(clock)?.externalWrite()
+      },
+    })
+    const persist = pending.persistOpened.bind(pending)
+    Object.assign(pending, drain)
+    pending.persistOpened = async (state, record) => {
+      if (drain.done(record.frame)) throw new Error('Dropped app frame')
+      await persist(state, record)
+    }
+  }
   let durableClock =
     pending == null ? undefined : (Reflect.get(pending, durableClockOf) as DurableClock | undefined)
   if (pending !== undefined && durableClock === undefined) {
@@ -414,6 +428,9 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     if (fixture === undefined) throw new Error('Fake crypto requires a fixture clock')
     pending.persistOpened = fixture.write(pending.persistOpened.bind(pending))
     pending.complete = fixture.write(pending.complete.bind(pending))
+    const drain = pending as typeof pending & PendingAppFrames
+    drain.abandon = fixture.write(drain.abandon.bind(drain))
+    drain.ackAppDrainNotice = fixture.write(drain.ackAppDrainNotice.bind(drain))
     bindDurableClock(fixture.clock, pending)
     durableClock = fixture.clock
   }
@@ -515,6 +532,12 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
       ? {}
       : {
           pending: {
+            abandon: (input) => (pending as typeof pending & PendingAppFrames).abandon(input),
+            exemptions: (key) => (pending as typeof pending & PendingAppFrames).exemptions(key),
+            listAppDrainNotices: () =>
+              (pending as typeof pending & PendingAppFrames).listAppDrainNotices(),
+            ackAppDrainNotice: (id) =>
+              (pending as typeof pending & PendingAppFrames).ackAppDrainNotice(id),
             list: async () => sortPendingAppFrames(await pending.list()),
             complete: (id: string) => pending.complete(id),
           },

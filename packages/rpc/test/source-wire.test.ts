@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { ControlChanges } from '../src/control/types.js'
@@ -420,6 +421,7 @@ test.each([
     pending.push({ ...record, frame: { ...record.frame, id: 'saved-earlier', position: 'Y' } })
   const list = vi.fn(async () => [...pending])
   crypto.pending = {
+    ...createPendingDrainDouble(),
     list,
     complete: async (id) => {
       const index = pending.findIndex((record) => record.frame.id === id)

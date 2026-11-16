@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import type { GroupHandle } from '@kumiai/mls'
-import { asLogPosition } from '@kumiai/rpc'
+import { asLogPosition, digestAppliedCommit } from '@kumiai/rpc'
 import { expect, test, vi } from 'vitest'
 
 import { guardedReplace, type UnmanagedHandleAccess } from '../src/access.js'
@@ -280,8 +280,12 @@ test('one access instance serves both ports and publishes replacement after save
   )
   await buildRealCommit(group)
   const next = group.committer.handle
+  const transition = digestAppliedCommit(next.state.keySchedule.epochAuthenticator)
   await access.replace(next)
-  expect(saved).toHaveBeenCalledWith(next, undefined, { fence: expect.any(Function) })
+  expect(saved).toHaveBeenCalledWith(next, undefined, {
+    fence: expect.any(Function),
+    appDrainTransition: transition,
+  })
   expect(member.handle).toBe(next)
   expect(crypto.epoch()).toBe(Number(next.epoch))
 })

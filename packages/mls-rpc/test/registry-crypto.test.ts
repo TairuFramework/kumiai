@@ -17,6 +17,7 @@ import {
   InvalidAppEntryError,
   type PendingAppFrame,
 } from '@kumiai/rpc'
+import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import { isFrameAhead } from '../../rpc/lib/crypto.js'
@@ -410,6 +411,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const crypto = createGroupCrypto({
           access,
           pending: {
+            ...createPendingDrainDouble(),
             persistOpened: async (_state, record) => {
               if (fail) {
                 fail = false
@@ -458,6 +460,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const crypto = createGroupCrypto({
             access,
             pending: {
+              ...createPendingDrainDouble(),
               persistOpened: async (_state, record) => {
                 records.push(record)
               },

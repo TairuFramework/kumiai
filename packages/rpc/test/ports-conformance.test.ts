@@ -4,6 +4,7 @@ import {
   type ConformanceAppOutbox,
   type ConformanceCryptoMember,
   type ConformanceMLSMember,
+  createPendingDrainDouble,
   createVersionedDoubles,
   testAnchorStoreConformance,
   testAppOutboxConformance,
@@ -115,9 +116,16 @@ testPendingGroupCryptoConformance({
       fail: false,
     }
     const versioned = createVersionedDoubles()
+    const drain = createPendingDrainDouble({
+      key: { groupID: 'pending-group', incarnation: 1 },
+      records: store.records,
+      committed: versioned.externalWrite,
+    })
     const pending = bindDurableClock(versioned.clock, {
+      ...drain,
       persistOpened: versioned.write(async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
+        if (drain.done(record.frame)) throw new Error('Dropped app frame')
         if (store.fail) throw new Error('database unavailable')
         store.state = state.slice()
         store.records.set(record.frame.id, record)
@@ -137,6 +145,8 @@ testPendingGroupCryptoConformance({
       receiver,
       restore: async () =>
         createFakeCrypto({ epoch: 1, localDID: 'did:key:bob', pending, state: store.state }),
+      failAbandonAfterFirstWrite: drain.failAfterFirstWrite,
+      appDrainCursor: drain.cursor,
       failPersist: (yes: boolean) => {
         store.fail = yes
       },

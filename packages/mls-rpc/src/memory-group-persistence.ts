@@ -309,6 +309,20 @@ export function createMemoryGroupCoordinator(params: {
     const incarnation = (incarnation: number) =>
       createUnlockedIncarnationStores({ tx, key: { groupID, incarnation }, atRest })
     const reads: EntryReads = {
+      appDrainExemptions: memoryOperation(
+        tx,
+        async (number: number) =>
+          await incarnation(number).pending.exemptions({ groupID, incarnation: number }),
+      ),
+      appDrainNotices: memoryOperation(
+        tx,
+        async () => await incarnation(1).pending.listAppDrainNotices(),
+      ),
+      appFrameDone: memoryOperation(
+        tx,
+        async (number: number, frame: { id: string; topicID: string; position: string }) =>
+          await incarnation(number).pending.done(frame),
+      ),
       anchor: memoryOperation(
         tx,
         async (number: number) => await incarnation(number).anchor.load(),
@@ -1538,6 +1552,16 @@ export function createMemoryGroupCoordinator(params: {
     }
   }
   const groups: GroupPersistence<MemoryTransaction> = {
+    listAppDrainNotices: (groupID) =>
+      read(groupID, (stores) => stores.incarnation(1).pending.listAppDrainNotices()),
+    ackAppDrainNotice: (groupID, id) =>
+      capability.run(
+        { groupID, mutationID: crypto.randomUUID() },
+        async (reads) => ({ expected: await reads.lifetime(), value: id }),
+        async (stores, value) => {
+          await stores.incarnation(1).pending.ackAppDrainNotice(value)
+        },
+      ),
     load: (groupID) => read(groupID, (stores) => stores.lifetime.load()),
     loadState: (key) =>
       read(key.groupID, (stores) => stores.incarnation(key.incarnation).state.load()),

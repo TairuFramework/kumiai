@@ -1,4 +1,6 @@
 import {
+  type AppDrainExemption,
+  type AppDrainNotice,
   applyChanges,
   type CommitOnceWriteContext,
   type ControlChanges,
@@ -281,6 +283,15 @@ export function createUnlockedIncarnationStores(params: {
   const cursor = table<{ topicID: string; position: string }>('cursor')
   const outbox = table<AppOutboxEntry>('outbox')
   const meta = table<AppSettlementObligation | PersistenceEvent>('meta')
+  const exemptions = table<AppDrainExemption>('app-drain-exemption')
+  const done = table<{ frameID: string; topicID: string; position: string }>('app-drain-done')
+  const notices = memoryRecordTable<AppDrainNotice>({
+    tx,
+    key: { groupID: key.groupID, incarnation: null },
+    namespace: 'app-drain-notice',
+    atRest,
+    requiredOpen: params.requiredOpen,
+  })
   async function active(): Promise<void> {
     const life = await stateStores.lifetime.load()
     if (life?.activeIncarnation !== key.incarnation)
@@ -501,6 +512,67 @@ export function createUnlockedIncarnationStores(params: {
       },
     },
     pending: {
+      async abandon(input) {
+        const { exemption, drop } = copyStoredValue(input)
+        await active()
+        if (
+          !sameStoredValue(exemption.key, key) ||
+          (exemption.scope.kind === 'source' && !sameStoredValue(exemption.scope.key, key))
+        )
+          throw new DisplacedGroupHandleError('Exemption source key mismatch')
+        if (drop !== undefined && !isAppLogPosition(drop.position))
+          throw new GroupStateConflictError('Invalid drop position')
+        if (drop !== undefined) {
+          const earlier = [...(await pending.list()), ...(await poison.list())].some(
+            (row) =>
+              row.frame.topicID === drop.topicID &&
+              compareLogPositions(row.frame.position, drop.position) < 0,
+          )
+          if (earlier)
+            throw new GroupStateConflictError('Drop would skip earlier application records')
+        }
+        const previous = await exemptions.load(exemption.id)
+        const notice = await notices.load(exemption.id)
+        if (
+          (previous !== null && !sameStoredValue(previous, exemption)) ||
+          (notice !== null && !sameStoredValue(notice.exemption, exemption))
+        )
+          throw new GroupStateConflictError('Conflicting app drain exemption')
+        if (previous === null) await exemptions.save(exemption.id, exemption)
+        if (notice === null && previous === null)
+          await notices.save(exemption.id, { id: exemption.id, exemption })
+        if (drop !== undefined) {
+          const doneID = JSON.stringify([drop.topicID, drop.position, drop.frameID])
+          const prior = await done.load(doneID)
+          if (prior !== null && !sameStoredValue(prior, drop))
+            throw new GroupStateConflictError('Conflicting dropped occurrence')
+          await done.save(doneID, drop)
+          pending.remove(drop.frameID)
+          poison.remove(drop.frameID)
+          const locator = await topicLocator(drop.topicID)
+          const covered = await cursor.load(locator)
+          if (covered === null || compareLogPositions(covered.position, drop.position) < 0)
+            await cursor.save(locator, { topicID: drop.topicID, position: drop.position })
+        }
+      },
+      async exemptions(source) {
+        if (!sameStoredValue(source, key))
+          throw new DisplacedGroupHandleError('Exemption source key mismatch')
+        return await exemptions.list()
+      },
+      async listAppDrainNotices() {
+        return await notices.list()
+      },
+      async ackAppDrainNotice(id) {
+        notices.remove(id)
+      },
+      async adoptTransition(transition) {
+        for (const row of await exemptions.list())
+          if (row.transition === transition) exemptions.remove(row.id)
+      },
+      async done(frame) {
+        return await done.load(JSON.stringify([frame.topicID, frame.position, frame.id]))
+      },
       async list() {
         return (await pending.list()).sort(laneOrder)
       },
@@ -707,6 +779,12 @@ export function createIncarnationStores(
       save: memoryOperation(tx, stores.anchor.save, 'side'),
     },
     pending: {
+      abandon: memoryOperation(tx, stores.pending.abandon, 'side'),
+      exemptions: memoryOperation(tx, stores.pending.exemptions),
+      listAppDrainNotices: memoryOperation(tx, stores.pending.listAppDrainNotices),
+      ackAppDrainNotice: memoryOperation(tx, stores.pending.ackAppDrainNotice, 'side'),
+      adoptTransition: memoryOperation(tx, stores.pending.adoptTransition, 'side'),
+      done: memoryOperation(tx, stores.pending.done),
       list: memoryOperation(tx, stores.pending.list),
       put: memoryOperation(tx, stores.pending.put, 'side'),
       poison: memoryOperation(tx, stores.pending.poison, 'side'),

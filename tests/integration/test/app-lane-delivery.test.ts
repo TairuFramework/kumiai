@@ -995,7 +995,9 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
         },
       },
     })
-    await flush(500)
+    await expect
+      .poll(() => seen, { timeout: APP_DELIVERY_TIMEOUT_MS })
+      .toEqual([{ text: 'at epoch one' }, { text: 'mid-walk, at two' }])
 
     expect(bob.handle().epoch).toBe(2n)
     expect(seen).toEqual([{ text: 'at epoch one' }, { text: 'mid-walk, at two' }])

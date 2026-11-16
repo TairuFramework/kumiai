@@ -229,6 +229,18 @@ must write the encoded post-open `ClientState` as the group's handle state **and
 restart, ordered by `(frame.segment, frame.position)` by this port. `complete(id)` clears one
 record and resolves for an unknown id. Deduplicate inserts by `record.frame.id`.
 
+The pending adapter also implements `abandon`, `exemptions`, `listAppDrainNotices` and
+`ackAppDrainNotice`. `abandon` atomically records an `AppDrainExemption` and its full immutable
+`AppDrainNotice`; a drop also records the exact occurrence as done and covers its cursor without
+skipping earlier pending plaintext. Revalidate the source key for decisions. Acknowledgement
+removes only the notice. Transport clearing retains both decisions and notices.
+
+The state persistence callback receives `context.appDrainTransition` on adoption. Delete that
+transition's exemptions in the same write as the new state, retaining its notices. Managed notices
+live at group lifetime: `persistence.listAppDrainNotices(groupID)` and
+`persistence.ackAppDrainNotice(groupID, id)` remain available after incarnation retirement and
+restart. Portable adapters keep notice rows in their pending store.
+
 ```ts
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createGroupPeer } from '@kumiai/rpc'
@@ -256,6 +268,10 @@ const crypto = createGroupCrypto({
         await tx.insertPendingIfAbsent(record.frame.id, record)
       })
     },
+    abandon: (params) => store.abandonAppDrain(params),
+    exemptions: (key) => store.appDrainExemptions(key),
+    listAppDrainNotices: () => store.listAppDrainNotices(groupID),
+    ackAppDrainNotice: (id) => store.ackAppDrainNotice(groupID, id),
     list: () => store.listPending(groupID),
     complete: (id) => store.completePending(id),
   },

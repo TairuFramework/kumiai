@@ -29,6 +29,7 @@ import {
 import {
   createMemoryAppOutbox,
   createMemorySourceWire,
+  createPendingDrainDouble,
   testReceivedAdmissionConformance,
 } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -128,6 +129,7 @@ async function portable(pending = false, separateAccess = false) {
     createGroupCrypto({
       access,
       pending: bindDurableClock(Reflect.get(access, durableClockOf), {
+        ...createPendingDrainDouble(),
         list: async () => [],
         complete: async () => {},
         persistOpened: async () => {},
@@ -288,6 +290,7 @@ test('portable pending storage added during processing requires admission at per
     createGroupCrypto({
       access: f.access,
       pending: bindDurableClock(Reflect.get(f.access, durableClockOf), {
+        ...createPendingDrainDouble(),
         list: async () => [],
         complete: async () => {},
         persistOpened: async () => {},
@@ -936,6 +939,7 @@ test.each(['fenced', 'missing-fence', 'swallowed-refusal'] as const)(
     const cryptoPort = createGroupCrypto({
       access: f.access,
       pending: bindDurableClock(clock, {
+        ...createPendingDrainDouble(),
         list: async () => [],
         complete: async () => {},
         persistOpened: async () => {},

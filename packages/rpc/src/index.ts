@@ -223,11 +223,14 @@ export type {
   PendingRecoveryConfirmationKeyParams,
 } from './crypto.js'
 export {
+  type AppDrainExemption,
+  type AppDrainNotice,
   type AppFrameRef,
   AppFrameStorageError,
   type AppliedRecovery,
   type CommitContext,
   type CommitHeader,
+  type ExemptionScope,
   type ExportSecretResult,
   FrameEpochError,
   type GroupCrypto,

@@ -663,6 +663,15 @@ export function createUnlockedGroupStateStores(params: {
             terminal,
             initialIdentity,
           })
+          if (value.deleted) {
+            for (const namespace of ['app-drain-exemption', 'app-drain-done']) {
+              for (const id of tx.rows[namespace]?.keys() ?? []) {
+                const address = JSON.parse(id)
+                if (address[0] === groupID && address[1] === incarnation)
+                  tx.rows[namespace]?.delete(id)
+              }
+            }
+          }
           row.store(stateBytes)
           metadata.store(metadataBytes)
           captureClosingWrite(memoryTransactionEntry(tx.rows), 'state', incarnation, stateBytes)

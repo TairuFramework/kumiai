@@ -5,6 +5,7 @@ import type {
   AnchorSlot,
   AnchorStore,
   AppCursorStore,
+  AppDrainNotice,
   AppOutbox,
   AppOutboxEntry,
   AppSettlementObligation,
@@ -21,6 +22,7 @@ import type {
   GroupSafetyEvent,
   GroupTransaction,
   PendingAppFrame,
+  PendingAppFrames as PendingAppFramesPort,
   PreOpenAppFrameRef,
   RecoveryUnavailableEvent,
 } from '@kumiai/rpc'
@@ -115,7 +117,13 @@ export type IncarnationStores = {
     apply(changes: ControlChanges, mutationID: string): Promise<void>
   }
   anchor: { load(): Promise<AnchorSlot | null>; save(slot: AnchorSlot | null): Promise<void> }
-  pending: {
+  pending: Omit<PendingAppFramesPort, 'complete'> & {
+    done(frame: {
+      id: string
+      topicID: string
+      position: string
+    }): Promise<{ frameID: string; topicID: string; position: string } | null>
+    adoptTransition(transition: string): Promise<void>
     list(): Promise<Array<PendingAppFrame>>
     put(records: Array<PendingAppFrame>): Promise<void>
     poison(records: Array<AppPoisonRecord>): Promise<void>
@@ -162,6 +170,8 @@ export type GroupTransition = {
 }
 
 export type GroupPersistence<TTx extends GroupTransaction> = {
+  listAppDrainNotices(groupID: string): Promise<Array<AppDrainNotice>>
+  ackAppDrainNotice(groupID: string, id: string): Promise<void>
   load(groupID: string): Promise<GroupLifetime | null>
   loadState(key: GroupKey): Promise<GroupStateRecord | null>
   readEvidence(key: GroupKey): Promise<ControlEvidenceSnapshot>
@@ -353,10 +363,7 @@ export type PersistenceFixture<TPorts> = {
   close(): Promise<void>
 }
 
-export type PendingAppFrames = {
-  list(): Promise<Array<PendingAppFrame>>
-  complete(id: string): Promise<void>
-}
+export type PendingAppFrames = PendingAppFramesPort
 export const MAX_OPEN_BATCH_FRAMES = 64
 export const RECEIVE_SAVE_ATTEMPTS = 3
 

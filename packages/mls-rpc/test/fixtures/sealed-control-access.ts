@@ -113,6 +113,8 @@ export async function createSealedControlAccess(
         },
         write?.expected,
       )
+      if (ctx?.appDrainTransition !== undefined)
+        await rows.pending.adoptTransition(ctx.appDrainTransition)
       if (!fault.skipTrust)
         await stores.trust.save({
           ...trust,
@@ -201,7 +203,12 @@ export async function createSealedControlAccess(
           admission,
         })
         beforeAdopt()
-        await persist(next, write, { submit })
+        await persist(next, write, {
+          submit,
+          appDrainTransition: own
+            ? ownCommitTransition(write)
+            : digestAppliedCommit(next.state.keySchedule.epochAuthenticator),
+        })
         live = restrictCommitAuthoring(next)
         next.confirmAdopted()
         adopted()

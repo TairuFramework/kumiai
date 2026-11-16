@@ -74,3 +74,5 @@ Bound and coalesce deferred recovery confirmations without consuming confirmatio
 Expire them at the recovery deadline, and wake them on drain closure, cancellation and authority changes.
 
 Expose GroupPeer.status() and appDrain() with typed pending-app-drain detail and visible fence-retry backoff.
+
+Add atomic pending app-drain exemptions and self-contained abandonment notices, with host-boundary drain accounting.

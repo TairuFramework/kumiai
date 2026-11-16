@@ -182,7 +182,11 @@ export type StateStore = {
     handle: GroupHandle,
     expected: AppSettlementExpected,
   ): Promise<void>
-  save: (handle: GroupHandle, write?: AdoptionWrite, context?: { fence(): void }) => Promise<void>
+  save: (
+    handle: GroupHandle,
+    write?: AdoptionWrite,
+    context?: { fence(): void; appDrainTransition?: string },
+  ) => Promise<void>
   saveOpened: (state: Uint8Array, ledger: Array<string>) => Promise<void>
   readEvidence(): Promise<ControlEvidenceSnapshot>
   saved: () => Promise<{ state: Uint8Array; ledger: Array<string> } | null>
@@ -384,8 +388,11 @@ export function makeMember(params: MakeMemberParams): Member {
     adopt: bindDurableClock(clock, adoptHandle),
     persist: bindDurableClock(
       clock,
-      (next: GroupHandle, write: AdoptionWrite | undefined, context: { fence(): void }) =>
-        stateStore.save(next, write, context),
+      (
+        next: GroupHandle,
+        write: AdoptionWrite | undefined,
+        context: { fence(): void; appDrainTransition?: string },
+      ) => stateStore.save(next, write, context),
     ),
   })
   operationStores.set(access, stateStore)

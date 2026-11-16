@@ -97,6 +97,10 @@ export const handlerCompletionHostMembers = {
 } as const satisfies HostMembers<HandlerCompletion<GroupTransaction>>
 
 export const pendingFrameHostMembers = {
+  abandon: 'host',
+  exemptions: 'host',
+  listAppDrainNotices: 'host',
+  ackAppDrainNotice: 'host',
   list: 'host',
   complete: 'host',
 } as const satisfies HostMembers<PendingAppFrames>

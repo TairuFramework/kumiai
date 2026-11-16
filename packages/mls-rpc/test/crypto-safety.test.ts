@@ -4,6 +4,7 @@ import {
   PeerRemovedError,
   type SendAdmission,
 } from '@kumiai/rpc'
+import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { UnmanagedHandleAccess } from '../src/access.js'
@@ -51,6 +52,7 @@ async function fixture() {
   const staged = vi.spyOn(member.handle, 'decryptStaged')
   const exporter = vi.spyOn(member.handle, 'exportSecret')
   const pending = {
+    ...createPendingDrainDouble(),
     persistOpened: vi.fn(async () => {}),
     list: async () => [],
     complete: async () => {},

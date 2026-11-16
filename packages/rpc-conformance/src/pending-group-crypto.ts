@@ -1,12 +1,48 @@
 import { describe, expect, test } from 'vitest'
 
 import type { ConformanceGroupCrypto, ConformanceUnwrapResult } from './group-crypto.js'
+import { cloneValue } from './memory-control-store.js'
 import type {
   ConformanceGroupTransaction,
   ConformancePreOpenAppFrameRef,
   ConformanceStorageAppFrameRef,
   ConformanceStoragePendingAppFrame,
 } from './persistence-fixture.js'
+
+export type ConformanceExemptionScope =
+  | {
+      kind: 'topics'
+      topics: Array<{
+        protocol: string
+        topicID: string
+        after: string | null
+        targetHead: string | null
+      }>
+    }
+  | { kind: 'occurrence'; topicID: string; position: string; frameID: string }
+  | { kind: 'unbounded'; topicID: string; after: string | null }
+  | { kind: 'source'; key: { groupID: string; incarnation: number } }
+export type ConformanceAppDrainExemption = {
+  id: string
+  key: { groupID: string; incarnation: number }
+  transition: string
+  scope: ConformanceExemptionScope
+  cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame'
+  at: number
+}
+export type ConformanceAppDrainNotice = { id: string; exemption: ConformanceAppDrainExemption }
+export type ConformancePendingDrain = {
+  abandon(params: {
+    exemption: ConformanceAppDrainExemption
+    drop?: { frameID: string; topicID: string; position: string }
+  }): Promise<void>
+  exemptions(key: {
+    groupID: string
+    incarnation: number
+  }): Promise<Array<ConformanceAppDrainExemption>>
+  listAppDrainNotices(): Promise<Array<ConformanceAppDrainNotice>>
+  ackAppDrainNotice(id: string): Promise<void>
+}
 
 export type ConformanceAppFrameRef = ConformanceStorageAppFrameRef
 export type ConformancePendingAppFrame = ConformanceStoragePendingAppFrame
@@ -77,7 +113,7 @@ export type PendingCrypto = Omit<ConformanceGroupCrypto, 'unwrap'> & {
   unwrap(
     params: PendingCryptoUnwrapParams,
   ): ConformanceUnwrapResult | Promise<ConformanceUnwrapResult>
-  pending: {
+  pending: ConformancePendingDrain & {
     list(): Promise<Array<ConformancePendingAppFrame>>
     complete(id: string): Promise<void>
   }
@@ -89,6 +125,8 @@ export type PendingCryptoFixture = {
   receiver: PendingCrypto
   /** Construct a new port over the saved state and the same pending-record store. */
   restore(): Promise<PendingCrypto>
+  failAbandonAfterFirstWrite(): void
+  appDrainCursor(topicID: string): Promise<string | null>
   failPersist(yes: boolean): void
   saveHandle(): Promise<void>
   /** Make an otherwise valid frame resolve without an authenticated sender. */
@@ -173,6 +211,110 @@ async function refuses(call: () => unknown): Promise<void> {
 export function testPendingGroupCryptoConformance(params: PendingCryptoConformanceParams): void {
   const { label, createFixture, isStorageError } = params
   describe(`GroupCrypto pending conformance — ${label}`, () => {
+    test('abandon, exemptions and self-contained notices survive restart; ack removes only the notice', async () => {
+      const fixture = await createFixture('app-drain-notice')
+      const pending = fixture.receiver.pending
+      expect(pending).toHaveProperty('abandon', expect.any(Function))
+      const key = reference(fixture, new Uint8Array(), 'key')
+      const row: ConformanceAppDrainExemption = {
+        id: 'give-up',
+        key: { groupID: key.groupID, incarnation: key.incarnation },
+        transition: 'transition',
+        scope: { kind: 'unbounded', topicID: 'app-topic', after: null },
+        cause: 'abandon',
+        at: 17,
+      }
+      const expected = cloneValue(row)
+      const clock = fixture.receiver.durableClock
+      if (clock === undefined) throw new Error('Missing pending durable clock')
+      const before = clock.current()
+      await pending.exemptions(expected.key)
+      await pending.listAppDrainNotices()
+      expect(clock.current()).toBe(before)
+      await pending.abandon({ exemption: row })
+      expect(clock.current()).toBeGreaterThan(before)
+      await pending.abandon({ exemption: row })
+      row.scope = { kind: 'source', key: row.key }
+      const restoredCrypto = await fixture.restore()
+      const restored = restoredCrypto.pending
+      const restoredClock = restoredCrypto.durableClock
+      if (restoredClock === undefined) throw new Error('Missing restored pending durable clock')
+      expect(await restored.exemptions(expected.key)).toEqual([expected])
+      const notices = await restored.listAppDrainNotices()
+      expect(notices).toEqual([{ id: 'give-up', exemption: expected }])
+      if (notices[0] !== undefined) notices[0].exemption.at = 99
+      expect(await restored.listAppDrainNotices()).toEqual([{ id: 'give-up', exemption: expected }])
+      await expect(restored.abandon({ exemption: { ...expected, at: 99 } })).rejects.toThrow()
+      const otherKey = { ...expected.key, incarnation: expected.key.incarnation + 1 }
+      await expect(restored.exemptions(otherKey)).rejects.toThrow()
+      await expect(
+        restored.abandon({ exemption: { ...expected, id: 'wrong-source', key: otherKey } }),
+      ).rejects.toThrow()
+      const beforeAck = restoredClock.current()
+      await restored.ackAppDrainNotice('missing')
+      await restored.ackAppDrainNotice(expected.id)
+      expect(restoredClock.current()).toBeGreaterThan(beforeAck)
+      await restored.ackAppDrainNotice(expected.id)
+      expect(await restored.listAppDrainNotices()).toEqual([])
+      expect(await restored.exemptions(expected.key)).toEqual([expected])
+    })
+
+    test('an oversized drop position refuses before any exemption or notice is saved', async () => {
+      const fixture = await createFixture('app-drain-invalid-drop')
+      const pending = fixture.receiver.pending
+      const ref = reference(fixture, new Uint8Array(), 'invalid-drop', 1, 'x'.repeat(65))
+      const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+      const drop = { frameID: ref.id, topicID: ref.topicID, position: ref.position }
+      const exemption: ConformanceAppDrainExemption = {
+        id: 'invalid-drop',
+        key,
+        transition: 'transition',
+        scope: { kind: 'occurrence', ...drop },
+        cause: 'drop-frame',
+        at: 17,
+      }
+      await expect(pending.abandon({ exemption, drop })).rejects.toThrow()
+      expect(await pending.exemptions(key)).toEqual([])
+      expect(await pending.listAppDrainNotices()).toEqual([])
+    })
+
+    test('abandon rolls back both rows and drop coverage after a fault following the first row write', async () => {
+      const fixture = await createFixture('app-drain-atomic')
+      const pending = fixture.receiver.pending
+      expect(pending).toHaveProperty('abandon', expect.any(Function))
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'dropped') })
+      const ref = reference(fixture, sealed, 'drop', 1, '000000000002')
+      const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+      const row: ConformanceAppDrainExemption = {
+        id: 'drop',
+        key,
+        transition: 'transition',
+        scope: {
+          kind: 'occurrence',
+          topicID: ref.topicID,
+          position: ref.position,
+          frameID: ref.id,
+        },
+        cause: 'drop-frame',
+        at: 17,
+      }
+      const drop = { frameID: ref.id, topicID: ref.topicID, position: ref.position }
+      fixture.failAbandonAfterFirstWrite()
+      await expect(pending.abandon({ exemption: row, drop })).rejects.toThrow()
+      expect(await pending.exemptions(key)).toEqual([])
+      expect(await pending.listAppDrainNotices()).toEqual([])
+      expect(await fixture.appDrainCursor(ref.topicID)).toBeNull()
+      // Rollback must leave the ciphertext openable, including its done marker.
+      await fixture.receiver.unwrap({ bytes: sealed, frame: ref })
+      await pending.abandon({ exemption: row, drop })
+      expect(await pending.list()).toEqual([])
+      expect(await fixture.appDrainCursor(ref.topicID)).toBe(ref.position)
+      const restored = await fixture.restore()
+      await refuses(() => restored.unwrap({ bytes: sealed, frame: ref }))
+      expect(await restored.pending.exemptions(key)).toEqual([row])
+      expect(await restored.pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+    })
+
     test('every durable open, completion and external host write moves the clock on commit; reads and rollback do not', async () => {
       const fixture = await createFixture('durable-clock')
       const clock = fixture.receiver.durableClock

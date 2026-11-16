@@ -1,0 +1,102 @@
+import { cloneValue } from './memory-control-store.js'
+import type {
+  ConformanceAppDrainExemption,
+  ConformanceAppDrainNotice,
+  ConformancePendingDrain,
+} from './pending-group-crypto.js'
+
+/** In-memory atomic pending-store participant for portable consumer fixtures. */
+export function createPendingDrainDouble(
+  params: {
+    key?: { groupID: string; incarnation: number }
+    records?: Map<string, { frame: { topicID: string; position: string } }>
+    committed?(): void
+  } = {},
+) {
+  let exemptions = new Map<string, ConformanceAppDrainExemption>()
+  const notices = new Map<string, ConformanceAppDrainNotice>()
+  const done = new Map<string, { frameID: string; topicID: string; position: string }>()
+  const cursors = new Map<string, string>()
+  let fail = false
+  const port: ConformancePendingDrain = {
+    async abandon(input) {
+      const { exemption, drop } = cloneValue(input)
+      if (
+        params.key === undefined ||
+        exemption.key.groupID !== params.key.groupID ||
+        exemption.key.incarnation !== params.key.incarnation
+      )
+        throw new Error('Exemption source key mismatch')
+      const previous = exemptions.get(exemption.id)
+      const notice = notices.get(exemption.id)
+      if (
+        (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(exemption)) ||
+        (notice !== undefined && JSON.stringify(notice.exemption) !== JSON.stringify(exemption))
+      )
+        throw new Error('Conflicting app drain exemption')
+      if (
+        exemption.scope.kind === 'source' &&
+        JSON.stringify(exemption.scope.key) !== JSON.stringify(exemption.key)
+      )
+        throw new Error('Exemption source key mismatch')
+      if (drop !== undefined && params.records === undefined)
+        throw new Error('Drop requires atomic pending-record participant')
+      if (drop !== undefined && (drop.position.length === 0 || drop.position.length > 64))
+        throw new Error('Invalid drop position')
+      if (
+        drop !== undefined &&
+        [...(params.records?.values() ?? [])].some(
+          (row) => row.frame.topicID === drop.topicID && row.frame.position < drop.position,
+        )
+      )
+        throw new Error('Drop would skip earlier application records')
+      const staged = new Map(exemptions)
+      staged.set(exemption.id, exemption)
+      if (fail) {
+        fail = false
+        throw new Error('Fault after first row write')
+      }
+      exemptions = staged
+      if (previous === undefined) notices.set(exemption.id, { id: exemption.id, exemption })
+      if (drop !== undefined) {
+        done.set(JSON.stringify([drop.topicID, drop.position, drop.frameID]), drop)
+        params.records?.delete(drop.frameID)
+        const cursor = cursors.get(drop.topicID)
+        if (cursor === undefined || cursor < drop.position) cursors.set(drop.topicID, drop.position)
+      }
+      params.committed?.()
+    },
+    async exemptions(key) {
+      if (
+        params.key === undefined ||
+        key.groupID !== params.key.groupID ||
+        key.incarnation !== params.key.incarnation
+      )
+        throw new Error('Exemption source key mismatch')
+      return cloneValue(
+        [...exemptions.values()].filter(
+          (row) => row.key.groupID === key.groupID && row.key.incarnation === key.incarnation,
+        ),
+      )
+    },
+    async listAppDrainNotices() {
+      return cloneValue([...notices.values()])
+    },
+    async ackAppDrainNotice(id) {
+      if (notices.delete(id)) params.committed?.()
+    },
+  }
+  return {
+    ...port,
+    done: (frame: { id: string; topicID: string; position: string }) =>
+      done.has(JSON.stringify([frame.topicID, frame.position, frame.id])),
+    cursor: async (topicID: string) => cursors.get(topicID) ?? null,
+    failAfterFirstWrite: () => {
+      fail = true
+    },
+    /** Called in the fixture's adopting write, before publication of its new state. */
+    adoptTransition(transition: string) {
+      for (const [id, row] of exemptions) if (row.transition === transition) exemptions.delete(id)
+    },
+  }
+}

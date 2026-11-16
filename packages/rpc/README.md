@@ -255,6 +255,12 @@ transaction as the new MLS state and control changes. At startup, anchor repair 
 epoch's exporter before replay or delivery. If a host advances past that target outside the peer,
 the exporter is gone and a confirmed forced rejoin is required before app sends resume.
 
+`PendingAppFrames` provides atomic app-drain `abandon`, source-key `exemptions`,
+`listAppDrainNotices` and `ackAppDrainNotice`. Decisions bind a key and transition;
+self-contained notices retain the full payload until acknowledged, independently of adoption.
+Drop decisions co-write done markers and cursor coverage. Adoption removes matching exemptions
+in its state transaction. These persistence operations are available for host give-up orchestration.
+
 App-frame AAD is `[0x01, intent, ...UTF8(topicID)]`, where intent is `0x01` for log and `0x00`
 for ephemeral. `frameAAD` reads this cleartext routing hint; only `unwrap` with the full expected
 AAD authenticates it. Old bare-topic AAD fails to open, so mixed 0.9/0.10 app peers are

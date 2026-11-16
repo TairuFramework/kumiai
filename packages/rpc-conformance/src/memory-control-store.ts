@@ -66,7 +66,7 @@ function upsertRows<Row, Key>(
   }
 }
 
-function cloneValue<TValue>(value: TValue): TValue {
+export function cloneValue<TValue>(value: TValue): TValue {
   if (value instanceof Uint8Array) return Uint8Array.from(value) as TValue
   if (Array.isArray(value)) return value.map(cloneValue) as TValue
   if (value !== null && typeof value === 'object') {

@@ -13,6 +13,7 @@ import {
   checkpointHostMembers,
   createHostBoundary,
   peerHostFields,
+  pendingFrameHostMembers,
   pendingRecoveryHostMembers,
   recoveryRequestHostParameters,
   wrapPeerHost,
@@ -864,3 +865,29 @@ test('completion classification preserves key access and drains complete and tra
     expect(drained).toBe(true)
   }
 })
+
+test.each(['abandon', 'exemptions', 'listAppDrainNotices', 'ackAppDrainNotice'] as const)(
+  'pending app drain host operation drains and fences disposal: %s',
+  async (name) => {
+    expect(pendingFrameHostMembers).toHaveProperty(name, 'host')
+    const boundary = createHostBoundary()
+    const pause = gate()
+    const host = wrapPeerHost(boundary, {
+      crypto: { pending: { [name]: async () => pause.promise } },
+    })
+    const operation = Reflect.get(host.crypto.pending, name) as () => Promise<void>
+    const pending = operation()
+    boundary.close()
+    let drained = false
+    const draining = boundary.drained(Promise.resolve()).then(() => {
+      drained = true
+    })
+    await Promise.resolve()
+    expect(drained).toBe(false)
+    pause.release()
+    await pending
+    await draining
+    expect(drained).toBe(true)
+    expect(operation).toThrow(PeerDisposedError)
+  },
+)

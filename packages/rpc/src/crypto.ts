@@ -294,7 +294,42 @@ export type PendingAppFrame = {
   idempotencyKey: string
 }
 
+export type ExemptionScope =
+  | {
+      kind: 'topics'
+      topics: Array<{
+        protocol: string
+        topicID: string
+        after: string | null
+        targetHead: string | null
+      }>
+    }
+  | { kind: 'occurrence'; topicID: string; position: string; frameID: string }
+  | { kind: 'unbounded'; topicID: string; after: string | null }
+  | { kind: 'source'; key: GroupKey }
+
+export type AppDrainExemption = {
+  id: string
+  key: GroupKey
+  transition: string
+  scope: ExemptionScope
+  cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame'
+  at: number
+}
+
+/** Owed independently of the decision's adoption or incarnation retirement. */
+export type AppDrainNotice = { id: string; exemption: AppDrainExemption }
+
 export type PendingAppFrames = {
+  /** Atomically save the decision, immutable notice and optional done/cursor coverage. */
+  abandon(params: {
+    exemption: AppDrainExemption
+    drop?: { frameID: string; topicID: string; position: string }
+  }): Promise<void>
+  exemptions(key: GroupKey): Promise<Array<AppDrainExemption>>
+  /** Managed notices remain available after source retirement. Ack removes only the notice. */
+  listAppDrainNotices(): Promise<Array<AppDrainNotice>>
+  ackAppDrainNotice(id: string): Promise<void>
   /** Every saved, uncompleted record in (segment, position) order. */
   list(): Promise<Array<PendingAppFrame>>
   /** Unknown IDs resolve successfully. */

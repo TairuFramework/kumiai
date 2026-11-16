@@ -24,6 +24,7 @@ import {
   durableClockOf,
   type PendingAppFrame,
 } from '@kumiai/rpc'
+import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
@@ -31,6 +32,7 @@ import { retainsKnownEffects } from '../../src/access.js'
 import type { SaveControlBuild } from '../../src/control-build.js'
 import { controlCompatible } from '../../src/control-compat.js'
 import { decodeControlJournal, ownCommitTransition } from '../../src/control-journal.js'
+import type { GroupCryptoParams } from '../../src/crypto.js'
 import { admitHandleEviction } from '../../src/eviction-report.js'
 import { sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
@@ -63,6 +65,10 @@ export type StoredRow = {
  * serialised, which orders an earlier save ahead of a later open.
  */
 export type TransactionalStore = {
+  abandon(
+    input: Parameters<ReturnType<typeof createPendingDrainDouble>['abandon']>[0],
+  ): Promise<void>
+  drain: ReturnType<typeof createPendingDrainDouble>
   checkpoints: CheckpointStore
   control: ControlStore
   saveBuilt: SaveControlBuild
@@ -74,6 +80,7 @@ export type TransactionalStore = {
     record?: PendingAppFrame,
     write?: AdoptionWrite,
     fence?: () => void,
+    appDrainTransition?: string,
   ): Promise<void>
   records: Map<string, PendingAppFrame>
   /** Resolves once every write issued so far has settled: a read after it sees them. */
@@ -131,6 +138,7 @@ function storeOver(
   initial: StoredRow,
   records: Map<string, PendingAppFrame>,
   counter: { version: number; clock?: DurableClock } = { version: 0 },
+  retainedDrain?: ReturnType<typeof createPendingDrainDouble>,
 ): TransactionalStore {
   let row = initial
   counter.clock ??= { current: () => counter.version }
@@ -147,6 +155,15 @@ function storeOver(
     }
   }
   const key = { groupID: identityOf(initial.state).groupID, incarnation: 1 }
+  const drain =
+    retainedDrain ??
+    createPendingDrainDouble({
+      key,
+      records,
+      committed: () => {
+        counter.version++
+      },
+    })
   const queue = <TValue>(work: () => Promise<TValue>): Promise<TValue> => {
     const saving = tail.then(work)
     tail = saving.then(
@@ -156,6 +173,12 @@ function storeOver(
     return saving
   }
   const store: TransactionalStore = {
+    drain,
+    abandon: (input) =>
+      queue(async () => {
+        await store.beforeWrite?.()
+        await drain.abandon(input)
+      }),
     checkpoints: {
       async load(id) {
         await tail
@@ -325,9 +348,10 @@ function storeOver(
         },
         records,
         counter,
+        drain,
       )
     },
-    save: (expected, state, ledger, record, write, fence) => {
+    save: (expected, state, ledger, record, write, fence, appDrainTransition) => {
       const saving = tail.then(async () => {
         await store.beforeWrite?.()
         if (row.revision !== expected) throw new RevisionConflictError(expected, row.revision)
@@ -405,6 +429,7 @@ function storeOver(
           next.anchorSlot.pending.landed = true
         }
         fence?.()
+        if (appDrainTransition !== undefined) drain.adoptTransition(appDrainTransition)
         row = next
         counter.version++
         if (record != null && !store.records.has(record.frame.id)) {
@@ -422,11 +447,7 @@ function storeOver(
 
 export type TransactionalAccess = {
   access: UnmanagedHandleAccess
-  pending: {
-    persistOpened(stagedState: Uint8Array, record: PendingAppFrame): Promise<void>
-    list(): Promise<Array<PendingAppFrame>>
-    complete(id: string): Promise<void>
-  }
+  pending: NonNullable<GroupCryptoParams['pending']>
   live(): GroupHandle
 }
 
@@ -573,6 +594,7 @@ export async function createTransactionalAccess(
                   return Reflect.get(store, durableClockOf).current()
                 },
               }),
+            ctx?.appDrainTransition,
           )
         }
         let saved = false
@@ -654,6 +676,9 @@ export async function createTransactionalAccess(
                 return Reflect.get(store, durableClockOf).current()
               },
             }),
+          own
+            ? ownCommitTransition(write)
+            : digestAppliedCommit(installed.state.keySchedule.epochAuthenticator),
         )
         publish(installed, row.revision + 1)
         next.confirmAdopted()
@@ -694,8 +719,12 @@ export async function createTransactionalAccess(
   return {
     access: bindDurableClock(clock, access),
     pending: bindDurableClock(clock, {
-      persistOpened: (state, record) =>
-        store.save(openRevision, state, store.snapshot().ledger, record),
+      ...store.drain,
+      abandon: (input) => store.abandon(input),
+      persistOpened: (state, record) => {
+        if (store.drain.done(record.frame)) return Promise.reject(new Error('Dropped app frame'))
+        return store.save(openRevision, state, store.snapshot().ledger, record)
+      },
       list: async () => [...store.records.values()],
       complete: (id) => store.complete(id),
     }),

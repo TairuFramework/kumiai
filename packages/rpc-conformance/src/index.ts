@@ -201,6 +201,7 @@ export {
   type OwnershipPhasesConformanceParams,
   testOwnershipPhasesConformance,
 } from './ownership-phases.js'
+export { createPendingDrainDouble } from './pending-drain-double.js'
 export type {
   ConformanceDurableHandler,
   ConformanceGroupHandlerMetadata,

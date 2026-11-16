@@ -38,6 +38,7 @@ import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
 import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
+import { storedPendingDrain } from './fixtures/pending-drain.js'
 import { createVersionedGroupPeerWithControlWalk as createGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 for (const transactional of [false, true]) {
@@ -218,6 +219,7 @@ async function startPeerOwner(
         },
         openBatch: async (frames) => (await opened()).openBatch(frames),
         pending: {
+          ...storedPendingDrain(fixture.device.groups, key, capability),
           list: () => capability.read(key.groupID, (reads) => reads.pendingFrames(key.incarnation)),
           complete: async (id) => {
             await options.completion.complete([id])

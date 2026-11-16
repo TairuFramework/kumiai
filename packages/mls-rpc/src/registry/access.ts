@@ -721,6 +721,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         signal: input.signal,
         run: async (budget) => {
           const submitHooks: Array<SubmitHook> = []
+          const adoptedTransitions = new Set<string>()
           let preparedResult: { value: Awaited<ReturnType<typeof input.prepare>> } | undefined
           let readResult: ControlReadResult<unknown> | undefined
           try {
@@ -728,6 +729,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
               { groupID: owner.key.groupID, mutationID: null },
               async (reads) => {
                 submitHooks.length = 0
+                adoptedTransitions.clear()
                 params.assertAvailable()
                 assertSafety()
                 if (input.signal?.aborted) throw input.signal.reason
@@ -785,6 +787,8 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 ) => {
                   assertActive()
                   assertMutationID(proposed)
+                  if (ctx?.appDrainTransition !== undefined)
+                    adoptedTransitions.add(ctx.appDrainTransition)
                   if (ctx?.submit !== undefined) submitHooks.push(ctx.submit)
                   const captured = await relinquishSend(next, ctx)
                   const candidate = sourceScope.protect(
@@ -816,6 +820,11 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                     destination = sourceScope.protect(result)
                     retainsKnownEffects(destination)(handle)
                     if (own) await handle.carryReceiveProgress(destination)
+                    adoptedTransitions.add(
+                      own
+                        ? ownCommitTransition(proposed)
+                        : digestAppliedCommit(destination.state.keySchedule.epochAuthenticator),
+                    )
                     const submit = admitHandleEviction({
                       access: local,
                       key: owner.key,
@@ -1176,6 +1185,8 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                       prepared.checkpoint,
                       true,
                     )
+                  for (const transition of adoptedTransitions)
+                    await target.pending.adoptTransition(transition)
                   for (const change of prepared.changes.slice(prefix)) await applyControl(change)
                   if (prepared.anchorChanged && prepared.anchor !== null)
                     await target.anchor.save(prepared.anchor)

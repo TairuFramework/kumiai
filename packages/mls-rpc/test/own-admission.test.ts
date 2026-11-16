@@ -8,6 +8,7 @@ import {
   durableClockOf,
 } from '@kumiai/rpc'
 import {
+  createPendingDrainDouble,
   testOwnAdmissionConformance,
   testReplacementAdmissionConformance,
 } from '@kumiai/rpc-conformance'
@@ -116,6 +117,7 @@ async function replacement(mode: 'real-mls' | 'double' = 'real-mls') {
   createGroupCrypto({
     access,
     pending: bindDurableClock(Reflect.get(access, durableClockOf), {
+      ...createPendingDrainDouble(),
       list: async () => [],
       complete: async () => {},
       persistOpened: async () => {},

@@ -62,6 +62,7 @@ import {
 
 import { createDeterministicAtRestCodec } from '../../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { HttpHub } from './http-hub.js'
+import { storedPendingDrain } from './pending-drain.js'
 import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js'
 
 type Received = { id: string; text: string; epoch: number; incarnation: number; senderDID: string }
@@ -346,6 +347,7 @@ export async function createHttpMember(params: {
                   return epoch == null ? null : Number(epoch)
                 },
                 pending: bindDurableClock(clock, {
+                  ...storedPendingDrain(device.groups, current),
                   list: () =>
                     db.transact({ groupID: current.groupID, devicePackages: false }, async (tx) =>
                       createIncarnationStores({ tx, key: current, atRest }).pending.list(),
