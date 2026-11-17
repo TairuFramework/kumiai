@@ -24,6 +24,7 @@ import type {
 } from '../entry-capability.js'
 import { entryReadsAttempt } from '../entry-capability.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
+import { type OwnerAttempt, ownerAttemptFenceRefused } from '../owner-queue.js'
 import {
   GroupStateConflictError,
   GroupStateUncertainError,
@@ -711,6 +712,8 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
     work: (stores: GroupStores<TTx>, prepared: P) => Promise<T>,
     effects?: (stores: GroupStores<TTx>, prepared: P, result: T) => Promise<void>,
   ): Promise<T> {
+    let closingPreparation: ClosingPreparation | undefined
+    let closingAttempt: OwnerAttempt | undefined
     let proof: OwnProof | undefined
     let mutationID = request.mutationID
     try {
@@ -722,6 +725,8 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
           proof = register(prepared.value)
           const value = prepared.value as { record?: ReadableGroupState }
           if (value.record?.terminal && !owner.value.record.terminal) {
+            closingPreparation = closing
+            closingAttempt = entryReadsAttempt(reads)
             prepared = await closing.freeze({
               source: owner.key,
               reason: 'terminal',
@@ -737,6 +742,13 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
       if (proof !== undefined) await settle(proof, 'committed')
       return result
     } catch (error) {
+      if (
+        closingAttempt !== undefined &&
+        ownerAttemptFenceRefused(closingAttempt) &&
+        closingPreparation !== undefined &&
+        mutationID !== null
+      )
+        closingPreparation.discard(mutationID)
       if (proof !== undefined) {
         if (!(error instanceof StorageOutcomeUnknownError)) await settle(proof, 'rolled-back')
         else if (mutationID !== null) {

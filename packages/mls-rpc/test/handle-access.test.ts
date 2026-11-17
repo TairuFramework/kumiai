@@ -284,6 +284,7 @@ test('one access instance serves both ports and publishes replacement after save
   await access.replace(next)
   expect(saved).toHaveBeenCalledWith(next, undefined, {
     fence: expect.any(Function),
+    submit: { validate: expect.any(Function), close: expect.any(Function) },
     appDrainTransition: transition,
   })
   expect(member.handle).toBe(next)

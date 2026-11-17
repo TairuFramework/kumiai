@@ -4,7 +4,7 @@ import { PeerRemovedError } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createLedgerEntrySlot } from '../src/mls.js'
-import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
+import { DisplacedGroupHandleError, StorageOutcomeUnknownError } from '../src/persistence-errors.js'
 import type { RecoveryBindingRequest } from '../src/recovery.js'
 import * as Recovery from '../src/recovery.js'
 import * as Codec from '../src/recovery-codec.js'
@@ -222,8 +222,16 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         entrySlot: createLedgerEntrySlot(),
       })
       const candidate = await s.managed()
-      s.f.armWorkFault(s.params.write.mutationID, 'after-first-write')
-      await expect(s.switchCandidate(candidate)).rejects.toThrow()
+      const fault = s.f.armWorkFault(s.params.write.mutationID, 'pending')
+      const switching = s.switchCandidate(candidate).catch((error: unknown) => error)
+      await Promise.race([
+        fault.rejected,
+        switching.then((error) => {
+          throw error ?? new Error('Missing pending switch')
+        }),
+      ])
+      await fault.finish('rollback')
+      expect(await switching).toBeInstanceOf(StorageOutcomeUnknownError)
       await expect(port.exportRecoverySecret()).rejects.toThrow()
       expect((await s.source.control.admit(s.key, 'recovery')).generation).not.toBe(
         s.binding.generation,
@@ -465,8 +473,16 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
     const restore = vi.spyOn(Mls, 'restoreGroup')
     try {
       const candidate = await s.managed()
-      s.f.armWorkFault(s.params.write.mutationID, 'after-first-write')
-      await expect(s.switchCandidate(candidate)).rejects.toThrow()
+      const fault = s.f.armWorkFault(s.params.write.mutationID, 'pending')
+      const switching = s.switchCandidate(candidate).catch((error: unknown) => error)
+      await Promise.race([
+        fault.rejected,
+        switching.then((error) => {
+          throw error ?? new Error('Missing pending switch')
+        }),
+      ])
+      await fault.finish('rollback')
+      expect(await switching).toBeInstanceOf(StorageOutcomeUnknownError)
       const original = s.binding.generation
       const fresh = (await s.source.control.admit(s.key, 'recovery')).generation
       expect(fresh).not.toBe(original)

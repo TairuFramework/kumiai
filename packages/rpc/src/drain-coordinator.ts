@@ -56,6 +56,7 @@ export type DrainCoordinator = {
   drop(frame: { frameID: string; topicID: string; position: string }): Promise<void>
   context(): AdmissionContext
   yielded(report: EvictionReport): void
+  retrySubmission(report: EvictionReport, error: unknown): void
   retryNow(): void
   detail(): PendingAppDrain | null
   onSettled(listener: () => void): () => void
@@ -943,6 +944,14 @@ export function createDrainCoordinator(params: {
       select(report)
       waiting = true
       if (timer === undefined) void run()
+    },
+    retrySubmission: (report, error) => {
+      if (disposed) return
+      select(report)
+      durableChanged()
+      lastError = error
+      schedule(backoff)
+      backoff = Math.min(backoff * 2, 15_000)
     },
     retryNow: () => {
       if (disposed) return

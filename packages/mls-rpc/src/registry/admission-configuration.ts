@@ -11,6 +11,7 @@ export type AdmissionExecution = {
   admission?: AdmissionContext
   submit?: SubmitHook
   lease?: QuiesceLease
+  fenceRefused?: () => boolean
 }
 
 const admissions = new WeakMap<object, AdmissionExecution>()

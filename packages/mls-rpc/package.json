@@ -43,6 +43,7 @@
     "@kumiai/mls-hub": "workspace:^",
     "@kumiai/rpc": "workspace:^",
     "@noble/ciphers": "catalog:",
+    "@sozai/async": "catalog:",
     "@sozai/codec": "catalog:",
     "@sozai/log": "catalog:",
     "@sozai/runtime": "catalog:",

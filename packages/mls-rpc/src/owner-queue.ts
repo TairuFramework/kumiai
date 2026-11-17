@@ -53,7 +53,7 @@ export type OwnerEntry = {
   backendSettled(): Promise<void>
   release(): void
   assertWrite(target: WriteTarget): void
-  afterRelease(fn: () => void): void
+  afterRelease(fn: () => void, options?: { onRollback: true }): void
   onSubmit(hook: SubmitHook): void
   onCommit(fn: () => void): void
   onRollback(fn: () => void): void
@@ -297,6 +297,7 @@ export function createOwnerQueues(options?: {
       let closing: Promise<void> | null = null
       let bodyFinished = false
       const afterRelease: Array<() => void> = []
+      const afterSettlementRelease: Array<() => void> = []
       const submitHooks: Array<SubmitHook> = []
       const commits: Array<() => void> = []
       const rollbacks: Array<() => void> = []
@@ -354,7 +355,12 @@ export function createOwnerQueues(options?: {
           releasedHooks.push(...afterRelease)
           if (afterRelease.length !== 0) dispatchRelease()
         }
+        if (outcome !== null && failure === null) {
+          releasedHooks.push(...afterSettlementRelease)
+          if (afterSettlementRelease.length !== 0) dispatchRelease()
+        }
         afterRelease.length = 0
+        afterSettlementRelease.length = 0
         submitHooks.length = 0
       }
 
@@ -535,8 +541,8 @@ export function createOwnerQueues(options?: {
                 : phase === 'finalise' || phase === 'account'
           if (!allowed) throw new PersistencePhaseError(`Cannot write ${target} in ${phase}`)
         },
-        afterRelease(fn) {
-          register(afterRelease, fn)
+        afterRelease(fn, options) {
+          register(options?.onRollback ? afterSettlementRelease : afterRelease, fn)
         },
         onSubmit(hook) {
           const attempt = currentAttempt.attempt
@@ -615,6 +621,7 @@ export function createOwnerQueues(options?: {
           outcome = null
           owned.proof = null
           afterRelease.length = 0
+          afterSettlementRelease.length = 0
           submitHooks.length = 0
           phase = 'work'
         },
@@ -664,6 +671,7 @@ export function createOwnerQueues(options?: {
           commits.length = 0
           rollbacks.length = 0
           afterRelease.length = 0
+          afterSettlementRelease.length = 0
           // Backend completion owns already-started work; no new reservation may run.
           currentAttempt.attempt.revoke(error)
           release()

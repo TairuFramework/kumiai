@@ -35,9 +35,11 @@ import {
   PeerRemovedError,
   RecoveryTargetBehindError,
 } from '@kumiai/rpc'
+import { getReporter } from '@sozai/log'
 
 import { createAutoRotationScheduler } from './auto-rotation.js'
 import { createRegistryCheckpointService } from './checkpoint.js'
+import { observeSourceClosure } from './closing-preparation.js'
 import { groupDurableVersion } from './durable-clock.js'
 import { handlerCompletionForEntry } from './handler-completion.js'
 import {
@@ -243,6 +245,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   if (registered === null) throw new TypeError('Registry peer requires a registered registry')
   const capability = registered
   const coordinator = registryRecoveryCoordinator(registry)
+  const reportPlaintextRelease = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
   let target = { ...params.target }
   let manual: ManualRecoveryRecord | null = null
   let selectedTarget: RecoveryTarget | null = null
@@ -271,6 +274,21 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   let worker: Promise<void> | null = null
   let creating: Promise<Peer> | null = null
   let buildToken: BuildToken | null = null
+  const stopExpectedClosure = observeSourceClosure(
+    capability.binding,
+    (source, reason, transition) => {
+      if (disposed || buildToken === null || !sameStoredValue(source, key)) return
+      if (reason instanceof PeerRemovedError) buildToken.expectedClosure = { transition }
+      const retiring = current === null ? creating : Promise.resolve(current)
+      return (_committed: boolean) => {
+        if (retiring !== null)
+          void track(retiring.then((peer) => peer.drainOpened())).catch((error: unknown) => {
+            reportPlaintextRelease('Source plaintext release failed', error)
+          })
+      }
+    },
+    { beforeRevocation: true },
+  )
   let retirementGeneration = 0
   let manualGeneration = 0
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -792,8 +810,9 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         if (writer != null) bindDurableClock(clock, writer)
       }
       registryPeerExpectedClosure.set(options, (transition) => {
-        if (disposed || buildToken !== token) return
-        token.expectedClosure = { transition }
+        if (disposed || buildToken !== token) return null
+        if (transition !== undefined) token.expectedClosure = { transition }
+        return token.expectedClosure
       })
       creating = params.createPeer({ ...requested }, options)
       try {
@@ -801,6 +820,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       } finally {
         creating = null
       }
+      const expectedClosure = registryPeerExpectedClosure.get(options)
+      if (expectedClosure !== undefined) registryPeerExpectedClosure.set(peer, expectedClosure)
       peers.add(peer)
       peerBuildTokens.set(peer, token)
       if (startingScheduler !== null) schedulers.set(peer, startingScheduler)
@@ -1249,6 +1270,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       assertOpenedDeliveryEntry(openedDeliveryContext, { key })
       if (disposed) return
       disposed = true
+      stopExpectedClosure()
       buildToken = null
       startingScheduler?.stop()
       for (const scheduler of schedulers.values()) scheduler.stop()

@@ -76,16 +76,20 @@ export function persistenceDigest(value: unknown): Uint8Array {
   }
   return sha256(encodeStoredValue(sorted(value)))
 }
-const listeners = new WeakMap<object, Set<(key: GroupKey, reason: Error) => void>>()
+type ClosureListener = (key: GroupKey, reason: Error, mutationID: string) => void
+const listeners = new WeakMap<object, Set<ClosureListener>>()
+const beforeListeners = new WeakMap<object, Set<ClosureListener>>()
 
 export function observeSourceClosure(
   coordinator: object,
-  listener: (key: GroupKey, reason: Error) => void,
+  listener: ClosureListener,
+  options?: { beforeRevocation: true },
 ): () => void {
-  let set = listeners.get(coordinator)
+  const registry = options?.beforeRevocation ? beforeListeners : listeners
+  let set = registry.get(coordinator)
   if (set === undefined) {
     set = new Set()
-    listeners.set(coordinator, set)
+    registry.set(coordinator, set)
   }
   set.add(listener)
   return () => {
@@ -316,7 +320,32 @@ export function createClosingPreparation(params: {
         frozen.reason === 'terminal'
           ? new PeerRemovedError()
           : new DisplacedGroupHandleError('Source closing mutation submitted')
-      for (const listener of listeners.get(coordinator) ?? []) listener(frozen.source, reason)
+      const settlements: Array<(committed: boolean) => void> = []
+      let committed: boolean | undefined
+      entry.onCommit(() => {
+        committed = true
+      })
+      entry.onRollback(() => {
+        committed = false
+      })
+      entry.afterRelease(
+        () => {
+          if (committed !== undefined) for (const settle of settlements) settle(committed)
+        },
+        { onRollback: true },
+      )
+      entry.onSubmit({
+        close() {
+          for (const listener of [
+            ...(beforeListeners.get(coordinator) ?? []),
+            ...(listeners.get(coordinator) ?? []),
+          ]) {
+            const settled: unknown = listener(frozen.source, reason, frozen.mutationID)
+            if (typeof settled === 'function')
+              settlements.push(settled as (committed: boolean) => void)
+          }
+        },
+      })
       return copyStoredValue(frozen.value) as typeof prepared.value
     },
   }

@@ -205,3 +205,7 @@ Release temporary successor recovery fences after failed retirement. Persist obl
 Add transition-bound registry quiesce leases with owner-excluding joins, source command admission, deferred wire checks and retryable continuations. Preserve durable admission holds through transaction settlement.
 
 Expose reversible stored-opened preparation through attached sources, retaining the final transactional retirement check. Reject invalid preparation calls asynchronously.
+
+Run closing-preparation source revocation in submission phase 2, after every root validation. Keep source authority and retirement retry inputs intact when work or phase-1 validation aborts.
+
+Orchestrate registry removal through quiesce, opened preparation and fresh submission attempts. Preserve live facades on pre-submission refusal and release held plaintext after every proven closing outcome.

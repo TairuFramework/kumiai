@@ -27,6 +27,7 @@ import {
   rendezvousTopic,
   runOpenedDelivery,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -505,6 +506,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
           let restoreCompletion: (() => void) | undefined
           const releaseControl = Promise.withResolvers<void>()
+          const releaseTerminalDelivery = defer<void>()
           const startupEntered = Promise.withResolvers<void>()
           const releaseFetch = Promise.withResolvers<void>()
           const releaseLedger = Promise.withResolvers<void>()
@@ -752,6 +754,47 @@ for (const mode of ['real-mls', 'double'] as const) {
               })
             }
             const position = asLogPosition('0001')
+            const submitRemoval = async () => {
+              const snapshot = await fixture.device.groups.ports(key).control.load()
+              const operations = snapshot.operations
+              const result = await route.run({
+                source: 'terminal-removal',
+                admission: testAdmission,
+                prepare: async (scope) => {
+                  const epoch = await scope.readEpoch()
+                  return scope.prepareCommit({
+                    commit,
+                    context: {
+                      adoption: (staged) => ({
+                        mutationID: crypto.randomUUID(),
+                        changes: {
+                          commitOnce: null,
+                          deleteOperations: operations.map((op) => op.id),
+                          putOutcomes: operations.map((op) => ({
+                            id: op.id,
+                            opID: op.id,
+                            at: Date.now(),
+                            kind: 'unknown',
+                          })),
+                          cursor: { ...snapshot.cursor, position, epoch: staged.epochAfter },
+                          putApplied: [
+                            {
+                              epoch,
+                              digest: digestAppliedCommit(commit),
+                              payloadDigest: 'terminal-removal',
+                              sequenceID: position,
+                              opID: null,
+                              removed: staged.removed,
+                            },
+                          ],
+                        },
+                      }),
+                    },
+                  })
+                },
+              })
+              expect(result.value).toMatchObject({ applied: true })
+            }
             if (interruption === 'startup-continuation') {
               vi.useFakeTimers()
               running = await startLeaseRotationPeer({
@@ -984,6 +1027,15 @@ for (const mode of ['real-mls', 'double'] as const) {
               await waiting
             }
             if (running !== undefined && !separate) {
+              // These rows exercise terminal release while live control work is suspended.
+              // Hold automatic release until the completion/network witnesses are installed.
+              const peer = running.owner.peer()
+              if (peer === null) throw new Error('Missing live peer')
+              const drain = peer.drainOpened.bind(peer)
+              vi.spyOn(peer, 'drainOpened').mockImplementation(async () => {
+                await releaseTerminalDelivery.promise
+                await drain()
+              })
               if (interrupted) {
                 vi.useFakeTimers({ shouldClearNativeTimers: true })
                 if (checkpointWorker === undefined) throw new Error('Missing checkpoint worker')
@@ -1124,6 +1176,13 @@ for (const mode of ['real-mls', 'double'] as const) {
                     message: 'ahead recovery arms its retry before removal',
                   },
                 )
+              const liveBinding = controlBatch(running.mls())
+              if (liveBinding === undefined) throw new Error('Missing live control binding')
+              const runLive = liveBinding.run.bind(liveBinding)
+              vi.spyOn(liveBinding, 'run').mockImplementation(async (input) => {
+                await releaseControl.promise
+                return runLive(input)
+              })
               await remotePublish?.({
                 topicID,
                 senderDID: group.committer.identity.id,
@@ -1147,8 +1206,14 @@ for (const mode of ['real-mls', 'double'] as const) {
                       message: 'failed control fetch arms its retry before removal',
                     },
                   )
-                releaseControl.resolve()
-              } else await running.owner.peer()?.replay()
+              } else {
+                removalReplay = running.owner.peer()?.replay()
+                void removalReplay?.catch(() => {})
+              }
+              // Use the independent host route for the submitted terminal transition.
+              // The live removal path now refuses nonempty preparation (covered separately).
+              await submitRemoval()
+              releaseControl.resolve()
               await vi.waitFor(
                 async () => {
                   expect(await fixture.device.groups.loadState(key)).toMatchObject({
@@ -1185,46 +1250,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               restoreTimers = undefined
               expect(offered).not.toHaveBeenCalled()
               restoreNetwork?.()
-            } else {
-              const operations = (await fixture.device.groups.ports(key).control.load()).operations
-              const result = await route.run({
-                source: 'terminal-removal',
-                admission: testAdmission,
-                prepare: async (scope) => {
-                  const epoch = await scope.readEpoch()
-                  return scope.prepareCommit({
-                    commit,
-                    context: {
-                      adoption: (staged) => ({
-                        mutationID: crypto.randomUUID(),
-                        changes: {
-                          commitOnce: null,
-                          deleteOperations: operations.map((op) => op.id),
-                          putOutcomes: operations.map((op) => ({
-                            id: op.id,
-                            opID: op.id,
-                            at: Date.now(),
-                            kind: 'unknown',
-                          })),
-                          cursor: { position, epoch: staged.epochAfter },
-                          putApplied: [
-                            {
-                              epoch,
-                              digest: digestAppliedCommit(commit),
-                              payloadDigest: 'terminal-removal',
-                              sequenceID: position,
-                              opID: null,
-                              removed: staged.removed,
-                            },
-                          ],
-                        },
-                      }),
-                    },
-                  })
-                },
-              })
-              expect(result.value).toMatchObject({ applied: true })
-            }
+            } else await submitRemoval()
             const fetch = running === undefined ? vi.fn() : vi.spyOn(running.hub, 'fetchTopic')
             const publish = running === undefined ? vi.fn() : vi.spyOn(running.hub, 'publish')
             rawSeal.mockClear()
@@ -1532,6 +1558,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               expect(calls).toBeGreaterThan(0)
             }
             let settled = false
+            releaseTerminalDelivery.resolve()
             work = fixture.registry.delete(key).then(() => {
               settled = true
             })
@@ -1589,6 +1616,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                 new Uint8Array([1]),
               )
           } finally {
+            releaseTerminalDelivery.resolve()
             releaseBuilder.resolve()
             await queuedCrypto
             captureLive.mockRestore()

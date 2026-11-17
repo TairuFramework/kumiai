@@ -22,8 +22,9 @@ import { asLogPosition, type StagedAdoption } from '@kumiai/rpc'
 import { createCommit, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import { observeSourceClosure } from '../src/closing-preparation.js'
 import { encodeControlJournal } from '../src/control-journal.js'
-import { entryCapability } from '../src/entry-capability.js'
+import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createRecoverySwitchFactory, toRegistrySwitchWrite } from '../src/index.js'
 import { encodeStoredValue } from '../src/persistence-codec.js'
 import {
@@ -38,6 +39,7 @@ import {
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
 import * as retirementPreparation from '../src/registry/retired.js'
 import { registryRetirement } from '../src/registry/retirement.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import * as recoveryEntry from '../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
@@ -1048,33 +1050,101 @@ for (const mode of ['real-mls', 'double'] as const) {
           }
         })
 
-        test('source closure purges rolled-back retirement retry inputs before another submission', async () => {
+        test.each(['rollback', 'commit-then-reject'] as const)(
+          'source closure purges rolled-back retirement retry inputs at phase-2 closure (%s)',
+          async (outcome) => {
+            const s = await create()
+            try {
+              const { plans, planKey } = await rolledBackRetirement(s)
+              if (outcome === 'commit-then-reject') {
+                s.fixture.armWorkFault(s.write.mutationID, 'commit-then-reject')
+                await expect(s.run()).resolves.toEqual(destination)
+                expect(plans.has(planKey), 'committed switch keeps obsolete inputs purged').toBe(
+                  false,
+                )
+                return
+              }
+              const capability = requireValue(entryCapability(s.fixture.device.groups))
+              const mutationID = crypto.randomUUID()
+              const fault = s.fixture.armWorkFault(mutationID, 'pending')
+              const result = capability
+                .run(
+                  { groupID, mutationID },
+                  async (reads, closing) => {
+                    const record = requireValue(await reads.state(1))
+                    const state = { ...record, terminal: true, version: record.version + 1 }
+                    return closing.freeze({
+                      source: key,
+                      reason: 'terminal',
+                      prepared: { expected: await reads.lifetime(), value: { state } },
+                      domain: { states: [state], lifetime: null },
+                    })
+                  },
+                  async (stores, value) => {
+                    expect.soft(plans.has(planKey), 'work cannot close the source').toBe(true)
+                    await stores.incarnation(1).state.save(value.state)
+                    await stores.incarnation(1).control.apply({ deleteRejoin: true }, mutationID)
+                    stores.tx.onSubmit({
+                      close() {
+                        expect
+                          .soft(plans.has(planKey), 'phase-2 closure purges before backend outcome')
+                          .toBe(false)
+                      },
+                    })
+                  },
+                )
+                .catch((error: unknown) => error)
+              await Promise.race([
+                fault.rejected,
+                result.then((error) => {
+                  throw error ?? new Error('Missing pending outcome')
+                }),
+              ])
+              expect.soft(plans.has(planKey), 'purged before backend rollback').toBe(false)
+              await fault.finish('rollback')
+              expect(await result).toBeInstanceOf(StorageOutcomeUnknownError)
+              expect(plans.size, 'another rollback cannot resurrect the old plan').toBe(0)
+            } finally {
+              await s.owner.dispose()
+              await s.fixture.close()
+            }
+          },
+        )
+
+        test('pre-submission work failure performs no closure', async () => {
           const s = await create()
           try {
             const { plans, planKey } = await rolledBackRetirement(s)
-            const capability = requireValue(entryCapability(s.fixture.device.groups))
-            await expect(
-              capability.run(
-                { groupID, mutationID: crypto.randomUUID() },
-                async (reads, closing) => {
-                  const record = requireValue(await reads.state(1))
-                  const state = { ...record, terminal: true, version: record.version + 1 }
-                  return closing.freeze({
-                    source: key,
-                    reason: 'terminal',
-                    prepared: { expected: await reads.lifetime(), value: { state } },
-                    domain: { states: [state], lifetime: null },
-                  })
-                },
-                async () => {
-                  expect
-                    .soft(plans.has(planKey), 'source closure discards obsolete inputs before work')
-                    .toBe(false)
-                  throw new Error('terminal rollback')
-                },
-              ),
-            ).rejects.toThrow('terminal rollback')
-            expect(plans.size, 'another rollback cannot resurrect the old plan').toBe(0)
+            const binding = requireValue(coordinatorBinding(s.fixture.device.groups))
+            const closed = vi.fn()
+            const stop = observeSourceClosure(binding, closed)
+            const revoked = vi.spyOn(registrySourceExecutor(s.owner).control, 'invalidate')
+            try {
+              await expect(
+                requireValue(entryCapability(s.fixture.device.groups)).run(
+                  { groupID, mutationID: crypto.randomUUID() },
+                  async (reads, closing) => {
+                    const record = requireValue(await reads.state(1))
+                    const state = { ...record, terminal: true, version: record.version + 1 }
+                    return closing.freeze({
+                      source: key,
+                      reason: 'terminal',
+                      prepared: { expected: await reads.lifetime(), value: state },
+                      domain: { states: [state], lifetime: null },
+                    })
+                  },
+                  async () => {
+                    throw new Error('terminal rollback')
+                  },
+                ),
+              ).rejects.toThrow('terminal rollback')
+              expect(closed).not.toHaveBeenCalled()
+              expect(revoked).not.toHaveBeenCalled()
+              expect(plans.has(planKey)).toBe(true)
+            } finally {
+              stop()
+              revoked.mockRestore()
+            }
           } finally {
             await s.owner.dispose()
             await s.fixture.close()

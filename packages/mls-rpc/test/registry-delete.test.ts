@@ -6,7 +6,7 @@ import {
   GroupControlUnsettledError,
   type WelcomeObligation,
 } from '@kumiai/rpc'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import {
   bindEntryCapability,
@@ -385,12 +385,27 @@ for (const mode of ['real-mls', 'double'] as const) {
           const nextKey = await switchSource(fixture)
           const owner = registry(fixture)
           const access = await owner.access(groupID)
+          const gate = await owner.sourceWire(access.key)
+          const revoked = vi.fn()
+          gate.onRevoked(revoked)
+          const lifetimeBefore = await fixture.device.groups.load(groupID)
           expect((await fixture.device.groups.ports(nextKey).control.load()).outcomes).toEqual([])
           const before = await fixture.inspectRows()
           await expect(owner.delete(nextKey)).rejects.toBeInstanceOf(GroupControlUnsettledError)
           expect(await fixture.inspectRows()).toEqual(before)
           const fresh = await owner.access(groupID)
-          expect(fresh).not.toBe(access)
+          expect(fresh).toBe(access)
+          expect(revoked).not.toHaveBeenCalled()
+          expect(() => gate.assertInvocation()).not.toThrow()
+          expect(await fixture.device.groups.load(groupID)).toMatchObject({
+            activeIncarnation: lifetimeBefore?.activeIncarnation,
+            latestIncarnation: lifetimeBefore?.latestIncarnation,
+            restorePending: lifetimeBefore?.restorePending,
+          })
+          expect(await fixture.device.groups.loadState(access.key)).toMatchObject({
+            deleted: false,
+            terminal: false,
+          })
           expect(await fresh.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
           if (kind === 'outcome')
             await ackRetiredOutcome({ persistence: fixture.device.groups, key, id: outcome.id })
@@ -509,6 +524,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
           const owner = registry(fixture)
           const access = await owner.access(groupID)
+          const gate = await owner.sourceWire(access.key)
+          const revoked = vi.fn()
+          gate.onRevoked(revoked)
+          const lifetimeBefore = await fixture.device.groups.load(groupID)
           let hooks = 0
           access.onRetire(async () => {
             hooks++
@@ -516,7 +535,18 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (changes === 3) {
             await expect(owner.delete(key)).rejects.toBeInstanceOf(GroupControlUnsettledError)
             const fresh = await owner.access(groupID)
-            expect(fresh).not.toBe(access)
+            expect(fresh).toBe(access)
+            expect(revoked).not.toHaveBeenCalled()
+            expect(() => gate.assertInvocation()).not.toThrow()
+            expect(await fixture.device.groups.load(groupID)).toMatchObject({
+              activeIncarnation: lifetimeBefore?.activeIncarnation,
+              latestIncarnation: lifetimeBefore?.latestIncarnation,
+              restorePending: lifetimeBefore?.restorePending,
+            })
+            expect(await fixture.device.groups.loadState(access.key)).toMatchObject({
+              deleted: false,
+              terminal: false,
+            })
             expect(await fresh.read().then((snapshot) => snapshot.source.key.groupID)).toBe(groupID)
           } else await owner.delete(key)
           expect(hooks).toBe(changes === 3 ? 3 : 2)
@@ -772,11 +802,29 @@ for (const mode of ['real-mls', 'double'] as const) {
         try {
           const owner = registry(fixture)
           const access = await owner.access(groupID)
+          const gate = await owner.sourceWire(access.key)
+          const revoked = vi.fn()
+          gate.onRevoked(revoked)
+          const lifetimeBefore = await fixture.device.groups.load(groupID)
           const before = await fixture.inspectRows()
           if (result === 'rollback') {
             await expect(owner.delete(key)).rejects.toBe(failure)
             expect(await fixture.inspectRows()).toEqual(before)
-            expect(await owner.access(groupID)).not.toBe(access)
+            expect(await owner.access(groupID)).toBe(access)
+            expect(await access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(
+              groupID,
+            )
+            expect(revoked).not.toHaveBeenCalled()
+            expect(() => gate.assertInvocation()).not.toThrow()
+            expect(await fixture.device.groups.load(groupID)).toMatchObject({
+              activeIncarnation: lifetimeBefore?.activeIncarnation,
+              latestIncarnation: lifetimeBefore?.latestIncarnation,
+              restorePending: lifetimeBefore?.restorePending,
+            })
+            expect(await fixture.device.groups.loadState(access.key)).toMatchObject({
+              deleted: false,
+              terminal: false,
+            })
           } else {
             await owner.delete(key)
             expect((await fixture.inspectRows())['host-side']?.get('deleted')).toEqual(
@@ -790,27 +838,68 @@ for (const mode of ['real-mls', 'double'] as const) {
       },
     )
 
-    test('hook rejection and transaction rollback restore active access', async () => {
-      const fixture = await create()
-      try {
-        const owner = registry(fixture)
-        const access = await owner.access(groupID)
-        const unregister = access.onRetire(async () => {
-          throw new Error('Hook failed')
-        })
-        await expect(owner.delete(key)).rejects.toBeInstanceOf(RegistryRetireHookError)
-        expect(await owner.access(groupID)).toBe(access)
-        unregister()
-        fixture.armNextWorkFault('before-commit')
-        const before = await fixture.inspectRows()
-        await expect(owner.delete(key)).rejects.toThrow()
-        expect(await fixture.inspectRows()).toEqual(before)
-        expect(await owner.access(groupID)).not.toBe(access)
-        await owner.delete(key)
-      } finally {
-        await fixture.close()
-      }
-    })
+    test.each(['pre-submission', 'submitted'] as const)(
+      'hook rejection and %s rollback restore active access',
+      async (phase) => {
+        const fixture = await create()
+        try {
+          const owner = registry(fixture)
+          const access = await owner.access(groupID)
+          const gate = await owner.sourceWire(access.key)
+          const revoked = vi.fn()
+          gate.onRevoked(revoked)
+          const lifetimeBefore = await fixture.device.groups.load(groupID)
+          const unregister = access.onRetire(async () => {
+            throw new Error('Hook failed')
+          })
+          await expect(owner.delete(key)).rejects.toBeInstanceOf(RegistryRetireHookError)
+          expect(await owner.access(groupID)).toBe(access)
+          unregister()
+          const fault = phase === 'submitted' ? fixture.armNextWorkFault('pending') : undefined
+          if (phase === 'pre-submission') fixture.armNextWorkFault('before-commit')
+          const before = await fixture.inspectRows()
+          if (fault === undefined) await expect(owner.delete(key)).rejects.toThrow()
+          else {
+            const deleting = owner.delete(key).catch((error: unknown) => error)
+            await Promise.race([
+              fault.rejected,
+              deleting.then((error) => {
+                throw error ?? new Error('Missing held deletion')
+              }),
+            ])
+            await fault.finish('rollback')
+            expect(await deleting).toMatchObject({ name: 'StorageOutcomeUnknownError' })
+          }
+          expect(await fixture.inspectRows()).toEqual(before)
+          if (phase === 'submitted') expect(await owner.access(groupID)).not.toBe(access)
+          else expect(await owner.access(groupID)).toBe(access)
+          expect(
+            await (await owner.access(groupID))
+              .read()
+              .then((snapshot) => snapshot.source.key.groupID),
+          ).toBe(groupID)
+          if (phase === 'submitted') {
+            expect(revoked).toHaveBeenCalledTimes(1)
+            expect(() => gate.assertInvocation()).toThrow()
+          } else {
+            expect(revoked).not.toHaveBeenCalled()
+            expect(() => gate.assertInvocation()).not.toThrow()
+          }
+          expect(await fixture.device.groups.load(groupID)).toMatchObject({
+            activeIncarnation: lifetimeBefore?.activeIncarnation,
+            latestIncarnation: lifetimeBefore?.latestIncarnation,
+            restorePending: lifetimeBefore?.restorePending,
+          })
+          expect(await fixture.device.groups.loadState(access.key)).toMatchObject({
+            deleted: false,
+            terminal: false,
+          })
+          await owner.delete(key)
+        } finally {
+          await fixture.close()
+        }
+      },
+    )
 
     test.each(['commit', 'rollback'] as const)(
       'delete pending proof retains hold until %s',

@@ -143,13 +143,13 @@ export type SimpleHandleAccessParams = {
   /**
    * With submission hooks, call fence synchronously immediately before the atomic write,
    * with no intervening group commit. Calls after persist settles are refused.
-   * It runs validation and closure together. A two-phase host must finish every other root
-   * validation first: a later refusal cannot undo a portable closure.
+   * Two-phase roots register submit instead. fence runs validation and closure together;
+   * hosts using it must finish every other root validation first.
    */
   persist?: (
     handle: GroupHandle,
     write: AdoptionWrite | undefined,
-    context: { fence: () => void; appDrainTransition?: string },
+    context: { fence: () => void; submit: SubmitHook; appDrainTransition?: string },
   ) => void | Promise<void>
 }
 
@@ -222,28 +222,41 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       })
     }
     const clock = Reflect.get(access, durableClockOf) as DurableClock | undefined
+    let committed = false
     let fenced = false
     let settled = false
     let refusal: { error: unknown } | undefined
+    let validated = false
+    const submission: SubmitHook = {
+      validate(context) {
+        if (settled) throw new SubmissionFenceError('Persist has already settled')
+        if (validated) {
+          if (refusal !== undefined) throw refusal.error
+          return
+        }
+        validated = true
+        try {
+          submit?.validate?.(context)
+        } catch (error) {
+          refusal = { error }
+          throw error
+        }
+      },
+      close() {
+        if (settled || !validated || refusal !== undefined || fenced) return
+        fenced = true
+        submit?.close?.()
+      },
+    }
     const fence = () => {
       if (settled) throw new SubmissionFenceError('Persist has already settled')
-      if (fenced) {
-        if (refusal !== undefined) throw refusal.error
-        return
-      }
-      fenced = true
-      try {
-        runSubmitHooks(submit === undefined ? [] : [submit], {
-          startVersion(groupID) {
-            if (groupID !== key.groupID || clock === undefined)
-              throw new TypeError('Submission requires the group durable clock')
-            return clock.current()
-          },
-        })
-      } catch (error) {
-        refusal = { error }
-        throw error
-      }
+      runSubmitHooks([submission], {
+        startVersion(groupID) {
+          if (groupID !== key.groupID || clock === undefined)
+            throw new TypeError('Submission requires the group durable clock')
+          return clock.current()
+        },
+      })
     }
     if (params.persist === undefined) {
       try {
@@ -255,6 +268,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
       try {
         await params.persist(handle, write, {
           fence,
+          submit: submission,
           appDrainTransition:
             context?.appDrainTransition ??
             (current === undefined
@@ -263,9 +277,11 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
                 ? ownCommitTransition(write)
                 : digestAppliedCommit(handle.state.keySchedule.epochAuthenticator)),
         })
+        committed = true
       } finally {
         settled = true
-        if (submit !== undefined) settleEvictionSubmission(submit)
+        if (submit !== undefined)
+          settleEvictionSubmission(submit, committed ? 'committed' : 'rolled-back')
       }
       if (refusal !== undefined)
         throw new SubmissionFenceError('Persist resolved after its submission fence refused', {

@@ -133,7 +133,7 @@ describe('managed source wire gates', () => {
     expect(publish, 'live payload transport calibration').toHaveBeenCalledTimes(1)
     stale.retainTopic('topic')
     const queued = stale.fetchTopic({ topicID: 'topic' }).catch((error: unknown) => error)
-    // The closing coordinator invalidates before submission; proven rollback permits admission.
+    // Phase-2 closure precedes the backend outcome; proven rollback permits fresh admission.
     const fault = memoryFaults(f.db).rejectCommitPending()
     const removal = terminal(f).catch((error: unknown) => error)
     await fault.rejected

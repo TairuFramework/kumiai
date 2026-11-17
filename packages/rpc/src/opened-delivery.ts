@@ -31,6 +31,19 @@ export class OpenedDeliveryReentryError extends Error {
 }
 
 type DeliveryScope = { owner?: object; key: GroupKey }
+const preparations = new WeakMap<object, (tx: GroupTransaction) => void>()
+export async function prepareOpenedWrites<T>(
+  owner: object,
+  advance: (tx: GroupTransaction) => void,
+  work: () => Promise<T>,
+): Promise<T> {
+  preparations.set(owner, advance)
+  try {
+    return await work()
+  } finally {
+    preparations.delete(owner)
+  }
+}
 const calls = new WeakMap<object, DeliveryScope>()
 
 export function assertOpenedDeliveryEntry(
@@ -220,36 +233,39 @@ export function createOpenedAppHandler<
 }): OpenedAppHandler<TTx> {
   const { completion, owner } = params
   const openedDeliveryContext = requireOpenedDeliveryContext(params.openedDeliveryContext)
-  const events = new Map<string, BusHandlerMaps['events']>()
-  const inputHandlers = params.handlers as Record<string, Record<string, unknown>>
-  for (const [name, protocol] of Object.entries(params.protocols))
-    validateBusHandlers(protocol, inputHandlers[name] ?? {})
-  for (const [name, protocol] of Object.entries(params.protocols)) {
-    const handlers: Record<string, unknown> = {}
-    for (const [prc, handler] of Object.entries(inputHandlers[name] ?? {})) {
-      const invoke = (context: never) =>
-        runOpenedDelivery(openedDeliveryContext, { owner, key: completion.key }, async () => {
-          if (typeof handler === 'function') await handler(context)
-          else await (handler as { handle(context: never): Promise<void> }).handle(context)
-        })
-      handlers[prc] =
-        typeof handler === 'function'
-          ? invoke
-          : { mode: (handler as { mode?: unknown }).mode, handle: invoke }
+  const createDeliver = (completion: HandlerCompletion<TTx>) => {
+    const events = new Map<string, BusHandlerMaps['events']>()
+    const inputHandlers = params.handlers as Record<string, Record<string, unknown>>
+    for (const [name, protocol] of Object.entries(params.protocols))
+      validateBusHandlers(protocol, inputHandlers[name] ?? {})
+    for (const [name, protocol] of Object.entries(params.protocols)) {
+      const handlers: Record<string, unknown> = {}
+      for (const [prc, handler] of Object.entries(inputHandlers[name] ?? {})) {
+        const invoke = (context: never) =>
+          runOpenedDelivery(openedDeliveryContext, { owner, key: completion.key }, async () => {
+            if (typeof handler === 'function') await handler(context)
+            else await (handler as { handle(context: never): Promise<void> }).handle(context)
+          })
+        handlers[prc] =
+          typeof handler === 'function'
+            ? invoke
+            : { mode: (handler as { mode?: unknown }).mode, handle: invoke }
+      }
+      events.set(
+        name,
+        adaptBusHandlers<GroupProtocolDefinition, TTx>(protocol, handlers as never, {
+          completion,
+          suppress: params.suppress,
+        }).events,
+      )
     }
-    events.set(
-      name,
-      adaptBusHandlers<GroupProtocolDefinition, TTx>(protocol, handlers as never, {
-        completion,
-        suppress: params.suppress,
-      }).events,
-    )
+    return createOpenedRecordHandler({
+      ...params,
+      events,
+      ignored: (record) => completion.complete([record.frame.id]),
+    })
   }
-  const deliver = createOpenedRecordHandler({
-    ...params,
-    events,
-    ignored: (record) => completion.complete([record.frame.id]),
-  })
+  const deliver = createDeliver(completion)
   return {
     completion,
     openedDeliveryContext,
@@ -262,7 +278,25 @@ export function createOpenedAppHandler<
         retentionOf({ protocol, procedureName: record.frame.procedure }) !== 'log'
       )
         throw new TypeError('Opened handler requires retained procedure')
-      await deliver(copyOpenedRecord(record))
+      // Capture preparation ownership before dispatch; a previously released jitter handler
+      // must not become an own write just because preparation starts while it waits.
+      const advance = owner === undefined ? undefined : preparations.get(owner)
+      const dispatch =
+        advance === undefined
+          ? deliver
+          : createDeliver({
+              key: completion.key,
+              complete: (ids) =>
+                completion.transact(ids, async (tx) => {
+                  advance(tx)
+                }),
+              transact: (ids, handle) =>
+                completion.transact(ids, async (tx, records) => {
+                  advance(tx)
+                  await handle(tx, records)
+                }),
+            })
+      await dispatch(copyOpenedRecord(record))
     },
   }
 }

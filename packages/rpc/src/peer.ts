@@ -140,6 +140,7 @@ import {
   assertOpenedDeliveryEntry,
   createOpenedAppHandler,
   openedDeliveryBinding,
+  prepareOpenedWrites,
   requireOpenedDeliveryContext,
 } from './opened-delivery.js'
 import { createEpochRuntime } from './peer-epoch.js'
@@ -197,6 +198,7 @@ import type {
   CapturedRejoinRecord,
   StoredRejoinRecord,
 } from './recovery-types.js'
+import { bindRemovalLifecycle } from './removal.js'
 import { createRetainedIngress, retainedIngressFor } from './retained-ingress.js'
 import { detectLeafAdmission, detectRosterChange } from './roster.js'
 import {
@@ -404,6 +406,7 @@ export function createGroupPeerWithControlWalk<
       throw new DurableClockError('Crypto durableClock differs from its writer brand')
   }
   let sourceRevocation: Error | undefined
+  let removalSubmitted = false
   const sourceWire = input.sourceWire
   sourceWire.assertInvocation({ kind: 'authority' })
   if (input.manualRecovery !== undefined && input.recoveryOnly !== true)
@@ -929,7 +932,7 @@ export function createGroupPeerWithControlWalk<
       const epoch =
         mls === undefined
           ? crypto.epoch()
-          : params.recoveryOnly
+          : controlBinding !== undefined || params.recoveryOnly
             ? mls.sendAdmission().epoch
             : await mls.readEpoch()
       const snapshot = await control?.load()
@@ -941,6 +944,33 @@ export function createGroupPeerWithControlWalk<
     onAbandoned: notifyDrainNotice,
   })
   const evictionAdmission = drainCoordinator.context()
+  const removal = bindRemovalLifecycle(evictionAdmission, {
+    prepare: (token, work) =>
+      prepareOpenedWrites(
+        openedScope.owner,
+        (tx) => evictionAdmission.advanceExpected?.(token, tx),
+        async () => {
+          const result = await (work?.() ?? prepareOpenedDrain())
+          await drainCoordinator.refreshExemptions()
+          return result
+        },
+      ),
+    close: () => {
+      removalSubmitted = true
+      stopSourceWork()
+    },
+    settled: (committed) => {
+      appLane.stopOpening({ committed, handoff: !committed })
+      void drainOpened().catch((error: unknown) =>
+        reportDrainNoticeFailure('Removal plaintext release failed', error),
+      )
+    },
+    retry: (report, error) => {
+      const failure = openedBinding?.failureSignal
+      drainCoordinator.retrySubmission(report, failure?.aborted ? failure.reason : error)
+      if (failure?.aborted) controlPreparationError = failure.reason
+    },
+  })
   drainCoordinator.onSettled(() => {
     if (disposed || removalCommitted()) return
     appLane.kick()
@@ -1513,6 +1543,7 @@ export function createGroupPeerWithControlWalk<
   // Every source port and retained continuation crosses this captured authority.
   function assertSourceInvocation(): void {
     if (sourceRevocation !== undefined) throw sourceRevocation
+    if (removalSubmitted) throw new PeerRemovedError('Source removal submitted')
     if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
     sourceWire.assertInvocation({ kind: 'authority' })
   }
@@ -1526,7 +1557,7 @@ export function createGroupPeerWithControlWalk<
     work()
   }
   function sourceStopped(): boolean {
-    return disposed || sourceRevocation !== undefined
+    return disposed || sourceRevocation !== undefined || removalSubmitted
   }
 
   let commitUnsubscribe: (() => void) | undefined
@@ -7197,6 +7228,7 @@ export function createGroupPeerWithControlWalk<
       }
       if (disposePromise != null) return disposePromise
       disposed = true
+      removal.dispose()
       unwatchSource()
       // Rotation can no longer release sealing writes that transport teardown must drain.
       sealError = new PeerDisposedError('Peer is disposed')

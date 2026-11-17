@@ -13,11 +13,12 @@ import type { createControlValidationPort } from '../control-validation.js'
 import type { AdmissionExecution } from './admission-configuration.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
 import type { SourceBinding } from './source-executor-types.js'
-import type { RegistryHandleAccess } from './types.js'
+import type { GroupHandleRegistry, RegistryHandleAccess } from './types.js'
 
 export type RegistryControlBatchEntry = {
   key: GroupKey
   entryLabelKey: object
+  registry?: GroupHandleRegistry
   run<T>(input: {
     binding?: SourceBinding
     source: string

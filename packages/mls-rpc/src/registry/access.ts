@@ -60,7 +60,7 @@ import {
 import { groupBatchFor } from '../group-batch-binding.js'
 import { consumesInboundCommit } from '../inbound-commit.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
-import type { OwnerQueues } from '../owner-queue.js'
+import { type OwnerQueues, ownerAttemptFenceRefused } from '../owner-queue.js'
 import {
   DisplacedGroupHandleError,
   GroupUnavailableError,
@@ -740,6 +740,10 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 for (const hook of submitHooks) settleEvictionSubmission(hook)
                 submitHooks.length = 0
                 settlementBound = false
+                const execution = admissionExecutionOf(input)
+                const attempt = entryReadsAttempt(reads)
+                execution.fenceRefused = () => ownerAttemptFenceRefused(attempt)
+                if (execution.submit !== undefined) submitHooks.push(execution.submit)
                 adoptedTransitions.clear()
                 params.assertAvailable()
                 assertSafety()

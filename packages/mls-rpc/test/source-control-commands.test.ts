@@ -29,7 +29,7 @@ import * as cryptoCommands from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import { createLedgerEntrySlot } from '../src/mls.js'
-import { ReentrantOwnershipError } from '../src/persistence-errors.js'
+import { ReentrantOwnershipError, StorageOutcomeUnknownError } from '../src/persistence-errors.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { deferred } from '../src/runtime.js'
@@ -695,11 +695,16 @@ test('closing rollback requires fresh authority and refuses the old facade befor
   const { group, f, mls, remove, commit } = await terminalFixture(false)
   try {
     expect(await mls.readCommitHeader(commit)).not.toBeNull()
-    const fault = new ControlWriteNotCommittedError('Terminal transaction rolled back')
-    f.onPhase('work', () => {
-      throw fault
-    })
-    await expect(remove()).rejects.toBe(fault)
+    const fault = f.armNextWorkFault('pending')
+    const removal = remove().catch((error: unknown) => error)
+    await Promise.race([
+      fault.rejected,
+      removal.then((error) => {
+        throw error ?? new Error('Missing pending removal')
+      }),
+    ])
+    await fault.finish('rollback')
+    expect(await removal).toBeInstanceOf(StorageOutcomeUnknownError)
     expect(await f.device.groups.loadState(group.key)).toMatchObject({ terminal: false })
     const restores = f.restores()
     await expect(mls.readCommitHeader(commit)).rejects.toMatchObject({
@@ -1045,10 +1050,6 @@ test.each(
   async ({ mode, context }) => {
     const { group, f, mls, remove, commit } = await terminalFixture(context, mode)
     try {
-      const fault = new ControlWriteNotCommittedError('Closing rollback')
-      f.onPhase('work', () => {
-        throw fault
-      })
       // remove opens its batch; the other port has never requested a source adapter.
       const closer = await createRegistryGroupMLS({
         registry: f.registry,
@@ -1058,7 +1059,16 @@ test.each(
         entrySlot: createLedgerEntrySlot(),
         target: { targetID: 'hub', topicID: 'closing-port' },
       })
-      await expect(remove(closer)).rejects.toBe(fault)
+      const fault = f.armNextWorkFault('pending')
+      const removal = remove(closer).catch((error: unknown) => error)
+      await Promise.race([
+        fault.rejected,
+        removal.then((error) => {
+          throw error ?? new Error('Missing pending removal')
+        }),
+      ])
+      await fault.finish('rollback')
+      expect(await removal).toBeInstanceOf(StorageOutcomeUnknownError)
       const before = f.restores()
       const outcome = await mls.readCommitHeader(commit).then(
         () => 'revived',

@@ -436,6 +436,12 @@ export {
   validateCaptureHead,
 } from './recovery-types.js'
 export {
+  bindRemovalLifecycle,
+  forwardRemovalLifecycle,
+  removalLifecycle,
+  removalSubmission,
+} from './removal.js'
+export {
   createRetainedIngress,
   type RetainedIngress,
   type RetainedIngressEntry,

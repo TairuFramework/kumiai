@@ -112,7 +112,11 @@ import {
   decodeRecoveryCandidate,
   encodeRecoveryCandidate,
 } from './recovery-codec.js'
-import { admissionOf, setAdmission } from './registry/admission-configuration.js'
+import {
+  admissionOf,
+  setAdmission,
+  setAdmissionExecution,
+} from './registry/admission-configuration.js'
 import {
   controlCandidateRestore,
   controlSourceRestore,
@@ -122,6 +126,7 @@ import { controlCommands } from './registry/source-control-commands.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
 import type { ManagedRecoveryCandidate, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
+import { runRemovalBatch } from './removal.js'
 import { assertNotTerminal } from './terminal-admission.js'
 
 // Bound only by the registry adapter, never by host-supplied dependency data.
@@ -1335,7 +1340,14 @@ export function bindMLSControlBatch(
           },
         }
         if (configuredAdmission !== undefined) setAdmission(request, configuredAdmission)
-        const attempt = batch.run(request)
+        const attempt = runRemovalBatch({
+          batch,
+          admission: configuredAdmission,
+          run(execution) {
+            setAdmissionExecution(request, execution)
+            return batch.run(request)
+          },
+        })
         return attempt.then((proven) => {
           for (const notify of notifications) {
             try {

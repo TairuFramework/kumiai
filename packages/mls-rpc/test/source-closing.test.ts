@@ -68,9 +68,10 @@ for (const context of [false, true]) {
           return frozen
         },
         async (stores, value) => {
-          expect(() => f.control.assertCurrent(binding), 'closed before frozen write').toThrow(
-            DisplacedGroupHandleError,
-          )
+          expect(
+            () => f.control.assertCurrent(binding),
+            'work precedes phase-2 closure',
+          ).not.toThrow()
           if (!original.deleted) original.terminal = false
           expect(value.state.terminal, 'work receives frozen bytes').toBe(true)
           await stores.incarnation(1).state.save(value.state)
@@ -122,7 +123,10 @@ for (const context of [false, true]) {
             })
           },
           async (stores, value) => {
-            expect(() => f.control.assertCurrent(old)).toThrow(DisplacedGroupHandleError)
+            expect(
+              () => f.control.assertCurrent(old),
+              'work precedes phase-2 closure',
+            ).not.toThrow()
             await stores.lifetime.save(value.lifetime)
             await stores.incarnation(2).state.save(value.state)
             await stores.trust.save(value.trust)
@@ -782,7 +786,7 @@ for (const context of [false, true]) {
       ).toBe('1')
     })
 
-    test('closing declaration precedes transact and work', async () => {
+    test('closing declaration preserves authority until submission phase 2', async () => {
       const f = await fixture()
       const binding = await f.control.admit(f.seed.key, 'source')
       const entered = Promise.withResolvers<void>()
@@ -804,9 +808,10 @@ for (const context of [false, true]) {
       )
       await Promise.race([entered.promise, result])
       expect(work).toBe(0)
-      expect(() => f.control.assertCurrent(binding), 'closure precedes backend entry').toThrow(
-        DisplacedGroupHandleError,
-      )
+      expect(
+        () => f.control.assertCurrent(binding),
+        'backend work precedes phase-2 closure',
+      ).not.toThrow()
       release.resolve()
       await result
       expect(work).toBe(1)

@@ -440,6 +440,7 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     const batch: NonNullable<ReturnType<typeof registryControlBatch>> = {
       key: { ...key },
       entryLabelKey: sourceExecutor.executor,
+      registry,
       async run(input) {
         const selected = registryControlBatch(await access())
         if (selected === undefined) throw new TypeError('Missing registry control batch')

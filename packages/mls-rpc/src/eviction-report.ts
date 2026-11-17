@@ -4,6 +4,8 @@ import {
   EvictionRefused,
   type EvictionReport,
   type GroupKey,
+  removalLifecycle,
+  removalSubmission,
   type SubmitHook,
 } from '@kumiai/rpc'
 
@@ -13,11 +15,14 @@ import {
   setAdmission,
 } from './registry/admission-configuration.js'
 
-const settlements = new WeakMap<SubmitHook, () => void>()
-export function settleEvictionSubmission(hook: SubmitHook): void {
+const settlements = new WeakMap<SubmitHook, (outcome?: 'committed' | 'rolled-back') => void>()
+export function settleEvictionSubmission(
+  hook: SubmitHook,
+  outcome?: 'committed' | 'rolled-back',
+): void {
   const settle = settlements.get(hook)
   settlements.delete(hook)
-  settle?.()
+  settle?.(outcome)
 }
 export function bindEvictionSubmission(
   tx: {
@@ -27,8 +32,8 @@ export function bindEvictionSubmission(
   },
   hook: SubmitHook,
 ): void {
-  tx.onCommit(() => settleEvictionSubmission(hook))
-  tx.onRollback(() => settleEvictionSubmission(hook))
+  tx.onCommit(() => settleEvictionSubmission(hook, 'committed'))
+  tx.onRollback(() => settleEvictionSubmission(hook, 'rolled-back'))
   tx.onSubmit(hook)
 }
 
@@ -100,7 +105,15 @@ export function admitHandleEviction(
     admission.settled?.(token)
     return
   }
+  let closed = false
+  const submission = report.removal ? removalSubmission(admission) : undefined
   const hook: SubmitHook = {
+    close() {
+      if (submission !== undefined) {
+        closed = true
+        submission.close?.()
+      }
+    },
     validate(context) {
       if (!admission.validate(token, context)) {
         admission.settled?.(token)
@@ -108,6 +121,10 @@ export function admitHandleEviction(
       }
     },
   }
-  settlements.set(hook, () => admission.settled?.(token))
+  settlements.set(hook, (outcome) => {
+    admission.settled?.(token)
+    if (closed && outcome !== undefined && source.mode === 'portable-obligated')
+      removalLifecycle(admission)?.settled(outcome === 'committed')
+  })
   return hook
 }
