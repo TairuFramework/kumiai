@@ -929,6 +929,7 @@ export function createGroupPeerWithControlWalk<
     now: createMonotoneClock(),
     openOnce: openOnceInventory,
     isAdopted: async (report) => {
+      // Control-bound peers use the admission epoch to avoid a quiesced source read during preparation.
       const epoch =
         mls === undefined
           ? crypto.epoch()
@@ -942,6 +943,7 @@ export function createGroupPeerWithControlWalk<
       )
     },
     onAbandoned: notifyDrainNotice,
+    onDeselected: (report) => removal.abandon(report.transition),
   })
   const evictionAdmission = drainCoordinator.context()
   const removal = bindRemovalLifecycle(evictionAdmission, {
@@ -968,7 +970,10 @@ export function createGroupPeerWithControlWalk<
     retry: (report, error) => {
       const failure = openedBinding?.failureSignal
       drainCoordinator.retrySubmission(report, failure?.aborted ? failure.reason : error)
-      if (failure?.aborted) controlPreparationError = failure.reason
+      if (failure?.aborted) {
+        controlPreparationError = failure.reason
+        removal.abandon(report.transition)
+      }
     },
   })
   drainCoordinator.onSettled(() => {
@@ -1528,6 +1533,8 @@ export function createGroupPeerWithControlWalk<
     if (sourceRevocation !== undefined) return
     sourceRevocation = error
     stopSourceWork()
+    // Phase-2 markers finish synchronously before abandoned preparations are released.
+    queueMicrotask(() => removal.abandon())
     // The closing entry retains persistence authority; revocation must not cancel its signal.
     try {
       input.onSourceRevoked?.(error)

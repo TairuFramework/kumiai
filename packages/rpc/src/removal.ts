@@ -11,18 +11,31 @@ type Callbacks = {
   settled(committed: boolean): void
   retry(report: EvictionReport, error: unknown): void
 }
-type Lifecycle = Callbacks & { onDispose(fn: () => void): void; dispose(): void }
+type Lifecycle = Callbacks & {
+  onDispose(fn: () => void): void
+  onAbandon(fn: (transition?: string) => void): void
+  abandon(transition?: string): void
+  dispose(): void
+}
 const lifecycles = new WeakMap<AdmissionContext, Lifecycle>()
 export function bindRemovalLifecycle(admission: AdmissionContext, callbacks: Callbacks): Lifecycle {
   const disposers = new Set<() => void>()
+  const abandoners = new Set<(transition?: string) => void>()
   const lifecycle = {
     ...callbacks,
     onDispose(fn: () => void) {
       disposers.add(fn)
     },
+    onAbandon(fn: (transition?: string) => void) {
+      abandoners.add(fn)
+    },
+    abandon(transition?: string) {
+      for (const fn of abandoners) fn(transition)
+    },
     dispose() {
       for (const fn of disposers) fn()
       disposers.clear()
+      abandoners.clear()
       lifecycles.delete(admission)
     },
   }

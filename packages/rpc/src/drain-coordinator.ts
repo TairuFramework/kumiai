@@ -85,6 +85,7 @@ export function createDrainCoordinator(params: {
   openOnce?: OpenOnceInventory
   isAdopted?: (report: EvictionReport) => Promise<boolean>
   onAbandoned?: (notice: AppDrainNotice) => void
+  onDeselected?: (report: EvictionReport) => void
 }): DrainCoordinator {
   const { mux, lane, crypto } = params
   const view = lane.retentionDrain()
@@ -185,6 +186,7 @@ export function createDrainCoordinator(params: {
       set = createObligationSet(identifyFrame)
       progress.clear()
       settled.clear()
+      params.onDeselected?.(report)
       current = undefined
       admitted = undefined
       releaseHold()
@@ -351,6 +353,7 @@ export function createDrainCoordinator(params: {
       current.key.incarnation === report.key.incarnation
     )
       return
+    if (current !== undefined) params.onDeselected?.(current)
     timer?.cancel()
     timer = undefined
     nextRetryAt = null

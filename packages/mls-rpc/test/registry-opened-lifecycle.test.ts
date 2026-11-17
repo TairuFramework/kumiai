@@ -38,9 +38,9 @@ import type * as HostBoundaryModule from '../../rpc/lib/host-boundary.js'
 import type * as HubMuxModule from '../../rpc/lib/hub-mux.js'
 import { autoRotationRequest } from '../src/auto-rotation.js'
 import * as checkpoint from '../src/checkpoint.js'
-import { retirementDomain } from '../src/closing-preparation.js'
+import { observeSourceClosure, retirementDomain } from '../src/closing-preparation.js'
 import * as entryCrypto from '../src/crypto.js'
-import { entryCapability } from '../src/entry-capability.js'
+import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import type { MemoryTransaction } from '../src/persistence-types.js'
 import * as coldModule from '../src/registry/cold.js'
@@ -417,10 +417,42 @@ for (const mode of ['real-mls', 'double'] as const) {
               restart: false,
               interruption,
             })),
+          )
+          .map((row) => ({ ...row, live: false }))
+          .concat(
+            mode === 'real-mls' && supplied
+              ? [
+                  {
+                    policy: 'at-least-once' as const,
+                    restart: false,
+                    interruption: 'idle',
+                    live: true,
+                  },
+                  {
+                    policy: 'transactional' as const,
+                    restart: false,
+                    interruption: 'idle',
+                    live: true,
+                  },
+                  ...[
+                    'replay-only',
+                    'fetch-pending',
+                    'fetch-failure',
+                    'fetch-backoff',
+                    'prepare-failure',
+                    'ahead',
+                  ].map((interruption) => ({
+                    policy: 'at-least-once' as const,
+                    restart: false,
+                    interruption,
+                    live: true,
+                  })),
+                ]
+              : [],
           ),
       )(
-        'terminal self-removal drains saved plaintext without crypto or network ($policy, restart $restart, $interruption)',
-        async ({ policy, restart, interruption }) => {
+        'terminal self-removal drains saved plaintext without crypto or network ($policy, restart $restart, $interruption, live $live)',
+        async ({ policy, restart, interruption, live }) => {
           const separate = [
             'separate-route',
             'preparation-timer',
@@ -454,6 +486,11 @@ for (const mode of ['real-mls', 'double'] as const) {
             calls++
             dispatcher(event)
             entered.resolve()
+            if (live) {
+              if (event.tx !== undefined)
+                await writeSideRow(event.tx, 'live-preparation', new Uint8Array([calls]))
+              return
+            }
             await release.promise
             if (event.tx === undefined)
               expect(await fixture.device.groups.loadState(key)).toMatchObject({ terminal: true })
@@ -606,7 +643,9 @@ for (const mode of ['real-mls', 'double'] as const) {
           const laneModule = (await import(
             new URL('../../rpc/lib/app-lane.js', import.meta.url).href
           )) as typeof AppLaneModule
-          let lane: Pick<AppLaneModule.AppLaneParams, 'crypto' | 'batch'> | undefined
+          let lane:
+            | Pick<AppLaneModule.AppLaneParams, 'crypto' | 'batch' | 'deliveryWalk'>
+            | undefined
           const createLane = laneModule.createAppLane
           const captureLane = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
             lane = params
@@ -659,9 +698,43 @@ for (const mode of ['real-mls', 'double'] as const) {
             }
             capture.mockRestore()
             const openedAccess = await fixture.registry.access(groupID)
-            const expectedAAD = encodeAppAAD({ topicID: 'chat', intent: 'log' })
+            const liveEvents: Array<string> = []
+            let preparingLive = false
+            if (live) {
+              const walk = lane?.deliveryWalk
+              if (walk === undefined) throw new Error('Missing live delivery walk')
+              const eligible = walk.eligible.bind(walk)
+              vi.spyOn(walk, 'eligible').mockImplementation(
+                (record) => preparingLive && eligible(record),
+              )
+              const prepare = fixture.registry.prepareStoredOpened.bind(fixture.registry)
+              vi.spyOn(fixture.registry, 'prepareStoredOpened').mockImplementation(async (key) => {
+                expect(
+                  registrySourceExecutor(fixture.registry).executor.quiescing(key),
+                ).not.toBeNull()
+                liveEvents.push('prepare')
+                preparingLive = true
+                return prepare(key)
+              })
+              const binding = coordinatorBinding(fixture.device.groups)
+              if (binding === null) throw new Error('Missing source binding')
+              const unsubscribe = observeSourceClosure(binding, () => {
+                liveEvents.push('close')
+                expect(
+                  dispatcher,
+                  'preparation completes both saved frames before closure',
+                ).toHaveBeenCalledTimes(2)
+              })
+              stop.signal.addEventListener('abort', unsubscribe, { once: true })
+            }
+            const appSecret = live
+              ? await peerParams?.crypto.exportSecret({ label: APP_TOPIC_LABEL })
+              : undefined
+            const appTopic =
+              appSecret === undefined ? 'chat' : protocolTopic({ ...appSecret, protocol: 'chat' })
+            const expectedAAD = encodeAppAAD({ topicID: appTopic, intent: 'log' })
             const inputs = []
-            for (const position of ['2', '3']) {
+            for (const position of live ? ['000000000001', '000000000002'] : ['2', '3']) {
               const ciphertext = await sender.encrypt({
                 plaintext: encodeEventFrame({
                   prc: 'posted',
@@ -672,9 +745,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               inputs.push({
                 frame: {
                   ...key,
-                  id: frameID('chat', ciphertext),
+                  id: frameID(appTopic, ciphertext),
                   protocol: 'chat',
-                  topicID: 'chat',
+                  topicID: appTopic,
                   segment: openedAccess.epoch(),
                   position,
                 },
@@ -687,6 +760,15 @@ for (const mode of ['real-mls', 'double'] as const) {
               { kind: 'opened' },
             ])
             const pending = await openedAccess.pending.list()
+            if (live) {
+              for (const input of inputs)
+                await running?.hub.publish({
+                  topicID: appTopic,
+                  senderDID: group.committer.identity.id,
+                  retain: 'log',
+                  payload: input.ciphertext,
+                })
+            }
             const savedPending = pending[0]
             if (savedPending === undefined) throw new Error('Missing opened record')
             const newCiphertext = await sender.encrypt({
@@ -1032,10 +1114,11 @@ for (const mode of ['real-mls', 'double'] as const) {
               const peer = running.owner.peer()
               if (peer === null) throw new Error('Missing live peer')
               const drain = peer.drainOpened.bind(peer)
-              vi.spyOn(peer, 'drainOpened').mockImplementation(async () => {
-                await releaseTerminalDelivery.promise
-                await drain()
-              })
+              if (!live)
+                vi.spyOn(peer, 'drainOpened').mockImplementation(async () => {
+                  await releaseTerminalDelivery.promise
+                  await drain()
+                })
               if (interrupted) {
                 vi.useFakeTimers({ shouldClearNativeTimers: true })
                 if (checkpointWorker === undefined) throw new Error('Missing checkpoint worker')
@@ -1069,6 +1152,14 @@ for (const mode of ['real-mls', 'double'] as const) {
                 }
               }
               if (interruption === 'ahead') {
+                if (live) {
+                  const port = peerParams?.mls
+                  if (port === undefined) throw new Error('Missing live recovery port')
+                  // Park the failed recovery on backoff, without keeping a request in flight.
+                  vi.spyOn(port, 'prepareRecovery').mockRejectedValue(
+                    new Error('Ahead recovery unavailable'),
+                  )
+                }
                 let ahead: Uint8Array
                 if (mode === 'double') {
                   const parsed: unknown = JSON.parse(new TextDecoder().decode(commit))
@@ -1179,10 +1270,16 @@ for (const mode of ['real-mls', 'double'] as const) {
               const liveBinding = controlBatch(running.mls())
               if (liveBinding === undefined) throw new Error('Missing live control binding')
               const runLive = liveBinding.run.bind(liveBinding)
-              vi.spyOn(liveBinding, 'run').mockImplementation(async (input) => {
-                await releaseControl.promise
-                return runLive(input)
-              })
+              if (!live)
+                vi.spyOn(liveBinding, 'run').mockImplementation(async (input) => {
+                  await releaseControl.promise
+                  return runLive(input)
+                })
+              // Resume a complete hub reply before the live removal arrives; keep the armed recovery retry.
+              if (live && interruption === 'ahead') {
+                restoreNetwork?.()
+                await peer.replay()
+              }
               await remotePublish?.({
                 topicID,
                 senderDID: group.committer.identity.id,
@@ -1212,19 +1309,32 @@ for (const mode of ['real-mls', 'double'] as const) {
               }
               // Use the independent host route for the submitted terminal transition.
               // The live removal path now refuses nonempty preparation (covered separately).
-              await submitRemoval()
+              if (!live) await submitRemoval()
               releaseControl.resolve()
+              if (live) {
+                releaseFetch.resolve()
+                await peer.retryAppDelivery()
+                if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+              }
               await vi.waitFor(
                 async () => {
+                  // The injected clock parks backoff; retry only after observing a fence refusal.
+                  if (
+                    live &&
+                    peer.appDrain()?.topics.some(({ reason }) => reason === 'fence-retry')
+                  ) {
+                    await peer.retryAppDelivery()
+                    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+                  }
                   expect(await fixture.device.groups.loadState(key)).toMatchObject({
                     terminal: true,
                   })
-                  expect(await openedAccess.pending.list()).toEqual(pending)
-                  expect(calls).toBe(0)
+                  expect(await openedAccess.pending.list()).toEqual(live ? [] : pending)
+                  expect(calls).toBe(live ? 2 : 0)
                   if (interruption === 'ahead')
                     expect(
                       (await fixture.device.groups.ports(key).control.load()).cursor?.incomplete,
-                    ).toBe(true)
+                    ).toBe(live ? undefined : true)
                   if (interruption === 'ahead' || interruption === 'fetch-backoff')
                     expect(retryTimers.length).toBeGreaterThan(0)
                   expect(cancelledRetries?.() ?? true).toBe(true)
@@ -1242,7 +1352,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               if (interruption === 'ahead')
                 expect(
                   (await fixture.device.groups.ports(key).control.load()).cursor?.incomplete,
-                ).toBe(true)
+                ).toBe(live ? undefined : true)
               if (interruption === 'ahead' || interruption === 'fetch-backoff')
                 expect(retryTimers.length).toBeGreaterThan(0)
               expect(cancelledRetries?.() ?? true).toBe(true)
@@ -1251,6 +1361,22 @@ for (const mode of ['real-mls', 'double'] as const) {
               expect(offered).not.toHaveBeenCalled()
               restoreNetwork?.()
             } else await submitRemoval()
+            if (live) {
+              expect(liveEvents[0]).toBe('prepare')
+              expect(liveEvents.at(-1)).toBe('close')
+              expect(liveEvents.filter((event) => event === 'close')).toHaveLength(1)
+              expect(dispatcher.mock.calls.map(([event]) => event.frame.id)).toEqual(
+                inputs.map(({ frame }) => frame.id),
+              )
+              await vi.waitFor(() =>
+                expect(registrySourceExecutor(fixture.registry).executor.quiescing(key)).toBeNull(),
+              )
+              const snapshot = await fixture.device.groups.ports(key).control.load()
+              expect(snapshot.applied).toContainEqual(
+                expect.objectContaining({ removed: true, digest: digestAppliedCommit(commit) }),
+              )
+              return
+            }
             const fetch = running === undefined ? vi.fn() : vi.spyOn(running.hub, 'fetchTopic')
             const publish = running === undefined ? vi.fn() : vi.spyOn(running.hub, 'publish')
             rawSeal.mockClear()

@@ -18,6 +18,8 @@ import type { GroupProtocolDefinition } from './protocol.js'
 /** Log deliveries carry a stable frame ref; live ephemeral events have no frame.
  * A handler that never settles blocks later log events in its protocol. Disposal does not cancel
  * it; the host must settle its work or restart the peer to retry the pending record.
+ * Handlers must not await removal or switch of their own group: the transition
+ * waits for the handler to settle.
  */
 export type GroupHandlerMetadata = {
   epoch: number

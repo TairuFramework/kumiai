@@ -5,6 +5,7 @@ import {
   type EvictionReport,
   forwardRemovalLifecycle,
   removalLifecycle,
+  StorageOutcomeUnknownError,
 } from '@kumiai/rpc'
 
 import type { AdmissionExecution } from './registry/admission-configuration.js'
@@ -26,10 +27,18 @@ class RemovalSelected extends Error {
     return this.#token
   }
 }
-type Attempt = { execution: AdmissionExecution; token?: CoverageToken; closed: boolean }
+type Attempt = {
+  execution: AdmissionExecution
+  token?: CoverageToken
+  pendingToken?: CoverageToken
+  closed: boolean
+}
 const attempts = new WeakMap<RegistryControlBatchEntry, Map<string, Attempt>>()
 
-/** Selection must unwind G and its scheduler turn before joining completion roots. */
+/** Selection unwinds G and its scheduler turn before joining completion roots.
+ * Handlers must not await removal or switch of their own group; that stalls this
+ * transition until the handler settles.
+ */
 export async function runRemovalBatch<T>(params: {
   batch: RegistryControlBatchEntry
   admission?: AdmissionContext
@@ -40,23 +49,59 @@ export async function runRemovalBatch<T>(params: {
   const lifecycle = removalLifecycle(admission)
   if (lifecycle === undefined || admission === undefined || registry === undefined)
     return params.run({ admission })
+  const clearTokens = (state: Attempt) => {
+    for (const token of new Set([state.token, state.pendingToken]))
+      if (token !== undefined) admission.settled?.(token)
+    state.token = undefined
+    state.pendingToken = undefined
+  }
   let states = attempts.get(batch)
   if (states === undefined) {
     states = new Map()
     attempts.set(batch, states)
     const captured = states
+    lifecycle.onAbandon((transition) => {
+      for (const [id, state] of captured) {
+        if ((transition === undefined || transition === id) && !state.closed) {
+          clearTokens(state)
+          state.execution.lease?.release()
+          state.execution.lease = undefined
+          captured.delete(id)
+        }
+      }
+    })
     lifecycle.onDispose(() => {
-      for (const state of captured.values()) state.execution.lease?.release()
+      for (const state of captured.values()) {
+        clearTokens(state)
+        state.execution.lease?.release()
+      }
       captured.clear()
     })
   }
+  const release = (transition: string, attempt: Attempt) => {
+    clearTokens(attempt)
+    attempt.execution.lease?.release()
+    attempt.execution.lease = undefined
+    states.delete(transition)
+  }
+  const prune = (keep?: string) => {
+    for (const [transition, attempt] of states)
+      if (transition !== keep) release(transition, attempt)
+  }
+  let reselected: string | undefined
   let selected: { report: EvictionReport; attempt: Attempt } | undefined
+  const resetSelection = () => {
+    selected = undefined
+    reselected = undefined
+  }
   const wrapped: AdmissionContext = {
     ...admission,
     admit(report) {
+      reselected = report.removal ? report.transition : undefined
+      prune(reselected)
       if (!report.removal) return admission.admit(report)
       let attempt = states.get(report.transition)
-      if (attempt?.token !== undefined) {
+      if (attempt?.token !== undefined && attempt.execution.lease !== undefined) {
         selected = { report, attempt }
         return attempt.token
       }
@@ -67,13 +112,15 @@ export async function runRemovalBatch<T>(params: {
         states.set(report.transition, attempt)
       }
       selected = { report, attempt }
-      attempt.token = token
+      attempt.pendingToken = token
       throw new RemovalSelected({ report, token })
     },
   }
   forwardRemovalLifecycle(admission, wrapped)
   for (;;) {
     const execution = selected?.attempt.execution ?? { admission: wrapped }
+    resetSelection()
+    execution.fenceRefused = undefined
     execution.admission = wrapped
     execution.submit = {
       close() {
@@ -88,32 +135,36 @@ export async function runRemovalBatch<T>(params: {
         if (selected.attempt.token !== undefined) admission.settled?.(selected.attempt.token)
         states.delete(selected.report.transition)
       }
+      prune(reselected)
       return result
     } catch (error) {
       if (error instanceof RemovalSelected && selected !== undefined) {
         const { attempt, report } = selected
-        const source = registrySourceExecutor(registry)
-        attempt.execution.lease ??= await source.executor.quiesce(report.key, report.transition, {
-          owner: attempt.execution,
-        })
         try {
+          const source = registrySourceExecutor(registry)
+          attempt.execution.lease ??= await source.executor.quiesce(report.key, report.transition, {
+            owner: attempt.execution,
+          })
+          if (states.get(report.transition) !== attempt)
+            throw new Error('Removal selection superseded', { cause: error })
           const prepared = await lifecycle.prepare(error.token, () =>
             registry.prepareStoredOpened(report.key),
           )
+          if (states.get(report.transition) !== attempt)
+            throw new Error('Removal selection superseded', { cause: error })
           if (prepared.remaining !== 0) {
-            admission.settled?.(error.token)
-            attempt.token = undefined
+            clearTokens(attempt)
             lifecycle.retry(report, new Error('Opened preparation has remaining work'))
             const refusal = new EvictionRefused(report)
             refusal.cause = error
             throw refusal
           }
+          // Only a leased, quiet preparation may issue a cached submission token.
+          attempt.token = error.token
+          attempt.pendingToken = undefined
         } catch (failure) {
-          if (!(failure instanceof EvictionRefused)) {
-            attempt.execution.lease.release()
-            states.delete(report.transition)
-            admission.settled?.(error.token)
-          }
+          clearTokens(attempt)
+          if (!(failure instanceof EvictionRefused)) release(report.transition, attempt)
           throw failure
         }
         continue
@@ -121,9 +172,9 @@ export async function runRemovalBatch<T>(params: {
       const fenceRefused = selected?.attempt.execution.fenceRefused?.() ?? false
       if (selected !== undefined) {
         const { attempt, report } = selected
-        if (attempt.token !== undefined) admission.settled?.(attempt.token)
-        attempt.token = undefined
-        if (attempt.closed) lifecycle.settled(false)
+        clearTokens(attempt)
+        if (attempt.closed && !(error instanceof StorageOutcomeUnknownError))
+          lifecycle.settled(false)
         if (!(error instanceof EvictionRefused) && !fenceRefused) {
           attempt.execution.lease?.release()
           states.delete(report.transition)
@@ -135,6 +186,7 @@ export async function runRemovalBatch<T>(params: {
         refusal.cause = error
         throw refusal
       }
+      prune(reselected)
       throw error
     }
   }

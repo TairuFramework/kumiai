@@ -209,3 +209,5 @@ Expose reversible stored-opened preparation through attached sources, retaining 
 Run closing-preparation source revocation in submission phase 2, after every root validation. Keep source authority and retirement retry inputs intact when work or phase-1 validation aborts.
 
 Orchestrate registry removal through quiesce, opened preparation and fresh submission attempts. Preserve live facades on pre-submission refusal and release held plaintext after every proven closing outcome.
+
+Retry rejected removal quiesce through a new admission and quiet preparation. Scope fence failures to each attempt, release abandoned leases, and hold staged plaintext throughout unknown storage outcomes.

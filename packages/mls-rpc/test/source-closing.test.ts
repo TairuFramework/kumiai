@@ -59,7 +59,9 @@ for (const context of [false, true]) {
       const f = await fixture()
       const binding = await f.control.admit(f.seed.key, 'source')
       let original!: GroupStateRecord
-      await f.entry.run(
+      const before = f.db.snapshot()
+      const fault = memoryFaults(f.db).rejectCommitPending()
+      const writing = f.entry.run(
         { groupID: f.seed.key.groupID, mutationID: 'frozen-removal' },
         async (reads, closing) => {
           const frozen = await terminal(f, reads, closing)
@@ -77,6 +79,13 @@ for (const context of [false, true]) {
           await stores.incarnation(1).state.save(value.state)
         },
       )
+      await fault.rejected
+      expect
+        .soft(() => f.control.assertCurrent(binding), 'phase-2 closure precedes backend commit')
+        .toThrow(DisplacedGroupHandleError)
+      expect.soft(f.db.snapshot(), 'backend has not committed').toEqual(before)
+      await fault.finish('commit')
+      await writing
       expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ terminal: true })
       const opens = f.opens.filter((namespace) => namespace === 'state').length
       await expect(
@@ -101,7 +110,9 @@ for (const context of [false, true]) {
           identity: f.environment.identity,
         })
         destination.trust.spentEpochAuthenticators.push(...f.seed.trust.spentEpochAuthenticators)
-        await f.entry.run(
+        const before = f.db.snapshot()
+        const fault = memoryFaults(f.db).rejectCommitPending()
+        const writing = f.entry.run(
           { groupID: f.seed.key.groupID, mutationID: reason },
           async (reads, closing) => {
             const previous = await reads.lifetime()
@@ -138,6 +149,13 @@ for (const context of [false, true]) {
             })
           },
         )
+        await fault.rejected
+        expect
+          .soft(() => f.control.assertCurrent(old), 'phase-2 closure precedes backend commit')
+          .toThrow(DisplacedGroupHandleError)
+        expect.soft(f.db.snapshot(), 'backend has not committed').toEqual(before)
+        await fault.finish('commit')
+        await writing
         expect(await f.persistence.groups.loadState(f.seed.key)).toMatchObject({ deleted: true })
         const fresh = await f.control.admit(destination.key, 'source')
         expect(() => f.control.assertCurrent(fresh)).not.toThrow()
@@ -798,6 +816,8 @@ for (const context of [false, true]) {
         await release.promise
         return transact(scope, callback, options)
       })
+      const before = f.db.snapshot()
+      const fault = memoryFaults(f.db).rejectCommitPending()
       const result = f.entry.run(
         { groupID: f.seed.key.groupID, mutationID: 'early-close' },
         (reads, closing) => terminal(f, reads, closing),
@@ -813,6 +833,12 @@ for (const context of [false, true]) {
         'backend work precedes phase-2 closure',
       ).not.toThrow()
       release.resolve()
+      await fault.rejected
+      expect
+        .soft(() => f.control.assertCurrent(binding), 'phase-2 closure precedes backend commit')
+        .toThrow(DisplacedGroupHandleError)
+      expect.soft(f.db.snapshot(), 'backend has not committed').toEqual(before)
+      await fault.finish('commit')
       await result
       expect(work).toBe(1)
     })

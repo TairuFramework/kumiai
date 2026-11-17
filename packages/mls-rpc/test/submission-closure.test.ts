@@ -420,6 +420,7 @@ for (const route of ['outbox', 'enqueue', 'welcome', 'exemption'] as const) {
       await vi.waitFor(() => expect(f.peer.status()).toEqual({ kind: 'removed' }))
       expect(outcomes).toContain('rolled-back')
       expect(checks).toContain(true)
+      expect(quiesce, 'the completed retry reused its lease').toHaveBeenCalledTimes(1)
       expect(f.revoked).toHaveBeenCalledTimes(1)
     } finally {
       retry.resolve()
@@ -460,11 +461,16 @@ test('external revocation while quiesced is terminal and never marked expected',
   const f = await registryRemoval()
   const release = defer<void>()
   const entered = defer<void>()
+  const resumed = defer<void>()
   const prepare = f.f.registry.prepareStoredOpened.bind(f.f.registry)
   vi.spyOn(f.f.registry, 'prepareStoredOpened').mockImplementation(async (key) => {
     entered.resolve()
     await release.promise
-    return prepare(key)
+    try {
+      return await prepare(key)
+    } finally {
+      resumed.resolve()
+    }
   })
   try {
     await f.publish()
@@ -472,6 +478,16 @@ test('external revocation while quiesced is terminal and never marked expected',
     const error = new Error('External source revocation')
     registrySourceExecutor(f.f.registry).control.invalidate(f.group.key, error)
     expect(f.running.owner.status()).toEqual({ kind: 'source-revoked', error })
+    expect(registryPeerExpectedClosure.get(f.peer)?.()).toBeNull()
+    await vi.waitFor(() =>
+      expect(registrySourceExecutor(f.f.registry).executor.quiescing(f.group.key)).toBeNull(),
+    )
+    release.resolve()
+    await resumed.promise
+    await vi.waitFor(() =>
+      expect(registrySourceExecutor(f.f.registry).executor.quiescing(f.group.key)).toBeNull(),
+    )
+    expect(registryPeerExpectedClosure.get(f.peer)?.()).toBeNull()
     expect(await f.f.device.groups.loadState(f.group.key)).toMatchObject({ terminal: false })
   } finally {
     release.resolve()
@@ -811,7 +827,23 @@ test('own removal refused then adopted with a fresh mutation id', async () => {
 
 for (const writes of [false, true]) {
   test(`jitter-released handler is not a safety failure (durable write=${writes})`, async () => {
-    const f = await registryRemoval()
+    const seen: Array<string> = []
+    const atClosure: Array<Array<string>> = []
+    const f = await registryRemoval(async (event) => {
+      seen.push(event.frame?.id ?? '')
+    })
+    const app = await f.sealCurrent()
+    app.frame.position = '000000000001'
+    const walk = walks.at(-1)
+    if (walk === undefined) throw new Error('Missing walk')
+    const eligible = walk.eligible.bind(walk)
+    let preparing = false
+    vi.spyOn(walk, 'eligible').mockImplementation((record) => preparing && eligible(record))
+    const binding = coordinatorBinding(f.f.device.groups)
+    if (binding === null) throw new Error('Missing binding')
+    const unwatch = observeSourceClosure(binding, () => {
+      atClosure.push([...seen])
+    })
     const bus = createMemoryBus()
     const jittering = defer<void>()
     const release = defer<void>()
@@ -863,6 +895,7 @@ for (const writes of [false, true]) {
     vi.spyOn(f.f.registry, 'prepareStoredOpened').mockImplementation(async (key) => {
       release.resolve()
       await handled.promise
+      preparing = true
       return prepare(key)
     })
     try {
@@ -879,14 +912,24 @@ for (const writes of [false, true]) {
       bus.publish({ topicID: f.topicID, payload: bytes })
       await jittering.promise
       expect(handler).not.toHaveBeenCalled()
+      await f.group.receiver().unwrap({ bytes: app.bytes, expectedAAD: app.aad, frame: app.frame })
+      await f.running.hub.publish({
+        topicID: f.topicID,
+        senderDID: f.group.sender.identity.id,
+        retain: 'log',
+        payload: app.bytes,
+      })
       await f.publish()
       await vi.waitFor(() => expect(f.peer.status()).toEqual({ kind: 'removed' }))
       expect(handler).toHaveBeenCalledTimes(1)
       expect(checks.includes(false)).toBe(writes)
       expect(checks).toContain(true)
+      expect(atClosure, 'no undrained frame is evicted').toEqual([[app.frame.id]])
+      expect(await f.group.receiver().pending?.list()).toEqual([])
     } finally {
       release.resolve()
       handled.resolve()
+      unwatch()
       await responder.dispose()
       vi.restoreAllMocks()
       await f.close()
@@ -1040,6 +1083,9 @@ test('fatal preparation latch surfaces the stall instead of looping', async () =
     expect(registryPeerExpectedClosure.get(f.peer)?.()).toBeNull()
     await expect(f.peer.replay()).rejects.toBe(fatal)
     expect(prepare).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() =>
+      expect(registrySourceExecutor(f.f.registry).executor.quiescing(f.group.key)).toBeNull(),
+    )
   } finally {
     vi.restoreAllMocks()
     await f.close().catch((error: unknown) => {
@@ -1111,5 +1157,141 @@ test('refused disposal from an opened handler preserves the removal lifecycle', 
     await vi.waitFor(() => expect(f.peer.status()).toEqual({ kind: 'removed' }))
   } finally {
     await f.close()
+  }
+})
+
+test('an external quiesce rejection retries through a leased preparation before submission', async () => {
+  const f = await registryRemoval()
+  const executor = registrySourceExecutor(f.f.registry).executor
+  const quiesce = executor.quiesce.bind(executor)
+  const failed = defer<void>()
+  const cleaned = defer<void>()
+  const events: Array<string> = []
+  let other: Awaited<ReturnType<typeof quiesce>> | undefined
+  let first = true
+  const context = f.coordinator.context()
+  const settled = context.settled?.bind(context)
+  if (settled === undefined) throw new Error('Missing settlement')
+  vi.spyOn(context, 'settled').mockImplementation((token) => {
+    settled(token)
+    if (other !== undefined) cleaned.resolve()
+  })
+  vi.spyOn(executor, 'quiesce').mockImplementation(async (...args) => {
+    if (first) {
+      first = false
+      other = await quiesce(f.group.key, 'host-quiesce', { owner: {} })
+      try {
+        return await quiesce(...args)
+      } catch (error) {
+        events.push('quiesce-refused')
+        failed.resolve()
+        throw error
+      }
+    }
+    events.push('quiesce')
+    return quiesce(...args)
+  })
+  const prepare = f.f.registry.prepareStoredOpened.bind(f.f.registry)
+  vi.spyOn(f.f.registry, 'prepareStoredOpened').mockImplementation(async (key) => {
+    expect(executor.quiescing(key)).not.toBeNull()
+    events.push('prepare')
+    return prepare(key)
+  })
+  const binding = coordinatorBinding(f.f.device.groups)
+  if (binding === null) throw new Error('Missing binding')
+  const unwatch = observeSourceClosure(binding, () => {
+    events.push('submit')
+  })
+  try {
+    await f.publish()
+    await failed.promise
+    await cleaned.promise
+    expect(events).toEqual(['quiesce-refused'])
+    const entry = entryCapability(f.f.device.groups)
+    if (entry === null || other === undefined) throw new Error('Missing quiesce')
+    const version = entry.writeVersion(f.group.key.groupID)
+    events.push('host-release')
+    other.release()
+    expect(entry.writeVersion(f.group.key.groupID), 'host release writes nothing').toBe(version)
+    await vi.waitFor(() => expect(f.peer.status()).toEqual({ kind: 'removed' }))
+    expect(events.slice(0, 3)).toEqual(['quiesce-refused', 'host-release', 'quiesce'])
+    expect(events.slice(3, -1).length).toBeGreaterThan(0)
+    expect(events.slice(3, -1).every((event) => event === 'prepare')).toBe(true)
+    expect(events.at(-1)).toBe('submit')
+    await vi.waitFor(() => expect(executor.quiescing(f.group.key)).toBeNull())
+  } finally {
+    other?.release()
+    unwatch()
+    vi.restoreAllMocks()
+    await f.close()
+  }
+})
+
+test('coordinator supersession releases a transition while preparation is pending', async () => {
+  const f = await registryRemoval()
+  const entered = defer<void>()
+  const release = defer<void>()
+  const prepare = f.f.registry.prepareStoredOpened.bind(f.f.registry)
+  const context = f.coordinator.context()
+  const admit = context.admit.bind(context)
+  let report: Parameters<typeof admit>[0] | undefined
+  vi.spyOn(context, 'admit').mockImplementation((candidate) => {
+    report = candidate
+    return admit(candidate)
+  })
+  vi.spyOn(f.f.registry, 'prepareStoredOpened').mockImplementation(async (key) => {
+    entered.resolve()
+    await release.promise
+    return prepare(key)
+  })
+  try {
+    await f.publish()
+    await entered.promise
+    if (report === undefined) throw new Error('Missing report')
+    const token = context.admit({
+      ...report,
+      transition: 'different-selection',
+      removal: false,
+      evicted: [],
+    })
+    if (token !== null) context.settled?.(token)
+    expect(registrySourceExecutor(f.f.registry).executor.quiescing(f.group.key)).toBeNull()
+    expect(f.revoked).not.toHaveBeenCalled()
+    expect(registryPeerExpectedClosure.get(f.peer)?.()).toBeNull()
+  } finally {
+    release.resolve()
+    vi.restoreAllMocks()
+    await f.close()
+  }
+})
+
+test('an opened-worker fatal latch releases the retained lease without source revocation', async () => {
+  const opened = await import('../../rpc/lib/opened-delivery.js')
+  const binding = opened.openedDeliveryBinding
+  const failure = new AbortController()
+  vi.spyOn(opened, 'openedDeliveryBinding').mockImplementation((pending) => {
+    const result = binding(pending)
+    return result === undefined ? undefined : { ...result, failureSignal: failure.signal }
+  })
+  const f = await registryRemoval()
+  const fatal = new Error('Opened worker failed')
+  vi.spyOn(f.f.registry, 'prepareStoredOpened').mockImplementation(async () => {
+    failure.abort(fatal)
+    return { remaining: 1 }
+  })
+  try {
+    await f.publish()
+    await vi.waitFor(() => expect(f.peer.appDrain()?.lastError).toBe(fatal))
+    await expect(f.peer.replay()).rejects.toBe(fatal)
+    expect(f.revoked).not.toHaveBeenCalled()
+    expect(registryPeerExpectedClosure.get(f.peer)?.()).toBeNull()
+    await vi.waitFor(() =>
+      expect(registrySourceExecutor(f.f.registry).executor.quiescing(f.group.key)).toBeNull(),
+    )
+  } finally {
+    vi.restoreAllMocks()
+    await f.close().catch((error: unknown) => {
+      expect(error).toBe(fatal)
+    })
   }
 })

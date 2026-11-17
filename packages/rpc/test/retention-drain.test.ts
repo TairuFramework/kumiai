@@ -136,6 +136,8 @@ async function coordinatorFixture(
     clock?: { current(): number }
     deferInitialised?: boolean
     coordinatorFirst?: boolean
+    isAdopted?: (report: EvictionReport) => Promise<boolean>
+    onDeselected?: (report: EvictionReport) => void
   } = {},
 ) {
   const hub = new FakeHub()
@@ -212,6 +214,8 @@ async function coordinatorFixture(
     relevantProtocols: new Set(['chat']),
     initialised: initialised.promise,
     now: () => Date.now(),
+    isAdopted: options.isAdopted,
+    onDeselected: options.onDeselected,
   })
   if (options.coordinatorFirst) {
     const muxSubscription = budgetSubscriptions[0]
@@ -1857,4 +1861,16 @@ test('an in-flight run completing coverage clears its fence-retry hold', async (
   } finally {
     release.resolve()
   }
+})
+
+test('adoption refresh abandons the selected removal before clearing its status', async () => {
+  let adopted = false
+  const deselected = vi.fn()
+  const f = await coordinatorFixture({ isAdopted: async () => adopted, onDeselected: deselected })
+  const report = { ...f.report, removal: true }
+  f.context.admit(report)
+  adopted = true
+  await f.coordinator.refreshExemptions()
+  expect(deselected).toHaveBeenCalledExactlyOnceWith(report)
+  expect(f.coordinator.detail()).toBeNull()
 })

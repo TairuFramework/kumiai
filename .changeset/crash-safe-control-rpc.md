@@ -88,3 +88,5 @@ Bind own-write fence advancement to provider transaction outcomes and participat
 Prepare eligible opened records reversibly, preserving delivery-walk ordering, in-flight completion and continued opening. Bound preparation to eight passes and preserve worker failure latching and backoff retries.
 
 Close removal sources after all submission validations, coordinate reversible opened preparation outside registry ownership, and release staged plaintext after commit or rollback proof. Preserve durable fencing for portable peers and visible preparation retries.
+
+Release unsubmitted removal resources when adoption, replacement or revocation abandons the transition. Document that handlers must not await removal or switch of their own group.
