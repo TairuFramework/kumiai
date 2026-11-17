@@ -127,4 +127,24 @@ export class RecoveryTargetBehindError extends Error {
 
 export class GroupQuiescedError extends Error {
   override name = 'GroupQuiescedError'
+  #key: GroupKey | undefined
+  /** Resolves only when the lease that refused this operation releases. */
+  #released: Promise<void> | undefined
+
+  constructor(
+    message?: string,
+    options?: ErrorOptions & { key?: GroupKey; released?: Promise<void> },
+  ) {
+    super(message, options)
+    this.#key = options?.key === undefined ? undefined : Object.freeze({ ...options.key })
+    this.#released = options?.released
+  }
+
+  get key(): GroupKey | undefined {
+    return this.#key === undefined ? undefined : { ...this.#key }
+  }
+
+  get released(): Promise<void> | undefined {
+    return this.#released
+  }
 }

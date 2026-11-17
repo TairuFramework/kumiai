@@ -1,4 +1,6 @@
 import type { GroupKey, SourceWireGate } from '@kumiai/rpc'
+import { recordWireUse } from '@kumiai/rpc'
+import { createHubMux } from '@kumiai/rpc/testing'
 import { defer } from '@sozai/async'
 import { expect, test } from 'vitest'
 
@@ -136,6 +138,8 @@ testSourceWireQuiesceConformance({
     const f = await fixture()
     return {
       gate: f.gate,
+      knownRequests: 'classified',
+      recordUse: recordWireUse,
       quiesce: async () =>
         (await f.executor.quiesce(f.seed.key, 'conformance', { owner: {} })).release,
       close: async () => {},
@@ -146,37 +150,14 @@ testSourceWireQuiesceConformance({
   name: 'memory wire double',
   async create() {
     const authority = createMemorySourceWireAuthority({ groupID: 'wire-double', incarnation: 1 })
-    return { gate: authority.gate, quiesce: async () => authority.quiesce(), close: async () => {} }
-  },
-})
-
-test('continuation queued before quiesce is refused, then retried after release', async () => {
-  const f = await fixture()
-  const { retryQuiescedContinuation } = await import('../src/registry/continuation.js')
-  const start = defer<void>()
-  const refused = defer<void>()
-  let tries = 0
-  const work = retryQuiescedContinuation(f.executor, f.seed.key, async () => {
-    await start.promise
-    tries++
-    try {
-      return await f.executor.execute({
-        binding: f.binding,
-        command: 'source.inspect',
-        input: undefined,
-      })
-    } catch (error) {
-      refused.resolve()
-      throw error
+    return {
+      gate: authority.gate,
+      knownRequests: 'ordinary',
+      recordUse: recordWireUse,
+      quiesce: async () => authority.quiesce(),
+      close: async () => {},
     }
-  })
-  const lease = await f.executor.quiesce(f.seed.key, 'selected', { owner: {} })
-  start.resolve()
-  await refused.promise
-  expect(tries).toBe(1)
-  lease.release()
-  await expect(work).resolves.toMatchObject({ binding: f.binding })
-  expect(tries).toBe(2)
+  },
 })
 
 test('send prepared before quiesce, published after: publication is refused and the outbox stays accepted, then publishes after release', async () => {
@@ -191,7 +172,6 @@ test('send prepared before quiesce, published after: publication is refused and 
     lastAttempt: null,
   }
   await ports.outbox.put(entry)
-  const { createHubMux } = await import(new URL('../../rpc/lib/hub-mux.js', import.meta.url).href)
   const { FakeHub } = await import(
     new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
   )
@@ -276,7 +256,6 @@ test.each(['real-mls', 'double'] as const)(
 
 test('while quiesced, drain fetch, checkpoint publication, owed settlement and receive continue', async () => {
   const f = await fixture()
-  const { createHubMux } = await import(new URL('../../rpc/lib/hub-mux.js', import.meta.url).href)
   const { FakeHub } = await import(
     new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
   )
@@ -360,7 +339,6 @@ test('prepared log delivery keeps its accepted outbox entry across quiesce and p
   const { createRegistryAppPublication } = await import('../src/app-publication.js')
   const { createRegistryCryptoGroup } = await import('./fixtures/registry-crypto.js')
   const { registrySourceExecutor } = await import('../src/registry/source-executor.js')
-  const { createHubMux } = await import(new URL('../../rpc/lib/hub-mux.js', import.meta.url).href)
   const { FakeHub } = await import(
     new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
   )
@@ -506,5 +484,20 @@ test('a switch acquires its lease inside recovery.switch.prepare without joining
     expect(executor.quiescing(key)).toBeNull()
   } finally {
     await f.close()
+  }
+})
+
+test('a detached deferred-host assertRequest retains its source binding', async () => {
+  const f = await fixture()
+  const { recordWireUse } = await import('@kumiai/rpc')
+  const request = {}
+  recordWireUse(request, { kind: 'checkpoint' })
+  const lease = await f.executor.quiesce(f.seed.key, 'detached', { owner: {} })
+  try {
+    const assertRequest = f.gate.assertRequest
+    expect(() => assertRequest(request)).not.toThrow()
+    expect(() => assertRequest({})).toThrow(expect.objectContaining({ name: 'GroupQuiescedError' }))
+  } finally {
+    lease.release()
   }
 })

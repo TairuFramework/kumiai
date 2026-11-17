@@ -699,7 +699,10 @@ export function createMemoryGroupCoordinator(params: {
             }
             throw new GroupUnavailableError({ reason: 'restore-pending' })
           }
-          const tx = boundTx(baseTx, entry)
+          const tx = {
+            ...boundTx(baseTx, entry),
+            isRoot: () => participantTx === undefined && baseTx.isRoot(),
+          }
           const attempt = entry.attempt()
           let preparedForSubmission = false
           try {

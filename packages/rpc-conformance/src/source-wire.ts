@@ -26,18 +26,19 @@ export function createMemorySourceWireAuthority(key: GroupKey): {
   let reason: Error | undefined
   let holds = 0
   const listeners = new Set<(error: Error) => void>()
+  const assertInvocation = (use?: WireUse) => {
+    if (reason !== undefined) throw reason
+    if (holds > 0 && use === undefined) {
+      const error = new Error('Source quiesced')
+      error.name = 'GroupQuiescedError'
+      throw error
+    }
+  }
   const gate: ConformanceSourceWireGate = Object.freeze({
     binding: Object.freeze({ key: Object.freeze({ ...key }), generation: ++generation }),
-    assertInvocation(use?: WireUse) {
-      if (reason !== undefined) throw reason
-      if (holds > 0 && use === undefined) {
-        const error = new Error('Source quiesced')
-        error.name = 'GroupQuiescedError'
-        throw error
-      }
-    },
+    assertInvocation,
     assertRequest(_request) {
-      this.assertInvocation()
+      assertInvocation()
     },
     onRevoked(listener) {
       if (reason !== undefined) listener(reason)
@@ -78,6 +79,8 @@ export function testSourceWireQuiesceConformance(params: {
   name: string
   create(): Promise<{
     gate: ConformanceSourceWireGate
+    knownRequests: 'classified' | 'ordinary'
+    recordUse(request: object, use: WireUse): void
     quiesce(): Promise<() => void>
     close(): Promise<void>
   }>
@@ -88,7 +91,16 @@ export function testSourceWireQuiesceConformance(params: {
       let release: (() => void) | undefined
       try {
         fixture.gate.assertInvocation()
+        const checkpoint = {}
+        fixture.recordUse(checkpoint, { kind: 'checkpoint' })
         release = await fixture.quiesce()
+        const assertRequest = fixture.gate.assertRequest
+        if (fixture.knownRequests === 'classified')
+          expect(() => assertRequest(checkpoint)).not.toThrow()
+        else
+          expect(() => assertRequest(checkpoint)).toThrow(
+            expect.objectContaining({ name: 'GroupQuiescedError' }),
+          )
         expect(() => fixture.gate.assertInvocation()).toThrow(
           expect.objectContaining({ name: 'GroupQuiescedError' }),
         )

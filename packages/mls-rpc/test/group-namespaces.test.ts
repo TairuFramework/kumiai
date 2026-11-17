@@ -2143,6 +2143,13 @@ test.each([
       onSubmit() {
         throw new Error('Read-only codec fixture')
       },
+      isRoot: () => false,
+      writeOutcome() {
+        throw new Error('Raw rows have no write outcome')
+      },
+      onWriteOutcome() {
+        throw new Error('Raw rows cannot observe outcomes')
+      },
       startWriteVersion() {
         throw new Error('Read-only codec fixture')
       },
@@ -2170,6 +2177,13 @@ test('checkpoint list rejects a sealed null record', async () => {
       onRollback: vi.fn(),
       onSubmit() {
         throw new Error('Read-only codec fixture')
+      },
+      isRoot: () => false,
+      writeOutcome() {
+        throw new Error('Raw rows have no write outcome')
+      },
+      onWriteOutcome() {
+        throw new Error('Raw rows cannot observe outcomes')
       },
       startWriteVersion() {
         throw new Error('Read-only codec fixture')
@@ -2204,6 +2218,13 @@ test('checkpoint authentication opens supplied bytes despite an existing canonic
     onRollback: vi.fn(),
     onSubmit() {
       throw new Error('Read-only codec fixture')
+    },
+    isRoot: () => false,
+    writeOutcome() {
+      throw new Error('Raw rows have no write outcome')
+    },
+    onWriteOutcome() {
+      throw new Error('Raw rows cannot observe outcomes')
     },
     startWriteVersion() {
       throw new Error('Read-only codec fixture')

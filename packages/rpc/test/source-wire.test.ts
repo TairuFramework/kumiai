@@ -41,7 +41,7 @@ function authority() {
       if (reason) throw reason
     },
     assertRequest(_request: object) {
-      this.assertInvocation()
+      gate.assertInvocation()
     },
     onRevoked(listener: (error: Error) => void) {
       listeners.add(listener)

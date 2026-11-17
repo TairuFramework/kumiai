@@ -667,20 +667,21 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
       }
       listeners.clear()
     })
+    const assertInvocation: SourceWireGate['assertInvocation'] = (use) => {
+      if (
+        cell.generation !== binding.generation ||
+        cell.key?.incarnation !== binding.key.incarnation
+      )
+        throw revoked ?? new DisplacedGroupHandleError('Source binding is superseded')
+      lifecycle.assertCurrent()
+      if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
+      quiesce.assertWire(binding.key, use)
+    }
     return Object.freeze({
       binding,
-      assertInvocation(use) {
-        if (
-          cell.generation !== binding.generation ||
-          cell.key?.incarnation !== binding.key.incarnation
-        )
-          throw revoked ?? new DisplacedGroupHandleError('Source binding is superseded')
-        lifecycle.assertCurrent()
-        if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
-        quiesce.assertWire(binding.key, use)
-      },
+      assertInvocation,
       assertRequest(request) {
-        this.assertInvocation(requestWireUse(request))
+        assertInvocation(requestWireUse(request))
       },
       onRevoked(listener) {
         if (revoked !== null) listener(revoked)

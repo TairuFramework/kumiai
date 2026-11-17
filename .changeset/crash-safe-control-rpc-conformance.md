@@ -41,3 +41,5 @@ Cover pending app-drain decisions, self-contained notices, acknowledgement, atom
 Require obligation-free drops to retain no exemption rows and replay without writes after acknowledgement across pending and registry crypto implementations.
 
 Require durable-version fence aborts and quiesce wire authority behaviour across providers and doubles.
+
+Require exact root write-version increments and transaction-scoped outcomes across real stores and doubles. Exercise recorded request classifications against each gate’s declared strictness.

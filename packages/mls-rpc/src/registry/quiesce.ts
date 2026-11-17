@@ -4,7 +4,12 @@ import { defer } from '@sozai/async'
 import type { AdmissionExecution } from './admission-configuration.js'
 
 type Active = { execution: AdmissionExecution; done: Promise<void> }
-type State = { lease: QuiesceLease; wireClosed: boolean; ready: Promise<QuiesceLease> }
+type State = {
+  lease: QuiesceLease
+  wireClosed: boolean
+  ready: Promise<QuiesceLease>
+  released: Promise<void>
+}
 const keyOf = (key: GroupKey) => JSON.stringify([key.groupID, key.incarnation])
 const allowed = new Set([
   'app.open',
@@ -30,7 +35,10 @@ export function createSourceQuiesce(params: { beforeRefuse?: (key: GroupKey) => 
         !allowed.has(command)
       ) {
         params.beforeRefuse?.(key)
-        throw new GroupQuiescedError(`Source quiesced for ${state.lease.transition}`)
+        throw new GroupQuiescedError(`Source quiesced for ${state.lease.transition}`, {
+          key,
+          released: state.released,
+        })
       }
       const done = defer<void>()
       const item = { execution, done: done.promise }
@@ -53,10 +61,14 @@ export function createSourceQuiesce(params: { beforeRefuse?: (key: GroupKey) => 
         if (previous.lease.owner === options.owner && previous.lease.transition === transition)
           return previous.ready
         return Promise.reject(
-          new GroupQuiescedError(`Source quiesced for ${previous.lease.transition}`),
+          new GroupQuiescedError(`Source quiesced for ${previous.lease.transition}`, {
+            key,
+            released: previous.released,
+          }),
         )
       }
       const ready = defer<QuiesceLease>()
+      const release = defer<void>()
       const lease: QuiesceLease = Object.freeze({
         key: Object.freeze({ ...key }),
         transition,
@@ -64,11 +76,12 @@ export function createSourceQuiesce(params: { beforeRefuse?: (key: GroupKey) => 
         release() {
           if (states.get(id)?.lease !== lease) return
           states.delete(id)
+          release.resolve()
           for (const listener of released.get(id) ?? []) listener()
           released.delete(id)
         },
       })
-      const state = { lease, wireClosed: false, ready: ready.promise }
+      const state = { lease, wireClosed: false, ready: ready.promise, released: release.promise }
       states.set(id, state)
       // The acquiring execution and nested commands carrying its context must never join themselves.
       const joined = [...(active.get(id) ?? [])].filter(
@@ -87,7 +100,10 @@ export function createSourceQuiesce(params: { beforeRefuse?: (key: GroupKey) => 
     assertWire(key: GroupKey, use?: WireUse): void {
       const state = states.get(keyOf(key))
       if (state?.wireClosed && use === undefined)
-        throw new GroupQuiescedError(`Source quiesced for ${state.lease.transition}`)
+        throw new GroupQuiescedError(`Source quiesced for ${state.lease.transition}`, {
+          key,
+          released: state.released,
+        })
     },
     afterRelease(key: GroupKey): Promise<void> {
       const id = keyOf(key)

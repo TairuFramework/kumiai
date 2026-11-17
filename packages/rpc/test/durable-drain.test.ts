@@ -198,6 +198,13 @@ describe('durable retained drain', () => {
             onSubmit() {
               throw new Error('Handler fixture does not submit hooks')
             },
+            isRoot: () => false,
+            writeOutcome() {
+              throw new Error('Raw rows have no write outcome')
+            },
+            onWriteOutcome() {
+              throw new Error('Raw rows cannot observe outcomes')
+            },
             startWriteVersion() {
               throw new Error('Handler fixture has no durable clock')
             },

@@ -82,3 +82,5 @@ Expose explicit app-drain skips, unknown-extent errors and replayable abandonmen
 Settle adopted drain obligations before later give-up calls. Use the resolved persistence clock, atomic whole-source skips, row-free drops and per-write notice notification.
 
 Fence eviction admission against committed durable write versions for coverage and exemption tokens. Hold checkpoint work until settlement and classify deferred source wire requests during registry quiesce.
+
+Bind own-write fence advancement to provider transaction outcomes and participation. Keep checkpoint holds per token, preserve exemption freshness checks and resume inbound commits after the refusing quiesce lease releases.

@@ -311,3 +311,28 @@ export function createCheckpointWorker(params: Params): {
     },
   }
 }
+
+/** Logical holds survive worker construction during peer startup. */
+export function createCheckpointHolds(): {
+  hold(): () => void
+  attach(worker: { hold(): () => void }): void
+} {
+  let worker: { hold(): () => void } | undefined
+  const held = new Set<{ release?: () => void }>()
+  return {
+    hold() {
+      const entry = { release: worker?.hold() }
+      held.add(entry)
+      return () => {
+        if (!held.delete(entry)) return
+        entry.release?.()
+      }
+    },
+    attach(next) {
+      if (worker === next) return
+      if (worker !== undefined) throw new Error('Checkpoint worker already attached')
+      worker = next
+      for (const entry of held) entry.release = worker.hold()
+    },
+  }
+}

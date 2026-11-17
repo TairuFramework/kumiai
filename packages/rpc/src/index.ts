@@ -313,6 +313,7 @@ export type {
   HandlerCompletion,
   SubmitContext,
   SubmitHook,
+  TransactionWriteOutcome,
 } from './handler-completion.js'
 export {
   combineDurableHandlers,

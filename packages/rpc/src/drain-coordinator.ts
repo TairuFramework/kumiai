@@ -115,11 +115,14 @@ export function createDrainCoordinator(params: {
   let exemptionRead = 0
   let cancellation = 0
   let givingUp: Promise<void> = Promise.resolve()
-  let releaseCheckpoints: (() => void) | undefined
+  const holds = new Map<CoverageToken, () => void>()
   const tokens = new WeakMap<CoverageToken, { invalid: boolean; writing: boolean }>()
+  const releaseToken = (token: CoverageToken) => {
+    holds.get(token)?.()
+    holds.delete(token)
+  }
   const releaseHold = () => {
-    releaseCheckpoints?.()
-    releaseCheckpoints = undefined
+    for (const token of holds.keys()) releaseToken(token)
   }
   const durableChanged = () => {
     reason('fence-retry')
@@ -649,7 +652,6 @@ export function createDrainCoordinator(params: {
       }
       if (view.authority() === 'closed' || (!exemption && !covered())) return null
       admitted = { ...report, key: { ...report.key } }
-      releaseCheckpoints ??= params.holdCheckpoints?.()
       const token: CoverageToken = {
         basis: exemption ? 'exemption' : 'coverage',
         transition: report.transition,
@@ -659,33 +661,42 @@ export function createDrainCoordinator(params: {
         observationHealth: health(),
         durable: { writeVersion: clock?.current() ?? 0, retainedIngress: holder.version() },
       }
+      const release = params.holdCheckpoints?.()
+      if (release !== undefined) holds.set(token, release)
       tokens.set(token, { invalid: false, writing: false })
       return token
     },
-    advanceExpected: (token, write) => {
+    advanceExpected: (token, tx) => {
       const state = tokens.get(token)
-      if (state === undefined) return () => {}
-      if (state.writing || !write.root || write.startVersion !== token.durable.writeVersion)
+      if (state === undefined) return
+      try {
+        const start = tx.startWriteVersion(token.key.groupID)
+        if (state.writing || !tx.isRoot() || start !== token.durable.writeVersion)
+          state.invalid = true
+        state.writing = true
+        let stop = () => {}
+        const observe = () => {
+          const outcome = tx.writeOutcome(token.key.groupID)
+          if (outcome.kind === 'pending') return
+          state.writing = false
+          if (outcome.kind !== 'committed') state.invalid = true
+          else if (!state.invalid && outcome.writeVersion >= start) {
+            token.durable.writeVersion = outcome.writeVersion
+          } else state.invalid = true
+          stop()
+        }
+        stop = tx.onWriteOutcome(observe)
+        observe()
+      } catch {
         state.invalid = true
-      state.writing = true
-      let settled = false
-      return (outcome) => {
-        if (settled) return
-        settled = true
         state.writing = false
-        if (outcome.kind !== 'committed') state.invalid = true
-        else if (!state.invalid && outcome.writeVersion >= write.startVersion) {
-          token.durable.writeVersion = outcome.writeVersion
-          // Own writes cannot change exemption rows.
-          if (exemptionVersion === write.startVersion) exemptionVersion = outcome.writeVersion
-        } else state.invalid = true
       }
     },
     settled: (token) => {
       const state = tokens.get(token)
       if (state !== undefined) {
         state.invalid = true
-        releaseHold()
+        releaseToken(token)
       }
     },
     validate: (token: CoverageToken, submit) => {
@@ -701,8 +712,8 @@ export function createDrainCoordinator(params: {
       )
         return false
       const state = tokens.get(token)
+      if (state === undefined) return false
       if (
-        state === undefined ||
         state.invalid ||
         state.writing ||
         (clock !== undefined &&

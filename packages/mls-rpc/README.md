@@ -1157,3 +1157,11 @@ The lease preserves source authority. Durable-version validation supplies safety
 including writes through routes outside quiesce. Portable adapters use the same
 submission fence and have no quiesce phase. Deferred transports call
 `SourceWireGate.assertRequest` with the original request object before invocation.
+
+Transaction outcomes are provider-owned: `isRoot()` distinguishes a root from a group
+participating in a device transaction, and `writeOutcome(groupID)` preserves the version
+captured at that transaction's commit. Ambiguity is reported before proof and permanently
+invalidates own-write admission. An ambiguous incarnation switch releases its quiesce
+lease while durable proof remains pending; the durable fence supplies safety.
+Recovery storage continuations run through their existing completion capability and do
+not acquire quiesce admission.

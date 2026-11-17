@@ -357,6 +357,13 @@ function policyFixture() {
     onSubmit() {
       throw new Error('Policy fixture does not submit hooks')
     },
+    isRoot: () => false,
+    writeOutcome() {
+      throw new Error('Raw rows have no write outcome')
+    },
+    onWriteOutcome() {
+      throw new Error('Raw rows cannot observe outcomes')
+    },
     startWriteVersion() {
       throw new Error('Policy fixture has no durable clock')
     },

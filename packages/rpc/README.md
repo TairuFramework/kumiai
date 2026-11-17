@@ -695,9 +695,18 @@ Hosts that defer transport retain the original request object and call
 `sourceWire.assertRequest(request)` immediately before invoking transport. The mux
 records each request's use. Unknown request objects count as ordinary.
 
-Admission contexts may expose `advanceExpected(token, { startVersion, root })`.
-Call it under the root scope lock for a selected transition's own preparation write.
-Settle the returned callback only with that transaction's proven outcome and committed
-write version. Failure, ambiguity, rollback, participation, or a mismatched starting
-version permanently invalidates the token. Call `settled(token)` when the transition
-settles to release its checkpoint hold.
+Admission contexts may expose `advanceExpected(token, tx)`. Call it with the actual
+transaction under the root scope lock for a selected transition's own preparation write.
+The provider derives `tx.isRoot()` and reports `tx.writeOutcome(groupID)`, with its
+committed version captured under the commit lock. `tx.onWriteOutcome` notifies observers
+when that outcome changes. A mutating root transaction advances the group version exactly
+once, regardless of the number of rows written. A late proof retains that transaction's
+version even after foreign commits. Failure, ambiguity, rollback, participation, or a
+mismatched starting version permanently invalidates the token. Own writes never refresh
+cached exemption rows. Call `settled(token)` when the transition settles to release that
+token's checkpoint hold.
+
+`GroupQuiescedError` carries the refusing source `key` and a `released` promise tied to
+that lease. The peer parks an inbound commit until the matching lease releases, without
+consuming the occurrence or reporting a port failure. Detached `assertRequest` calls are
+supported.

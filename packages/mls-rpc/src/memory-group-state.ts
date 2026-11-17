@@ -259,6 +259,13 @@ export function createMemoryPrepareTransaction(params: {
     providerID,
     groupID,
     rows,
+    isRoot: () => false,
+    writeOutcome() {
+      throw new PersistencePhaseError('Prepare reads have no write outcome')
+    },
+    onWriteOutcome() {
+      throw new PersistencePhaseError('Prepare reads cannot observe write outcomes')
+    },
     startWriteVersion() {
       throw new PersistencePhaseError('Prepare reads have no submission version')
     },

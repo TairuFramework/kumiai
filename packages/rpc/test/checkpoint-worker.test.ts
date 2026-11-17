@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { copyCheckpointValue } from '../src/checkpoint.js'
 import type { CheckpointRecord, CheckpointService } from '../src/checkpoint-types.js'
-import { createCheckpointWorker } from '../src/checkpoint-worker.js'
+import { createCheckpointHolds, createCheckpointWorker } from '../src/checkpoint-worker.js'
 import { createHubMux, type HubMux, type InboundListener } from '../src/hub-mux.js'
 import { checkpointTopic, commitTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -600,4 +600,17 @@ test('hold prevents scheduling and persistence until the last release, then resu
   expect(f.mux.publish).toHaveBeenCalledWith(
     expect.objectContaining({ use: { kind: 'checkpoint' } }),
   )
+})
+
+test('a hold acquired before worker creation is attached before its first start', async () => {
+  const holds = createCheckpointHolds()
+  const release = holds.hold()
+  const f = setup()
+  const worker = f.create()
+  holds.attach(worker)
+  await worker.start()
+  expect(f.service.updateRecords).not.toHaveBeenCalled()
+  release()
+  await worker.resume()
+  expect(f.service.updateRecords).toHaveBeenCalled()
 })

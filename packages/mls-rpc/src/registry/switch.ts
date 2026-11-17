@@ -913,6 +913,9 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               return frozen
             },
             async (stores, prepared) => {
+              stores.tx.onWriteOutcome(() => {
+                if (stores.tx.writeOutcome(groupID).kind === 'ambiguous') execution.lease?.release()
+              })
               if (execution.submit !== undefined) stores.tx.onSubmit(execution.submit)
               assertChoice(await stores.checkpoints.list())
               assertSafety(await stores.incarnation(source.key.incarnation).control.load())
@@ -1038,7 +1041,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             lease.release()
             return prepared.closing as never
           } catch (error) {
-            if (!(error instanceof StorageOutcomeUnknownError)) lease.release()
+            lease.release()
             throw error
           }
         },

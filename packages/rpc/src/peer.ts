@@ -17,7 +17,7 @@ import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from 
 import { createAppOutboxAcceptance } from './app-outbox.js'
 import { createBufferedControlIntake } from './buffered-control.js'
 import { copyBytes } from './bytes.js'
-import { createCheckpointWorker } from './checkpoint-worker.js'
+import { createCheckpointHolds, createCheckpointWorker } from './checkpoint-worker.js'
 import { classifyCommit, digestAppliedCommit } from './classify.js'
 import { createMonotoneClock } from './clock.js'
 import { RecoveryRequiredError } from './commit.js'
@@ -913,11 +913,12 @@ export function createGroupPeerWithControlWalk<
       })
       .catch((error: unknown) => reportDrainNoticeFailure('App drain notice replay failed', error))
   }
+  const checkpointHolds = createCheckpointHolds()
   const drainCoordinator = createDrainCoordinator({
     mux,
     key: completion.key,
     durableClock,
-    holdCheckpoints: () => checkpointWorker?.hold() ?? (() => {}),
+    holdCheckpoints: checkpointHolds.hold,
     lane: appLane,
     crypto,
     relevantProtocols,
@@ -2490,7 +2491,10 @@ export function createGroupPeerWithControlWalk<
       return advanced
     } catch (error) {
       if (safetyRefusal(error) || safetyHold() !== null) throw error
-      if (error instanceof EvictionRefused) {
+      if (
+        error instanceof EvictionRefused ||
+        (error instanceof Error && error.name === 'GroupQuiescedError')
+      ) {
         // Admission and write-tick refusal prove that no ratchet was submitted.
         try {
           await resolveAnchorRotation({ port, knownUnlanded: true })
@@ -2818,6 +2822,7 @@ export function createGroupPeerWithControlWalk<
           try {
             readHeader = await port.readCommitHeader(commitFrame.commit)
           } catch (error) {
+            if (parkQuiescedCommit(error)) return advancedEpoch
             if (safetyRefusal(error) || safetyHold() !== null) return advancedEpoch
             if (error instanceof Error && error.name === 'CommitValidationUnavailableError') {
               const built = (await control?.load())?.commitOnce
@@ -3034,6 +3039,7 @@ export function createGroupPeerWithControlWalk<
               floorPosition: position,
             })
           } catch (error) {
+            if (parkQuiescedCommit(error)) return advancedEpoch
             if (safetyRefusal(error) || safetyHold() !== null) return advancedEpoch
             if (disposed || safetyHold() !== null) return false
             if (error instanceof UnsupportedLedgerEntriesVersionError) {
@@ -3163,10 +3169,44 @@ export function createGroupPeerWithControlWalk<
     return advanced
   }
 
+  let quiescedCommit: Promise<void> | undefined
+  function parkQuiescedCommit(error: unknown): boolean {
+    if (!(error instanceof Error) || error.name !== 'GroupQuiescedError') return false
+    const refusal = error as Error & { key?: typeof completion.key; released?: Promise<void> }
+    if (
+      refusal.key?.groupID !== completion.key.groupID ||
+      refusal.key.incarnation !== completion.key.incarnation ||
+      refusal.released === undefined
+    )
+      return false
+    if (quiescedCommit !== undefined) return true
+    const released = refusal.released
+    quiescedCommit = released
+    // Wait outside the commit queue and entry ownership: the lease owner may need both.
+    void released
+      .then(async () => {
+        if (quiescedCommit !== released) return
+        // A release can race the refusal's catch/finally. Let the selected attempt relinquish
+        // ownership before advertising its retained occurrence again.
+        if (controlBinding !== undefined) await Promise.all([...controlChecks])
+        quiescedCommit = undefined
+        if (disposed || sourceStopped()) return
+        if (controlBinding !== undefined) requestBufferedControl()
+        else
+          await runSerial(async () => {
+            await settleOperations()
+            if (await pullCommits()) await rebuildEpoch()
+          })
+      })
+      .catch(() => {})
+    return true
+  }
+
   /** Walk commits, then request app delivery without waiting for pulls or host handlers. */
   const pullCommits = async (requireCompletePrefix = false): Promise<boolean> => {
     commitLaneCaughtUp = mls == null
-    if (disposed || safetyHold() !== null || removalCommitted()) return false
+    if (disposed || safetyHold() !== null || removalCommitted() || quiescedCommit !== undefined)
+      return false
     if (!controlReplayed) {
       throw new Error(
         'pullCommits: saved operations must settle first in every lane operation, or a peer that crashed on its own commit heals from it instead of adopting it',
@@ -3364,6 +3404,7 @@ export function createGroupPeerWithControlWalk<
     if (
       controlBinding === undefined ||
       controlPreparationError !== undefined ||
+      quiescedCommit !== undefined ||
       sourceStopped() ||
       !controlPreparationReady ||
       safetyHold() !== null ||
@@ -3487,6 +3528,7 @@ export function createGroupPeerWithControlWalk<
         }
       })
       .catch((error: unknown) => {
+        if (parkQuiescedCommit(error)) return
         if (error instanceof EvictionRefused) {
           commitLaneCaughtUp = false
           drainCoordinator.yielded(error.report)
@@ -3752,6 +3794,7 @@ export function createGroupPeerWithControlWalk<
         now: Date.now,
         random: Math.random,
       })
+      checkpointHolds.attach(checkpointWorker)
       void checkpointWorker.start()
     }
   }

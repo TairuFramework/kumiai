@@ -427,6 +427,40 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
   },
 ): void {
   describe(`Group storage conformance -- ${params.label}`, () => {
+    test('a committed root reports its own version and bumps the group exactly once', async () => {
+      const fixture = await params.createFixture(groupID)
+      try {
+        const groups = fixture.ports.device.groups
+        const entry = fixture.entry()
+        await entry.read(groupID, async () => {})
+        const start = entry.writeVersion(groupID)
+        let transaction: ConformanceGroupTransaction | undefined
+        await groups.transition(
+          await storageChange(groups, groupID, 'own-version'),
+          async (stores) => {
+            transaction = stores.tx
+            expect(stores.tx.isRoot()).toBe(true)
+            expect(stores.tx.writeOutcome(groupID)).toEqual({ kind: 'pending' })
+            await stores.incarnation(1).cursor.save('own-version', '1')
+            await stores.incarnation(1).cursor.save('second-row', '2')
+          },
+        )
+        expect(entry.writeVersion(groupID)).toBe(start + 1)
+        expect(transaction?.writeOutcome).toBeTypeOf('function')
+        expect(transaction?.writeOutcome(groupID)).toEqual({
+          kind: 'committed',
+          writeVersion: start + 1,
+        })
+        await groups.ports(key).cursor.save({ topicID: 'foreign-version', position: '3' })
+        expect(transaction?.writeOutcome(groupID)).toEqual({
+          kind: 'committed',
+          writeVersion: start + 1,
+        })
+      } finally {
+        await fixture.close()
+      }
+    })
+
     test('a write between admission and submit causes a fence abort with no closure or writes', async () => {
       const fixture = await params.createFixture(groupID)
       try {

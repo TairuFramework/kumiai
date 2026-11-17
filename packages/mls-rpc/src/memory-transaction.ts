@@ -1,4 +1,4 @@
-import type { SubmitHook } from '@kumiai/rpc'
+import type { SubmitHook, TransactionWriteOutcome } from '@kumiai/rpc'
 
 import { registerMemoryFaults } from './memory-faults.js'
 import {
@@ -248,6 +248,20 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
           throw new Error('Write version outside transaction scope')
         return startVersion
       }
+      let writeOutcome: TransactionWriteOutcome = { kind: 'pending' }
+      let committedVersion = startVersion
+      const outcomeListeners = new Set<() => void>()
+      const reportOutcome = (next: TransactionWriteOutcome) => {
+        writeOutcome = next
+        for (const listener of [...outcomeListeners]) {
+          try {
+            listener()
+          } catch {
+            /* Outcome observers cannot veto settlement. */
+          }
+        }
+        if (next.kind === 'committed' || next.kind === 'rolled-back') outcomeListeners.clear()
+      }
       const submitHooks: Array<SubmitHook> = []
       const owner: Owner = { active: true }
       const commits: Array<() => void> = []
@@ -354,6 +368,18 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         groupID: scope.groupID,
         rows,
         startWriteVersion,
+        isRoot: () => true,
+        writeOutcome(groupID) {
+          startWriteVersion(groupID)
+          return { ...writeOutcome }
+        },
+        onWriteOutcome(listener) {
+          assertActive()
+          outcomeListeners.add(listener)
+          return () => {
+            outcomeListeners.delete(listener)
+          }
+        },
         onSubmit(hook) {
           assertActive()
           const entry = memoryTransactionEntry(rows)
@@ -383,6 +409,11 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
             return
           }
           outcome = next
+          reportOutcome(
+            next === 'committed' && committedVersion !== undefined
+              ? { kind: 'committed', writeVersion: committedVersion }
+              : { kind: 'rolled-back' },
+          )
           for (const hook of next === 'committed' ? commits : rollbacks) {
             try {
               hook()
@@ -400,6 +431,7 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
           [...touched].some(([name, value]) => !deviceNamespaces.has(name) && value.keys.size !== 0)
         )
           bump(scope.groupID)
+        committedVersion = scope.groupID === null ? undefined : db.writeVersion(scope.groupID)
 
         for (const [name, { rows, keys }] of touched) {
           const target = committed[name] ?? new Map<string, unknown>()
@@ -435,6 +467,7 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         if (entry !== undefined) takeOwnerSubmitHooks(entry)
         touched.clear()
         backendOutcome = 'rolled-back'
+        reportOutcome({ kind: 'rolled-back' })
         if (backendOwner !== undefined) pending.delete(backendOwner)
         releaseBackend()
         const reason = failureSignal?.reason
@@ -470,6 +503,7 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         runSubmitHooks(hooks, { startVersion: startWriteVersion })
         if (fault !== undefined) {
           retained = true
+          reportOutcome({ kind: 'ambiguous' })
           if (fault === 'reject') {
             merge()
             backendOutcome = 'committed'

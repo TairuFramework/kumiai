@@ -26,6 +26,7 @@ import {
 } from '../src/recovery-codec.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
 import { deferred } from '../src/runtime.js'
@@ -953,6 +954,24 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(await first).toEqual(destination)
       } finally {
         released.resolve()
+        await s.fixture.close()
+      }
+    })
+
+    test('an ambiguous switch releases its quiesce lease while outcome proof remains pending', async () => {
+      const s = await setup()
+      const fault = s.fixture.armWorkFault(s.params.write.mutationID, 'pending')
+      const executor = registrySourceExecutor(s.owner).executor
+      const operation = run(s).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      )
+      try {
+        await fault.rejected
+        expect(executor.quiescing(key)).toBeNull()
+      } finally {
+        await fault.finish('rollback')
+        await operation
         await s.fixture.close()
       }
     })

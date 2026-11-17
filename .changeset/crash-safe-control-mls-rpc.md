@@ -21,3 +21,5 @@ Breaking changes from 0.10:
   supplied writes with MLS state, control and anchor. `HandleAccess.mutate` and `replace` accept
   an adoption factory; `replace` also takes `prepare(current)` for source checks and ratchet carry.
   Adoptions require persistence, including `PendingRecovery.onAccepted(write)`.
+
+Capture committed write versions under the transaction lock, report ambiguity before proof and derive participating group views from device transactions. Release switch quiesce leases on ambiguity and support detached request guards.

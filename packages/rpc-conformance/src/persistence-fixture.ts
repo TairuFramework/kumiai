@@ -280,6 +280,11 @@ export type ConformanceGroupTransaction = {
   providerID: string
   groupID: string | null
   startWriteVersion(groupID: string): number
+  isRoot(): boolean
+  writeOutcome(
+    groupID: string,
+  ): { kind: 'pending' | 'ambiguous' | 'rolled-back' } | { kind: 'committed'; writeVersion: number }
+  onWriteOutcome(listener: () => void): () => void
   onSubmit(hook: ConformanceSubmitHook): void
   onCommit(fn: () => void): void
   onRollback(fn: () => void): void
