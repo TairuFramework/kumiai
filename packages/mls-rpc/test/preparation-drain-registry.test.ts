@@ -1,3 +1,4 @@
+import { randomIdentity } from '@kokuin/token'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { type GroupKey, openedDeliveryBinding } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
@@ -11,6 +12,7 @@ import type { GroupHandleRegistry } from '../src/registry/types.js'
 import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createRegistryFixture } from './fixtures/registry.js'
+import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
 
 async function setup(mode: 'real-mls' | 'double') {
   const context = createAsyncLocalOwnershipContext()
@@ -26,7 +28,7 @@ async function setup(mode: 'real-mls' | 'double') {
   const key = { groupID, incarnation: 1 }
   const entry = entryCapability(fixture.device.groups)
   if (entry === null) throw new Error('Missing entry')
-  const plant = () =>
+  const plant = (senderDID = fixture.identity.id) =>
     entry.run(
       { groupID, mutationID: crypto.randomUUID() },
       async (reads) => ({ expected: await reads.lifetime(), value: null }),
@@ -43,7 +45,7 @@ async function setup(mode: 'real-mls' | 'double') {
               position: '1',
             },
             payload: encodeEventFrame({ prc: 'posted', data: {} }),
-            senderDID: fixture.identity.id,
+            senderDID,
             epoch: 1,
             idempotencyKey: 'pending',
           },
@@ -94,6 +96,54 @@ describe.each(['real-mls', 'double'] as const)('preparation drain (%s)', (mode) 
         detach()
       }
     } finally {
+      await f.fixture.close()
+    }
+  })
+
+  test('prepareStoredOpened rejects asynchronously after registry disposal', async () => {
+    const f = await setup(mode)
+    try {
+      await f.fixture.registry.dispose()
+      let preparing: Promise<{ remaining: number }> | undefined
+      expect(() => {
+        preparing = f.fixture.registry.prepareStoredOpened(f.key)
+      }).not.toThrow()
+      await expect(preparing).rejects.toThrow()
+    } finally {
+      await f.fixture.close()
+    }
+  })
+
+  test('registry preparation restores and delivers through the real peer and lane', async () => {
+    const f = await setup(mode)
+    const seen: Array<string> = []
+    const running = await startLeaseRotationPeer({
+      mode,
+      fixture: f.fixture,
+      key: f.key,
+      outbox: f.fixture.device.groups.ports(f.key).outbox,
+      handler: async (event) => {
+        if (event.idempotencyKey === undefined) throw new Error('Missing idempotency key')
+        seen.push(event.idempotencyKey)
+      },
+    })
+    try {
+      await running.owner.ready
+      const peer = running.owner.peer()
+      if (peer === null) throw new Error('Missing live peer')
+      vi.useFakeTimers()
+      await f.plant(randomIdentity().id)
+      expect(await f.prepare()).toEqual({ remaining: 1 })
+      expect(seen).toEqual([])
+      await peer.replay()
+      expect(seen).toEqual([])
+      expect(await f.prepare()).toEqual({ remaining: 0 })
+      expect(seen).toEqual(['pending'])
+      expect(await f.entry.read(f.key.groupID, (reads) => reads.pendingFrames(1))).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      running.owner.dispose()
+      await running.owner.drained()
       await f.fixture.close()
     }
   })

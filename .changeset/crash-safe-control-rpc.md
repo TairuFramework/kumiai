@@ -85,4 +85,4 @@ Fence eviction admission against committed durable write versions for coverage a
 
 Bind own-write fence advancement to provider transaction outcomes and participation. Keep checkpoint holds per token, preserve exemption freshness checks and resume inbound commits after the refusing quiesce lease releases.
 
-Prepare eligible opened records reversibly, preserving delivery-walk ordering, in-flight completion and continued opening.
+Prepare eligible opened records reversibly, preserving delivery-walk ordering, in-flight completion and continued opening. Bound preparation to eight passes and preserve worker failure latching and backoff retries.

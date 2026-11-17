@@ -1286,13 +1286,13 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     delete(key) {
       return track(deleteGroup(key))
     },
-    prepareStoredOpened(input) {
+    async prepareStoredOpened(input) {
       const key = { ...input }
       assertOpen()
       assertStoredOpenedEntry(registryBinding, key)
       return track(
         (async () => {
-          await prepareStoredOpened(registryBinding, { ...key })
+          await prepareStoredOpened(registryBinding, key)
           const records = await capability.read(key.groupID, (reads) =>
             reads.pendingFrames(key.incarnation),
           )

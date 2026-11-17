@@ -49,6 +49,7 @@ const APP_FETCH_LIMIT = 100
 const APP_CONTINUATION_BACKOFF_MS = 100
 // Retry quiet backlogs within a second while bounding pulls that only consume refused frames.
 const APP_CONTINUATION_BACKOFF_MAX_MS = 1_000
+export const APP_PREPARATION_MAX_PASSES = 8
 export const APP_PULL_MAX_PAGES = 4
 export const APP_PULL_MAX_BYTES = 4 * 1024 * 1024
 export const APP_PULL_DEADLINE_MS = 10_000
@@ -219,7 +220,7 @@ export type AppLane = {
   completeOpened: () => Promise<void>
   /** Stop pulls and opens. Unproven source closure preserves delivery-walk ordering. */
   stopOpening: (options?: { committed?: boolean; handoff?: boolean }) => void
-  /** Deliver eligible saved records without closing opening or handing off the delivery walk. */
+  /** Deliver eligible saved records in bounded passes; failures and unfinished work remain pending. */
   prepareOpenedDrain: () => Promise<{ remaining: number }>
   handoffOpened: () => Promise<void>
   acknowledgeOpened: (id: string) => Promise<void>
@@ -503,6 +504,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     string,
     {
       running: boolean
+      failed: boolean
       requested: boolean
       retryNow: boolean
       backoff: number
@@ -510,6 +512,22 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       timer?: ReturnType<typeof setTimeout>
     }
   >()
+
+  const deliveryWorker = (name: string) => {
+    let worker = workers.get(name)
+    if (worker === undefined) {
+      worker = {
+        running: false,
+        failed: false,
+        requested: false,
+        retryNow: false,
+        backoff: 1000,
+        delayed: false,
+      }
+      workers.set(name, worker)
+    }
+    return worker
+  }
 
   /** Read positions per topic. See {@link AppCursor}. */
   let cursors = new Map<string, AppCursor>()
@@ -1247,26 +1265,38 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     version: number | undefined,
   ): Promise<boolean> => {
     const name = record.frame.protocol
-    if (deliveringProtocols.has(name) || pendingByID.get(record.frame.id) !== record)
+    if (
+      openedFailure !== undefined ||
+      deliveringProtocols.has(name) ||
+      pendingByID.get(record.frame.id) !== record
+    )
       return Promise.resolve(false)
     const delivery = deliverRecord(record, version)
     deliveringProtocols.add(name)
     deliveringRecords.add(delivery)
-    return delivery.finally(() => {
-      deliveringProtocols.delete(name)
-      deliveringRecords.delete(delivery)
-      notifyOpened()
-    })
+    return delivery
+      .catch((error: unknown) => {
+        const worker = deliveryWorker(name)
+        worker.failed = true
+        if (params.openedFailureSignal?.aborted) openedFailure = error
+        if (!worker.running) retryWorker(name)
+        return false
+      })
+      .finally(() => {
+        deliveringProtocols.delete(name)
+        deliveringRecords.delete(delivery)
+        notifyOpened()
+      })
   }
 
   const prepareOpenedDrain = async (): Promise<{ remaining: number }> => {
-    for (;;) {
+    for (let pass = 0; pass < APP_PREPARATION_MAX_PASSES; pass++) {
       const version = stagedVersion
-      await Promise.all([...deliveringRecords, ...finishingRecords])
-      if (openedFailure !== undefined) throw openedFailure
+      await Promise.allSettled([...deliveringRecords, ...finishingRecords])
+      if (openedFailure !== undefined) break
       let delivered = false
       for (const name of new Set(pendingRecords.map((record) => record.frame.protocol))) {
-        if (protocols[name] == null) continue
+        if (protocols[name] == null || workers.get(name)?.failed) continue
         for (const record of orderedRecords(name)) {
           const admission = await runAppLane(async () => ({
             blocked: blockedByEarlierSealed(record),
@@ -1283,18 +1313,27 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         finishingRecords.size === 0 &&
         stagedVersion === version
       )
-        return { remaining: pendingRecords.length }
+        break
     }
+    return { remaining: pendingRecords.length }
+  }
+
+  const retryWorker = (name: string): void => {
+    if (openedFailure !== undefined) return
+    const worker = deliveryWorker(name)
+    if (worker.timer != null) {
+      clearTimeout(worker.timer)
+      worker.timer = undefined
+    }
+    const retry = worker.backoff
+    worker.backoff = Math.min(worker.backoff * 2, 60_000)
+    scheduleWorker(name, retry)
   }
 
   const scheduleWorker = (name: string, delay = 0): void => {
     if (disposed || deliveryHandedOff || openedFailure !== undefined || crypto.pending == null)
       return
-    let worker = workers.get(name)
-    if (worker == null) {
-      worker = { running: false, requested: false, retryNow: false, backoff: 1000, delayed: false }
-      workers.set(name, worker)
-    }
+    const worker = deliveryWorker(name)
     worker.requested = true
     if (worker.running || worker.timer != null) return
     worker.delayed = delay > 0
@@ -1302,11 +1341,11 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (disposed || deliveryHandedOff) return
       worker.timer = undefined
       worker.running = true
+      worker.failed = false
       worker.requested = false
       void (async () => {
-        let failed = false
         try {
-          while (!disposed && !deliveryHandedOff) {
+          while (!disposed && !deliveryHandedOff && openedFailure === undefined) {
             const record = orderedRecords(name)[0]
             if (record == null || protocols[record.frame.protocol] == null) break
             const admission = plaintextOnly
@@ -1323,10 +1362,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                 break
               }
               worker.backoff = 1000
-            } catch (error) {
-              if (params.openedFailureSignal?.aborted) openedFailure = error
-              failed = true
-              break
             } finally {
               notifyOpened()
             }
@@ -1336,10 +1371,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           if (worker.retryNow) {
             worker.retryNow = false
             scheduleWorker(name)
-          } else if (failed) {
-            const retry = worker.backoff
-            worker.backoff = Math.min(worker.backoff * 2, 60_000)
-            scheduleWorker(name, retry)
+          } else if (worker.failed) {
+            retryWorker(name)
           } else if (worker.requested) {
             scheduleWorker(name)
           }

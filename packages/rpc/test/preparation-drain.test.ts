@@ -5,6 +5,7 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
+import * as appLane from '../src/app-lane.js'
 import {
   type AppDeliveryResumed,
   type AppDeliveryStalled,
@@ -29,6 +30,7 @@ function fixture(
     safetyHold?: () => SafetyHold
     segments?: boolean
     claim?: (record: PendingAppFrame, invoke: () => Promise<void>) => Promise<boolean>
+    openedFailureSignal?: AbortSignal
     complete?: () => Promise<void>
     handler?: () => Promise<void>
     onAppDeliveryStalled?: (event: AppDeliveryStalled) => void
@@ -113,6 +115,7 @@ function fixture(
       },
       departing: () => departing,
       appliedEpoch: () => reader.epoch(),
+      openedFailureSignal: options.openedFailureSignal,
       safetyHold: options.safetyHold,
       groupID: () => key.groupID,
       scheduleDelivery: (start) => starts.push(start),
@@ -375,4 +378,124 @@ test('a second call starts fresh', async () => {
   await f.lane.deliver()
   expect(await prepare(f)).toEqual({ remaining: 0 })
   expect(f.seen).toEqual([position(10)])
+})
+
+test('preparation stops after eight passes under continuous staging and leaves opening enabled', async () => {
+  let calls = 0
+  let producing = true
+  const f = fixture({
+    handler: async () => {
+      calls++
+      if (producing) {
+        const next = await f.make(calls + 1)
+        await f.stage(next)
+        f.walk.fetched(f.topic(1), position(calls + 1))
+        f.walk.traversed(f.topic(1), position(calls + 1))
+        // Fail promptly if the pass cap is removed, without starving the runner's timeout.
+        if (calls > 8) throw new Error('Preparation exceeded eight passes')
+      }
+    },
+  })
+  const first = await f.make(1)
+  await f.stage(first)
+  f.messages.set(f.topic(1), [first])
+  await f.lane.deliver()
+  await expect(prepare(f)).resolves.toEqual({ remaining: 1 })
+  expect(appLane).toHaveProperty('APP_PREPARATION_MAX_PASSES', 8)
+  expect(calls).toBe(8)
+  expect(f.lane.pendingRecords().map((record) => record.frame.position)).toEqual([position(9)])
+  expect(f.rows.size).toBe(1)
+  producing = false
+  const pushed = await f.make(10)
+  f.observe(pushed)
+  f.lane.note('chat', pushed.topicID, pushed, null)
+  f.messages.set(f.topic(1), [pushed])
+  await f.lane.deliver()
+  expect(f.lane.pendingRecords().map((record) => record.frame.position)).toContain(position(10))
+  expect(await prepare(f)).toEqual({ remaining: 0 })
+  expect(f.seen.slice(-2)).toEqual([position(9), position(10)])
+})
+
+test('fatal preparation handler failure is latched without re-invoking the handler', async () => {
+  const failure = new AbortController()
+  const fatal = new Error('Fatal opened delivery failure')
+  const handler = vi.fn(async () => {
+    failure.abort(fatal)
+    throw fatal
+  })
+  const f = fixture({ openedFailureSignal: failure.signal, handler })
+  const first = await f.make(10)
+  await f.stage(first)
+  f.messages.set(f.topic(1), [first])
+  await f.lane.deliver()
+  await expect(prepare(f)).resolves.toEqual({ remaining: 1 })
+  await expect(prepare(f)).resolves.toEqual({ remaining: 1 })
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(handler).toHaveBeenCalledTimes(1)
+  expect(f.rows.size).toBe(1)
+  await expect(f.lane.idle()).rejects.toBe(fatal)
+})
+
+test('transient preparation failure schedules the worker backoff after a competing worker exits', async () => {
+  const entered = defer<void>()
+  const release = defer<void>()
+  onTestFinished(() => release.resolve())
+  let calls = 0
+  const f = fixture({
+    handler: async () => {
+      if (++calls === 2) {
+        entered.resolve()
+        await release.promise
+        throw new Error('Try again')
+      }
+    },
+  })
+  const first = await f.make(10)
+  const second = await f.make(20)
+  await f.stage(first)
+  await f.stage(second)
+  f.messages.set(f.topic(1), [first, second])
+  await f.lane.deliver()
+  const preparing = prepare(f)
+  await entered.promise
+  // This worker observes preparation's occupied protocol and exits.
+  await f.workers()
+  release.resolve()
+  await expect(preparing).resolves.toEqual({ remaining: 1 })
+  expect(calls).toBe(2)
+  expect(f.rows.size).toBe(1)
+  const failedAt = Date.now()
+  await vi.runOnlyPendingTimersAsync()
+  expect(Date.now() - failedAt).toBe(1000)
+  expect(calls).toBe(3)
+  expect(f.rows.size).toBe(0)
+})
+
+test('preparation joins a transiently failing in-flight worker with allSettled', async () => {
+  const entered = defer<void>()
+  const release = defer<void>()
+  onTestFinished(() => release.resolve())
+  let calls = 0
+  const f = fixture({
+    handler: async () => {
+      if (++calls === 1) {
+        entered.resolve()
+        await release.promise
+        throw new Error('Try again')
+      }
+    },
+  })
+  const first = await f.make(10)
+  f.messages.set(f.topic(1), [first])
+  await f.lane.deliver()
+  await f.workers()
+  await entered.promise
+  const preparing = prepare(f)
+  release.resolve()
+  await expect(preparing).resolves.toEqual({ remaining: 1 })
+  expect(calls).toBe(1)
+  await vi.runOnlyPendingTimersAsync()
+  expect(calls).toBe(2)
+  expect(f.rows.size).toBe(0)
 })

@@ -204,4 +204,4 @@ Release temporary successor recovery fences after failed retirement. Persist obl
 
 Add transition-bound registry quiesce leases with owner-excluding joins, source command admission, deferred wire checks and retryable continuations. Preserve durable admission holds through transaction settlement.
 
-Expose reversible stored-opened preparation through attached sources, retaining the final transactional retirement check.
+Expose reversible stored-opened preparation through attached sources, retaining the final transactional retirement check. Reject invalid preparation calls asynchronously.
