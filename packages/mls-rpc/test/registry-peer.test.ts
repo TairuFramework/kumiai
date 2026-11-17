@@ -3509,3 +3509,55 @@ test('failed successor retirement releases the fence and reports later worker fa
     })
   }
 })
+
+test('failed successor retirement keeps a backing-off recovery retry alive', async () => {
+  const s = await setup(false)
+  const owner = await s.start({
+    resolveTarget: async () => {
+      throw new Error('Target unavailable')
+    },
+  })
+  const capability = registrySafety(s.f.registry)
+  if (capability === null) throw new Error('Missing safety capability')
+  const later = {
+    name: 'GroupStateConflictError',
+    message: 'Manual resync superseded by a successor choice',
+  }
+  const retire = vi.spyOn(capability, 'retire')
+  try {
+    await owner.ready
+    const successor = await s.f.registry.seed(await s.f.makeHandle(0, 'backoff-retire-successor'), {
+      packageUse: null,
+    })
+    const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+      mode: 'resync',
+      targetID: 'unresolved-target',
+      commitTopicID: 'unresolved-commits',
+      allowOpenFork: false,
+    })
+    const recovering = owner.runManualRecovery(saved)
+    void recovering.catch(() => {})
+    await vi.waitFor(() =>
+      expect(owner.status()).toEqual({
+        kind: 'pending',
+        reason: 'target-unresolved',
+        authorisationID: saved.id,
+      }),
+    )
+    retire.mockRejectedValueOnce(new Error('retire rejected'))
+    await expect(s.f.safety().recover(source, { mode: 'successor', successor })).rejects.toThrow(
+      'retire rejected',
+    )
+    await vi.waitFor(() => expect(owner.status()).toMatchObject({ kind: 'failed', error: later }), {
+      timeout: 3000,
+    })
+    await expect(recovering).rejects.toMatchObject(later)
+  } finally {
+    retire.mockRestore()
+    owner.dispose()
+    await owner.drained().catch((error: unknown) => {
+      expect(error).toMatchObject(later)
+    })
+    await s.f.close()
+  }
+})

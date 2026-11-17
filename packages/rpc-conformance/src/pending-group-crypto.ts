@@ -458,6 +458,35 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       }
     })
 
+    test('row-free notices refuse every cause except a matching drop-frame', async () => {
+      const fixture = await createFixture('invalid-row-free-notice')
+      const pending = fixture.receiver.pending
+      const ref = reference(fixture, new Uint8Array(), 'drop', 1, '000000000002')
+      const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+      for (const cause of ['skip', 'abandon', 'manual-recovery', 'successor'] as const) {
+        const notice = {
+          id: `invalid-${cause}`,
+          exemption: {
+            id: `invalid-${cause}`,
+            key,
+            transition: null,
+            scope: {
+              kind: 'occurrence',
+              frameID: ref.id,
+              topicID: ref.topicID,
+              position: ref.position,
+            },
+            cause,
+            at: 17,
+          },
+        }
+        await expect(Reflect.apply(pending.abandon, pending, [{ notice }])).rejects.toThrow()
+        expect(await pending.exemptions(key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([])
+        expect(await fixture.appDrainCursor(ref.topicID)).toBeNull()
+      }
+    })
+
     test('drop requires its matching occurrence scope and drop-frame cause', async () => {
       const fixture = await createFixture('drain-drop-scope')
       const ref = reference(fixture, new Uint8Array(), 'drop', 1, '000000000002')

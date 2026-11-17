@@ -142,6 +142,36 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
         }
       }))
 
+    test('row-free notices refuse every cause except a matching drop-frame', () =>
+      run('invalid-row-free-notice', async (fixture) => {
+        const pending = (await fixture.access()).pending
+        const frame = await input(fixture, '000000000002')
+        const before = await fixture.inspectRows()
+        for (const cause of ['skip', 'abandon', 'manual-recovery', 'successor'] as const) {
+          const notice = {
+            id: `invalid-${cause}`,
+            exemption: {
+              id: `invalid-${cause}`,
+              key: fixture.key,
+              transition: null,
+              scope: {
+                kind: 'occurrence',
+                frameID: frame.frame.id,
+                topicID: fixture.topicID,
+                position: frame.frame.position,
+              },
+              cause,
+              at: 17,
+            },
+          }
+          await expect(Reflect.apply(pending.abandon, pending, [{ notice }])).rejects.toThrow()
+          expect(await pending.exemptions(fixture.key)).toEqual([])
+          expect(await pending.listAppDrainNotices()).toEqual([])
+          expect(await fixture.inspectRows()).toEqual(before)
+        }
+        expect(opened(await (await fixture.access()).openBatch([frame]))).toHaveLength(1)
+      }))
+
     test.each([false, true])(
       'replayed abandon after adoption writes nothing (acknowledged=%s)',
       (acknowledged) =>

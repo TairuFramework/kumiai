@@ -156,7 +156,7 @@ export function createDrainCoordinator(params: {
   const refreshExemptions = async () => {
     const report = current
     if (report === undefined || crypto.pending === undefined) return
-    if (admitted !== undefined && (await params.isAdopted?.(report))) {
+    if (await params.isAdopted?.(report)) {
       if (current !== report) return
       cancellation++
       waiting = false
@@ -171,6 +171,7 @@ export function createDrainCoordinator(params: {
       admitted = undefined
       exemptions = []
       exemptionVersion = -1
+      for (const listener of [...listeners]) listener()
       return
     }
     const read = ++exemptionRead

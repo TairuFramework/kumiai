@@ -1175,14 +1175,18 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           topics: stoppedAppDrain.topics.map((topic) => ({ ...topic })),
         }
   }
-  async function giveUpSource(cause: 'manual-recovery' | 'successor'): Promise<void> {
-    if (current !== null) await giveUpAppDrain(current, cause)
-    retirementGeneration++
+  function cancelRecovery(): void {
     manualGeneration++
     worker = null
     startingScheduler?.stop()
     if (timer !== undefined) clearTimeout(timer)
     wake?.()
+  }
+  async function giveUpSource(cause: 'manual-recovery' | 'successor'): Promise<void> {
+    if (current !== null) await giveUpAppDrain(current, cause)
+    retirementGeneration++
+    // A rejected successor retirement must leave the existing recovery retry alive.
+    if (cause === 'manual-recovery') cancelRecovery()
   }
   const giveUps = registryPeerAppDrainGiveUp.get(registry) ?? new Map()
   registryPeerAppDrainGiveUp.set(registry, giveUps)
@@ -1194,9 +1198,12 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     const fencedGeneration = retirementGeneration
     preparingManual = true
     return (retired: boolean) => {
-      if (retired) return
+      if (retired) {
+        cancelRecovery()
+        return
+      }
       preparingManual = previousPreparing
-      // Keep superseded workers cancelled, but restore the installed source's callbacks.
+      // Restore the installed source's callbacks unless another retirement superseded it.
       if (retirementGeneration === fencedGeneration) retirementGeneration = previousGeneration
     }
   }

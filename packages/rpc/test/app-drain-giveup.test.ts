@@ -387,14 +387,15 @@ test('abandon on a recovery-only peer does not await ready', async () => {
 })
 
 for (const path of ['received', 'replacement'] as const) {
-  test(`already adopted ${path} transition refuses first give-up beyond the commit window`, async () => {
+  test(`already adopted ${path} transition settles before first give-up beyond the commit window`, async () => {
     const f = await fixture()
     f.coordinator.yielded({ ...f.report, path, toEpoch: 2 })
     f.crypto.setEpoch(100)
     vi.spyOn(f.member.mls, 'readEpoch').mockResolvedValue(100)
-    await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow('already adopted')
+    await expect(skip(f.member.peer, { unknownExtent: true })).resolves.toBeUndefined()
     expect(await f.store.exemptions(f.key)).toEqual([])
     expect(await f.store.listAppDrainNotices()).toEqual([])
+    expect(f.member.peer.appDrain()).toBeNull()
   })
 }
 
@@ -530,10 +531,11 @@ async function pendingAdoption(input?: Awaited<ReturnType<typeof fixture>>) {
     })
     f.member.mls.restoreState(candidate)
     f.crypto.setEpoch(10)
+    stopRetry()
     done.resolve()
     return true
   }
-  f.coordinator.onSettled(() => {
+  const stopRetry = f.coordinator.onSettled(() => {
     void attempt().catch((error: unknown) => {
       if (!(error instanceof Error) || error.message !== 'adoption refused') {
         done.reject(error)
@@ -707,7 +709,7 @@ test('skip with no open obligation performs no write', async () => {
   expect(await f.store.listAppDrainNotices()).toEqual([])
 })
 
-test('an adopted replacement digest refuses first give-up without an epoch change', async () => {
+test('an adopted replacement digest settles before first give-up without an epoch change', async () => {
   const f = await fixture()
   const snapshot = await f.member.control.load()
   vi.spyOn(f.member.control, 'load').mockResolvedValue({
@@ -724,9 +726,65 @@ test('an adopted replacement digest refuses first give-up without an epoch chang
     ],
   })
   expect(f.member.mls.epoch()).toBe(f.report.fromEpoch)
-  await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow('already adopted')
+  await expect(skip(f.member.peer, { unknownExtent: true })).resolves.toBeUndefined()
   expect(await f.store.exemptions(f.key)).toEqual([])
   expect(await f.store.listAppDrainNotices()).toEqual([])
+  expect(f.member.peer.appDrain()).toBeNull()
+})
+
+for (const state of ['epoch', 'applied'] as const) {
+  for (const entry of ['abandon', 'manual-recovery', 'successor', 'skip'] as const) {
+    test(`external ${state} adoption settles unadmitted coordinator before ${entry}`, async () => {
+      const f = await fixture()
+      expect(f.context.admit(f.report)).toBeNull()
+      if (state === 'epoch') {
+        const candidate = createMemoryGroupMLS({ epoch: 100, localDID: 'bob' }).serializeState()
+        await f.member.database.saveState('bob', candidate)
+        f.member.mls.restoreState(candidate)
+        f.crypto.setEpoch(100)
+        expect(await f.member.mls.readEpoch()).toBe(100)
+      } else {
+        await f.member.control.apply(
+          {
+            putApplied: [
+              {
+                epoch: 1,
+                digest: f.report.transition,
+                payloadDigest: 'replacement-payload',
+                sequenceID: '000000000001',
+                opID: null,
+                removed: false,
+              },
+            ],
+          },
+          'external-adoption',
+        )
+        expect(f.member.mls.epoch()).toBe(f.report.fromEpoch)
+      }
+      const write = vi.spyOn(f.crypto.pending, 'abandon')
+      if (entry === 'abandon') await expect(f.member.peer.abandon()).resolves.toBeUndefined()
+      else if (entry === 'skip') await expect(skip(f.member.peer)).resolves.toBeUndefined()
+      else await expect(giveUpAppDrain(f.member.peer, entry)).resolves.toBeUndefined()
+      expect(write).not.toHaveBeenCalled()
+      expect(await f.store.exemptions(f.key)).toEqual([])
+      expect(await notices(f.member.peer)).toEqual([])
+      expect(f.member.peer.appDrain()).toBeNull()
+      await expect(skip(f.member.peer, { topics: [f.topicID] })).rejects.toBeInstanceOf(TypeError)
+    })
+  }
+}
+
+test('adoption refresh notifies settled listeners once after clearing the drain', async () => {
+  const f = await pendingAdoption()
+  await skip(f.member.peer, { unknownExtent: true })
+  f.release.resolve()
+  await f.adopting
+  const settled = vi.fn(() => expect(f.coordinator.detail()).toBeNull())
+  f.coordinator.onSettled(settled)
+  await f.coordinator.refreshExemptions()
+  expect(settled).toHaveBeenCalledTimes(1)
+  await f.coordinator.refreshExemptions()
+  expect(settled).toHaveBeenCalledTimes(1)
 })
 
 for (const entry of ['abandon', 'manual-recovery', 'successor', 'skip'] as const) {

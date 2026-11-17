@@ -36,6 +36,7 @@ export function createPendingDrainDouble(
       )
         throw new Error('Exemption source key mismatch')
       if (
+        (rowFree && (drop === undefined || exemption.cause !== 'drop-frame')) ||
         (drop !== undefined) !== (exemption.cause === 'drop-frame') ||
         (drop !== undefined &&
           (exemption.scope.kind !== 'occurrence' ||
