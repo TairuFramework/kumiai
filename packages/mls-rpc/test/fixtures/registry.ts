@@ -87,6 +87,7 @@ import { registryRetirement } from '../../src/registry/retirement.js'
 import { readRecoverySource } from '../../src/registry/source.js'
 import { controlCommands } from '../../src/registry/source-control-commands.js'
 import type { SourceCryptoScope } from '../../src/registry/source-crypto-commands.js'
+import { registrySourceExecutor } from '../../src/registry/source-executor.js'
 import { scopedRecoveryEnvironment } from '../../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../../src/registry/trust.js'
 import type {
@@ -645,6 +646,20 @@ async function assemble(
         },
         restoreCandidate: (bytes) => restoreHost(fixture, bytes),
       })
+      const executor = registrySourceExecutor(owner).executor
+      const execute = executor.execute.bind(executor)
+      executor.execute = async (...args) => {
+        const groupID = args[0].binding.key.groupID
+        const before = coldCounts.get(groupID) ?? 0
+        const result = await execute(...args)
+        const held = args[0].command === 'source.load' ? publicationHolds.get(groupID) : undefined
+        if (held !== undefined && (coldCounts.get(groupID) ?? 0) > before) {
+          publicationHolds.delete(groupID)
+          held.started.resolve()
+          await held.released.promise
+        }
+        return result
+      }
       if (params.backgroundMaintenance === 'gated') gateRegistryMaintenance(owner)
       return owner
     },
@@ -1000,15 +1015,7 @@ async function assemble(
     capability: {
       ...capability,
       async read(groupID, fn) {
-        const before = coldCounts.get(groupID) ?? 0
-        const result = await capability.read(groupID, (reads) => fn(faultReads(reads)))
-        const held = publicationHolds.get(groupID)
-        if (held !== undefined && (coldCounts.get(groupID) ?? 0) > before) {
-          publicationHolds.delete(groupID)
-          held.started.resolve()
-          await held.released.promise
-        }
-        return result
+        return await capability.read(groupID, (reads) => fn(faultReads(reads)))
       },
       run: (request, prepare, work, effects) => {
         return capability.run(

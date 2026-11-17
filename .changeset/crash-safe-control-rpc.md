@@ -80,3 +80,5 @@ Add atomic pending app-drain exemptions and self-contained abandonment notices, 
 Expose explicit app-drain skips, unknown-extent errors and replayable abandonment notices. Persist give-up before drops and allow recovery-only abandonment without readiness waits.
 
 Settle adopted drain obligations before later give-up calls. Use the resolved persistence clock, atomic whole-source skips, row-free drops and per-write notice notification.
+
+Fence eviction admission against committed durable write versions for coverage and exemption tokens. Hold checkpoint work until settlement and classify deferred source wire requests during registry quiesce.

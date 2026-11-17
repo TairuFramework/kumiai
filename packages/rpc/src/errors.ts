@@ -124,3 +124,7 @@ export class SendNotAdmissibleError extends Error {
 export class RecoveryTargetBehindError extends Error {
   override name = 'RecoveryTargetBehindError'
 }
+
+export class GroupQuiescedError extends Error {
+  override name = 'GroupQuiescedError'
+}

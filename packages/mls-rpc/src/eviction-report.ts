@@ -13,6 +13,25 @@ import {
   setAdmission,
 } from './registry/admission-configuration.js'
 
+const settlements = new WeakMap<SubmitHook, () => void>()
+export function settleEvictionSubmission(hook: SubmitHook): void {
+  const settle = settlements.get(hook)
+  settlements.delete(hook)
+  settle?.()
+}
+export function bindEvictionSubmission(
+  tx: {
+    onSubmit(hook: SubmitHook): void
+    onCommit(fn: () => void): void
+    onRollback(fn: () => void): void
+  },
+  hook: SubmitHook,
+): void {
+  tx.onCommit(() => settleEvictionSubmission(hook))
+  tx.onRollback(() => settleEvictionSubmission(hook))
+  tx.onSubmit(hook)
+}
+
 type EvictionReportParams = {
   key: GroupKey
   lifecycleGeneration: number
@@ -77,10 +96,18 @@ export function admitHandleEviction(
   const admission = requireAdmission(request, report, source.mode)
   const token = admission.admit(report)
   if (token === null) throw new EvictionRefused(report)
-  if (source.mode === 'unobligated') return
-  return {
+  if (source.mode === 'unobligated') {
+    admission.settled?.(token)
+    return
+  }
+  const hook: SubmitHook = {
     validate(context) {
-      if (!admission.validate(token, context)) throw new EvictionRefused(report)
+      if (!admission.validate(token, context)) {
+        admission.settled?.(token)
+        throw new EvictionRefused(report)
+      }
     },
   }
+  settlements.set(hook, () => admission.settled?.(token))
+  return hook
 }

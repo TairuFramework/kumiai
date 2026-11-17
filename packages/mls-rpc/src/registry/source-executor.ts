@@ -1,4 +1,9 @@
-import { PeerRemovedError, publicControlSnapshot, type SourceWireGate } from '@kumiai/rpc'
+import {
+  PeerRemovedError,
+  publicControlSnapshot,
+  requestWireUse,
+  type SourceWireGate,
+} from '@kumiai/rpc'
 
 import { observeSourceClosure } from '../closing-preparation.js'
 import {
@@ -17,7 +22,8 @@ import {
 } from '../persistence-errors.js'
 import type { DevicePersistence, GroupKey, GroupTransaction } from '../persistence-types.js'
 import { anySignal } from '../runtime.js'
-import { admissionOf } from './admission-configuration.js'
+import { admissionExecutionOf } from './admission-configuration.js'
+import { createSourceQuiesce } from './quiesce.js'
 import { readRecoverySource } from './source.js'
 import { signInstalledCheckpoint } from './source-checkpoint-commands.js'
 import {
@@ -176,12 +182,14 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
   entry: EntryCapability<TTx>
   lifecycle: DeviceLifecycle
   environment: RecoveryEnvironment
+  beforeQuiesceRefusal?: (key: GroupKey) => void
 }): Executor {
   const { persistence, entry, lifecycle } = params
   const coordinator = coordinatorBinding(persistence.groups)
   if (coordinator === null || entryCapability(persistence.groups) !== entry)
     throw new GroupStateConflictError('Source executor requires the registered coordinator')
   const controlCoordinator = coordinator
+  const quiesce = createSourceQuiesce({ beforeRefuse: params.beforeQuiesceRefusal })
   const cells = new Map<string, SourceCell>()
   const observers: Array<() => void> = []
   function assertRoot(): void {
@@ -326,6 +334,15 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     },
   }
   const executor: SourceExecutor = {
+    quiesce: (key, transition, options) => {
+      assertRoot()
+      const cell = cellFor(key.groupID)
+      if (cell.key?.incarnation !== key.incarnation || cell.reason !== null)
+        throw cell.reason ?? new DisplacedGroupHandleError('Source binding is superseded')
+      return quiesce.quiesce(key, transition, options)
+    },
+    quiescing: quiesce.quiescing,
+    afterQuiesce: quiesce.afterRelease,
     async execute(request) {
       assertRoot()
       const binding = copyStoredValue(request.binding)
@@ -344,7 +361,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
         : copyControlInput(command, request.input)
       const configuration = sourceCryptoConfiguration(request)
       const controlConfiguration = sourceControlConfiguration(request)
-      const execution = { admission: admissionOf(request) }
+      const execution = admissionExecutionOf(request)
       const recoveryConfiguration = recoveryRequestConfiguration(request)
       const recoveryRenewal = recoveryRequestRenewal(request)
       const recoveryExpectation = recoveryRequestExpectation(request)
@@ -355,13 +372,14 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
                 ?.source,
             )
           : undefined
-      await lifecycle.beforeUse()
-      lifecycle.assertCurrent()
+      const leave = quiesce.enter(binding.key, command, execution)
       const signals = anySignal([
         ...(entry.failureSignal === undefined ? [] : [entry.failureSignal]),
         ...(request.signal === undefined ? [] : [request.signal]),
       ])
       try {
+        await lifecycle.beforeUse()
+        lifecycle.assertCurrent()
         if (signals.signal.aborted) throw signals.signal.reason
         const result = await (async () => {
           if (command === 'checkpoint.signInstalled') {
@@ -605,6 +623,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
         throw error
       } finally {
         signals.dispose()
+        leave()
       }
     },
   }
@@ -650,7 +669,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
     })
     return Object.freeze({
       binding,
-      assertInvocation() {
+      assertInvocation(use) {
         if (
           cell.generation !== binding.generation ||
           cell.key?.incarnation !== binding.key.incarnation
@@ -658,6 +677,10 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
           throw revoked ?? new DisplacedGroupHandleError('Source binding is superseded')
         lifecycle.assertCurrent()
         if (entry.failureSignal?.aborted) throw entry.failureSignal.reason
+        quiesce.assertWire(binding.key, use)
+      },
+      assertRequest(request) {
+        this.assertInvocation(requestWireUse(request))
       },
       onRevoked(listener) {
         if (revoked !== null) listener(revoked)
@@ -704,6 +727,7 @@ export function createSourceExecutor<TTx extends GroupTransaction>(params: {
   observers.push(() => entry.failureSignal?.removeEventListener('abort', onFailure))
   const source = { executor, control }
   executorDisposals.set(source, () => {
+    quiesce.dispose()
     for (const unsubscribe of observers.splice(0)) unsubscribe()
     for (const cell of cells.values())
       close(cell, new DisplacedGroupHandleError('Registry is disposed'))

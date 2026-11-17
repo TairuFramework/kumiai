@@ -25,6 +25,16 @@ export type CoverageToken = {
 export type AdmissionContext = {
   admit(report: EvictionReport): CoverageToken | null
   validate(token: CoverageToken, context: SubmitContext): boolean
+  /** Call under the root scope lock, then settle with that transaction's proven outcome. */
+  advanceExpected?(
+    token: CoverageToken,
+    write: { startVersion: number; root: boolean },
+  ): (
+    outcome:
+      | { kind: 'committed'; writeVersion: number }
+      | { kind: 'rolled-back' | 'ambiguous' | 'failed' },
+  ) => void
+  settled?(token: CoverageToken): void
 }
 
 export type AppDrainPrerequisite = { kind: 'app-drain'; report: EvictionReport }

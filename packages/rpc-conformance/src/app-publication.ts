@@ -34,7 +34,7 @@ export type AppPublicationFixture = {
     stateBytes: Uint8Array
   }>
   rows(): Promise<Array<{ namespace: string; key: string; value: Uint8Array }>>
-  gateNext(stage: 'prepare' | 'before-commit' | 'after-commit' | 'proof'): {
+  gateNext(stage: 'before-admission' | 'prepare' | 'before-commit' | 'after-commit' | 'proof'): {
     entered: Promise<void>
     release(): void
   }
@@ -438,7 +438,7 @@ export function testAppPublicationConformance(params: {
         try {
           await f.outbox.put(entry())
           const first = await f.publication.prepare(entry(), null)
-          const gate = f.gateNext('prepare')
+          const gate = f.gateNext(kind === 'incarnation' ? 'before-admission' : 'prepare')
           release = gate.release
           let releasedPayload = false
           pending = f.publication

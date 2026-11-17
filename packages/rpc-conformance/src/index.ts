@@ -239,6 +239,7 @@ export {
   type ConformanceSourceWireGate,
   createMemorySourceWire,
   createMemorySourceWireAuthority,
+  testSourceWireQuiesceConformance,
 } from './source-wire.js'
 export { type ConformanceDurableClock, createVersionedDoubles } from './versioned-doubles.js'
 export { testWelcomeRestoreConformance } from './welcome-restore.js'

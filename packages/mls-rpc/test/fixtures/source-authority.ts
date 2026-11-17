@@ -73,6 +73,7 @@ import { registryReceiveSlots } from '../../src/registry/live-receive.js'
 import { registryRecoveryCoordinator } from '../../src/registry/recovery-coordinator.js'
 import { serveRetiredObligations } from '../../src/registry/retired.js'
 import type { ManagedBuildInput } from '../../src/registry/source-control-commands.js'
+import { registrySourceExecutor } from '../../src/registry/source-executor.js'
 import { createRecoverySwitchFactory } from '../../src/registry/switch-write.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
 import {
@@ -3277,6 +3278,8 @@ export async function createSourceAuthorityFixture(
     ),
   ) as object
   const authority: ConformanceSourceAuthorityFixture<GroupHandle>['authority'] = {
+    quiesce: (transition) =>
+      registrySourceExecutor(f.registry).executor.quiesce(key, transition, { owner: {} }),
     prepareAlias,
     aliasResult: () => lastResult,
     async acknowledgementState(kind) {

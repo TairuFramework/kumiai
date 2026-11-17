@@ -201,3 +201,5 @@ Persist app-drain exemptions, notices and drop coverage atomically. Retain group
 Delegate RegistryPeer skips and expose group-level drain notices across source retirement. Fence automatic recovery before explicit manual recovery or successor give-up.
 
 Release temporary successor recovery fences after failed retirement. Persist obligation-free drops as notice and coverage only, with idempotent replay after acknowledgement.
+
+Add transition-bound registry quiesce leases with owner-excluding joins, source command admission, deferred wire checks and retryable continuations. Preserve durable admission holds through transaction settlement.

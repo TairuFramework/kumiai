@@ -2,6 +2,7 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import { encodeClientState, ownApplicationGeneration } from '@kumiai/mls'
 import { APP_TOPIC_LABEL, encodeAppAAD, type ProtocolSurface } from '@kumiai/rpc'
 import { createAppOutboxAcceptance, createLogDelivery } from '@kumiai/rpc/testing'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -12,6 +13,7 @@ import type { MemoryTransaction, TransactionalGroupEffects } from '../src/persis
 import { registryLiveSend } from '../src/registry/live-send.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { controlCommands } from '../src/registry/source-control-commands.js'
+import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
@@ -723,17 +725,31 @@ for (const mode of ['real-mls', 'double'] as const) {
               : null
           const originalState = await f.fixture.device.groups.loadState(f.key)
           const originalTrust = await f.fixture.device.groups.loadTrust(f.key.groupID)
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
           const run = f.capability.run.bind(f.capability)
           let blocked = false
-          f.capability.run = async (...args) => {
-            if (!blocked) {
-              blocked = true
-              entered.resolve()
-              await release.promise
+          if (kind === 'incarnation') {
+            // Queue before executor admission: quiesce joins preparation once it has started.
+            const executor = registrySourceExecutor(f.fixture.registry).executor
+            const execute = executor.execute.bind(executor)
+            executor.execute = async (...args) => {
+              if (!blocked && args[0].command === 'app.publication') {
+                blocked = true
+                entered.resolve()
+                await release.promise
+              }
+              return await execute(...args)
             }
-            return await run(...args)
+          } else {
+            f.capability.run = async (...args) => {
+              if (!blocked) {
+                blocked = true
+                entered.resolve()
+                await release.promise
+              }
+              return await run(...args)
+            }
           }
           try {
             const pending = f.publication.prepare(f.entry, null)

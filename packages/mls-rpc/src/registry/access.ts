@@ -52,7 +52,11 @@ import {
 import { controlBuildContexts } from '../control-write-context.js'
 import { groupDurableVersion } from '../durable-clock.js'
 import { type EntryCapability, type EntryReads, entryReadsAttempt } from '../entry-capability.js'
-import { admitHandleEviction } from '../eviction-report.js'
+import {
+  admitHandleEviction,
+  bindEvictionSubmission,
+  settleEvictionSubmission,
+} from '../eviction-report.js'
 import { groupBatchFor } from '../group-batch-binding.js'
 import { consumesInboundCommit } from '../inbound-commit.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
@@ -72,7 +76,11 @@ import { untilAbort } from '../runtime.js'
 import { clearGroupCondition } from '../safety-conditions.js'
 import { assertNotTerminal } from '../terminal-admission.js'
 import { scheduleRegistryAccounting } from './accounting.js'
-import { admissionOf, bindAdmissionAccess } from './admission-configuration.js'
+import {
+  admissionExecutionOf,
+  admissionOf,
+  bindAdmissionAccess,
+} from './admission-configuration.js'
 import { createRegistryAppOpen } from './app-open.js'
 import { bindRegistryStreamingOpen } from './app-open-binding.js'
 import { createPublicationPreparation } from './app-publication.js'
@@ -721,6 +729,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
         signal: input.signal,
         run: async (budget) => {
           const submitHooks: Array<SubmitHook> = []
+          let settlementBound = false
           const adoptedTransitions = new Set<string>()
           let preparedResult: { value: Awaited<ReturnType<typeof input.prepare>> } | undefined
           let readResult: ControlReadResult<unknown> | undefined
@@ -728,7 +737,9 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
             return await live.run(
               { groupID: owner.key.groupID, mutationID: null },
               async (reads) => {
+                for (const hook of submitHooks) settleEvictionSubmission(hook)
                 submitHooks.length = 0
+                settlementBound = false
                 adoptedTransitions.clear()
                 params.assertAvailable()
                 assertSafety()
@@ -1022,7 +1033,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                   budget.begin()
                   if (!budget.take()) throw new RangeError('Control budget exhausted')
                   result = await input.prepare({
-                    execution: { admission: admissionOf(input) },
+                    execution: admissionExecutionOf(input),
                     access: local,
                     control,
                     sourceScope,
@@ -1142,7 +1153,8 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
                 }
               },
               async (stores, prepared) => {
-                for (const hook of submitHooks) stores.tx.onSubmit(hook)
+                for (const hook of submitHooks) bindEvictionSubmission(stores.tx, hook)
+                settlementBound = true
                 params.assertCurrent()
                 if (input.signal?.aborted) throw input.signal.reason
                 await assertWorkSafety(stores)
@@ -1213,6 +1225,7 @@ export function createRegistryAccess<TTx extends GroupTransaction>(params: {
             await params.diagnoseFailure(error)
             throw error
           } finally {
+            if (!settlementBound) for (const hook of submitHooks) settleEvictionSubmission(hook)
             params.publish()
           }
         },

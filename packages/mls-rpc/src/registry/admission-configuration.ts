@@ -3,24 +3,35 @@ import {
   type DurableClock,
   durableClockOf,
   type EvictionReport,
+  type QuiesceLease,
   type SubmitHook,
 } from '@kumiai/rpc'
 
-export type AdmissionExecution = { admission?: AdmissionContext; submit?: SubmitHook }
+export type AdmissionExecution = {
+  admission?: AdmissionContext
+  submit?: SubmitHook
+  lease?: QuiesceLease
+}
 
-const admissions = new WeakMap<object, AdmissionContext>()
+const admissions = new WeakMap<object, AdmissionExecution>()
+export function setAdmissionExecution(request: object, execution: AdmissionExecution): void {
+  admissions.set(request, execution)
+}
+export function admissionExecutionOf(request: object): AdmissionExecution {
+  return admissions.get(request) ?? {}
+}
 
 export function setAdmission(request: object, admission: AdmissionContext): void {
-  admissions.set(request, admission)
+  admissions.set(request, { ...admissions.get(request), admission })
 }
 
 export function admissionOf(request: object): AdmissionContext | undefined {
-  return admissions.get(request)
+  return admissions.get(request)?.admission
 }
 
 export function transferAdmission(from: object, to: object): void {
-  const admission = admissionOf(from)
-  if (admission !== undefined) setAdmission(to, admission)
+  const execution = admissions.get(from)
+  if (execution !== undefined) admissions.set(to, execution)
 }
 
 export class AdmissionMissingError extends Error {

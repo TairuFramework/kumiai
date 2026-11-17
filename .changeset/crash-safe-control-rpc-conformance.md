@@ -39,3 +39,5 @@ Include pending-app-drain in the independent registry peer status contract.
 Cover pending app-drain decisions, self-contained notices, acknowledgement, atomic drop rollback and restart across portable and managed stores and their doubles.
 
 Require obligation-free drops to retain no exemption rows and replay without writes after acknowledgement across pending and registry crypto implementations.
+
+Require durable-version fence aborts and quiesce wire authority behaviour across providers and doubles.

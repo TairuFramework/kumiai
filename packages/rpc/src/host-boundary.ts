@@ -122,6 +122,7 @@ export const mlsHostMembers = {
   rosterEntries: 'host',
   readCommitHeader: 'host',
   processCommit: 'host',
+  quiesceSource: 'host',
   prepareRecovery: 'host',
   createRecoveryRequest: 'host',
   sealGroupInfo: 'host',

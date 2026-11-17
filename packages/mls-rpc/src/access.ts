@@ -29,7 +29,7 @@ import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { ownCommitTransition } from './control-journal.js'
 import { propagateDurableClock } from './durable-clock.js'
-import { admitHandleEviction } from './eviction-report.js'
+import { admitHandleEviction, settleEvictionSubmission } from './eviction-report.js'
 import { DisplacedGroupHandleError, SubmissionFenceError } from './persistence-errors.js'
 import { runSubmitHooks } from './submit-hooks.js'
 
@@ -245,8 +245,13 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         throw error
       }
     }
-    if (params.persist === undefined) fence()
-    else {
+    if (params.persist === undefined) {
+      try {
+        fence()
+      } finally {
+        if (submit !== undefined) settleEvictionSubmission(submit)
+      }
+    } else {
       try {
         await params.persist(handle, write, {
           fence,
@@ -260,6 +265,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         })
       } finally {
         settled = true
+        if (submit !== undefined) settleEvictionSubmission(submit)
       }
       if (refusal !== undefined)
         throw new SubmissionFenceError('Persist resolved after its submission fence refused', {

@@ -285,6 +285,7 @@ export {
   ControlWriteNotCommittedError,
   type GroupConditionErrorParams,
   GroupControlUnsettledError,
+  GroupQuiescedError,
   GroupSafetyHeldError,
   OperationOutcomeError,
   type OperationOutcomeErrorParams,
@@ -440,7 +441,14 @@ export {
   retainedIngressFor,
 } from './retained-ingress.js'
 export { detectLeafAdmission, detectRosterChange } from './roster.js'
-export type { SourceBinding, SourceWireGate } from './source-wire.js'
+export {
+  type QuiesceLease,
+  recordWireUse,
+  requestWireUse,
+  type SourceBinding,
+  type SourceWireGate,
+  type WireUse,
+} from './source-wire.js'
 export {
   APP_TOPIC_LABEL,
   COMMIT_LABEL,

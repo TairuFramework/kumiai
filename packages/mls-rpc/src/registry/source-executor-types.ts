@@ -1,5 +1,5 @@
 import type { GroupHandle } from '@kumiai/mls'
-import type { GroupKey, PublicControlSnapshot, SourceBinding } from '@kumiai/rpc'
+import type { GroupKey, PublicControlSnapshot, QuiesceLease, SourceBinding } from '@kumiai/rpc'
 
 import type { GroupReadSnapshot } from '../access.js'
 import type { PackageUse } from '../persistence-types.js'
@@ -22,6 +22,9 @@ export type SourceCommands = CheckpointCommands &
     >
   }
 export type SourceExecutor = {
+  quiesce(key: GroupKey, transition: string, options: { owner: object }): Promise<QuiesceLease>
+  quiescing(key: GroupKey): { transition: string } | null
+  afterQuiesce(key: GroupKey): Promise<void>
   execute<TName extends keyof SourceCommands>(request: {
     binding: SourceBinding
     command: TName

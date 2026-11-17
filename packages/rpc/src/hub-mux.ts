@@ -21,7 +21,7 @@ import { PeerDisposedError } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
 import type { IntakeRequest } from './intake-budget.js'
 import { createRetainedIngress, type RetainedIngress } from './retained-ingress.js'
-import type { SourceWireGate } from './source-wire.js'
+import { recordWireUse, type SourceWireGate, type WireUse } from './source-wire.js'
 
 /**
  * An internal subscribe request the hub definitively refused, permanently or after retries.
@@ -139,6 +139,7 @@ export type HubMuxParams = {
 export type InboundListener = (message: StoredMessage, ack: () => void) => void
 
 export type MuxPublishParams = {
+  use?: WireUse
   topicID: string
   payload: Uint8Array
   /** Retention class. Absent: 'mailbox'. Only a 'log' publish moves the topic's head. */
@@ -372,23 +373,29 @@ function isPermanentSubscribeFailure(error: unknown): boolean {
  */
 export function createHubMux(params: HubMuxParams): HubMux {
   const { hub, localDID, sourceWire } = params
-  function invokePublish(request: Parameters<LogHub['publish']>[0]): ReturnType<LogHub['publish']> {
+  function invokePublish(
+    request: Parameters<LogHub['publish']>[0],
+    use?: WireUse,
+  ): ReturnType<LogHub['publish']> {
     const publish = hub.publish
-    sourceWire.assertInvocation()
+    recordWireUse(request, use)
+    sourceWire.assertInvocation(use)
     return Reflect.apply(publish, hub, [request])
   }
   function invokeFetch(
     request: Parameters<LogHub['fetchTopic']>[0],
   ): ReturnType<LogHub['fetchTopic']> {
     const fetchTopic = hub.fetchTopic
-    sourceWire.assertInvocation()
+    recordWireUse(request, { kind: 'fetch' })
+    sourceWire.assertInvocation({ kind: 'fetch' })
     return Reflect.apply(fetchTopic, hub, [request])
   }
   function invokeSubscribe(
     request: Parameters<LogHub['subscribe']>[0],
   ): ReturnType<LogHub['subscribe']> {
     const subscribe = hub.subscribe
-    sourceWire.assertInvocation()
+    recordWireUse(request, { kind: 'receive' })
+    sourceWire.assertInvocation({ kind: 'receive' })
     return Reflect.apply(subscribe, hub, [request])
   }
   const onSubscribeFailed = params.onSubscribeFailed ?? warnSubscribeFailed
@@ -773,7 +780,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     heldAdmission.delete(topicID)
     try {
       // Disposed session cleanup requires no source authority after displacement.
-      if (!disposed) sourceWire.assertInvocation()
+      if (!disposed) sourceWire.assertInvocation({ kind: 'receive' })
       await Reflect.apply(unsubscribe, hub, [{ subscriberDID: localDID, topicID }])
     } catch (error) {
       if (!disposed) throw error
@@ -1221,17 +1228,20 @@ export function createHubMux(params: HubMuxParams): HubMux {
     assertSubscribable(params.topicID)
     assertFrameFits(params.payload)
     const result = await Promise.resolve(
-      invokePublish({
-        senderDID: localDID,
-        topicID: params.topicID,
-        payload: params.payload,
-        ...(params.retain != null ? { retain: params.retain } : {}),
-        // `expectedHead: null` is a compare-and-set against an empty topic and must reach
-        // the hub; only an ABSENT key means "append unconditionally". Keyed on presence,
-        // never on nullness — the first commit of a group's life is exactly the null case.
-        ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
-        ...(params.publishID != null ? { publishID: params.publishID } : {}),
-      }),
+      invokePublish(
+        {
+          senderDID: localDID,
+          topicID: params.topicID,
+          payload: params.payload,
+          ...(params.retain != null ? { retain: params.retain } : {}),
+          // `expectedHead: null` is a compare-and-set against an empty topic and must reach
+          // the hub; only an ABSENT key means "append unconditionally". Keyed on presence,
+          // never on nullness — the first commit of a group's life is exactly the null case.
+          ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
+          ...(params.publishID != null ? { publishID: params.publishID } : {}),
+        },
+        params.use,
+      ),
     )
     if (params.retain === 'log') assertLogPosition(result.sequenceID)
     return result

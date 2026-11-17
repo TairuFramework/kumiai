@@ -1491,6 +1491,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       persistence,
       entry: capability,
       environment: environment.recovery,
+      beforeQuiesceRefusal: (key) => retirement.assertAvailable(key.groupID),
       lifecycle,
     }),
   )

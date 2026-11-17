@@ -643,6 +643,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
         const saved = managedCandidates.get(environment.source().executor)?.get(input.id)
         if (saved !== undefined) saved.retry = true
       }
+      execution.lease?.release()
       attempt.settle(outcome)
       stopObservation()
     }
@@ -1027,9 +1028,19 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
         executor,
         async (origin, _command, args, signal, execution) => {
           const [candidate, input] = args as RecoveryCommands['recovery.switch.prepare']['input']
-          const prepared = await switchOwned(candidate, input, origin, signal, execution)
-          switchResults.set(prepared.closing, prepared.result)
-          return prepared.closing as never
+          const lease = await executor.quiesce(origin.key, input.write.mutationID, {
+            owner: execution,
+          })
+          execution.lease = lease
+          try {
+            const prepared = await switchOwned(candidate, input, origin, signal, execution)
+            switchResults.set(prepared.closing, prepared.result)
+            lease.release()
+            return prepared.closing as never
+          } catch (error) {
+            if (!(error instanceof StorageOutcomeUnknownError)) lease.release()
+            throw error
+          }
         },
         ['recovery.switch.prepare'],
       )

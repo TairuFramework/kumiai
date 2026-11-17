@@ -73,7 +73,7 @@ import { DisplacedGroupHandleError, GroupStateConflictError } from '../persisten
 import type { GroupKey, GroupTransaction } from '../persistence-types.js'
 import { recoveryRequestKey } from '../recovery-request-keys.js'
 import { buildRevokeProofOnHandle } from '../revoke.js'
-import { type AdmissionExecution, setAdmission } from './admission-configuration.js'
+import { type AdmissionExecution, setAdmissionExecution } from './admission-configuration.js'
 import type { RegistryControlBatchEntry } from './control-batch.js'
 import { SourceProjectionUnavailableError } from './source-command-runtime.js'
 import type { SourceCryptoScope } from './source-crypto-commands.js'
@@ -219,6 +219,7 @@ export function restoreControlValidationSource(
 }
 type BuildConfiguration = {
   admission?: AdmissionContext
+  lease?: AdmissionExecution['lease']
   entrySlot?: LedgerEntrySlot
   now: number
   entryLabel?: string
@@ -315,9 +316,9 @@ export function createControlCommandAdapter<TTx extends GroupTransaction>(params
         }
         const request = { binding: origin, command, input: admittedInput }
         if (admittedConfiguration !== undefined) {
-          const { admission, ...storedConfiguration } = admittedConfiguration
+          const { admission, lease, ...storedConfiguration } = admittedConfiguration
           configurations.set(request, storedConfiguration)
-          if (admission !== undefined) setAdmission(request, admission)
+          setAdmissionExecution(request, { admission, lease })
         }
         return (await params.executor.execute(request)).value
       } catch (error) {
@@ -586,7 +587,7 @@ export async function runSourceControlEntry<TName extends keyof ControlCommands>
           local.execution,
         ),
     }
-    if (params.execution?.admission !== undefined) setAdmission(request, params.execution.admission)
+    if (params.execution !== undefined) setAdmissionExecution(request, params.execution)
     result = await registration.batch.run(request)
   } catch (error) {
     for (const id of created) discardBuild(registration, id)

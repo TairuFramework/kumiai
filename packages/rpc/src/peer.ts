@@ -405,7 +405,7 @@ export function createGroupPeerWithControlWalk<
   }
   let sourceRevocation: Error | undefined
   const sourceWire = input.sourceWire
-  sourceWire.assertInvocation()
+  sourceWire.assertInvocation({ kind: 'authority' })
   if (input.manualRecovery !== undefined && input.recoveryOnly !== true)
     throw new TypeError('Manual recovery requires a recovery-only peer')
   if (input.recoveryOnly && input.mls == null)
@@ -917,6 +917,7 @@ export function createGroupPeerWithControlWalk<
     mux,
     key: completion.key,
     durableClock,
+    holdCheckpoints: () => checkpointWorker?.hold() ?? (() => {}),
     lane: appLane,
     crypto,
     relevantProtocols,
@@ -1438,7 +1439,11 @@ export function createGroupPeerWithControlWalk<
               settle()
             }
             try {
-              const submission = mux.publish({ ...frame, retain: 'log' })
+              const submission = mux.publish({
+                ...frame,
+                retain: 'log',
+                use: { kind: 'settlement' },
+              })
               void submission.then(finish, finish)
               return submission
             } catch (error) {
@@ -1501,7 +1506,7 @@ export function createGroupPeerWithControlWalk<
   function assertSourceInvocation(): void {
     if (sourceRevocation !== undefined) throw sourceRevocation
     if (removalCommitted()) throw new PeerRemovedError('Peer was removed')
-    sourceWire.assertInvocation()
+    sourceWire.assertInvocation({ kind: 'authority' })
   }
   const assertLive = (): void => {
     assertNotDisposed()

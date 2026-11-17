@@ -40,6 +40,9 @@ function authority() {
     assertInvocation() {
       if (reason) throw reason
     },
+    assertRequest(_request: object) {
+      this.assertInvocation()
+    },
     onRevoked(listener: (error: Error) => void) {
       listeners.add(listener)
       return () => {

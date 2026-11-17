@@ -21,6 +21,7 @@ type Params = {
 }
 
 export function createCheckpointWorker(params: Params): {
+  hold(): () => void
   start(): Promise<void>
   resume(): Promise<void>
   dispose(): Promise<void>
@@ -29,6 +30,7 @@ export function createCheckpointWorker(params: Params): {
   const key = { ...params.key }
   const topicID = checkpointTopic(params.recoverySecret)
   const cursorID = `checkpoint-cursor:${key.incarnation}:${topicID}`
+  let holds = 0
   let started = false
   let disposed = false
   let release: (() => void) | undefined
@@ -39,12 +41,12 @@ export function createCheckpointWorker(params: Params): {
   let nextWakeAt = params.now() + 1000
   const seen = new Set<string>()
   let comparisonContext: string | undefined
-  const live = () => !disposed && params.networkAllowed()
+  const live = () => !disposed && holds === 0 && params.networkAllowed()
   const sameKey = (row: CheckpointRecord) =>
     row.key.groupID === key.groupID && row.key.incarnation === key.incarnation
 
   function arm(delay: number): void {
-    if (!started || disposed) return
+    if (!started || disposed || holds > 0) return
     if (timer !== undefined) clearTimeout(timer)
     timer = setTimeout(
       () => {
@@ -161,6 +163,7 @@ export function createCheckpointWorker(params: Params): {
           payload: copyBytes(debt.frame),
           publishID: debt.publishID,
           retain: 'log',
+          use: { kind: 'checkpoint' },
         })
         if (!live()) return
         await checkpoints.updateRecords({
@@ -259,7 +262,7 @@ export function createCheckpointWorker(params: Params): {
   }
 
   function resume(): Promise<void> {
-    if (!started || disposed) return Promise.resolve()
+    if (!started || disposed || holds > 0) return Promise.resolve()
     if (running !== undefined) return running
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
@@ -282,6 +285,18 @@ export function createCheckpointWorker(params: Params): {
   }
 
   return {
+    hold() {
+      holds++
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        holds--
+        if (holds === 0) arm(1)
+      }
+    },
     start() {
       started = true
       return resume()

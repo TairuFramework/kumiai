@@ -427,6 +427,46 @@ export function testGroupStorageConformance<TTx extends ConformanceGroupTransact
   },
 ): void {
   describe(`Group storage conformance -- ${params.label}`, () => {
+    test('a write between admission and submit causes a fence abort with no closure or writes', async () => {
+      const fixture = await params.createFixture(groupID)
+      try {
+        const groups = fixture.ports.device.groups
+        const entry = fixture.entry()
+        const admitted = entry.writeVersion(groupID)
+        await groups.ports(key).cursor.save({ topicID: 'foreign-write', position: '10' })
+        const committed = entry.writeVersion(groupID)
+        expect(committed).toBeGreaterThan(admitted)
+        const refusal = new Error('durable-changed')
+        let closed = 0
+        let validated = false
+        await expect(
+          groups.transition(
+            await storageChange(groups, groupID, 'fenced-write'),
+            async (stores) => {
+              stores.tx.onSubmit({
+                validate(context) {
+                  validated = true
+                  expect(context.startVersion(groupID)).toBe(committed)
+                  expect(stores.tx.startWriteVersion(groupID)).toBe(committed)
+                  if (context.startVersion(groupID) !== admitted) throw refusal
+                },
+                close() {
+                  closed++
+                },
+              })
+              await stores.incarnation(key.incarnation).cursor.save('fenced-write', '11')
+            },
+          ),
+        ).rejects.toBe(refusal)
+        expect(validated).toBe(true)
+        expect(closed).toBe(0)
+        expect(await groups.ports(key).cursor.load('fenced-write')).toBeNull()
+        expect(entry.writeVersion(groupID)).toBe(committed)
+      } finally {
+        await fixture.close()
+      }
+    })
+
     test('committed store methods and external host writes move writeVersion', async () => {
       const fixture = await params.createFixture(groupID)
       try {

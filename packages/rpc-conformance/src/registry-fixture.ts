@@ -403,6 +403,7 @@ export type ConformanceSourceAuthorityFixture<THandle> = Omit<
 > & {
   witness: ConformanceSourceWitness
   authority: {
+    quiesce(transition: string): Promise<{ release(): void }>
     prepareAlias(alias: string): Promise<void>
     aliasResult(): unknown
     acknowledgementState(kind: 'checkpoint' | 'outbox'): Promise<unknown>

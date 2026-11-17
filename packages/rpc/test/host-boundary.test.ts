@@ -891,3 +891,22 @@ test.each(['abandon', 'exemptions', 'listAppDrainNotices', 'ackAppDrainNotice'] 
     expect(operation).toThrow(PeerDisposedError)
   },
 )
+
+test('quiesceSource is a host operation and joins the host boundary', async () => {
+  const boundary = createHostBoundary()
+  const pause = gate()
+  const host = wrapPeerHost(boundary, { mls: { quiesceSource: async () => pause.promise } })
+  const pending = host.mls.quiesceSource()
+  boundary.close()
+  let drained = false
+  const draining = boundary.drained(Promise.resolve()).then(() => {
+    drained = true
+  })
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  pause.release()
+  await pending
+  await draining
+  expect(drained).toBe(true)
+  expect(() => host.mls.quiesceSource()).toThrow(PeerDisposedError)
+})

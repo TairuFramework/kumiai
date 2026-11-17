@@ -1253,6 +1253,9 @@ test('delayed terminal settlement excludes peer exporter, header and recovery pr
     assertInvocation() {
       if (revoked !== undefined) throw revoked
     },
+    assertRequest(_request: object) {
+      this.assertInvocation()
+    },
     onRevoked(listener: (error: Error) => void) {
       listeners.add(listener)
       return () => {

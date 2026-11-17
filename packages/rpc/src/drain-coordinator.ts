@@ -77,6 +77,7 @@ export function createDrainCoordinator(params: {
   lane: Pick<AppLane, 'retentionDrain' | 'heldFrames'>
   crypto: GroupCrypto
   durableClock?: DurableClock
+  holdCheckpoints?: () => () => void
   relevantProtocols: Set<string>
   initialised: Promise<void>
   now: () => number
@@ -114,6 +115,19 @@ export function createDrainCoordinator(params: {
   let exemptionRead = 0
   let cancellation = 0
   let givingUp: Promise<void> = Promise.resolve()
+  let releaseCheckpoints: (() => void) | undefined
+  const tokens = new WeakMap<CoverageToken, { invalid: boolean; writing: boolean }>()
+  const releaseHold = () => {
+    releaseCheckpoints?.()
+    releaseCheckpoints = undefined
+  }
+  const durableChanged = () => {
+    reason('fence-retry')
+    fenceRetry = true
+    waiting = true
+    lastError = new Error('durable-changed')
+    return false
+  }
   const clock = params.durableClock
   const sameKey = (left: EvictionReport['key'], right: EvictionReport['key']) =>
     left.groupID === right.groupID && left.incarnation === right.incarnation
@@ -169,6 +183,7 @@ export function createDrainCoordinator(params: {
       settled.clear()
       current = undefined
       admitted = undefined
+      releaseHold()
       exemptions = []
       exemptionVersion = -1
       for (const listener of [...listeners]) listener()
@@ -358,6 +373,7 @@ export function createDrainCoordinator(params: {
     settled.clear()
     current = { ...report, key: { ...report.key }, evicted: [...report.evicted] }
     admitted = undefined
+    releaseHold()
     exemptions = []
     exemptionVersion = -1
     attempts = 0
@@ -633,7 +649,8 @@ export function createDrainCoordinator(params: {
       }
       if (view.authority() === 'closed' || (!exemption && !covered())) return null
       admitted = { ...report, key: { ...report.key } }
-      return {
+      releaseCheckpoints ??= params.holdCheckpoints?.()
+      const token: CoverageToken = {
         basis: exemption ? 'exemption' : 'coverage',
         transition: report.transition,
         key: { ...report.key },
@@ -641,6 +658,34 @@ export function createDrainCoordinator(params: {
         version: set.version(),
         observationHealth: health(),
         durable: { writeVersion: clock?.current() ?? 0, retainedIngress: holder.version() },
+      }
+      tokens.set(token, { invalid: false, writing: false })
+      return token
+    },
+    advanceExpected: (token, write) => {
+      const state = tokens.get(token)
+      if (state === undefined) return () => {}
+      if (state.writing || !write.root || write.startVersion !== token.durable.writeVersion)
+        state.invalid = true
+      state.writing = true
+      let settled = false
+      return (outcome) => {
+        if (settled) return
+        settled = true
+        state.writing = false
+        if (outcome.kind !== 'committed') state.invalid = true
+        else if (!state.invalid && outcome.writeVersion >= write.startVersion) {
+          token.durable.writeVersion = outcome.writeVersion
+          // Own writes cannot change exemption rows.
+          if (exemptionVersion === write.startVersion) exemptionVersion = outcome.writeVersion
+        } else state.invalid = true
+      }
+    },
+    settled: (token) => {
+      const state = tokens.get(token)
+      if (state !== undefined) {
+        state.invalid = true
+        releaseHold()
       }
     },
     validate: (token: CoverageToken, submit) => {
@@ -655,9 +700,17 @@ export function createDrainCoordinator(params: {
         token.lifecycleGeneration !== current.lifecycleGeneration
       )
         return false
+      const state = tokens.get(token)
+      if (
+        state === undefined ||
+        state.invalid ||
+        state.writing ||
+        (clock !== undefined &&
+          token.durable.writeVersion !== submit.startVersion(token.key.groupID))
+      )
+        return durableChanged()
       if (token.basis === 'exemption') {
         if (exemptionVersion !== (clock?.current() ?? 0) || !unknownExemption()) return false
-        if (token.durable.writeVersion !== submit.startVersion(token.key.groupID)) return false
       }
       if (token.basis !== 'exemption' && (!observing() || token.observationHealth !== health())) {
         reason('observation-lost')
@@ -938,6 +991,7 @@ export function createDrainCoordinator(params: {
     dispose: () => {
       if (disposed) return
       disposed = true
+      releaseHold()
       for (const listener of [...authorityListeners]) listener('cancelled')
       authorityListeners.clear()
       timer?.cancel()

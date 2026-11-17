@@ -1,4 +1,5 @@
 import type { DurableClock } from './durable-clock.js'
+import type { QuiesceLease } from './source-wire.js'
 export type GroupCryptoExportSecretParams = {
   label: string
   length?: number
@@ -603,6 +604,7 @@ export type GroupMLSOpenRecoveryVerdictParams = {
 }
 
 export type GroupMLSProcessCommitParams = {
+  lease?: QuiesceLease
   admission?: AdmissionContext
   commit: Uint8Array
   context: CommitContext
@@ -638,6 +640,7 @@ export type GroupMLSOpenSealedLedgerParams = {
  * until the suite was made to cover the shape rather than a sample of it.
  */
 export type GroupMLS = {
+  quiesceSource?(transition: string): Promise<QuiesceLease>
   /** Total recognition digest of the re-encoded MLS commit, excluding its entry blob. */
   ownCommitDigest(commit: Uint8Array): string | null
   /** Dry-run the external commit on isolated current state. Faults and unavailable validation lack authority. */

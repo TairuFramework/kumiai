@@ -770,6 +770,9 @@ test('tunnel publish checks binding after sealing', async () => {
     assertInvocation() {
       if (closed) throw new Error('tunnel displaced')
     },
+    assertRequest(_request: object) {
+      this.assertInvocation()
+    },
     onRevoked() {
       return () => {}
     },

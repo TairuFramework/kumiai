@@ -1144,3 +1144,16 @@ Manual recovery and successor record explicit source give-up before cancelling a
 They never wait for peer readiness or a blocked catch-up walk.
 
 A failed successor retirement releases its temporary recovery fence, so later source failures remain visible.
+
+### Registry source quiesce
+
+Registry `GroupMLS` adapters expose `quiesceSource(transition)`. Release its lease
+when the transition settles. The executor joins other protected executions before
+closing ordinary wire invocations, excluding the acquiring execution and its nested
+lease-carrying commands. Drain staging, receive, checkpoints, and settlement remain
+available. Ordinary commands fail with `GroupQuiescedError` until release.
+
+The lease preserves source authority. Durable-version validation supplies safety,
+including writes through routes outside quiesce. Portable adapters use the same
+submission fence and have no quiesce phase. Deferred transports call
+`SourceWireGate.assertRequest` with the original request object before invocation.

@@ -677,3 +677,27 @@ fetch or publish internally must retain the originating gate and call `assertInv
 synchronously immediately before their actual transport invocation. A submitted request may
 settle after closure, but its continuation requires admission before initiating another call.
 Device cleanup and retired obligation delivery use their separate host authority.
+
+### Source quiesce and wire uses
+
+Registry adapters may provide `GroupMLS.quiesceSource(transition)`. The returned
+`QuiesceLease` exposes its source `key`, `transition`, `owner`, and idempotent `release()`.
+Quiesce reduces contention. The durable-version submission fence supplies safety.
+Portable adapters leave `quiesceSource` absent.
+
+`SourceWireGate.assertInvocation(use?: WireUse)` checks captured source authority.
+An omitted use means an ordinary invocation, refused with `GroupQuiescedError` while
+quiesced. The allowed kinds are `authority`, `receive`, `fetch`, `checkpoint`, and
+`settlement`. Non-transport guards use `authority`. Ordinary sends remain ordinary.
+Receive and observation continue during quiesce.
+
+Hosts that defer transport retain the original request object and call
+`sourceWire.assertRequest(request)` immediately before invoking transport. The mux
+records each request's use. Unknown request objects count as ordinary.
+
+Admission contexts may expose `advanceExpected(token, { startVersion, root })`.
+Call it under the root scope lock for a selected transition's own preparation write.
+Settle the returned callback only with that transaction's proven outcome and committed
+write version. Failure, ambiguity, rollback, participation, or a mismatched starting
+version permanently invalidates the token. Call `settled(token)` when the transition
+settles to release its checkpoint hold.

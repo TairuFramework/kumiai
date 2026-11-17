@@ -584,6 +584,10 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     input: RecoveryCommands[T]['input'],
   ) => registration.execute(command, input)
   const groupMLS: GroupMLS = {
+    async quiesceSource(transition) {
+      await access()
+      return sourceExecutor.executor.quiesce(key, transition, { owner: {} })
+    },
     getRecoveryLedger: () =>
       capability.entry.read(key.groupID, async (reads) => [
         ...(await readSource(reads)).trust.ledger,
@@ -634,12 +638,13 @@ export async function createRegistryGroupMLS(params: RegistryGroupMLSParams): Pr
     isLedgerComplete: async () => (await lazy.read()).ledgerComplete,
     readCommitHeader: (...args) => commands.execute('control.header', args),
     validateRecoveryCommit: (...args) => commands.execute('control.validateRecoveryCommit', args),
-    processCommit: ({ commit, context, admission }) =>
+    processCommit: ({ commit, context, admission, lease }) =>
       commands.execute(
         'control.processCommit',
         { commit, context },
         {
           admission,
+          lease,
           now: Date.now(),
           entrySlot: params.entrySlot,
           entryLabel: registryControlEntryLabels.get(sourceExecutor.executor),

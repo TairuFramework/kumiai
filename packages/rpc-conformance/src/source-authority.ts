@@ -876,6 +876,28 @@ export function testSourceAuthorityConformance<THandle>(params: {
         const fixture = () =>
           params.createFixture({ groupID: crypto.randomUUID(), ownershipContext })
 
+        test('quiesce leaves source authority valid and refuses ordinary wire invocations until release', async () => {
+          const f = await fixture()
+          let lease: { release(): void } | undefined
+          try {
+            const key = { groupID: f.authority.groupID(), incarnation: 1 }
+            const gate = await f.registry.sourceWire(key)
+            lease = await f.authority.quiesce('source-quiesce')
+            gate.assertInvocation({ kind: 'authority' })
+            expect(() => gate.assertInvocation()).toThrow(
+              expect.objectContaining({ name: 'GroupQuiescedError' }),
+            )
+            expect(() => gate.assertRequest({})).toThrow(
+              expect.objectContaining({ name: 'GroupQuiescedError' }),
+            )
+            lease.release()
+            gate.assertInvocation()
+          } finally {
+            lease?.release()
+            await f.close()
+          }
+        })
+
         test('positive outcome assertions reject an unregistered alias by name', async () => {
           const f = await fixture()
           try {

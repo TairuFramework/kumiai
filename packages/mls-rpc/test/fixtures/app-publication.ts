@@ -6,6 +6,7 @@ import {
   recoveryUnavailableEventID,
 } from '@kumiai/rpc'
 import type { AppPublicationFixture } from '@kumiai/rpc-conformance'
+import { type Deferred, defer } from '@sozai/async'
 import { vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../../src/app-publication.js'
@@ -17,6 +18,7 @@ import { encodeStoredValue } from '../../src/persistence-codec.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
 import type { OwnershipContextPort } from '../../src/persistence-types.js'
 import { registryLiveSend } from '../../src/registry/live-send.js'
+import { registrySourceExecutor } from '../../src/registry/source-executor.js'
 import { switchRecovery } from './managed-recovery.js'
 import { createRegistryFixture, type RegistryFixture } from './registry.js'
 import { retireStoredSource } from './retired-source.js'
@@ -74,8 +76,9 @@ export async function createAppPublicationFixture(
     if (live === undefined || capability === null)
       throw new Error('Missing registry instrumentation')
     let prepareGate: {
-      entered: ReturnType<typeof Promise.withResolvers<void>>
-      released: ReturnType<typeof Promise.withResolvers<void>>
+      entered: Deferred<void>
+      released: Deferred<void>
+      beforeAdmission: boolean
     } | null = null
     counts.seals = 0
     counts.transactions = 0
@@ -86,12 +89,25 @@ export async function createAppPublicationFixture(
       counts.seals++
       return await seal(...args)
     })
+    const executor = registrySourceExecutor(fixture.registry).executor
+    const execute = executor.execute.bind(executor)
+    executor.execute = async (...args) => {
+      const gate =
+        args[0].command === 'app.publication' && prepareGate?.beforeAdmission ? prepareGate : null
+      if (gate !== null) {
+        prepareGate = null
+        gate.entered.resolve()
+        await gate.released.promise
+      }
+      return await execute(...args)
+    }
     const binding = coordinatorBinding(fixture.device.groups)
     if (binding === null) throw new Error('Missing coordinator binding')
     const scheduler = groupBatchFor(binding, key.groupID)
     const schedule = scheduler.schedule.bind(scheduler)
     vi.spyOn(scheduler, 'schedule').mockImplementation(async (work) => {
-      const gate = work.source === 'app.publication' ? prepareGate : null
+      const gate =
+        work.source === 'app.publication' && !prepareGate?.beforeAdmission ? prepareGate : null
       if (gate !== null) {
         prepareGate = null
         gate.entered.resolve()
@@ -147,11 +163,11 @@ export async function createAppPublicationFixture(
         )
       },
       gateNext(stage) {
-        const entered = Promise.withResolvers<void>()
-        const released = Promise.withResolvers<void>()
-        // Suspend after source capture, before ownership, so genuine movement can win the queue.
-        if (stage === 'prepare') {
-          prepareGate = { entered, released }
+        const entered = defer<void>()
+        const released = defer<void>()
+        // Incarnation changes queue before admission. Other moves retain their captured source.
+        if (stage === 'prepare' || stage === 'before-admission') {
+          prepareGate = { entered, released, beforeAdmission: stage === 'before-admission' }
           return { entered: entered.promise, release: () => released.resolve() }
         }
         const phase =

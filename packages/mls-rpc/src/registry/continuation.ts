@@ -6,6 +6,7 @@ import type {
   RecoveryContinuationPort,
   StoredRejoinRecord,
 } from '@kumiai/rpc'
+import { GroupQuiescedError } from '@kumiai/rpc'
 
 import { coordinatorBinding, type EntryReads, entryCapability } from '../entry-capability.js'
 import { manualRecoveryAttempt, saveManualRecovery } from '../manual-recovery.js'
@@ -14,7 +15,26 @@ import { GroupStateConflictError } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
 import { recoveryCompletionContexts } from '../recovery-completion-context.js'
 import { registrySafety } from './safety.js'
+import { registrySourceExecutor } from './source-executor.js'
+import type { SourceExecutor } from './source-executor-types.js'
 import type { GroupHandleRegistry } from './types.js'
+
+/** Queued continuations keep their work and retry once source admission reopens. */
+export async function retryQuiescedContinuation<T>(
+  executor: SourceExecutor | (() => SourceExecutor),
+  key: GroupKey,
+  work: () => Promise<T>,
+): Promise<T> {
+  for (;;) {
+    try {
+      return await work()
+    } catch (error) {
+      if (!(error instanceof GroupQuiescedError)) throw error
+      const source = typeof executor === 'function' ? executor() : executor
+      await source.afterQuiesce(key)
+    }
+  }
+}
 
 function boundRecord(
   record: StoredRejoinRecord | null,
@@ -117,84 +137,94 @@ export function createRecoveryContinuationPort<TTx extends GroupTransaction>(par
         throw new GroupStateConflictError('Invalid recovery continuation')
       const noop = new CompletionNoop()
       try {
-        await capability.run(
-          { groupID: source.groupID, mutationID },
-          async (reads) => {
-            const snapshot = await reads.control(source.incarnation)
-            const saved = continuationRecord(
-              await reads.checkpoints(),
-              source,
-              destination,
-              snapshot.rejoin,
-            )
-            if (saved === null) throw noop
-            if (!sameStoredValue(saved, record))
-              throw new GroupStateConflictError('Recovery continuation moved')
-            const lifetime = await reads.lifetime()
-            if (
-              lifetime === null ||
-              lifetime.latestIncarnation < destination.incarnation ||
-              !(await installed(reads, destination, record))
-            )
-              throw new GroupStateConflictError('Recovery installation proof missing')
-            const at = Date.now()
-            const outcomes: Array<Outcome> = []
-            const held = new Set(ledger)
-            const tokens = [...new Set(record.ledgerBefore)].filter((token) => !held.has(token))
-            if (tokens.length > 0)
-              outcomes.push({ id: record.id, opID: null, at, kind: 'reenact', tokens })
-            const changes: ControlChanges = {
-              ...('format' in record && record.trigger === 'manual' ? {} : { deleteRejoin: true }),
-              putOutcomes: outcomes.filter(
-                ({ id }) => !snapshot.outcomes.some((outcome) => outcome.id === id),
-              ),
-            }
-            return {
-              expected: lifetime,
-              value: {
-                changes,
-                snapshot,
-                manual:
-                  'format' in record &&
-                  record.trigger === 'manual' &&
-                  record.authorisationID !== null
-                    ? manualRecoveryAttempt(
-                        await reads.checkpoints(),
-                        source,
-                        record.authorisationID,
-                      )
-                    : null,
-                initial: (await reads.metadata(destination.incarnation))?.initialIdentity,
+        await retryQuiescedContinuation(
+          () => registrySourceExecutor(params.registry).executor,
+          source,
+          () =>
+            capability.run(
+              { groupID: source.groupID, mutationID },
+              async (reads) => {
+                const snapshot = await reads.control(source.incarnation)
+                const saved = continuationRecord(
+                  await reads.checkpoints(),
+                  source,
+                  destination,
+                  snapshot.rejoin,
+                )
+                if (saved === null) throw noop
+                if (!sameStoredValue(saved, record))
+                  throw new GroupStateConflictError('Recovery continuation moved')
+                const lifetime = await reads.lifetime()
+                if (
+                  lifetime === null ||
+                  lifetime.latestIncarnation < destination.incarnation ||
+                  !(await installed(reads, destination, record))
+                )
+                  throw new GroupStateConflictError('Recovery installation proof missing')
+                const at = Date.now()
+                const outcomes: Array<Outcome> = []
+                const held = new Set(ledger)
+                const tokens = [...new Set(record.ledgerBefore)].filter((token) => !held.has(token))
+                if (tokens.length > 0)
+                  outcomes.push({ id: record.id, opID: null, at, kind: 'reenact', tokens })
+                const changes: ControlChanges = {
+                  ...('format' in record && record.trigger === 'manual'
+                    ? {}
+                    : { deleteRejoin: true }),
+                  putOutcomes: outcomes.filter(
+                    ({ id }) => !snapshot.outcomes.some((outcome) => outcome.id === id),
+                  ),
+                }
+                return {
+                  expected: lifetime,
+                  value: {
+                    changes,
+                    snapshot,
+                    manual:
+                      'format' in record &&
+                      record.trigger === 'manual' &&
+                      record.authorisationID !== null
+                        ? manualRecoveryAttempt(
+                            await reads.checkpoints(),
+                            source,
+                            record.authorisationID,
+                          )
+                        : null,
+                    initial: (await reads.metadata(destination.incarnation))?.initialIdentity,
+                  },
+                }
               },
-            }
-          },
-          async (stores, prepared) => {
-            const rows = stores.incarnation(source.incarnation)
-            if (
-              !sameStoredValue(await rows.control.load(), prepared.snapshot) ||
-              !sameStoredValue(
-                await stores.incarnation(destination.incarnation).state.loadInitialIdentity(),
-                prepared.initial,
-              )
-            )
-              throw new GroupStateConflictError('Recovery continuation moved during completion')
-            if (prepared.manual !== null) {
-              const manual = manualRecoveryAttempt(
-                await stores.checkpoints.list(),
-                source,
-                prepared.manual.id,
-              )
-              if (!sameStoredValue(manual, prepared.manual))
-                throw new GroupStateConflictError('Manual continuation moved')
-              await saveManualRecovery(stores, { ...manual, attempt: null, mutationID })
-            }
-            recoveryCompletionContexts.set(stores.tx, { key: source, changes: prepared.changes })
-            try {
-              await rows.control.apply(prepared.changes, mutationID)
-            } finally {
-              recoveryCompletionContexts.delete(stores.tx)
-            }
-          },
+              async (stores, prepared) => {
+                const rows = stores.incarnation(source.incarnation)
+                if (
+                  !sameStoredValue(await rows.control.load(), prepared.snapshot) ||
+                  !sameStoredValue(
+                    await stores.incarnation(destination.incarnation).state.loadInitialIdentity(),
+                    prepared.initial,
+                  )
+                )
+                  throw new GroupStateConflictError('Recovery continuation moved during completion')
+                if (prepared.manual !== null) {
+                  const manual = manualRecoveryAttempt(
+                    await stores.checkpoints.list(),
+                    source,
+                    prepared.manual.id,
+                  )
+                  if (!sameStoredValue(manual, prepared.manual))
+                    throw new GroupStateConflictError('Manual continuation moved')
+                  await saveManualRecovery(stores, { ...manual, attempt: null, mutationID })
+                }
+                recoveryCompletionContexts.set(stores.tx, {
+                  key: source,
+                  changes: prepared.changes,
+                })
+                try {
+                  await rows.control.apply(prepared.changes, mutationID)
+                } finally {
+                  recoveryCompletionContexts.delete(stores.tx)
+                }
+              },
+            ),
         )
       } catch (error) {
         if (error !== noop) throw error
