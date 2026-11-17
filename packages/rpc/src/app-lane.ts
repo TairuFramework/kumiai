@@ -166,6 +166,7 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
   /** The group's commit topic, or `undefined` before the control lanes are up. */
   groupID: () => string | undefined
   groupKey: GroupKey
+  abandonFrame?: (frame: { frameID: string; topicID: string; position: string }) => Promise<void>
 }
 
 export type HeldAppFrame = {
@@ -2124,12 +2125,18 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         ) {
           throw new Error('an earlier pending or sealed frame blocks the durable cursor')
         }
+        await params.abandonFrame?.({
+          frameID: frameID(topicID, frame.sealed.bytes),
+          topicID,
+          position,
+        })
         frame.sealed = { state: 'done' }
         resumeBlocked(topicID, position)
         await advanceCursor(topicID, frames)
         return undefined
       })
       if (unknown !== undefined) {
+        await params.abandonFrame?.({ frameID: unknown.frame.id, topicID, position })
         await params.completion.complete([unknown.frame.id])
         await finishRecord(unknown)
       } else await coverageBinding?.advance()

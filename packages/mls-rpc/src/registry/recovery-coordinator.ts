@@ -10,6 +10,7 @@ import {
 } from '@kumiai/mls'
 import {
   type AcceptedRejoinSettlement,
+  type AppDrainNotice,
   type BranchAbandonedEvent,
   type CapturedRecapture,
   type CapturedRejoinRecord,
@@ -83,6 +84,8 @@ export type RecoverySwitchResolution =
   | { kind: 'committed'; destination: GroupKey }
   | { kind: 'rolled-back' | 'pending' }
 export type RegistryRecoveryCoordinator = {
+  listAppDrainNotices(groupID: string): Promise<Array<AppDrainNotice>>
+  ackAppDrainNotice(groupID: string, id: string): Promise<void>
   prepareBranchAbandonment(params: {
     source: GroupKey
     destination: GroupKey
@@ -163,6 +166,8 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
 }): void {
   const { entry, persistence } = params
   const coordinator: RegistryRecoveryCoordinator = {
+    listAppDrainNotices: (groupID) => persistence.listAppDrainNotices(groupID),
+    ackAppDrainNotice: (groupID, id) => persistence.ackAppDrainNotice(groupID, id),
     async prepareBranchAbandonment(input) {
       entry.assertRoot()
       const source = registrySourceExecutor(params.registry)

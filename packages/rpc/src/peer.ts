@@ -11,6 +11,7 @@ import { EvictionRefused } from './admission.js'
 import type { Anchor, AnchorSlot } from './anchor.js'
 import { decodeAppAAD } from './app-aad.js'
 import { appBatch } from './app-batch.js'
+import { bindAppDrainGiveUp } from './app-drain-giveup.js'
 import { RETAINED_EPOCHS_MAX } from './app-frame.js'
 import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
 import { createAppOutboxAcceptance } from './app-outbox.js'
@@ -837,6 +838,7 @@ export function createGroupPeerWithControlWalk<
     departing: () => departing,
     groupID: () => commitTopicID,
     groupKey: completion.key,
+    abandonFrame: (frame) => drainCoordinator.drop(frame),
     safetyHold,
     commitLaneCaughtUp: () => commitLaneCaughtUp,
     commitWorkVersion: () => commitWorkVersion,
@@ -893,14 +895,46 @@ export function createGroupPeerWithControlWalk<
     )
       relevantProtocols.add(name)
   }
+  const reportDrainNoticeFailure = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
+  const notifyDrainNotices = () => {
+    if (params.onAppDrainAbandoned === undefined || crypto.pending === undefined) return
+    void crypto.pending
+      .listAppDrainNotices()
+      .then((notices) => {
+        for (const notice of notices) {
+          try {
+            params.onAppDrainAbandoned?.(notice)
+          } catch (error) {
+            reportDrainNoticeFailure('App drain abandonment listener failed', error)
+          }
+        }
+      })
+      .catch((error: unknown) => reportDrainNoticeFailure('App drain notice replay failed', error))
+  }
   const drainCoordinator = createDrainCoordinator({
     mux,
+    key: completion.key,
     lane: appLane,
     crypto,
     relevantProtocols,
     initialised: initialised.promise,
     now: createMonotoneClock(),
     openOnce: openOnceInventory,
+    assertNotAdopted: async (report) => {
+      const epoch =
+        mls === undefined
+          ? crypto.epoch()
+          : params.recoveryOnly
+            ? mls.sendAdmission().epoch
+            : await mls.readEpoch()
+      const snapshot = await control?.load()
+      if (
+        epoch !== report.fromEpoch ||
+        snapshot?.applied.some((row) => row.digest === report.transition)
+      )
+        throw new TypeError('App drain transition is already adopted')
+    },
+    onAbandoned: notifyDrainNotices,
   })
   const evictionAdmission = drainCoordinator.context()
   drainCoordinator.onSettled(() => {
@@ -934,6 +968,7 @@ export function createGroupPeerWithControlWalk<
     }
     if (openedDrain !== undefined) return openedDrain
     appLane.stopOpening({ handoff: true })
+    drainCoordinator.retryNow()
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
     openedDrain = (async () => {
@@ -5035,9 +5070,9 @@ export function createGroupPeerWithControlWalk<
     abandonmentRequests++
     publicationAbort?.abort(new RecoveryRequiredError('Control publication abandoned'))
     try {
-      await ready
       assertNotDisposed()
-      if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
+      await drainCoordinator.giveUp('abandon', { unknownExtent: true })
+      if (params.recoveryOnly) return
       await runCompletionSerial(async () => {
         if (control == null) return
         const snapshot = await control.load()
@@ -5065,6 +5100,7 @@ export function createGroupPeerWithControlWalk<
         recoveryGeneration += 1
         for (const outcome of changes.putOutcomes) emitOutcome(outcome)
       })
+      await drainCoordinator.refreshExemptions()
       scheduleControlSlotRetry(0)
     } finally {
       abandonmentRequests--
@@ -5103,7 +5139,8 @@ export function createGroupPeerWithControlWalk<
     assertNotDisposed()
     if (removalCommitted() || sourceRevocation !== undefined) return {}
     if (controlBinding !== undefined) await reconcileBufferedControl()
-    if (removalCommitted()) return {}
+    assertNotDisposed()
+    if (sourceRevocation !== undefined || removalCommitted()) return {}
     const savedRejoin = (await control?.load())?.rejoin
     if (
       savedRejoin !== null &&
@@ -5114,6 +5151,8 @@ export function createGroupPeerWithControlWalk<
     )
       await runRecovery('automatic')
     await runSerial(async () => {
+      assertNotDisposed()
+      if (sourceRevocation !== undefined || removalCommitted()) return
       await refreshControl()
       if (safetyHold() !== null) {
         await serviceStorageOnly()
@@ -5132,11 +5171,15 @@ export function createGroupPeerWithControlWalk<
         await refreshControl()
       }
     })
+    assertNotDisposed()
+    if (sourceRevocation !== undefined || removalCommitted()) return {}
     if (safetyHold() !== null) {
       scheduleOperations()
       return {}
     }
     const result = await runSerial(async () => {
+      assertNotDisposed()
+      if (sourceRevocation !== undefined || removalCommitted()) return {}
       if (safetyHold() !== null) return {}
       if (await settleOperations()) await rebuildEpoch()
       if (
@@ -6813,6 +6856,7 @@ export function createGroupPeerWithControlWalk<
       }
     }
   }
+  notifyDrainNotices()
   const ready = initialise().finally(() => {
     initialisationComplete = true
     initialised.resolve()
@@ -6954,6 +6998,18 @@ export function createGroupPeerWithControlWalk<
       return drainCoordinator.detail() ?? { kind: initialisationComplete ? 'running' : 'starting' }
     },
     appDrain: () => drainCoordinator.detail(),
+    skipAppDrain: rootEntry(async (options) => {
+      assertNotDisposed()
+      await drainCoordinator.giveUp('skip', options)
+    }, true),
+    listAppDrainNotices: rootEntry(
+      async () => (await crypto.pending?.listAppDrainNotices()) ?? [],
+      true,
+    ),
+    ackAppDrainNotice: rootEntry(async (id) => {
+      await crypto.pending?.ackAppDrainNotice(id)
+      await drainCoordinator.refreshExemptions()
+    }, true),
     get mailbox() {
       return mailbox
     },
@@ -6969,7 +7025,6 @@ export function createGroupPeerWithControlWalk<
     }, true),
     dropAppFrame: rootEntry(
       async ({ topicID, position }: { topicID: string; position: string }) => {
-        await ready
         assertLive()
         if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
         await appLane.dropFrame(topicID, position)
@@ -6990,7 +7045,15 @@ export function createGroupPeerWithControlWalk<
     ack: rootEntry(ack, true),
     abandon: rootEntry(abandon, true),
     commit: rootEntry(commit),
-    replay: rootEntry(replay, true),
+    replay: rootEntry(async () => {
+      try {
+        return await replay()
+      } catch (error) {
+        // Closure can revoke an admitted read while replay waits on the commit queue.
+        if (!disposed && (sourceRevocation !== undefined || removalCommitted())) return {}
+        throw error
+      }
+    }, true),
     recover: rootEntry(recover),
     resync: rootEntry(async () => {
       if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
@@ -7184,6 +7247,7 @@ export function createGroupPeerWithControlWalk<
       return disposePromise
     },
   }
+  bindAppDrainGiveUp(peer, (cause) => drainCoordinator.giveUp(cause, { unknownExtent: true }))
   return {
     peer,
     durableClock,

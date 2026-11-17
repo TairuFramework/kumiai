@@ -212,14 +212,14 @@ test.each(['dropAppFrame', 'reconcileCommitPrefix', 'abandon'] as const)(
         await expect(member.controlWalk.reconcileCommitPrefix()).resolves.toEqual({
           kind: 'incomplete',
         })
+      } else if (method === 'abandon') {
+        await expect(member.peer.abandon()).resolves.toBeUndefined()
       } else {
         await expect(
-          method === 'abandon'
-            ? member.peer.abandon()
-            : member.peer.dropAppFrame({
-                topicID: 'unopened-app-topic',
-                position: 'blocked-position',
-              }),
+          member.peer.dropAppFrame({
+            topicID: 'unopened-app-topic',
+            position: 'blocked-position',
+          }),
         ).rejects.toBeInstanceOf(SendNotAdmissibleError)
       }
       expect(epoch).not.toHaveBeenCalled()
@@ -259,6 +259,9 @@ const ordinaryMLSMethods = [
 const recoveryOnlyMethods = {
   status: (member) => member.peer.status(),
   appDrain: (member) => member.peer.appDrain(),
+  skipAppDrain: (member) => member.peer.skipAppDrain({ unknownExtent: true }),
+  listAppDrainNotices: (member) => member.peer.listAppDrainNotices(),
+  ackAppDrainNotice: (member) => member.peer.ackAppDrainNotice('missing'),
   mailbox: (member) => member.peer.mailbox,
   protocol: (member) => member.peer.protocol('chat'),
   retryAppDelivery: (member) => member.peer.retryAppDelivery('unopened-app-topic'),
@@ -369,15 +372,9 @@ test.each(
       if (entry === 'walkCommits' || entry === 'stepOperation')
         await expect(result).rejects.toBeInstanceOf(RecoveryRequiredError)
       else if (
-        [
-          'protocol',
-          'retryAppDelivery',
-          'dropAppFrame',
-          'enqueue',
-          'abandon',
-          'commit',
-          'resync',
-        ].includes(entry)
+        ['protocol', 'retryAppDelivery', 'dropAppFrame', 'enqueue', 'commit', 'resync'].includes(
+          entry,
+        )
       )
         await expect(result).rejects.toBeInstanceOf(SendNotAdmissibleError)
       else await result

@@ -194,7 +194,7 @@ matching delivery workers without replacing the peer. It returns when the attemp
 the block settles. Its optional `settlement` is always set by rpc: `'resumed'` for clearance or
 `'expired'` when a departing topic expires. Expiry does not prove delivery.
 Disposal does not report a resume. An operator can
-accept a frame's loss with `dropAppFrame(topicID, position)`; it can explicitly discard a
+accept a frame's loss with `dropAppFrame({ topicID, position })`; it can explicitly discard a
 missing-protocol record, but refuses a pending frame under a registered protocol. It also refuses
 to drop a sealed frame behind an earlier pending or sealed frame, because the durable cursor cannot
 record that drop until the earlier frame is settled.
@@ -254,6 +254,24 @@ The peer persists a pending rotation before adoption and co-commits its landed m
 transaction as the new MLS state and control changes. At startup, anchor repair uses the target
 epoch's exporter before replay or delivery. If a host advances past that target outside the peer,
 the exporter is gone and a confirmed forced rejoin is required before app sends resume.
+
+### Explicit app-drain give-up
+
+`await peer.skipAppDrain()` gives up every open obligation. Pass `{ topics: [topicID] }` to select topics.
+Unknown or stale topics reject with `TypeError`. With no open obligations, skipping does nothing.
+Finite skips cover exactly `(after, targetHead]`. Later relevant frames open another obligation.
+
+An unknown target or lost observation requires `await peer.skipAppDrain({ unknownExtent: true })`.
+Without this explicit authority, the call rejects with `AppDrainUnknownExtentError`.
+Unknown-extent exemptions apply only to the selected source and transition.
+`abandon()`, manual recovery and successor imply unknown extent and cancel the drain without waiting for readiness.
+`abandon()` also works on recovery-only peers. `dropAppFrame({ topicID, position })` records one occurrence before changing memory.
+A failed decision write rejects the call and preserves the buffered frame.
+
+`onAppDrainAbandoned(notice)` runs after the durable decision. Listener failures are logged and do not block drainage.
+`await peer.listAppDrainNotices()` lists owed notices. `await peer.ackAppDrainNotice(notice.id)` clears only the notice.
+Unacknowledged notices replay after restart, including after adoption removed their exemptions.
+Consumers deduplicate by notice ID. A give-up never reports delivery or completion.
 
 `PendingAppFrames` provides atomic app-drain `abandon`, source-key `exemptions`,
 `listAppDrainNotices` and `ackAppDrainNotice`. Decisions bind a key and transition;

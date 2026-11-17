@@ -11,6 +11,7 @@ import {
   processWelcome,
 } from '@kumiai/mls'
 import type { ConfirmedRecoveryHandoff, LogHub, ReceiveLaneEnded, RecoveryEvent } from '@kumiai/rpc'
+import * as rpcAPI from '@kumiai/rpc'
 import {
   bindDurableClock,
   commitTopic,
@@ -3342,4 +3343,138 @@ describe('registry peer drain status and expected closure', () => {
       await s.f.close()
     }
   })
+})
+
+test('RegistryPeer skip delegates to installed peer', async () => {
+  const s = await setup(false)
+  const inner = peerDouble()
+  const delegated = vi.fn(async () => {})
+  Reflect.set(inner, 'skipAppDrain', delegated)
+  const owner = await s.start({ createPeer: async () => inner })
+  try {
+    await owner.ready
+    const method = Reflect.get(owner, 'skipAppDrain')
+    expect(method).toBeTypeOf('function')
+    const params = { topics: ['retained-chat'], unknownExtent: true }
+    await Reflect.apply(method, owner, [params])
+    expect(delegated).toHaveBeenCalledWith(params)
+  } finally {
+    owner.dispose()
+    await owner.drained()
+  }
+})
+
+test('RegistryPeer notices use group persistence while no peer is installed and after retirement', async () => {
+  const s = await setup(false)
+  const entered = deferred<void>()
+  const release = deferred<void>()
+  let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
+  const row = {
+    id: 'owed-drain-notice',
+    key: source,
+    transition: 'source-transition',
+    scope: { kind: 'source' as const, key: source },
+    cause: 'skip' as const,
+    at: 17,
+  }
+  const lifetime = await s.f.device.groups.load(groupID)
+  if (lifetime === null) throw new Error('Missing lifetime')
+  await s.f.device.groups.transition(
+    { groupID, mutationID: 'write-drain-notice', expected: lifetime },
+    async (stores) => {
+      await stores.incarnation(1).pending.abandon({ exemption: row })
+    },
+  )
+  const owner = await s.start({
+    createPeer: async (_key, options) => {
+      handoff = options.onConfirmedRecovery
+      entered.resolve()
+      await release.promise
+      return peerDouble()
+    },
+  })
+  try {
+    await entered.promise
+    expect(owner.peer()).toBeNull()
+    await expect(owner.skipAppDrain({ unknownExtent: true })).rejects.toThrow('not installed')
+    expect(await owner.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+    release.resolve()
+    await owner.ready
+    await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+    if (handoff === undefined) throw new Error('Missing handoff')
+    handoff({ record: s.recovery.record, completion: Promise.resolve() })
+    await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination))
+    owner.dispose()
+    await owner.drained()
+    expect(await owner.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+    await owner.ackAppDrainNotice(row.id)
+    expect(await owner.listAppDrainNotices()).toEqual([])
+  } finally {
+    release.resolve()
+    owner.dispose()
+    await owner.drained()
+  }
+})
+
+test('manual recovery fences a parked automatic worker without awaiting it', async () => {
+  const s = await setup(false)
+  const completion = deferred<void>()
+  const giveUp = vi.spyOn(rpcAPI, 'giveUpAppDrain')
+  let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
+  const inner = peerDouble()
+  const owner = await s.start({
+    resolveTarget: async (id) => ({ id, hub: new FakeHub(), commitTopicID: target.topicID }),
+    createPeer: async (_key, options) => {
+      handoff = options.onConfirmedRecovery
+      return inner
+    },
+  })
+  try {
+    await owner.ready
+    if (handoff === undefined) throw new Error('Missing handoff')
+    handoff({ record: s.recovery.record, completion: completion.promise })
+    const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+      mode: 'resync',
+      targetID: target.targetID,
+      commitTopicID: target.topicID,
+      allowOpenFork: false,
+    })
+    await expect(owner.runManualRecovery(saved)).resolves.toEqual(source)
+    expect(
+      giveUp.mock.calls.some(([peer, cause]) => peer === inner && cause === 'manual-recovery'),
+    ).toBe(true)
+    completion.reject(new Error('superseded automatic failure'))
+    owner.dispose()
+    await expect(owner.drained()).resolves.toBeUndefined()
+  } finally {
+    completion.resolve()
+    owner.dispose()
+    await owner.drained().catch(() => {})
+    giveUp.mockRestore()
+  }
+})
+
+test('a failed manual give-up leaves the installed source available for retry', async () => {
+  const s = await setup(false)
+  const inner = peerDouble()
+  const giveUp = vi
+    .spyOn(rpcAPI, 'giveUpAppDrain')
+    .mockRejectedValueOnce(new Error('exemption write failed'))
+  const owner = await s.start({ createPeer: async () => inner })
+  try {
+    await owner.ready
+    const saved = await s.f.manualRecovery().authoriseManualRecovery(source, {
+      mode: 'resync',
+      targetID: target.targetID,
+      commitTopicID: target.topicID,
+      allowOpenFork: false,
+    })
+    await expect(owner.runManualRecovery(saved)).rejects.toThrow('exemption write failed')
+    expect(owner.peer() === inner).toBe(true)
+    expect(inner.status()).toEqual({ kind: 'running' })
+  } finally {
+    owner.dispose()
+    await owner.drained().catch(() => {})
+    giveUp.mockRestore()
+  }
 })

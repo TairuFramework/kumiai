@@ -17,6 +17,7 @@ import type { Runtime } from '@sozai/runtime'
 
 import type { AnchorStore } from './anchor.js'
 import type { AppCursorStore, AppWindowPruned } from './app-cursor.js'
+import type { AppDrainSkipParams } from './app-drain-giveup.js'
 import type { AppDeliveryResumed, AppDeliveryStalled } from './app-lane.js'
 import type { AppOutbox } from './app-outbox.js'
 import type { AppPublicationPort } from './app-publication.js'
@@ -34,6 +35,7 @@ import type {
   WelcomeObligation,
 } from './control/types.js'
 import type {
+  AppDrainNotice,
   GroupCrypto,
   GroupMLS,
   OpenedRecoveryVerdict,
@@ -297,6 +299,7 @@ export type GroupPeerParams<
    *
    * Fire-and-forget: a throw is swallowed and the drain carries on.
    */
+  onAppDrainAbandoned?: (notice: AppDrainNotice) => void
   onAppWindowPruned?: (event: AppWindowPruned) => void | Promise<void>
   onSafetyEvent?: (event: GroupSafetyEvent) => void | Promise<void>
   onStrand?: (observation: StrandObservation) => void | Promise<void>
@@ -428,6 +431,9 @@ export type GroupPeerDropAppFrameParams = {
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> = {
   status(): { kind: 'starting' | 'running' | 'disposed' | 'removed' } | PendingAppDrain
   appDrain(): PendingAppDrain | null
+  skipAppDrain(params?: AppDrainSkipParams): Promise<void>
+  listAppDrainNotices(): Promise<Array<AppDrainNotice>>
+  ackAppDrainNotice(id: string): Promise<void>
   /** Fixed-identity mailbox sharing this peer's receive lane for its lifetime. */
   readonly mailbox: PeerMailbox
   protocol: <K extends keyof Protocols>(name: K) => ProtocolSurface<Protocols[K]>

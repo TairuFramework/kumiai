@@ -189,6 +189,7 @@ export const peerHostFields = {
   suppress: 'data',
   commitLogRetentionSeconds: 'data',
   appLogRetentionSeconds: 'data',
+  onAppDrainAbandoned: 'callback',
   onAppWindowPruned: 'callback',
   onStrand: 'callback',
   onSafetyEvent: 'callback',
@@ -246,6 +247,7 @@ export const peerDurableWriters = {
   suppress: 'none', // In-memory publication policy.
   commitLogRetentionSeconds: 'none', // Retention data.
   appLogRetentionSeconds: 'none', // Retention data.
+  onAppDrainAbandoned: 'none', // Host notification.
   onAppWindowPruned: 'none', // Host notification.
   onStrand: 'none', // Host notification.
   onSafetyEvent: 'none', // Host notification.

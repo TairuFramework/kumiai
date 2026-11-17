@@ -27,6 +27,7 @@ import { decodeMemoryCommit } from './memory-group-mls.js'
 
 export type FakeCryptoOptions = {
   durableClock?: DurableClock
+  pendingKey?: GroupKey
   epoch?: number
   retainedEpochs?: number
   /** The base `exportSecret` is derived from, per epoch AND per label. Defaults to {@link FAKE_BASE_SECRET}. */
@@ -406,13 +407,30 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
   const pending = options.pending
   if (pending !== undefined && !('abandon' in pending)) {
     const drain = createPendingDrainDouble({
+      key: options.pendingKey ?? { groupID: 'memory-group', incarnation: 1 },
+      records: new Map(),
       committed: () => {
         const clock = Reflect.get(pending, durableClockOf) as DurableClock | undefined
         if (clock !== undefined) versionedDoublesFor(clock)?.externalWrite()
       },
     })
     const persist = pending.persistOpened.bind(pending)
-    Object.assign(pending, drain)
+    Object.assign(pending, {
+      ...drain,
+      abandon: async (input: Parameters<PendingAppFrames['abandon']>[0]) => {
+        const drop = input.drop
+        // Opaque host stores cannot join the double's atomic drop participant.
+        if (
+          drop !== undefined &&
+          (await pending.list()).some(
+            (record) =>
+              record.frame.topicID === drop.topicID && record.frame.position <= drop.position,
+          )
+        )
+          throw new Error('Stored application records require an atomic drop participant')
+        await drain.abandon(input)
+      },
+    })
     pending.persistOpened = async (state, record) => {
       if (drain.done(record.frame)) throw new Error('Dropped app frame')
       await persist(state, record)

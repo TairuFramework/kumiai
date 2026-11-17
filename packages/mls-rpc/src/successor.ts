@@ -15,6 +15,7 @@ import { prepareIncarnationRetirement, retireIncarnation } from './registry/reti
 import { registryRetirement } from './registry/retirement.js'
 import { registrySafety } from './registry/safety.js'
 import type { GroupHandleRegistry } from './registry/types.js'
+import { registryPeerAppDrainGiveUp } from './registry-peer-build.js'
 
 class Noop extends Error {}
 
@@ -95,6 +96,7 @@ export async function retireToSuccessor<TTx extends GroupTransaction>(params: {
     persistence: params.persistence,
     key: source,
   }).authoriseManualRecovery(source, { mode: 'successor', successor })
+  await registryPeerAppDrainGiveUp.get(registry)?.get(source.groupID)?.(source, 'successor')
   await capability.retire(
     source,
     async (reads, closing) => {

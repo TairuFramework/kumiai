@@ -31,7 +31,7 @@ import type {
   WelcomeObligation,
 } from '../../src/control/types.js'
 import { executableOperations } from '../../src/control/types.js'
-import type { GroupMLS } from '../../src/crypto.js'
+import type { AppDrainNotice, GroupMLS } from '../../src/crypto.js'
 import type { LogPosition } from '../../src/cursor.js'
 import { asLogPosition } from '../../src/cursor.js'
 import { bindDurableClock, durableClockOf } from '../../src/durable-clock.js'
@@ -153,6 +153,7 @@ export type MakeMLSPeerOptions = {
   completion?: HandlerCompletion<GroupTransaction>
   openedDeliveryContext?: OpenedDeliveryContext
   recoveryOnly?: boolean
+  onAppDrainAbandoned?: (notice: AppDrainNotice) => void
   continuation?: RecoveryContinuation | null
   recoveryCompletion?: RecoveryCompletion | null
   appOutbox?: AppOutbox
@@ -355,6 +356,7 @@ export function makeMLSPeer(
     appPublication: application.appPublication,
     control,
     recoveryOnly: options.recoveryOnly,
+    onAppDrainAbandoned: options.onAppDrainAbandoned,
     onConfirmedRecovery: options.onConfirmedRecovery,
     settleAcceptedRecovery:
       'settleAcceptedRecovery' in options

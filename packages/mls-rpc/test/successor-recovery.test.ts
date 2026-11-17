@@ -1,3 +1,4 @@
+import * as rpcAPI from '@kumiai/rpc'
 import {
   bindDurableClock,
   type CheckpointRecord,
@@ -650,4 +651,30 @@ test('manual recovery status reports the live choice in any row order', () => {
     [superseded, completedMove],
   ])
     expect(manualRecoveryStatus(rows, key)).toMatchObject({ id: 'b-superseded', kind: 'paused' })
+})
+
+test('successor records source give-up before retirement', async () => {
+  const fixture = await createRegistryFixture({
+    mode: 'double',
+    groupID: key.groupID,
+    setup: 'seeded',
+  })
+  const giveUp = vi.spyOn(rpcAPI, 'giveUpAppDrain')
+  const { owner } = await stubPeer(fixture, async () => {
+    throw new Error('Unexpected target resolution')
+  })
+  try {
+    const sourcePeer = owner.peer()
+    expect(sourcePeer).not.toBeNull()
+    const successor = await admit(fixture, 'give-up-successor')
+    await fixture.safety().recover(key, { mode: 'successor', successor })
+    expect(
+      giveUp.mock.calls.some(([peer, cause]) => peer === sourcePeer && cause === 'successor'),
+    ).toBe(true)
+  } finally {
+    owner.dispose()
+    await owner.drained()
+    giveUp.mockRestore()
+    await fixture.close()
+  }
 })

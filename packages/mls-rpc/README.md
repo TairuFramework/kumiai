@@ -1128,3 +1128,16 @@ Registry stores, access, MLS, crypto, completion, control builders, publication 
 Every committed group transaction advances it, including device transactions touching group rows.
 Portable hosts bind access, pending storage, control stores and captured write callbacks with `bindDurableClock` from `@kumiai/rpc`.
 Their synchronous clock must also advance for external host writes. Reads and rollback leave it unchanged.
+
+### Registry app-drain give-up
+
+`RegistryPeer.skipAppDrain({ topics?, unknownExtent? })` delegates to the installed `GroupPeer`.
+It rejects when no peer is installed. Omit `topics` to cover every open obligation.
+Unknown extent or lost observation requires `unknownExtent: true`.
+Finite skips cover their recorded interval. A later relevant frame creates another obligation.
+
+`RegistryPeer.listAppDrainNotices()` and `RegistryPeer.ackAppDrainNotice(id)` use group-level persistence.
+They work before peer installation and after source retirement. Acknowledgement removes only the notice.
+Notices retain their full decision payload after adoption removes an exemption.
+Manual recovery and successor record explicit source give-up before cancelling automatic work.
+They never wait for peer readiness or a blocked catch-up walk.

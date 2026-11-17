@@ -151,6 +151,7 @@ async function coordinatorFixture(
   }
   const records = new Map<string, PendingAppFrame>()
   const crypto = createFakeCrypto({
+    pendingKey: { groupID: 'drain:group', incarnation: 1 },
     epoch: 1,
     localDID: 'bob',
     retainedEpochs: 4,

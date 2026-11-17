@@ -197,3 +197,5 @@ Export `registryRetainedIngress(registry, key)` and pass the holder through each
 Expose RegistryPeer.appDrain() independently of ranked lifecycle status. Scope expected closure and revocation to build tokens, and retain drain diagnostics after coordinator failure.
 
 Persist app-drain exemptions, notices and drop coverage atomically. Retain group-lifetime notices after adoption and incarnation retirement, with group-level replay and acknowledgement.
+
+Delegate RegistryPeer skips and expose group-level drain notices across source retirement. Fence automatic recovery before explicit manual recovery or successor give-up.

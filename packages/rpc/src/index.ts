@@ -15,6 +15,11 @@ export {
   registerAppCompletionCoverage,
 } from './app-completion-coverage.js'
 export {
+  type AppDrainSkipParams,
+  AppDrainUnknownExtentError,
+  giveUpAppDrain,
+} from './app-drain-giveup.js'
+export {
   type BufferedControlIntake,
   type BufferedControlPage,
   createBufferedControlIntake,

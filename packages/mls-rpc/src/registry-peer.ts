@@ -1,4 +1,6 @@
 import type {
+  AppDrainNotice,
+  AppDrainSkipParams,
   CapturedRecapture,
   CapturedRejoinRecord,
   CheckpointService,
@@ -27,6 +29,7 @@ import {
   assertOpenedDeliveryEntry,
   bindDurableClock,
   controlSafetyHeld,
+  giveUpAppDrain,
   isHardControlHold,
   type OpenedDeliveryContext,
   PeerRemovedError,
@@ -74,7 +77,7 @@ import { automaticRegistrySwitches, recoveryCandidateStaged } from './registry/s
 import { createRecoverySwitchFactory, toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
-import { registryPeerExpectedClosure } from './registry-peer-build.js'
+import { registryPeerAppDrainGiveUp, registryPeerExpectedClosure } from './registry-peer-build.js'
 import { deferred } from './runtime.js'
 import type { RecoveryTarget } from './safety.js'
 import {
@@ -157,6 +160,9 @@ export type RegistryPeer = {
   installedKey(): GroupKey
   status(): RegistryPeerStatus
   appDrain(): PendingAppDrain | null
+  skipAppDrain(params?: AppDrainSkipParams): Promise<void>
+  listAppDrainNotices(): Promise<Array<AppDrainNotice>>
+  ackAppDrainNotice(id: string): Promise<void>
   ready: Promise<void>
   dispose(): void
   drained(): Promise<void>
@@ -266,6 +272,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   let creating: Promise<Peer> | null = null
   let buildToken: BuildToken | null = null
   let retirementGeneration = 0
+  let manualGeneration = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   let wake: (() => void) | undefined
   let unregister = () => {}
@@ -918,10 +925,13 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     return true
   }
   async function resume(): Promise<void> {
+    const generation = manualGeneration
     let backoff = 100
     await discoverManual()
+    if (disposed || generation !== manualGeneration) return
     if (manual !== null && manualStore !== null) {
       selectedTarget = await manualStore.resolveManualRecoveryTarget(manual.id)
+      if (generation !== manualGeneration) return
       if (selectedTarget === null) {
         pendingReason = 'target-unresolved'
         status = statusAfterWrite(status, {
@@ -943,13 +953,14 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         manualStore = null
       }
     }
-    while (!disposed) {
+    while (!disposed && generation === manualGeneration) {
       try {
         let record = await coordinator.readRecoveryRecord(manual?.source ?? key, manualID())
-        if (disposed) return
+        if (disposed || generation !== manualGeneration) return
         const control = await capability.entry.read(key.groupID, (reads) =>
           reads.control(key.incarnation),
         )
+        if (generation !== manualGeneration) return
         if (record !== null && 'format' in record) {
           recoveryAttempt = { id: record.id, trigger: record.trigger }
           try {
@@ -970,6 +981,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         // Diagnose spent corruption before a same-key transport move or recovery refusal.
         const diagnoseSpent = !hardHeld
         if (diagnoseSpent) await diagnoseSpentSet()
+        if (generation !== manualGeneration) return
         if (diagnoseSpent && capability.held(key) === 'spent-set-corrupt')
           throw new SpentSetCorruptError({ key })
         if (manual?.stage === 'authorised' && (await moveCurrent(manual))) return
@@ -998,7 +1010,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         }
         switchBlock = await capability.switchBlocked(key)
         const resolved = await coordinator.resolveRecoverySwitch(record)
-        if (disposed) return
+        if (disposed || generation !== manualGeneration) return
         if (resolved.kind === 'committed') {
           if (current !== null) await stopPeer(current)
           await start(resolved.destination, manualCompletion !== null)
@@ -1043,7 +1055,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         }
         status = statusAfterWrite(status, { kind: 'pending' })
       } catch (error) {
-        if (disposed) return
+        if (disposed || generation !== manualGeneration) return
         if (error instanceof SpentSetCorruptError) {
           await persistSpentCondition(error)
           if (capability.held(key) === 'fork-halted') throw error
@@ -1088,9 +1100,11 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     )
       return
     status = statusAfterWrite(status, { kind: 'switching' })
+    const generation = manualGeneration
     const completion = handoff.completion
     const running = Promise.resolve().then(async () => {
       await completion
+      if (generation !== manualGeneration) return
       await ready
       if (!disposed) await resume()
     })
@@ -1098,7 +1112,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     track(running)
     void running
       .catch((error: unknown) => {
-        fail(error, handoff.record)
+        if (generation === manualGeneration) fail(error, handoff.record)
       })
       .finally(() => {
         if (worker === running) worker = null
@@ -1111,14 +1125,21 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     if (manualCompletion !== null)
       throw new GroupStateConflictError('Another manual recovery is running')
     preparingManual = true
+    try {
+      await giveUpSource('manual-recovery')
+    } catch (error) {
+      preparingManual = false
+      throw error
+    }
     const completion = deferred<GroupKey>()
     const promise = completion.promise
     manualCompletion = { id: record.id, ...completion }
     void promise.catch(() => {})
     const running = (async () => {
-      await ready.catch(() => {})
-      if (worker !== null) await worker.catch(() => {})
-      if (current !== null) await stopPeer(current)
+      const source = current
+      if (source !== null) await stopPeer(source)
+      if (timer !== undefined) clearTimeout(timer)
+      wake?.()
       await capability.entry.read(record.source.groupID, async (reads) => {
         const saved = manualRecoveryAttempt(await reads.checkpoints(), record.source, record.id)
         if (
@@ -1154,6 +1175,23 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           topics: stoppedAppDrain.topics.map((topic) => ({ ...topic })),
         }
   }
+  async function giveUpSource(cause: 'manual-recovery' | 'successor'): Promise<void> {
+    if (current !== null) await giveUpAppDrain(current, cause)
+    retirementGeneration++
+    manualGeneration++
+    worker = null
+    startingScheduler?.stop()
+    if (timer !== undefined) clearTimeout(timer)
+    wake?.()
+  }
+  const giveUps = registryPeerAppDrainGiveUp.get(registry) ?? new Map()
+  registryPeerAppDrainGiveUp.set(registry, giveUps)
+  const giveUpSuccessor = async (source: GroupKey) => {
+    if (!sameStoredValue(source, key)) throw new GroupStateConflictError('App drain source moved')
+    await giveUpSource('successor')
+    preparingManual = true
+  }
+  giveUps.set(key.groupID, giveUpSuccessor)
   const unbindManual = bindRegistryManualRunner(registry, key.groupID, activateManual)
   const ready = track(registry.start().then(resume))
   void ready.catch((error: unknown) => {
@@ -1170,6 +1208,12 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     peer: () => current,
     installedKey: () => ({ ...key }),
     appDrain,
+    skipAppDrain: async (options) => {
+      if (current === null) throw new GroupStateConflictError('Group peer is not installed')
+      await current.skipAppDrain(options)
+    },
+    listAppDrainNotices: () => coordinator.listAppDrainNotices(key.groupID),
+    ackAppDrainNotice: (id) => coordinator.ackAppDrainNotice(key.groupID, id),
     status: () => {
       const drain = appDrain()
       const conditioned =
@@ -1199,6 +1243,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       unregister()
       unobserve()
       unbindManual()
+      if (giveUps.get(key.groupID) === giveUpSuccessor) giveUps.delete(key.groupID)
       manualCompletion?.reject(new GroupStateConflictError('Recovery peer disposed'))
       if (conditionTimer !== undefined) clearTimeout(conditionTimer)
       for (const peer of peers) void track(peer.dispose()).catch(() => {})

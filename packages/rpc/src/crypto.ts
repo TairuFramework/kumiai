@@ -325,6 +325,7 @@ export type PendingAppFrames = {
    * Atomically save the decision, immutable notice and optional done/cursor coverage.
    * Identical replays write nothing, including after adoption and notice acknowledgement.
    * Reused IDs or consumed transitions with different payloads conflict.
+   * Callers must refuse a first abandon for an already adopted transition, beyond the retained commit window too.
    */
   abandon(params: {
     exemption: AppDrainExemption
