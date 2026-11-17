@@ -146,6 +146,7 @@ export type GroupHandleRegistry = {
   access(groupID: string): Promise<RegistryHandleAccess>
   recoverySource(groupID: string): Promise<RegistryRecoverySource>
   delete(key: GroupKey): Promise<void>
+  prepareStoredOpened(key: GroupKey): Promise<{ remaining: number }>
   drainOpened(key: GroupKey): Promise<void>
   dispose(): Promise<void>
 }

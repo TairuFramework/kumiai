@@ -361,7 +361,7 @@ export function createGroupPeerWithControlWalk<
 >(
   input: GroupPeerParams<Protocols, TTx>,
 ): {
-  peer: GroupPeer<Protocols>
+  peer: GroupPeer<Protocols> & { prepareOpenedDrain(): Promise<{ remaining: number }> }
   durableClock: DurableClock | undefined
   controlWalk: {
     reconcileCommitPrefix(): Promise<CommitPrefix>
@@ -957,6 +957,7 @@ export function createGroupPeerWithControlWalk<
     openedContext === undefined || openedHandler === undefined
       ? undefined
       : openedBinding?.attach(openedContext, {
+          prepare: () => prepareOpenedDrain(),
           handoff: () => appLane.handoffOpened(),
           completed: (id) => appLane.acknowledgeOpened(id),
           canDeliver: () => !disposed,
@@ -964,6 +965,12 @@ export function createGroupPeerWithControlWalk<
         })
   let pendingRestored = false
   let openedDrain: Promise<void> | undefined
+  const prepareOpenedDrain = async (): Promise<{ remaining: number }> => {
+    assertOpenedDeliveryEntry(openedContext, openedScope)
+    const records = await (openedBinding?.list() ?? openedPending?.list())
+    if (records !== undefined) await appLane.restore(records)
+    return appLane.prepareOpenedDrain()
+  }
   const drainOpened = (): Promise<void> => {
     try {
       assertOpenedDeliveryEntry(openedContext, openedScope)
@@ -7038,7 +7045,7 @@ export function createGroupPeerWithControlWalk<
     } as ProtocolSurface<Protocols[typeof name]>
   }
 
-  const peer: GroupPeer<Protocols> = {
+  const peer: GroupPeer<Protocols> & { prepareOpenedDrain(): Promise<{ remaining: number }> } = {
     status: () => {
       if (disposed) return { kind: 'disposed' }
       if (locallyRemoved) return { kind: 'removed' }
@@ -7146,6 +7153,7 @@ export function createGroupPeerWithControlWalk<
       void checkpointWorker?.resume()
       scheduleControlSlotRetry(0)
     },
+    prepareOpenedDrain,
     drainOpened,
     drained: () => {
       try {

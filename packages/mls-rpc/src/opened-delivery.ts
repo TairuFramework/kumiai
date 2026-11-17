@@ -134,6 +134,11 @@ export function bindRegistryOpenedDelivery<TTx extends GroupTransaction>(params:
   bindOpenedDelivery(params.pending, binding)
 }
 
+export async function prepareStoredOpened(binding: object, key: GroupKey): Promise<void> {
+  const state = deliveryState(binding, key)
+  await Promise.all([...state.sources].map((source) => source.prepare()))
+}
+
 export function handoffStoredOpened(binding: object, key: GroupKey): Promise<void> {
   const state = deliveryState(binding, key)
   return Promise.all([...state.sources].map((source) => source.handoff())).then(() => {})

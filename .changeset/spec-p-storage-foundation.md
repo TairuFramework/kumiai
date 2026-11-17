@@ -203,3 +203,5 @@ Delegate RegistryPeer skips and expose group-level drain notices across source r
 Release temporary successor recovery fences after failed retirement. Persist obligation-free drops as notice and coverage only, with idempotent replay after acknowledgement.
 
 Add transition-bound registry quiesce leases with owner-excluding joins, source command admission, deferred wire checks and retryable continuations. Preserve durable admission holds through transaction settlement.
+
+Expose reversible stored-opened preparation through attached sources, retaining the final transactional retirement check.

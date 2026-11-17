@@ -301,6 +301,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       if (binding === undefined) throw new Error('Missing opened binding')
       const delivered: Array<string> = []
       const source = (name: string) => ({
+        prepare: async () => ({ remaining: 0 }),
         handoff: async () => {},
         completed: async () => {},
         deliver: async () => {
@@ -1114,6 +1115,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
             expect(opened).toBe(false)
           }
           detachReplacement = binding.attach(env.context, {
+            prepare: async () => ({ remaining: 0 }),
             handoff: async () => {},
             completed: async () => {},
             deliver: createOpenedAppHandler({
@@ -1306,6 +1308,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           }),
         })
         const detach = binding.attach(env.context, {
+          prepare: async () => ({ remaining: 0 }),
           handoff: () => lane.handoffOpened(),
           completed: (id) => lane.acknowledgeOpened(id),
           deliver: async () => {
@@ -1775,6 +1778,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (source !== 'attached fallback')
             vi.spyOn(fallback, 'deliver').mockRejectedValue(new Error('Override lost precedence'))
           const detach = binding.attach(context, {
+            prepare: async () => ({ remaining: 0 }),
             handler: fallback,
             handoff: async () => {},
             completed: async () => {},

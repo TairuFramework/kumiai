@@ -80,6 +80,8 @@ export type OpenedDeliveryBinding = {
   attach(
     context: OpenedDeliveryContext,
     source: {
+      /** Reversible delivery using the live source's ordering proof. */
+      prepare(): Promise<{ remaining: number }>
       handoff(): Promise<void>
       completed(id: string): Promise<void>
       /** Withdraw fallback admission independently of in-flight completion tracking. */

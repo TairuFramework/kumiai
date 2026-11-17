@@ -219,6 +219,8 @@ export type AppLane = {
   completeOpened: () => Promise<void>
   /** Stop pulls and opens. Unproven source closure preserves delivery-walk ordering. */
   stopOpening: (options?: { committed?: boolean; handoff?: boolean }) => void
+  /** Deliver eligible saved records without closing opening or handing off the delivery walk. */
+  prepareOpenedDrain: () => Promise<{ remaining: number }>
   handoffOpened: () => Promise<void>
   acknowledgeOpened: (id: string) => Promise<void>
   /** Stop admitting cursor work from cold completion notices. */
@@ -320,6 +322,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const deliveryWalk = params.deliveryWalk
   let segmentGeneration = 0
   let openCancellation = new AbortController()
+  let stagedVersion = 0
   const pendingRecords: Array<PendingAppFrame> = []
   const restoredIDs = new Set<string>()
   const fixedWalkExemptIDs = new Set<string>()
@@ -328,6 +331,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const addPendingRecord = (record: PendingAppFrame): void => {
     pendingByID.set(record.frame.id, record)
     pendingRecords.push(record)
+    stagedVersion++
     let records = pendingByTopic.get(record.frame.topicID)
     if (records === undefined) {
       records = new Set()
@@ -1237,6 +1241,52 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     return admitted
   }
 
+  const deliveringProtocols = new Set<string>()
+  const dispatchRecord = (
+    record: PendingAppFrame,
+    version: number | undefined,
+  ): Promise<boolean> => {
+    const name = record.frame.protocol
+    if (deliveringProtocols.has(name) || pendingByID.get(record.frame.id) !== record)
+      return Promise.resolve(false)
+    const delivery = deliverRecord(record, version)
+    deliveringProtocols.add(name)
+    deliveringRecords.add(delivery)
+    return delivery.finally(() => {
+      deliveringProtocols.delete(name)
+      deliveringRecords.delete(delivery)
+      notifyOpened()
+    })
+  }
+
+  const prepareOpenedDrain = async (): Promise<{ remaining: number }> => {
+    for (;;) {
+      const version = stagedVersion
+      await Promise.all([...deliveringRecords, ...finishingRecords])
+      if (openedFailure !== undefined) throw openedFailure
+      let delivered = false
+      for (const name of new Set(pendingRecords.map((record) => record.frame.protocol))) {
+        if (protocols[name] == null) continue
+        for (const record of orderedRecords(name)) {
+          const admission = await runAppLane(async () => ({
+            blocked: blockedByEarlierSealed(record),
+            version: deliveryWalk.version(),
+          }))
+          if (admission.blocked || disposed || deliveryHandedOff) break
+          if (await dispatchRecord(record, admission.version)) delivered = true
+          else if (pendingByID.has(record.frame.id)) break
+        }
+      }
+      if (
+        !delivered &&
+        deliveringRecords.size === 0 &&
+        finishingRecords.size === 0 &&
+        stagedVersion === version
+      )
+        return { remaining: pendingRecords.length }
+    }
+  }
+
   const scheduleWorker = (name: string, delay = 0): void => {
     if (disposed || deliveryHandedOff || openedFailure !== undefined || crypto.pending == null)
       return
@@ -1266,8 +1316,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                   version: deliveryWalk.version(),
                 }))
             if (admission.blocked || disposed || deliveryHandedOff) break
-            const delivery = deliverRecord(record, admission.version)
-            deliveringRecords.add(delivery)
+            const delivery = dispatchRecord(record, admission.version)
             try {
               if (!(await delivery)) {
                 // Fetch/open progress already requests a worker wake. Do not spin on a refused claim.
@@ -1279,7 +1328,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               failed = true
               break
             } finally {
-              deliveringRecords.delete(delivery)
               notifyOpened()
             }
           }
@@ -2150,6 +2198,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     openRetained,
     note,
     pendingRecords: () => [...pendingRecords],
+    prepareOpenedDrain,
     stopOpening,
     releaseOpened: () => {
       openedReleased = true
