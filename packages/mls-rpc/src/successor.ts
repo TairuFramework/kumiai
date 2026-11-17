@@ -96,80 +96,89 @@ export async function retireToSuccessor<TTx extends GroupTransaction>(params: {
     persistence: params.persistence,
     key: source,
   }).authoriseManualRecovery(source, { mode: 'successor', successor })
-  await registryPeerAppDrainGiveUp.get(registry)?.get(source.groupID)?.(source, 'successor')
-  await capability.retire(
+  const releaseGiveUp = await registryPeerAppDrainGiveUp.get(registry)?.get(source.groupID)?.(
     source,
-    async (reads, closing) => {
-      const mutationID = crypto.randomUUID()
-      const records = await reads.checkpoints()
-      const record = findManualRecovery(records, source, authorised.id)
-      if (record.stage !== 'authorised' || !sameStoredValue(record.choice, authorised.choice))
-        throw new GroupStateConflictError('Successor authorisation moved')
-      const lifetime = await reads.lifetime()
-      if (lifetime === null) throw new GroupStateConflictError('Missing retirement lifetime')
-      const at = Date.now()
-      const nextLifetime = {
-        ...lifetime,
-        activeIncarnation: null,
-        revision: lifetime.revision + 1,
-        mutationID,
-      }
-      return closing.freeze({
-        source,
-        reason: 'successor',
-        prepared: {
-          expected: lifetime,
+    'successor',
+  )
+  let retired = false
+  try {
+    await capability.retire(
+      source,
+      async (reads, closing) => {
+        const mutationID = crypto.randomUUID()
+        const records = await reads.checkpoints()
+        const record = findManualRecovery(records, source, authorised.id)
+        if (record.stage !== 'authorised' || !sameStoredValue(record.choice, authorised.choice))
+          throw new GroupStateConflictError('Successor authorisation moved')
+        const lifetime = await reads.lifetime()
+        if (lifetime === null) throw new GroupStateConflictError('Missing retirement lifetime')
+        const at = Date.now()
+        const nextLifetime = {
+          ...lifetime,
+          activeIncarnation: null,
+          revision: lifetime.revision + 1,
           mutationID,
-          value: {
-            record,
-            lifetime: nextLifetime,
+        }
+        return closing.freeze({
+          source,
+          reason: 'successor',
+          prepared: {
+            expected: lifetime,
             mutationID,
-            at,
-            retirement: await prepareIncarnationRetirement(reads, {
-              source,
-              nextIncarnation: null,
+            value: {
+              record,
+              lifetime: nextLifetime,
               mutationID,
               at,
-              abandonedAttempts: records.flatMap((row) =>
-                row.kind === 'manual-recovery' &&
-                sameStoredValue(row.key, source) &&
-                row.value.stage === 'authorised' &&
-                row.value.attempt !== null
-                  ? [row.value.attempt.id]
-                  : [],
-              ),
-            }),
+              retirement: await prepareIncarnationRetirement(reads, {
+                source,
+                nextIncarnation: null,
+                mutationID,
+                at,
+                abandonedAttempts: records.flatMap((row) =>
+                  row.kind === 'manual-recovery' &&
+                  sameStoredValue(row.key, source) &&
+                  row.value.stage === 'authorised' &&
+                  row.value.attempt !== null
+                    ? [row.value.attempt.id]
+                    : [],
+                ),
+              }),
+            },
           },
-        },
-        domain: await retirementDomain(reads, nextLifetime),
-      })
-    },
-    async (stores, prepared) => {
-      const current = findManualRecovery(await stores.checkpoints.list(), source, authorised.id)
-      if (!sameStoredValue(current, prepared.record))
-        throw new GroupStateConflictError('Successor authorisation moved')
-      await retireIncarnation(stores, prepared.retirement)
-      await stores.lifetime.save(prepared.lifetime)
-      await saveManualRecovery(stores, {
-        ...prepared.record,
-        stage: 'completed',
-        destination: successor,
-        mutationID: prepared.mutationID,
-      })
-      await saveSuccessorTombstone(stores, {
-        kind: 'successor-tombstone',
-        id: `successor:${prepared.record.id}`,
-        source,
-        successor,
-        authorisationID: prepared.record.id,
-        retiredAt: prepared.at,
-        clearedAt: null,
-      })
-    },
-    // The successor may have moved while the source drained.
-    () => assertAdmittedSuccessor(registry, successor),
-  )
-  return successor
+          domain: await retirementDomain(reads, nextLifetime),
+        })
+      },
+      async (stores, prepared) => {
+        const current = findManualRecovery(await stores.checkpoints.list(), source, authorised.id)
+        if (!sameStoredValue(current, prepared.record))
+          throw new GroupStateConflictError('Successor authorisation moved')
+        await retireIncarnation(stores, prepared.retirement)
+        await stores.lifetime.save(prepared.lifetime)
+        await saveManualRecovery(stores, {
+          ...prepared.record,
+          stage: 'completed',
+          destination: successor,
+          mutationID: prepared.mutationID,
+        })
+        await saveSuccessorTombstone(stores, {
+          kind: 'successor-tombstone',
+          id: `successor:${prepared.record.id}`,
+          source,
+          successor,
+          authorisationID: prepared.record.id,
+          retiredAt: prepared.at,
+          clearedAt: null,
+        })
+      },
+      // The successor may have moved while the source drained.
+      () => assertAdmittedSuccessor(registry, successor),
+    )
+    retired = true
+    return successor
+  } finally {
+    releaseGiveUp?.(retired)
+  }
 }
 
 /** Lifts only the successor readmission block; spent checks and safety latches remain. */

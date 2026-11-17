@@ -30,12 +30,30 @@ export type ConformanceAppDrainExemption = {
   cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame'
   at: number
 }
-export type ConformanceAppDrainNotice = { id: string; exemption: ConformanceAppDrainExemption }
+export type ConformanceAppDrainNotice = {
+  id: string
+  exemption: Omit<ConformanceAppDrainExemption, 'transition'> & { transition: string | null }
+}
 export type ConformancePendingDrain = {
-  abandon(params: {
-    exemption: ConformanceAppDrainExemption
-    drop?: { frameID: string; topicID: string; position: string }
-  }): Promise<void>
+  abandon(
+    params:
+      | {
+          exemption: ConformanceAppDrainExemption
+          notice?: never
+          drop?: { frameID: string; topicID: string; position: string }
+        }
+      | {
+          exemption?: never
+          notice: ConformanceAppDrainNotice & {
+            exemption: {
+              transition: null
+              cause: 'drop-frame'
+              scope: { kind: 'occurrence'; frameID: string; topicID: string; position: string }
+            }
+          }
+          drop: { frameID: string; topicID: string; position: string }
+        },
+  ): Promise<void>
   exemptions(key: {
     groupID: string
     incarnation: number
@@ -398,6 +416,47 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
         expect(await (await fixture.restore()).pending.list()).toEqual(before)
       },
     )
+
+    test('drops without obligations stay row-free and replay idempotently after ack', async () => {
+      const fixture = await createFixture('row-free-drops')
+      let pending = fixture.receiver.pending
+      for (let n = 1; n <= 4; n++) {
+        const ciphertext = await fixture.sender.wrap({ bytes: encode(fixture, `drop ${n}`) })
+        const ref = reference(fixture, ciphertext, `drop-${n}`, 1, `00000000000${n}`)
+        const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+        const drop = { frameID: ref.id, topicID: ref.topicID, position: ref.position }
+        const notice = {
+          id: `drop-${n}`,
+          exemption: {
+            id: `drop-${n}`,
+            key,
+            transition: null,
+            scope: { kind: 'occurrence' as const, ...drop },
+            cause: 'drop-frame' as const,
+            at: 17,
+          },
+        }
+        const request = { notice, drop }
+        if (n === 1) {
+          fixture.failAbandonAfterFirstWrite()
+          await expect(pending.abandon(request)).rejects.toThrow()
+          expect(await pending.listAppDrainNotices()).toEqual([])
+          expect(await fixture.appDrainCursor(ref.topicID)).toBeNull()
+        }
+        await expect(pending.abandon(request)).resolves.toBeUndefined()
+        expect(await pending.exemptions(key)).toEqual([])
+        expect(await pending.listAppDrainNotices()).toEqual([notice])
+        expect(await fixture.appDrainCursor(ref.topicID)).toBe(ref.position)
+        await expect(fixture.receiver.unwrap({ bytes: ciphertext, frame: ref })).rejects.toThrow()
+        await pending.ackAppDrainNotice(notice.id)
+        const restored = (await fixture.restore()).pending
+        await restored.abandon(request)
+        expect(await restored.exemptions(key)).toEqual([])
+        expect(await restored.listAppDrainNotices()).toEqual([])
+        expect(await fixture.appDrainAdoptedCount()).toBe(0)
+        pending = restored
+      }
+    })
 
     test('drop requires its matching occurrence scope and drop-frame cause', async () => {
       const fixture = await createFixture('drain-drop-scope')

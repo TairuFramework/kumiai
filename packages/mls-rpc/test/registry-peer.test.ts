@@ -3478,3 +3478,34 @@ test('a failed manual give-up leaves the installed source available for retry', 
     giveUp.mockRestore()
   }
 })
+
+test('failed successor retirement releases the fence and reports later worker failure', async () => {
+  const s = await setup(false)
+  const owner = await s.start()
+  await owner.ready
+  const capability = registrySafety(s.f.registry)
+  if (capability === null) throw new Error('Missing safety capability')
+  const retire = vi.spyOn(capability, 'retire').mockRejectedValueOnce(new Error('retire rejected'))
+  const later = new Error('later worker failed')
+  try {
+    const successor = await s.f.registry.seed(await s.f.makeHandle(0, 'failed-retire-successor'), {
+      packageUse: null,
+    })
+    await expect(s.f.safety().recover(source, { mode: 'successor', successor })).rejects.toThrow(
+      'retire rejected',
+    )
+    expect(owner.peer()).not.toBeNull()
+    const options = s.created[0]?.options
+    if (options === undefined) throw new Error('Missing source options')
+    const completion = Promise.reject(later)
+    void completion.catch(() => {})
+    options.onConfirmedRecovery({ record: s.recovery.record, completion })
+    await vi.waitFor(() => expect(owner.status()).toEqual({ kind: 'failed', error: later }))
+  } finally {
+    retire.mockRestore()
+    owner.dispose()
+    await owner.drained().catch((error: unknown) => {
+      expect(error).toBe(later)
+    })
+  }
+})

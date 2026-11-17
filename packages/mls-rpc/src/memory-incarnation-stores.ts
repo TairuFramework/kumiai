@@ -287,7 +287,12 @@ export function createUnlockedIncarnationStores(params: {
   const adopted = table<{ transition: string; exemptions: Array<AppDrainExemption> }>(
     'app-drain-adopted',
   )
-  const done = table<{ frameID: string; topicID: string; position: string }>('app-drain-done')
+  const done = table<{
+    frameID: string
+    topicID: string
+    position: string
+    notice?: AppDrainNotice
+  }>('app-drain-done')
   const notices = memoryRecordTable<AppDrainNotice>({
     tx,
     key: { groupID: key.groupID, incarnation: null },
@@ -516,7 +521,11 @@ export function createUnlockedIncarnationStores(params: {
     },
     pending: {
       async abandon(input) {
-        const { exemption, drop } = copyStoredValue(input)
+        const owned = copyStoredValue(input)
+        const { drop } = owned
+        const exemption = owned.exemption ?? owned.notice.exemption
+        const rowFree = owned.exemption === undefined
+        const payload: AppDrainNotice = owned.notice ?? { id: exemption.id, exemption }
         await active()
         if (
           !sameStoredValue(exemption.key, key) ||
@@ -539,7 +548,19 @@ export function createUnlockedIncarnationStores(params: {
           (notice !== null && !sameStoredValue(notice.exemption, exemption))
         )
           throw new GroupStateConflictError('Conflicting app drain exemption')
-        const consumed = await adopted.load(exemption.transition)
+        if (rowFree && (payload.id !== exemption.id || exemption.transition !== null))
+          throw new GroupStateConflictError('Invalid drop notice')
+        const receipts = (await done.list()).flatMap((row) =>
+          row.notice === undefined ? [] : [row.notice],
+        )
+        const receipt = receipts.find((row) => row.id === exemption.id)
+        if (receipt !== undefined) {
+          if (!sameStoredValue(receipt, payload))
+            throw new GroupStateConflictError('Conflicting app drain exemption')
+          return false
+        }
+        const consumed =
+          exemption.transition === null ? null : await adopted.load(exemption.transition)
         if (consumed !== null) {
           if (!consumed.exemptions.some((row) => sameStoredValue(row, exemption)))
             throw new GroupStateConflictError('Conflicting app drain exemption')
@@ -567,12 +588,12 @@ export function createUnlockedIncarnationStores(params: {
           if (earlier)
             throw new GroupStateConflictError('Drop would skip earlier application records')
         }
-        if (previous === null) await exemptions.save(exemption.id, exemption)
-        if (notice === null && previous === null)
-          await notices.save(exemption.id, { id: exemption.id, exemption })
+        if (!rowFree && owned.exemption !== undefined)
+          await exemptions.save(exemption.id, owned.exemption)
+        if (notice === null && previous === null) await notices.save(exemption.id, payload)
         if (drop !== undefined) {
           const doneID = JSON.stringify([drop.topicID, drop.position, drop.frameID])
-          await done.save(doneID, drop)
+          await done.save(doneID, { ...drop, ...(rowFree ? { notice: payload } : {}) })
           for (const table of [pending, poison]) {
             const row = await table.load(drop.frameID)
             if (row?.frame.topicID === drop.topicID && row.frame.position === drop.position)

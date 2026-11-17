@@ -96,6 +96,52 @@ export function testRegistryCryptoConformance(params: RegistryCryptoConformanceP
         expect(await pending.exemptions(fixture.key)).toEqual([row])
       }))
 
+    test('drops without obligations write only notices and coverage and replay after ack', () =>
+      run('row-free-drops', async (fixture) => {
+        let pending = (await fixture.access()).pending
+        for (let n = 1; n <= 4; n++) {
+          const frame = await input(fixture, `00000000000${n}`)
+          const drop = {
+            frameID: frame.frame.id,
+            topicID: fixture.topicID,
+            position: frame.frame.position,
+          }
+          const notice = {
+            id: `drop-${n}`,
+            exemption: {
+              id: `drop-${n}`,
+              key: fixture.key,
+              transition: null,
+              scope: { kind: 'occurrence' as const, ...drop },
+              cause: 'drop-frame' as const,
+              at: 17,
+            },
+          }
+          const request = { notice, drop }
+          if (n === 2) {
+            const before = await fixture.inspectRows()
+            const fault = fixture.armNextWorkFault('after-first-write')
+            await expect(pending.abandon(request)).rejects.toThrow()
+            await fault.mutationID
+            expect(await fixture.inspectRows()).toEqual(before)
+          }
+          await expect(pending.abandon(request)).resolves.toBeUndefined()
+          expect(await pending.exemptions(fixture.key)).toEqual([])
+          expect(await pending.listAppDrainNotices()).toEqual([notice])
+          expect(await (await fixture.access()).openBatch([frame])).toMatchObject([
+            { kind: 'refused', reason: 'duplicate' },
+          ])
+          await pending.ackAppDrainNotice(notice.id)
+          const restored = (await (await fixture.reopen()).access()).pending
+          const before = await fixture.inspectRows()
+          await restored.abandon(request)
+          expect(await fixture.inspectRows()).toEqual(before)
+          expect(await restored.listAppDrainNotices()).toEqual([])
+          expect(await restored.exemptions(fixture.key)).toEqual([])
+          pending = restored
+        }
+      }))
+
     test.each([false, true])(
       'replayed abandon after adoption writes nothing (acknowledged=%s)',
       (acknowledged) =>

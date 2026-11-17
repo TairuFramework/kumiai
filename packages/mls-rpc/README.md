@@ -233,7 +233,8 @@ The pending adapter also implements `abandon`, `exemptions`, `listAppDrainNotice
 `ackAppDrainNotice`. `abandon` atomically records an `AppDrainExemption` and its full immutable
 `AppDrainNotice`; a drop also records the exact occurrence as done and covers its cursor without
 skipping earlier pending plaintext. Drops require a matching occurrence scope and the
-`drop-frame` cause.
+`drop-frame` cause. Without an open obligation, pass a notice with `exemption.transition: null` and the matching drop instead of an exemption.
+This form saves no exemption row. Its done marker preserves replay idempotence after notice acknowledgement.
 The portable forwarders delegate source-key validation for `abandon` and `exemptions` to the host.
 Acknowledgement removes only the notice. Transport clearing retains both decisions and notices.
 
@@ -1141,3 +1142,5 @@ They work before peer installation and after source retirement. Acknowledgement 
 Notices retain their full decision payload after adoption removes an exemption.
 Manual recovery and successor record explicit source give-up before cancelling automatic work.
 They never wait for peer readiness or a blocked catch-up walk.
+
+A failed successor retirement releases its temporary recovery fence, so later source failures remain visible.

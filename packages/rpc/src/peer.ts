@@ -82,6 +82,7 @@ import { deliverObligations } from './control/welcome.js'
 import { type ControlBatchBinding, controlBatch } from './control-batch.js'
 import { prepareControlOccurrence } from './control-prepare.js'
 import {
+  type AppDrainNotice,
   type AppliedRecovery,
   type GroupCrypto,
   type GroupMLS,
@@ -896,31 +897,33 @@ export function createGroupPeerWithControlWalk<
       relevantProtocols.add(name)
   }
   const reportDrainNoticeFailure = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
+  const notifyDrainNotice = (notice: AppDrainNotice) => {
+    try {
+      params.onAppDrainAbandoned?.(notice)
+    } catch (error) {
+      reportDrainNoticeFailure('App drain abandonment listener failed', error)
+    }
+  }
   const notifyDrainNotices = () => {
     if (params.onAppDrainAbandoned === undefined || crypto.pending === undefined) return
     void crypto.pending
       .listAppDrainNotices()
       .then((notices) => {
-        for (const notice of notices) {
-          try {
-            params.onAppDrainAbandoned?.(notice)
-          } catch (error) {
-            reportDrainNoticeFailure('App drain abandonment listener failed', error)
-          }
-        }
+        for (const notice of notices) notifyDrainNotice(notice)
       })
       .catch((error: unknown) => reportDrainNoticeFailure('App drain notice replay failed', error))
   }
   const drainCoordinator = createDrainCoordinator({
     mux,
     key: completion.key,
+    durableClock,
     lane: appLane,
     crypto,
     relevantProtocols,
     initialised: initialised.promise,
     now: createMonotoneClock(),
     openOnce: openOnceInventory,
-    assertNotAdopted: async (report) => {
+    isAdopted: async (report) => {
       const epoch =
         mls === undefined
           ? crypto.epoch()
@@ -928,13 +931,12 @@ export function createGroupPeerWithControlWalk<
             ? mls.sendAdmission().epoch
             : await mls.readEpoch()
       const snapshot = await control?.load()
-      if (
+      return (
         epoch !== report.fromEpoch ||
-        snapshot?.applied.some((row) => row.digest === report.transition)
+        (snapshot?.applied.some((row) => row.digest === report.transition) ?? false)
       )
-        throw new TypeError('App drain transition is already adopted')
     },
-    onAbandoned: notifyDrainNotices,
+    onAbandoned: notifyDrainNotice,
   })
   const evictionAdmission = drainCoordinator.context()
   drainCoordinator.onSettled(() => {
@@ -7027,6 +7029,8 @@ export function createGroupPeerWithControlWalk<
       async ({ topicID, position }: { topicID: string; position: string }) => {
         assertLive()
         if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
+        await ready
+        assertLive()
         await appLane.dropFrame(topicID, position)
         assertLive()
         await runSerial(async () => {

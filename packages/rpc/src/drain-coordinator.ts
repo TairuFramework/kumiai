@@ -4,7 +4,7 @@ import { onAbort, ScheduledTimeout } from '@sozai/async'
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
 import { type AppDrainSkipParams, AppDrainUnknownExtentError } from './app-drain-giveup.js'
 import { APP_PULL_DEADLINE_MS, type AppLane, type DrainAuthority } from './app-lane.js'
-import type { AppDrainExemption, ExemptionScope, GroupCrypto } from './crypto.js'
+import type { AppDrainExemption, AppDrainNotice, ExemptionScope, GroupCrypto } from './crypto.js'
 import { compareLogPositions } from './cursor.js'
 import {
   createObligationSet,
@@ -14,6 +14,7 @@ import {
 } from './drain-obligations.js'
 import { createDrainReservation } from './drain-reservation.js'
 import { runDrainAttempt } from './drain-traversal.js'
+import type { DurableClock } from './durable-clock.js'
 import type { HubMux } from './hub-mux.js'
 import { APP_DRAIN_FRAME_BYTES, APP_DRAIN_SOFT_BUDGET_BYTES } from './intake-budget.js'
 import type { OpenOnceInventory } from './open-once.js'
@@ -75,12 +76,13 @@ export function createDrainCoordinator(params: {
   key?: EvictionReport['key']
   lane: Pick<AppLane, 'retentionDrain' | 'heldFrames'>
   crypto: GroupCrypto
+  durableClock?: DurableClock
   relevantProtocols: Set<string>
   initialised: Promise<void>
   now: () => number
   openOnce?: OpenOnceInventory
-  assertNotAdopted?: (report: EvictionReport) => Promise<void>
-  onAbandoned?: () => void
+  isAdopted?: (report: EvictionReport) => Promise<boolean>
+  onAbandoned?: (notice: AppDrainNotice) => void
 }): DrainCoordinator {
   const { mux, lane, crypto } = params
   const view = lane.retentionDrain()
@@ -112,7 +114,7 @@ export function createDrainCoordinator(params: {
   let exemptionRead = 0
   let cancellation = 0
   let givingUp: Promise<void> = Promise.resolve()
-  const clock = crypto.durableClock
+  const clock = params.durableClock
   const sameKey = (left: EvictionReport['key'], right: EvictionReport['key']) =>
     left.groupID === right.groupID && left.incarnation === right.incarnation
   const matchingExemptions = () =>
@@ -154,6 +156,23 @@ export function createDrainCoordinator(params: {
   const refreshExemptions = async () => {
     const report = current
     if (report === undefined || crypto.pending === undefined) return
+    if (admitted !== undefined && (await params.isAdopted?.(report))) {
+      if (current !== report) return
+      cancellation++
+      waiting = false
+      timer?.cancel()
+      timer = undefined
+      nextRetryAt = null
+      release()
+      set = createObligationSet(identifyFrame)
+      progress.clear()
+      settled.clear()
+      current = undefined
+      admitted = undefined
+      exemptions = []
+      exemptionVersion = -1
+      return
+    }
     const read = ++exemptionRead
     const before = clock?.current() ?? 0
     const rows = await crypto.pending.exemptions(report.key)
@@ -729,18 +748,19 @@ export function createDrainCoordinator(params: {
   ) => {
     const report = current
     if (report === undefined || crypto.pending === undefined) return
-    await params.assertNotAdopted?.(report)
+    if (await params.isAdopted?.(report))
+      throw new TypeError('App drain transition is already adopted')
     const exemption: AppDrainExemption = {
       id: globalThis.crypto.randomUUID(),
       key: { ...report.key },
       transition: report.transition,
       scope,
       cause,
-      at: Date.now(),
+      at: params.now(),
     }
     await crypto.pending.abandon({ exemption, ...(drop === undefined ? {} : { drop }) })
     await refreshExemptions()
-    params.onAbandoned?.()
+    params.onAbandoned?.({ id: exemption.id, exemption })
   }
   return {
     refreshExemptions,
@@ -750,14 +770,28 @@ export function createDrainCoordinator(params: {
           if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
           return
         }
-        resnapshot()
         await refreshExemptions()
+        if (current === undefined) {
+          if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
+          return
+        }
+        resnapshot()
         applyExemptions()
         const open = set
           .open()
           .filter((obligation) => !progress.get(obligationKey(obligation))?.complete)
         if (
-          options.topics?.some((topic) => !open.some((obligation) => obligation.topicID === topic))
+          options.topics?.some(
+            (topic) =>
+              !set
+                .open()
+                .some(
+                  (obligation) =>
+                    obligation.topicID === topic &&
+                    (open.includes(obligation) ||
+                      progress.get(obligationKey(obligation))?.exempted),
+                ),
+          )
         )
           throw new TypeError('Unknown or stale app drain topic')
         const targeted = open.filter(
@@ -776,6 +810,8 @@ export function createDrainCoordinator(params: {
         if (cause !== 'skip') {
           await writeExemption({ kind: 'source', key: { ...current.key } }, cause)
           cancellation++
+        } else if (options.unknownExtent && targeted.length === open.length) {
+          await writeExemption({ kind: 'source', key: { ...current.key } }, cause)
         } else if (options.unknownExtent) {
           for (const obligation of targeted)
             await writeExemption(
@@ -805,17 +841,34 @@ export function createDrainCoordinator(params: {
       }),
     drop: (frame) =>
       serialGiveUp(async () => {
-        if (current === undefined && params.key !== undefined)
-          select({
-            key: params.key,
-            lifecycleGeneration: 0,
-            transition: `app-frame:${frame.frameID}`,
-            path: 'received',
-            fromEpoch: crypto.epoch(),
-            toEpoch: crypto.epoch(),
-            removal: false,
-            evicted: [],
-          })
+        await refreshExemptions()
+        resnapshot()
+        applyExemptions()
+        const obligated = set
+          .open()
+          .some(
+            (obligation) =>
+              obligation.topicID === frame.topicID &&
+              !progress.get(obligationKey(obligation))?.complete,
+          )
+        if (!obligated) {
+          if (params.key === undefined || crypto.pending === undefined) return
+          const id = globalThis.crypto.randomUUID()
+          const notice = {
+            id,
+            exemption: {
+              id,
+              key: { ...params.key },
+              transition: null,
+              scope: { kind: 'occurrence' as const, ...frame },
+              cause: 'drop-frame' as const,
+              at: params.now(),
+            },
+          }
+          await crypto.pending.abandon({ notice, drop: frame })
+          params.onAbandoned?.(notice)
+          return
+        }
         await writeExemption({ kind: 'occurrence', ...frame }, 'drop-frame', frame)
         applyExemptions()
       }),

@@ -199,3 +199,5 @@ Expose RegistryPeer.appDrain() independently of ranked lifecycle status. Scope e
 Persist app-drain exemptions, notices and drop coverage atomically. Retain group-lifetime notices after adoption and incarnation retirement, with group-level replay and acknowledgement.
 
 Delegate RegistryPeer skips and expose group-level drain notices across source retirement. Fence automatic recovery before explicit manual recovery or successor give-up.
+
+Release temporary successor recovery fences after failed retirement. Persist obligation-free drops as notice and coverage only, with idempotent replay after acknowledgement.

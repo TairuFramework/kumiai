@@ -1188,8 +1188,17 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   registryPeerAppDrainGiveUp.set(registry, giveUps)
   const giveUpSuccessor = async (source: GroupKey) => {
     if (!sameStoredValue(source, key)) throw new GroupStateConflictError('App drain source moved')
+    const previousGeneration = retirementGeneration
+    const previousPreparing = preparingManual
     await giveUpSource('successor')
+    const fencedGeneration = retirementGeneration
     preparingManual = true
+    return (retired: boolean) => {
+      if (retired) return
+      preparingManual = previousPreparing
+      // Keep superseded workers cancelled, but restore the installed source's callbacks.
+      if (retirementGeneration === fencedGeneration) retirementGeneration = previousGeneration
+    }
   }
   giveUps.set(key.groupID, giveUpSuccessor)
   const unbindManual = bindRegistryManualRunner(registry, key.groupID, activateManual)

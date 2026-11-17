@@ -328,7 +328,7 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
         params.assertAvailable()
         params.assertCurrent()
         params.assertSourceBinding(owner.sourceBinding)
-        if (!sameKey(owned.exemption.key, owner.key))
+        if (!sameKey((owned.exemption ?? owned.notice.exemption).key, owner.key))
           throw new DisplacedGroupHandleError('Exemption source key mismatch')
         const consumed = new Error('App drain decision already consumed')
         try {

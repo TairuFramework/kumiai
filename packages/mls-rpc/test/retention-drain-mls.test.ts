@@ -29,6 +29,7 @@ import { registryRetainedIngress } from '../src/opened-delivery.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryPeer } from '../src/registry-peer.js'
+import { retireToSuccessor } from '../src/successor.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import {
   bareTestHandle,
@@ -405,11 +406,14 @@ async function registryFixture() {
   const ports = fixture.device.groups.ports(group.key)
   const hub = new DrainHub()
   const seen = vi.fn()
-  const build = async () => {
+  const build = async (
+    resolveTarget?: Parameters<typeof createRegistryPeer>[0]['resolveTarget'],
+  ) => {
     let inner: ReturnType<typeof createVersionedGroupPeerWithControlWalk> | undefined
     const owner = await createRegistryPeer({
       registry: fixture.registry,
       key: group.key,
+      resolveTarget,
       recovery: fixture.environment,
       target: { targetID: 'retained:registry', topicID: 'retained:commits' },
       continuation: createRecoveryContinuationPort({
@@ -963,3 +967,83 @@ test('managed whole-attempt refusal immediately yields to the drain before the b
     vi.useRealTimers()
   }
 })
+
+for (const action of ['manual-recovery', 'successor'] as const) {
+  test(`${action} entry continues after exemption-based adoption`, async () => {
+    const f = await registryFixture()
+    const entered = defer<void>()
+    const release = defer<void>()
+    const running = await f.build(async () => {
+      entered.resolve()
+      await release.promise
+      return {
+        id: 'manual-after-adoption',
+        hub: f.hub,
+        commitTopicID: 'manual-after-adoption-commits',
+      }
+    })
+    cleanups.push(async () => {
+      release.resolve()
+    })
+    const coordinator = running.coordinator
+    if (coordinator === undefined) throw new Error('Missing coordinator')
+    const adoption = await f.group.prepareAppDrainAdoption()
+    const epoch = f.group.access().epoch()
+    const report = {
+      key: f.group.key,
+      lifecycleGeneration: 0,
+      transition: adoption.transition,
+      path: 'received' as const,
+      fromEpoch: epoch,
+      toEpoch: epoch + 1,
+      removal: false,
+      evicted: [epoch],
+    }
+    vi.spyOn(f.hub, 'fetchTopic').mockRejectedValue(new Error('offline'))
+    const context = coordinator.context()
+    expect(context.admit(report)).toBeNull()
+    coordinator.yielded(report)
+    await running.owner.skipAppDrain({ unknownExtent: true })
+    const token = context.admit(report)
+    expect(token?.basis).toBe('exemption')
+    if (token === null) throw new Error('Missing token')
+    expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(true)
+    await adoption.adopt()
+    expect(await f.group.access().pending.exemptions(f.group.key)).toEqual([])
+    const before = await running.owner.listAppDrainNotices()
+    expect(before).toHaveLength(1)
+    if (action === 'successor') {
+      const successor = await f.fixture.registry.seed(
+        await f.fixture.makeHandle(0, 'after-adoption-successor'),
+        { packageUse: null },
+      )
+      await expect(
+        retireToSuccessor({
+          registry: f.fixture.registry,
+          persistence: f.fixture.device.groups,
+          source: f.group.key,
+          successor,
+        }),
+      ).resolves.toEqual(successor)
+      expect(
+        (await f.fixture.device.groups.load(f.group.key.groupID))?.activeIncarnation,
+      ).toBeNull()
+      expect(await running.owner.listAppDrainNotices()).toEqual(before)
+    } else {
+      const record = await f.fixture.manualRecovery().authoriseManualRecovery(f.group.key, {
+        mode: 'resync',
+        targetID: 'manual-after-adoption',
+        commitTopicID: 'manual-after-adoption-commits',
+        allowOpenFork: false,
+      })
+      const recovery = running.owner.runManualRecovery(record)
+      void recovery.catch(() => {})
+      await vi.waitFor(() => expect(running.owner.status()).toMatchObject({ kind: 'switching' }))
+      await entered.promise
+      expect(await running.owner.listAppDrainNotices()).toEqual(before)
+      running.owner.dispose()
+      await expect(recovery).rejects.toThrow('disposed')
+      release.resolve()
+    }
+  })
+}

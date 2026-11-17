@@ -78,3 +78,5 @@ Expose GroupPeer.status() and appDrain() with typed pending-app-drain detail and
 Add atomic pending app-drain exemptions and self-contained abandonment notices, with host-boundary drain accounting.
 
 Expose explicit app-drain skips, unknown-extent errors and replayable abandonment notices. Persist give-up before drops and allow recovery-only abandonment without readiness waits.
+
+Settle adopted drain obligations before later give-up calls. Use the resolved persistence clock, atomic whole-source skips, row-free drops and per-write notice notification.

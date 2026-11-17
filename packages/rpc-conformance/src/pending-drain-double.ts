@@ -16,12 +16,19 @@ export function createPendingDrainDouble(
   let exemptions = new Map<string, ConformanceAppDrainExemption>()
   const adopted = new Map<string, Array<ConformanceAppDrainExemption>>()
   const notices = new Map<string, ConformanceAppDrainNotice>()
-  const done = new Map<string, { frameID: string; topicID: string; position: string }>()
+  const done = new Map<
+    string,
+    { frameID: string; topicID: string; position: string; notice?: ConformanceAppDrainNotice }
+  >()
   const cursors = new Map<string, string>()
   let fail = false
   const port: ConformancePendingDrain = {
     async abandon(input) {
-      const { exemption, drop } = cloneValue(input)
+      const owned = cloneValue(input)
+      const { drop } = owned
+      const exemption = owned.exemption ?? owned.notice.exemption
+      const rowFree = owned.exemption === undefined
+      const payload: ConformanceAppDrainNotice = owned.notice ?? { id: exemption.id, exemption }
       if (
         params.key === undefined ||
         exemption.key.groupID !== params.key.groupID ||
@@ -49,7 +56,15 @@ export function createPendingDrainDouble(
         (notice !== undefined && JSON.stringify(notice.exemption) !== JSON.stringify(exemption))
       )
         throw new Error('Conflicting app drain exemption')
-      const consumed = adopted.get(exemption.transition)
+      if (rowFree && (payload.id !== exemption.id || exemption.transition !== null))
+        throw new Error('Invalid drop notice')
+      const receipt = [...done.values()].find((row) => row.notice?.id === exemption.id)?.notice
+      if (receipt !== undefined) {
+        if (JSON.stringify(receipt) !== JSON.stringify(payload))
+          throw new Error('Conflicting app drain exemption')
+        return
+      }
+      const consumed = exemption.transition === null ? undefined : adopted.get(exemption.transition)
       if (consumed !== undefined) {
         if (!consumed.some((row) => JSON.stringify(row) === JSON.stringify(exemption)))
           throw new Error('Conflicting app drain exemption')
@@ -70,15 +85,18 @@ export function createPendingDrainDouble(
       )
         throw new Error('Drop would skip earlier application records')
       const staged = new Map(exemptions)
-      staged.set(exemption.id, exemption)
+      if (owned.exemption !== undefined) staged.set(exemption.id, owned.exemption)
       if (fail) {
         fail = false
         throw new Error('Fault after first row write')
       }
       exemptions = staged
-      if (previous === undefined) notices.set(exemption.id, { id: exemption.id, exemption })
+      if (previous === undefined) notices.set(exemption.id, payload)
       if (drop !== undefined) {
-        done.set(JSON.stringify([drop.topicID, drop.position, drop.frameID]), drop)
+        done.set(JSON.stringify([drop.topicID, drop.position, drop.frameID]), {
+          ...drop,
+          ...(rowFree ? { notice: payload } : {}),
+        })
         const record = params.records?.get(drop.frameID)
         if (record?.frame.topicID === drop.topicID && record.frame.position === drop.position)
           params.records?.delete(drop.frameID)

@@ -262,10 +262,15 @@ Unknown or stale topics reject with `TypeError`. With no open obligations, skipp
 Finite skips cover exactly `(after, targetHead]`. Later relevant frames open another obligation.
 
 An unknown target or lost observation requires `await peer.skipAppDrain({ unknownExtent: true })`.
+An unknown-extent skip covering every open obligation writes one atomic source decision and one notice.
+A partial multi-topic unknown-extent skip commits each topic separately. If a later topic fails, retry the same selection.
+The retry preserves completed topic decisions and writes only the remaining topics.
 Without this explicit authority, the call rejects with `AppDrainUnknownExtentError`.
 Unknown-extent exemptions apply only to the selected source and transition.
 `abandon()`, manual recovery and successor imply unknown extent and cancel the drain without waiting for readiness.
-`abandon()` also works on recovery-only peers. `dropAppFrame({ topicID, position })` records one occurrence before changing memory.
+`abandon()` also works on recovery-only peers. `dropAppFrame({ topicID, position })` waits for readiness and records one occurrence before changing memory.
+Without an open obligation for that occurrence, a drop saves only its done marker, cursor coverage and notice.
+That notice carries `exemption.transition: null`. It creates no exemption row.
 A failed decision write rejects the call and preserves the buffered frame.
 
 `onAppDrainAbandoned(notice)` runs after the durable decision. Listener failures are logged and do not block drainage.
@@ -273,6 +278,8 @@ A failed decision write rejects the call and preserves the buffered frame.
 Unacknowledged notices replay after restart, including after adoption removed their exemptions.
 Consumers deduplicate by notice ID. A give-up never reports delivery or completion.
 
+`PendingAppFrames.abandon` accepts either an exemption, or a notice with `transition: null` and a matching `drop`.
+The latter form records a drop without an open obligation. Identical replays write nothing, including after notice acknowledgement.
 `PendingAppFrames` provides atomic app-drain `abandon`, source-key `exemptions`,
 `listAppDrainNotices` and `ackAppDrainNotice`. Decisions bind a key and transition;
 self-contained notices retain the full payload until acknowledged, independently of adoption.

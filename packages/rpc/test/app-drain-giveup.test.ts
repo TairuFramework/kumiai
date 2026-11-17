@@ -41,7 +41,12 @@ async function notices(peer: object): Promise<Array<AppDrainNotice>> {
   return Reflect.apply(method, peer, [])
 }
 async function fixture(
-  options: { onAppDrainAbandoned?: (notice: AppDrainNotice) => void; select?: boolean } = {},
+  options: {
+    onAppDrainAbandoned?: (notice: AppDrainNotice) => void
+    select?: boolean
+    omitClock?: boolean
+    now?: () => number
+  } = {},
 ) {
   let coordinator: ReturnType<typeof drainModule.createDrainCoordinator> | undefined
   let mux: Parameters<typeof drainModule.createDrainCoordinator>[0]['mux'] | undefined
@@ -50,7 +55,7 @@ async function fixture(
   vi.spyOn(drainModule, 'createDrainCoordinator').mockImplementation((params) => {
     mux = params.mux
     lane = params.lane
-    coordinator = create(params)
+    coordinator = create({ ...params, ...(options.now === undefined ? {} : { now: options.now }) })
     return coordinator
   })
   const key = { groupID: 'memory-group', incarnation: 1 }
@@ -75,9 +80,20 @@ async function fixture(
   })
   const clock = crypto.durableClock
   if (clock === undefined) throw new Error('Missing persistence clock')
+  if (options.omitClock) Reflect.deleteProperty(crypto, 'durableClock')
   const hub = new DurableFakeHub()
   const member = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(117), {
     crypto,
+    ...(options.omitClock
+      ? {
+          mls: createMemoryGroupMLS({
+            epoch: 1,
+            localDID: 'bob',
+            members: ['bob', 'alice'],
+            durableClock: clock,
+          }),
+        }
+      : {}),
     members: ['bob', 'alice'],
     handlers: { 'chat/posted': async () => {} },
     ...options,
@@ -151,7 +167,7 @@ test('skip writes exemption and notice; ack clears only the notice; repeat skip 
   expect(rows[0]).toMatchObject({
     cause: 'skip',
     transition: f.report.transition,
-    scope: { kind: 'unbounded', topicID: f.topicID },
+    scope: { kind: 'source', key: f.key },
   })
   expect(await notices(f.member.peer)).toEqual([{ id: rows[0]?.id, exemption: rows[0] }])
   await skip(f.member.peer, { unknownExtent: true })
@@ -474,9 +490,9 @@ test.each([false, true])(
     expect(await f.store.exemptions(f.key)).toEqual([])
     await f.member.peer.dropAppFrame({ topicID: f.topicID, position })
     expect(f.lane.heldFrames().map((frame) => frame.position)).not.toContain(position)
-    expect(await f.store.exemptions(f.key)).toMatchObject([
-      { cause: 'drop-frame', scope: { kind: 'occurrence', position } },
-    ])
+    expect(await f.store.exemptions(f.key)).toMatchObject(
+      obligation ? [{ cause: 'drop-frame', scope: { kind: 'occurrence', position } }] : [],
+    )
     expect(await notices(f.member.peer)).toHaveLength(1)
   },
 )
@@ -711,4 +727,192 @@ test('an adopted replacement digest refuses first give-up without an epoch chang
   await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow('already adopted')
   expect(await f.store.exemptions(f.key)).toEqual([])
   expect(await f.store.listAppDrainNotices()).toEqual([])
+})
+
+for (const entry of ['abandon', 'manual-recovery', 'successor', 'skip'] as const) {
+  test(`adopted exemption settles coordinator before ${entry}`, async () => {
+    const f = await pendingAdoption()
+    await skip(f.member.peer, { unknownExtent: true })
+    f.release.resolve()
+    await f.adopting
+    const before = await notices(f.member.peer)
+    const write = vi.spyOn(f.crypto.pending, 'abandon')
+    if (entry === 'abandon') {
+      await f.member.control.apply(
+        {
+          putWelcomes: [
+            { opID: 'owed-after-adoption', welcome: new Uint8Array([3]), recipients: ['guest'] },
+          ],
+        },
+        'owed-after-adoption',
+      )
+      await expect(f.member.peer.abandon()).resolves.toBeUndefined()
+      expect((await f.member.control.load()).welcomes).toEqual([])
+    } else if (entry === 'skip') await expect(skip(f.member.peer)).resolves.toBeUndefined()
+    else await expect(giveUpAppDrain(f.member.peer, entry)).resolves.toBeUndefined()
+    expect(write).not.toHaveBeenCalled()
+    expect(await notices(f.member.peer)).toEqual(before)
+    expect(f.member.peer.appDrain()).toBeNull()
+    await expect(skip(f.member.peer, { topics: [f.topicID] })).rejects.toBeInstanceOf(TypeError)
+  })
+}
+
+test('resolved writer clock refuses stale snapshots and admits exemption without crypto clock', async () => {
+  const f = await pendingAdoption(await fixture({ omitClock: true }))
+  await f.mux.dispose()
+  await skip(f.member.peer, { unknownExtent: true })
+  const token = f.context.admit(f.report)
+  expect(token?.basis).toBe('exemption')
+  if (token === null) throw new Error('Missing exemption token')
+  expect(token.durable.writeVersion).toBe(f.clock.current())
+  expect(f.context.validate(token, { startVersion: () => f.clock.current() })).toBe(true)
+  await f.member.control.apply({}, 'external-clock-write')
+  expect(f.context.admit(f.report)).toBeNull()
+  await f.coordinator.refreshExemptions()
+  expect(f.context.admit(f.report)?.basis).toBe('exemption')
+  f.release.resolve()
+  await f.adopting
+  expect(f.member.mls.epoch()).toBe(10)
+  expect(await f.store.exemptions(f.key)).toEqual([])
+})
+
+test('all-topic unknown skip is one atomic source decision', async () => {
+  const f = await fixture()
+  vi.spyOn(f.lane, 'heldFrames').mockReturnValue([
+    {
+      protocol: 'chat',
+      topicID: 'second',
+      position: '001',
+      bytes: new Uint8Array([1]),
+      segment: null,
+    },
+  ])
+  f.context.admit(f.report)
+  const abandon = vi.spyOn(f.crypto.pending, 'abandon')
+  f.store.failAfterFirstWrite()
+  await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow(
+    'Fault after first row write',
+  )
+  expect(await f.store.exemptions(f.key)).toEqual([])
+  expect(await notices(f.member.peer)).toEqual([])
+  await skip(f.member.peer, { unknownExtent: true })
+  expect(await f.store.exemptions(f.key)).toMatchObject([{ scope: { kind: 'source', key: f.key } }])
+  expect(await notices(f.member.peer)).toHaveLength(1)
+  expect(abandon).toHaveBeenCalledTimes(2)
+})
+
+test('partial multi-topic skip retry keeps committed decisions and notifies only new notices', async () => {
+  const listener = vi.fn()
+  const f = await fixture({ onAppDrainAbandoned: listener, now: () => 12345 })
+  vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
+    ['second', 'third'].map((topicID) => ({
+      protocol: 'chat',
+      topicID,
+      position: '001',
+      bytes: new Uint8Array([1]),
+      segment: null,
+    })),
+  )
+  f.context.admit(f.report)
+  const abandon = f.crypto.pending.abandon
+  let writes = 0
+  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    if (++writes === 2) throw new Error('second topic write failed')
+    await abandon(input)
+  })
+  const options = { topics: [f.topicID, 'second'], unknownExtent: true as const }
+  await expect(skip(f.member.peer, options)).rejects.toThrow('second topic write failed')
+  expect(await f.store.exemptions(f.key)).toHaveLength(1)
+  await expect(skip(f.member.peer, options)).resolves.toBeUndefined()
+  const rows = await f.store.exemptions(f.key)
+  expect(rows).toHaveLength(2)
+  expect(rows.every((row) => row.at === 12345)).toBe(true)
+  await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
+  expect(listener.mock.calls.map(([notice]) => notice.id)).toEqual(rows.map((row) => row.id))
+  expect(f.member.peer.appDrain()?.topics.map((topic) => topic.topicID)).toEqual(['third'])
+  await skip(f.member.peer, options)
+  expect(await f.store.exemptions(f.key)).toEqual(rows)
+})
+
+test('drop waits for readiness before mutating the restored lane', async () => {
+  const gate = defer<void>()
+  releases.push(gate.resolve)
+  const crypto = createFakeCrypto({
+    epoch: 1,
+    localDID: 'bob',
+    pending: { persistOpened: async () => {}, list: async () => [], complete: async () => {} },
+  })
+  const member = makeMLSPeer(new DurableFakeHub(), 'bob', new Uint8Array(32).fill(119), { crypto })
+  peers.push(member)
+  vi.spyOn(member.mls, 'exportRecoverySecret').mockImplementation(async () => {
+    await gate.promise
+    return new Uint8Array(32)
+  })
+  let settled = false
+  const dropping = member.peer.dropAppFrame({ topicID: 'unknown-topic', position: '001' }).then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  void dropping.catch(() => {})
+  // Replay is an independent public action and stays parked at the same readiness gate.
+  const replay = member.peer.replay()
+  void replay.catch(() => {})
+  await vi.waitFor(() => expect(member.mls.exportRecoverySecret).toHaveBeenCalled())
+  await Promise.resolve()
+  expect(settled).toBe(false)
+  gate.resolve()
+  await replay
+  await dropping
+  expect(settled).toBe(true)
+})
+
+test('coverage adoption discards old obligations even after late evicted frames', async () => {
+  const f = await pendingAdoption()
+  f.setOpenFailure()
+  vi.spyOn(f.hub, 'fetchTopic').mockImplementation(f.fetch)
+  f.coordinator.retryNow()
+  await f.entered.promise
+  f.release.resolve()
+  await f.adopting
+  f.mux
+    .retainedIngress()
+    .add({ topicID: f.topicID, logPosition: 'late', bytes: new Uint8Array([1]) })
+  await expect(skip(f.member.peer)).resolves.toBeUndefined()
+  expect(await f.store.exemptions(f.key)).toEqual([])
+  expect(await notices(f.member.peer)).toEqual([])
+  expect(f.member.peer.appDrain()).toBeNull()
+})
+
+test('repeated no-obligation drops leave no exemption rows or synthetic transition', async () => {
+  const f = await fixture({ select: false })
+  const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
+  f.setOpenFailure()
+  vi.spyOn(f.hub, 'fetchTopic').mockImplementation(f.fetch)
+  for (let n = 1; n <= 4; n++) {
+    const payload = await sender.wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: { n } }),
+      aad: encodeAppAAD({ topicID: f.topicID, intent: 'log' }),
+    })
+    const { sequenceID: position } = await f.hub.publish({
+      topicID: f.topicID,
+      senderDID: 'alice',
+      payload,
+      retain: 'log',
+    })
+    await f.member.peer.retryAppDelivery()
+    await vi.waitFor(() =>
+      expect(f.lane.heldFrames().map((frame) => frame.position)).toContain(position),
+    )
+    await f.member.peer.dropAppFrame({ topicID: f.topicID, position })
+    expect(await f.store.exemptions(f.key)).toEqual([])
+    expect(f.member.peer.appDrain()).toBeNull()
+    expect(await notices(f.member.peer)).toHaveLength(n)
+    expect(
+      (await notices(f.member.peer)).every((notice) => notice.exemption.transition === null),
+    ).toBe(true)
+  }
 })

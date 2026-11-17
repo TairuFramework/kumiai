@@ -5,5 +5,5 @@ export const registryPeerExpectedClosure = new WeakMap<object, (transition: stri
 
 export const registryPeerAppDrainGiveUp = new WeakMap<
   object,
-  Map<string, (key: GroupKey, cause: 'successor') => Promise<void>>
+  Map<string, (key: GroupKey, cause: 'successor') => Promise<(retired: boolean) => void>>
 >()

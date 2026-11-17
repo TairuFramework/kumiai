@@ -318,19 +318,39 @@ export type AppDrainExemption = {
 }
 
 /** Owed independently of the decision's adoption or incarnation retirement. */
-export type AppDrainNotice = { id: string; exemption: AppDrainExemption }
+export type AppDrainNotice = {
+  id: string
+  exemption: Omit<AppDrainExemption, 'transition'> & { transition: string | null }
+}
 
 export type PendingAppFrames = {
   /**
    * Atomically save the decision, immutable notice and optional done/cursor coverage.
+   * Without an open obligation, drop supplies notice (transition null) instead of exemption.
+   * Drop always requires a matching occurrence scope and drop-frame cause. No transition is invented.
    * Identical replays write nothing, including after adoption and notice acknowledgement.
    * Reused IDs or consumed transitions with different payloads conflict.
    * Callers must refuse a first abandon for an already adopted transition, beyond the retained commit window too.
    */
-  abandon(params: {
-    exemption: AppDrainExemption
-    drop?: { frameID: string; topicID: string; position: string }
-  }): Promise<void>
+  abandon(
+    params:
+      | {
+          exemption: AppDrainExemption
+          notice?: never
+          drop?: { frameID: string; topicID: string; position: string }
+        }
+      | {
+          exemption?: never
+          notice: AppDrainNotice & {
+            exemption: {
+              transition: null
+              cause: 'drop-frame'
+              scope: { kind: 'occurrence'; frameID: string; topicID: string; position: string }
+            }
+          }
+          drop: { frameID: string; topicID: string; position: string }
+        },
+  ): Promise<void>
   exemptions(key: GroupKey): Promise<Array<AppDrainExemption>>
   /** Managed notices remain available after source retirement. Ack removes only the notice. */
   listAppDrainNotices(): Promise<Array<AppDrainNotice>>
