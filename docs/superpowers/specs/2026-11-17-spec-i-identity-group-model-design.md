@@ -18,8 +18,9 @@ Today mls has two group kinds with two rule sets:
 - Anchored groups (`anchor.controller` set): one owner. They hold that owner's `recordedLog`,
   managers, removal tombstones, epoch-event cap (32, settle at 24) and tree time via member
   quorum, all through the shared 0.12 management-tier functions.
-- Unanchored groups: roles in `kumiai.role`, device add/revoke signed by the owner's root key
-  (capability-based adds are allowed only here), and no per-owner log state.
+- Unanchored groups: roles in `kumiai.role`, device add/revoke through management capabilities
+  (root-signed, or device-issued per `device-proof.ts`; capability-based adds are allowed only
+  here), and no per-owner log state.
 
 Spec I replaces both with one model keyed by owner.
 
@@ -118,8 +119,8 @@ Spec I replaces both with one model keyed by owner.
   provable leaves (closes backlog item 1 in
   `docs/agents/plans/backlog/mls-roster-grants-and-revocation.md`).
 - **Group time (user-confirmed 2026-11-17).** Each owner's time is the second-newest of that
-  owner's manager attestations, or the newest when the owner has only one manager, so a single
-  compromised manager cannot move time. Group time is the newest owner time, never more than 7
+  owner's manager attestations, or the newest when the owner has only one manager, so one of
+  several managers cannot move its owner's time alone. Group time is the newest owner time, never more than 7
   days past the second-newest owner time, and monotonic. A single-owner group uses its owner time.
   Leases and grant expiry are judged against group time. Accepted cost: if every other owner goes
   quiet, time stalls 7 days past them. Expiries stop firing, nobody is locked out, and removal
@@ -135,8 +136,9 @@ Spec I replaces both with one model keyed by owner.
 - **First recorded log.** Each key package carries its owner's log prefix, which authenticates
   itself through the did:kokuin genesis. The invite records the longest prefix, provided every
   other package's prefix is a prefix of it. If they diverge (a fork), the invite is refused.
-- **"Change admin control"** means the rule for group-context-extension changes (`policy.ts`, the
-  extension-change rule). The genesis anchor stays immutable.
+- **"Change admin control"** means changing which roles may perform admin actions (today the role
+  checks in `policy.ts`). It is an admin action recorded in group state. The genesis anchor and
+  the pinned-extension rule (`policy.ts:109-180`) stay as they are.
 - **Allowed owners.** A single-owner group fixes its owner in the immutable genesis anchor and
   never admits a second. In a multi-person group, "allowed" means currently invited.
 - **Root-signed capability adds are removed.** Recovery goes through the kokuin log: the root adds
@@ -145,6 +147,56 @@ Spec I replaces both with one model keyed by owner.
   controller can be resolved from context for UI and policy.
 - **The Kubun migration is a separate plan** in the Kubun session. This spec delivers the 0.14 API
   and a migration note: `createDevice` requires a controller, and groups are re-created.
+
+## Review resolutions (Codex review, 2026-11-17)
+
+These refine the calls above. Where they conflict, this section wins.
+
+- **Group time bounds.**
+  - Root iat is one vote among that owner's attestations, not an independent maximum (today's
+    `rootTime` max in `lifecycle.ts` goes away).
+  - With one manager, that manager alone sets its owner's time. This is accepted: a manager can
+    already remove its own owner's agents, so expiring their leases gives it nothing new. Across
+    owners the 7-day cap bounds it.
+  - Group time = max(previous group time, min(newest owner time, second-newest owner time + 7
+    days)). The cap limits advancement only. It never pulls time back, so removing an owner or a
+    manager cannot conflict with monotonicity.
+  - Voters are the owners and managers current in group state at the commit being applied. An
+    owner with no attestation yet does not vote.
+- **First recorded log comes from full log evidence, not the key-package chain.** The invite
+  commit carries each invitee's log evidence: the chain plus the events since settlement, verified
+  against the did:kokuin genesis. The group records the merged log. Packages carrying chains that
+  diverge are refused. Accepted limit: genesis proves authenticity, not freshness. A first contact
+  may record stale history, and later relayed evidence corrects it, as the umbrella's revocation
+  guarantees already acknowledge.
+- **An invite covers an explicit set.** The invite commit names the exact packages it adds, and
+  receivers verify that set, never "every package the hub has". A withheld package means a device
+  joins later, added by its own manager.
+- **Removal protection splits three ways.**
+  1. Removing or demoting a person is an admin action, and the last-admin check counts people.
+  2. A manager removing its own owner's leaf is always allowed, even an admin's last leaf. The
+     person keeps their role with zero leaves, and their managers can add leaves back.
+  3. A revocation cascade always applies, even when it takes the last admin's last leaf.
+- **Manager-signed entries: authorization and order.** Within a commit, evidence (log extensions,
+  revocations) applies first, in log order per owner, then manager-signed actions in proposal
+  order. Each action is checked at its apply point: the signer is a current manager of the owner,
+  holds the needed role, and the entry is bound to this group and an epoch window. A signer
+  revoked by evidence earlier in the same commit, or in any earlier commit, fails. Failed actions
+  are reported to the sender for retry against the new state (umbrella Scenario 6).
+  Concurrent controller events from the same owner do not merge: the group accepts only an
+  extension of its recorded log, and a fork is refused.
+- **Agent enrolment identity.** An agent's enrolment is keyed by (owner, agent leaf signature key,
+  digest of its first holder grant). A renewal is a new grant for the same key and keeps the
+  enrolment. A new key is a new enrolment. Tombstones and recorded logs are kept per owner after a
+  person is removed, so re-inviting cannot bring back a tombstoned enrolment or roll back history.
+  Signed invites carry an epoch window, so a stale signed invite expires.
+- **Cap and cascade.**
+  - The cap of 32 still counts the owner's applied controller epoch events.
+  - Revocation evidence and its cascade are never refused for saturation: they count toward the
+    cap and force settlement. Other events, re-grants included, wait for settlement as they do
+    today.
+  - The cascade overrides the existing holder and survivor substitutes (`member-root.ts`): every
+    leaf whose grant came from the revoked manager is removed.
 
 ## Left to the builder
 
