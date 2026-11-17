@@ -343,6 +343,7 @@ export type ConformanceRegistryFixture<
   THandle,
   TTx extends ConformanceGroupTransaction = ConformanceGroupTransaction,
 > = Omit<ConformanceRegistryFixtureBase<THandle, TTx>, 'reopen'> & {
+  onRetirePrepared(key: ConformanceGroupKey, hook: () => Promise<void>): () => void
   resolveRecoverySwitch(
     record: ConformanceCapturedRejoinRecord,
   ): Promise<

@@ -186,6 +186,9 @@ describe.each(['real-mls', 'double'] as const)('preparation drain (%s)', (mode) 
       const retirement = registryRetirement(f.fixture.registry)
       vi.spyOn(retirement, 'beginRetirement').mockReturnValue({
         generation: 1,
+        prepare: async () => ({ remaining: 0 }),
+        cleanup: () => {},
+        close: () => {},
         drain: async () => {},
         settle: () => {},
       })

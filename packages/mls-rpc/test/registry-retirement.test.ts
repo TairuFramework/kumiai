@@ -286,7 +286,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('unregister is idempotent and hooks run once in registration order per round', async () => {
+    test('unregister is idempotent and hooks run once in registration order per ledger', async () => {
       const fixture = await create()
       try {
         const owner = registry(fixture)
@@ -308,7 +308,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await Promise.all([first, attempt.drain()])
         expect(calls).toEqual([1, 2])
         await attempt.drain()
-        expect(calls).toEqual([1, 2, 1, 2])
+        expect(calls).toEqual([1, 2])
         attempt.settle('rolled-back')
       } finally {
         await fixture.close()

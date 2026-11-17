@@ -21,7 +21,9 @@ import {
   encodeCommitFrame,
   encodeHandshakeFrame,
   HANDSHAKE_KIND,
+  openedDeliveryBinding,
   PeerRemovedError,
+  runOpenedDelivery,
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -154,6 +156,26 @@ async function setup(
   if (fixtureMode.mode === 'real-mls')
     await registerUnmanagedFixtureRequest(f.registry, f.device.groups, recovery.record)
   if (confirmed) await f.installRows({ key: source, control: { putRejoin: recovery.record } })
+  if (deliverOpened !== undefined) {
+    const access = await f.registry.access(groupID)
+    const binding = openedDeliveryBinding(access.pending)
+    if (binding === undefined) throw new Error('Missing fixture delivery binding')
+    binding.attach(openedDeliveryContext, {
+      deliver: deliverOpened,
+      handoff: async () => {},
+      completed: async () => {},
+      async prepare() {
+        for (const record of await binding.list())
+          await binding.claim(record, async () => {
+            await runOpenedDelivery(openedDeliveryContext, { key: source }, () =>
+              deliverOpened(record),
+            )
+            await binding.complete(record.frame.id)
+          })
+        return { remaining: (await binding.list()).length }
+      },
+    })
+  }
   const created: Array<{ key: api.GroupKey; options: api.RegistryPeerOptions }> = []
   let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
   const continuation = api.createRecoveryContinuationPort({
@@ -1513,7 +1535,7 @@ describe('registry peer recovery coordination', () => {
     },
   )
 
-  test('waits for callback completion and source drainage before raw acceptance', async () => {
+  test('waits for callback completion then installs while source cleanup is pending', async () => {
     const s = await setup(false)
     const completion = deferred<void>()
     const drain = deferred<void>()
@@ -1531,13 +1553,11 @@ describe('registry peer recovery coordination', () => {
         record: s.recovery.record,
         completion: completion.promise,
       })
-      await new Promise((resolve) => setTimeout(resolve, 20))
       expect((await s.f.device.groups.load(groupID))?.activeIncarnation).toBe(1)
       completion.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      expect((await s.f.device.groups.load(groupID))?.activeIncarnation).toBe(1)
-      drain.resolve()
       await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination))
+      expect((await s.f.device.groups.load(groupID))?.activeIncarnation).toBe(2)
+      drain.resolve()
       expect(s.created.map(({ key }) => key)).toEqual([source, destination])
     } finally {
       completion.resolve()
@@ -1680,12 +1700,12 @@ describe('registry peer recovery coordination', () => {
     },
   )
 
-  test('retirement counter movement retries the identical switch ID and candidate', async () => {
+  test('preparation counter movement retries the identical switch ID and candidate', async () => {
     const s = await setup()
     let owner: api.RegistryPeer | undefined
     try {
       let moved = false
-      registrySafety(s.f.registry)?.onRetire(source, async () => {
+      s.f.onRetirePrepared(source, async () => {
         if (moved) return
         moved = true
         const state = await s.f.device.groups.loadState(source)
@@ -1875,18 +1895,18 @@ describe('registry peer recovery coordination', () => {
     },
   )
 
-  test('rejected retirement hooks stop acceptance with confirmed bytes intact', async () => {
+  test('rejected retirement hooks retry after acceptance while the destination stays running', async () => {
     const s = await setup()
     let owner: api.RegistryPeer | undefined
     try {
       registrySafety(s.f.registry)?.onRetire(source, async () => {
         throw new Error('Host drain rejected')
       })
-      const before = await s.f.device.groups.ports(source).control.load()
       owner = await s.start()
-      await expect(owner.ready).rejects.toMatchObject({ name: 'RegistryRetireHookError' })
-      expect(await s.f.device.groups.ports(source).control.load()).toEqual(before)
-      expect(s.created).toEqual([])
+      await owner.ready
+      expect(owner.installedKey()).toEqual(destination)
+      expect(owner.status()).toMatchObject({ kind: 'running' })
+      expect((await s.f.device.groups.ports(source).control.load()).rejoin?.stage).toBe('adopted')
     } finally {
       owner?.dispose()
       await owner?.drained().catch(() => {})
@@ -2318,7 +2338,7 @@ describe('registry peer recovery coordination', () => {
   )
 
   test.each(['drain', 'construction'] as const)(
-    'a hanging source %s retains retirement without writes beyond five seconds',
+    'a hanging source %s cleanup allows destination installation',
     async (phase) => {
       const s = await setup(false)
       const entered = deferred<void>()
@@ -2343,15 +2363,15 @@ describe('registry peer recovery coordination', () => {
         if (phase === 'drain') await sourceOwner.ready
         else await entered.promise
         await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
-        const before = await s.f.inspectRows()
         const calls = vi.spyOn(s.f.registry, 'switchIncarnation')
         vi.useFakeTimers()
         switchOwner = await s.start()
         await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(1))
         await entered.promise
         await vi.advanceTimersByTimeAsync(5_000)
-        await expect(s.f.registry.access(groupID)).rejects.toBeInstanceOf(api.RegistryRetiringError)
-        expect(await s.f.inspectRows()).toEqual(before)
+        await switchOwner.ready
+        expect((await s.f.registry.access(groupID)).key).toEqual(destination)
+        expect(switchOwner.status()).toMatchObject({ kind: 'running' })
         expect(calls).toHaveBeenCalledTimes(1)
         release.resolve()
         await vi.advanceTimersByTimeAsync(100)
@@ -2755,55 +2775,52 @@ describe('registry peer recovery coordination', () => {
     },
   )
 
-  test('a rejecting hook waits for the suspended source then refuses without writes', async () => {
+  test('cleanup retry isolation keeps destination callbacks current while source teardown is held', async () => {
     const s = await setup(false)
     const entered = deferred<void>()
     const release = deferred<void>()
-    let sourceOwner: api.RegistryPeer | undefined
-    let switchOwner: api.RegistryPeer | undefined
-    let unregister = () => {}
+    const sourcePeer = peerDouble(async () => {
+      entered.resolve()
+      await release.promise
+      if (sourceStop.mock.calls.length === 1) throw new Error('Retry captured peer stop')
+    })
+    const destinationPeer = peerDouble()
+    const sourceStop = vi.spyOn(sourcePeer, 'dispose')
+    const destinationStop = vi.spyOn(destinationPeer, 'dispose')
+    let owner: api.RegistryPeer | undefined
+    const hook = vi.fn(async () => {
+      if (hook.mock.calls.length === 1) throw new Error('Retry source cleanup')
+    })
     try {
-      sourceOwner = await s.start({
-        createPeer: async () =>
-          peerDouble(async () => {
-            entered.resolve()
-            await release.promise
-          }),
+      owner = await s.start({
+        createPeer: async (key, options) => {
+          s.created.push({ key, options })
+          return key.incarnation === 1 ? sourcePeer : destinationPeer
+        },
       })
-      await sourceOwner.ready
-      const capability = registrySafety(s.f.registry)
-      if (capability === null) throw new Error('Missing capability')
-      unregister = capability.onRetire(source, async () => {
-        throw new Error('Another hook failed')
-      })
+      await owner.ready
+      registrySafety(s.f.registry)?.onRetire(source, hook)
       await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
-      const before = await s.f.inspectRows()
-      const calls = vi.spyOn(s.f.registry, 'switchIncarnation')
-      vi.useFakeTimers()
-      switchOwner = await s.start()
-      void switchOwner.ready.catch(() => {})
-      await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(1))
+      s.created[0]?.options.onConfirmedRecovery({
+        record: s.recovery.record,
+        completion: Promise.resolve(),
+      })
       await entered.promise
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(await s.f.inspectRows()).toEqual(before)
-      await expect(s.f.registry.access(groupID)).rejects.toBeInstanceOf(api.RegistryRetiringError)
-      unregister()
+      await expect.poll(() => owner?.installedKey()).toEqual(destination)
+      expect(owner.peer()).toBe(destinationPeer)
+      expect(owner.status()).toMatchObject({ kind: 'running' })
+      expect(destinationStop).not.toHaveBeenCalled()
       release.resolve()
-      await vi.advanceTimersByTimeAsync(100)
-      await expect(switchOwner.ready).rejects.toBeInstanceOf(api.RegistryRetireHookError)
-      expect(await s.f.inspectRows()).toEqual(before)
-      await expect(s.f.registry.access(groupID)).resolves.toMatchObject({ key: source })
-      expect(calls.mock.calls.map(([, input]) => input.write.mutationID)).toEqual([
-        s.recovery.record.switchMutationID,
-      ])
+      await expect.poll(() => hook.mock.calls.length).toBe(2)
+      expect(sourceStop).toHaveBeenCalledTimes(2)
+      expect(destinationStop).not.toHaveBeenCalled()
+      expect(owner.peer()).toBe(destinationPeer)
+      endReceive(s.created.at(-1)?.options)
+      expect(owner.status()).toEqual({ kind: 'receive-ended' })
     } finally {
-      unregister()
       release.resolve()
-      sourceOwner?.dispose()
-      switchOwner?.dispose()
-      await sourceOwner?.drained().catch(() => {})
-      await switchOwner?.drained().catch(() => {})
-      vi.useRealTimers()
+      owner?.dispose()
+      await owner?.drained().catch(() => {})
       await s.f.close()
     }
   })

@@ -35,6 +35,7 @@ import {
   PeerRemovedError,
   RecoveryTargetBehindError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import { createAutoRotationScheduler } from './auto-rotation.js'
@@ -94,6 +95,7 @@ type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
 type RotationProducer = InternalOperations & { stop(): void }
 type BuildToken = {
   ended?: ReceiveLaneEnded
+  retired?: true
   expectedClosure: { transition: string } | null
 }
 export type RecoveryPendingReason =
@@ -274,11 +276,21 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   let worker: Promise<void> | null = null
   let creating: Promise<Peer> | null = null
   let buildToken: BuildToken | null = null
+  let activeBuild: BuildToken | null = null
   const stopExpectedClosure = observeSourceClosure(
     capability.binding,
     (source, reason, transition) => {
       if (disposed || buildToken === null || !sameStoredValue(source, key)) return
       if (reason instanceof PeerRemovedError) buildToken.expectedClosure = { transition }
+      if (!(reason instanceof PeerRemovedError)) {
+        if (buildToken.retired !== true) {
+          buildToken.retired = true
+          retirementGeneration++
+        }
+        // Confirmed switches own their after-release ledger. Other closing authorities
+        // retain the saved-plaintext settlement path.
+        if (buildToken.expectedClosure !== null) return
+      }
       const retiring = current === null ? creating : Promise.resolve(current)
       return (_committed: boolean) => {
         if (retiring !== null)
@@ -558,7 +570,18 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     )
     return value
   }
-  async function stopPeer(peer: Peer): Promise<void> {
+  const peerStops = new WeakMap<Peer, Promise<void>>()
+  function stopPeer(peer: Peer): Promise<void> {
+    const previous = peerStops.get(peer)
+    if (previous !== undefined) return previous
+    const stopping = stopCapturedPeer(peer)
+    peerStops.set(peer, stopping)
+    void stopping.catch(() => {
+      peerStops.delete(peer)
+    })
+    return stopping
+  }
+  async function stopCapturedPeer(peer: Peer): Promise<void> {
     if (current === peer) {
       const drain = peer.appDrain()
       stoppedAppDrain =
@@ -633,19 +656,31 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       },
     }
   }
-  function retire(requested: GroupKey): void {
+  function retire(requested: GroupKey, token: BuildToken, source: Promise<Peer | null>): void {
     unregister()
-    // Retirement waits source work only. A switch worker must never wait on itself.
-    unregister = capability.onRetire(requested, async () => {
-      retirementGeneration++
-      buildToken = null
-      startingScheduler?.stop()
-      await track(
-        (async () => {
-          const source = creating === null ? current : await creating
-          if (source !== null) await stopPeer(source)
-        })(),
-      )
+    const captured = source.then((peer) => ({
+      dispose: async () => {
+        if (peer !== null) await stopPeer(peer)
+      },
+    }))
+    void captured.catch(() => {})
+    unregister = registryRetirement(registry).capture(requested, {
+      buildToken: token,
+      stopOpening: () => {
+        if (token.retired !== true) {
+          token.retired = true
+          if (activeBuild === token) retirementGeneration++
+        }
+        if (buildToken === token) buildToken = null
+      },
+      peer: captured,
+      close(transition) {
+        token.expectedClosure = { transition }
+        if (token.retired !== true) {
+          token.retired = true
+          if (activeBuild === token) retirementGeneration++
+        }
+      },
     })
   }
   async function start(requested: GroupKey, manualInstallation = false): Promise<void> {
@@ -662,20 +697,24 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       throw new GroupUnavailableError({
         reason: held === 'recovery-unavailable' ? held : 'invalid',
       })
-    retire(requested)
     const generation = retirementGeneration
+    const token: BuildToken = { expectedClosure: null }
+    activeBuild = token
+    const sourceBuild = defer<Peer | null>()
+    void sourceBuild.promise.catch(() => {})
+    retire(requested, token, sourceBuild.promise)
     const authority =
       manualSource && manual !== null
         ? { authorisationID: manual.id, source: { ...manual.source } }
         : undefined
-    const mls = await params.createMLS({ ...requested }, onConfirmedRecovery, {
-      target: { ...target },
-      ...(authority === undefined ? {} : { manualRecovery: authority }),
-    })
+    let mls: GroupMLS | undefined
     let peer: Peer | undefined
-    const token: BuildToken = { expectedClosure: null }
     let installed = false
     try {
+      mls = await params.createMLS({ ...requested }, onConfirmedRecovery, {
+        target: { ...target },
+        ...(authority === undefined ? {} : { manualRecovery: authority }),
+      })
       if (disposed || generation !== retirementGeneration) return
       const continuation = await params.continuation.loadRecoveryContinuation(requested)
       if (disposed || generation !== retirementGeneration) return
@@ -817,6 +856,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       creating = params.createPeer({ ...requested }, options)
       try {
         peer = await creating
+        sourceBuild.resolve(peer)
       } finally {
         creating = null
       }
@@ -828,6 +868,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (disposed || generation !== retirementGeneration) return
       installed = true
     } finally {
+      if (peer === undefined) sourceBuild.resolve(null)
       if (!installed) startingScheduler?.stop()
       startingScheduler = null
       if (!installed) {
@@ -836,7 +877,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         try {
           if (peer !== undefined) await stopPeer(peer)
         } finally {
-          if ('dispose' in mls && typeof mls.dispose === 'function') await mls.dispose()
+          if (mls !== undefined && 'dispose' in mls && typeof mls.dispose === 'function')
+            await mls.dispose()
         }
       }
     }
@@ -1033,7 +1075,6 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         const resolved = await coordinator.resolveRecoverySwitch(record)
         if (disposed || generation !== manualGeneration) return
         if (resolved.kind === 'committed') {
-          if (current !== null) await stopPeer(current)
           await start(resolved.destination, manualCompletion !== null)
           manualCompletion?.resolve(resolved.destination)
           manualCompletion = null

@@ -367,15 +367,15 @@ for (const mode of ['real-mls', 'double'] as const) {
       },
     )
     test.each(['fork-halted', 'recovery-unavailable'] as const)(
-      'retirement hook-created %s prevents switch installation',
+      'preparation-created %s prevents switch installation',
       async (reason) => {
         const fixture = await create()
         try {
           const recovery = await fixture.confirmedRecovery(key, { confirm: true })
           const owner = fixture.registry
-          const access = await owner.access(groupID)
+          await owner.access(groupID)
           let afterHook: Awaited<ReturnType<RegistryFixture['inspectRows']>> | undefined
-          access.onRetire(async () => {
+          fixture.onRetirePrepared(key, async () => {
             await setHold(fixture, key, reason)
             afterHook = await fixture.inspectRows()
           })

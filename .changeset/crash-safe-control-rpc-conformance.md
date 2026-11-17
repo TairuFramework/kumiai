@@ -43,3 +43,5 @@ Require obligation-free drops to retain no exemption rows and replay without wri
 Require durable-version fence aborts and quiesce wire authority behaviour across providers and doubles.
 
 Require exact root write-version increments and transaction-scoped outcomes across real stores and doubles. Exercise recorded request classifications against each gate’s declared strictness.
+
+Registry fixture `onRetirePrepared` observes switch preparation after the publication drain and before submission.

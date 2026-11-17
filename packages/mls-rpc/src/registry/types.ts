@@ -154,6 +154,9 @@ export type ReadableGroupState = GroupStateRecord & { deleted: false; state: Uin
 
 export type RetirementAttempt = {
   generation: number
+  prepare(): Promise<{ remaining: number }>
+  cleanup(): void
+  close(transition: string): void
   drain(options?: { opened?: boolean; hooks?: boolean }): Promise<void>
   settle(outcome: 'committed' | 'rolled-back'): void
 }

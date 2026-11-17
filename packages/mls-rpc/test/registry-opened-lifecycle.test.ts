@@ -23,6 +23,7 @@ import {
   OpenedDeliveryReentryError,
   openedDeliveryBinding,
   PeerRemovedError,
+  type PendingAppFrame,
   protocolTopic,
   rendezvousTopic,
   runOpenedDelivery,
@@ -122,7 +123,18 @@ for (const mode of ['real-mls', 'double'] as const) {
             },
           )
         const pending = () => capability.read(groupID, (reads) => reads.pendingFrames(1))
-        return { fixture, key, capability, context, entered, release, delivered, plant, pending }
+        return {
+          fixture,
+          key,
+          capability,
+          context,
+          entered,
+          release,
+          delivered,
+          plant,
+          pending,
+          coldDelivery,
+        }
       }
 
       test.each(['retirement', 'deletion', 'clearTransport'] as const)(
@@ -235,6 +247,30 @@ for (const mode of ['real-mls', 'double'] as const) {
               packageUse: await env.fixture.packageUse(),
             })
         } else if (kind === 'resync') {
+          // Storage-only fixtures supply a reversible dispatcher for their saved handlers.
+          if (env.coldDelivery) {
+            const access = await env.fixture.registry.access(env.key.groupID)
+            const binding = openedDeliveryBinding(access.pending)
+            if (binding === undefined) throw new Error('Missing opened binding')
+            const deliver = async (record: PendingAppFrame) => {
+              env.delivered.push(record.frame.id)
+              env.entered.resolve()
+              await env.release.promise
+            }
+            binding.attach(env.context, {
+              deliver,
+              handoff: async () => {},
+              completed: async () => {},
+              async prepare() {
+                for (const record of await binding.list())
+                  await binding.claim(record, async () => {
+                    await runOpenedDelivery(env.context, { key: env.key }, () => deliver(record))
+                    await binding.complete(record.frame.id)
+                  })
+                return { remaining: (await binding.list()).length }
+              },
+            })
+          }
           const recovery = await env.fixture.confirmedRecovery(env.key, {
             confirm: true,
             format: 'legacy',
@@ -2002,18 +2038,25 @@ for (const mode of ['real-mls', 'double'] as const) {
             const retirement = registryRetirement(env.fixture.registry)
             const original = retirement.drainOpened
             let injected = false
-            const drain = vi.spyOn(retirement, 'drainOpened').mockImplementation(async (key) => {
-              await original(key)
+            const inject = vi.fn(async () => {
               if (!injected) {
                 injected = true
                 await env.plant('late-open')
               }
             })
+            const stop = kind === 'resync' ? retirement.onPrepared(env.key, inject) : () => {}
+            const drain = vi.spyOn(retirement, 'drainOpened').mockImplementation(async (key) => {
+              await original(key)
+              if (kind !== 'resync') await inject()
+            })
             work = begin()
             await expect(work.then(() => 'completed')).resolves.toBe('completed')
             expect(injected).toBe(true)
             expect(env.delivered).toEqual(['late-open'])
-            expect(drain.mock.calls.length).toBeGreaterThanOrEqual(2)
+            expect(
+              kind === 'resync' ? inject.mock.calls.length : drain.mock.calls.length,
+            ).toBeGreaterThanOrEqual(2)
+            stop()
             expect(await env.pending()).toEqual([])
             drain.mockRestore()
           } finally {

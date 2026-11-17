@@ -16,7 +16,9 @@ import {
 import { branchAbandonmentPreparer, writeBranchAbandonment } from '../branch-history.js'
 import { currentCheckpointFact, prepareCheckpointInstallation } from '../checkpoint-capture.js'
 import {
+  afterClosingRelease,
   observeSourceClosure,
+  onClosingSubmit,
   persistenceDigest,
   retirementDomain,
 } from '../closing-preparation.js'
@@ -624,7 +626,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       }
     }
     // A losing attempt never obtains a settlement capable of lifting the winner's fence.
-    const attempt = retirement.beginRetirement(source.key)
+    const attempt = retirement.beginRetirement(source.key, { reversible: true })
     let drainedStateVersion = initialSource.stateVersion
     const stopDrainObservation = capability.observe(groupID, (observation) => {
       const version = accountedAdministrativeVersion(observation, source.key)
@@ -648,11 +650,14 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       stopObservation()
     }
     try {
-      await attempt.drain()
-      assertSafety(await capability.read(groupID, (reads) => reads.control(source.key.incarnation)))
-      matchSource(initialSource, source)
       for (;;) {
-        await retirement.drainOpened(source.key)
+        const preparation = await attempt.prepare()
+        if (preparation.remaining !== 0)
+          throw new RetirementWorkChangedError('Opened preparation has remaining work')
+        assertSafety(
+          await capability.read(groupID, (reads) => reads.control(source.key.incarnation)),
+        )
+        matchSource(initialSource, source)
         const drainedSource = await capability.read(groupID, (reads) =>
           readRecoverySource(reads, groupID),
         )
@@ -910,6 +915,8 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               retryPlan = retry
               savedCandidate.retry = false
               frozenClosing = (frozen as typeof frozen & { closing: ClosingMutation }).closing
+              onClosingSubmit(frozenClosing, () => attempt.close(write.mutationID))
+              afterClosingRelease(frozenClosing, () => attempt.cleanup())
               return frozen
             },
             async (stores, prepared) => {

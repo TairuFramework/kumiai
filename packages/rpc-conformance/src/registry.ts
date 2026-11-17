@@ -1408,8 +1408,14 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
                 position: settlement.sequenceID,
               },
             }
-            let publicationDrained = false
+            let teardownCalls = 0
             sourceAccess.onRetire(async () => {
+              // Teardown may join a same-group root only after release.
+              await fixture.device.groups.load(groupID)
+              teardownCalls++
+            })
+            let publicationDrained = false
+            fixture.onRetirePrepared(key, async () => {
               expect(await sourcePorts.outbox.list()).toEqual([uncertified])
               expect(await sourcePorts.outbox.loadSettlement(certified.seq)).toBeNull()
               expect(await sourcePorts.outbox.events()).toEqual([published])
@@ -1442,6 +1448,7 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
               name: 'RegistryRetiringError',
             })
             expect(publicationDrained).toBe(true)
+            expect(teardownCalls, 'ambiguous submission runs no teardown').toBe(0)
             expect(sourceAccess.runtime.snapshot()).toEqual(publicationSnapshot)
             expect(notifications).toBe(1)
             const other = await fixture.makeHandle(0, `${groupID}-B`)
@@ -1451,8 +1458,13 @@ export function testRegistryCrashConformance<THandle extends ConformanceRegistry
             })
             await pending.finish(outcome)
             finished = true
-            if (outcome === 'commit') expect(await operation).toEqual({ value: destination })
-            else expect(await operation).toHaveProperty('error')
+            if (outcome === 'commit') {
+              expect(await operation).toEqual({ value: destination })
+              await expect.poll(() => teardownCalls).toBe(1)
+            } else {
+              expect(await operation).toHaveProperty('error')
+              expect(teardownCalls, 'rollback runs no teardown').toBe(0)
+            }
             if (outcome === 'rollback') {
               expect(await fixture.device.groups.loadState(destination)).toBeNull()
               const fresh = await owner.access(groupID)

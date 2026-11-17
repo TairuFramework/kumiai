@@ -270,3 +270,8 @@ export function registryRetainedIngress(registry: object, key: GroupKey): Retain
   }
   return holder
 }
+
+export function releaseRegistryRetainedIngress(registry: object, key?: GroupKey): void {
+  if (key === undefined) registryIngress.delete(registry)
+  else registryIngress.get(registry)?.delete(JSON.stringify([key.groupID, key.incarnation]))
+}

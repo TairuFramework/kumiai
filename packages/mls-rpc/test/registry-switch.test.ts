@@ -17,15 +17,19 @@ import {
 } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
+import type * as AppLaneModule from '../../rpc/lib/app-lane.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { entryCapability } from '../src/entry-capability.js'
+import * as openedDelivery from '../src/opened-delivery.js'
 import {
   decodeCapturedRecoveryCandidate,
   decodeRecoveryCandidate,
   encodeRecoveryCandidate,
 } from '../src/recovery-codec.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
+import { setAdmissionExecution } from '../src/registry/admission-configuration.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
+import { SourceCleanup } from '../src/registry/source-cleanup.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
@@ -36,16 +40,21 @@ import { switchRecovery } from './fixtures/managed-recovery.js'
 import { registerUnmanagedFixtureRequest } from './fixtures/recovery-request.js'
 import {
   createGatedRegistryFixture as createRegistryFixture,
+  type PendingFault,
   type RegistryFixtureBase,
   registryFixtureCapturedRecovery,
   registryFixtureRestore,
   registryFixtureRetirement,
 } from './fixtures/registry.js'
+import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
 import { testRegistryBackgroundWarmup } from './fixtures/registry-maintenance.js'
 import { createRegistryRecovery } from './fixtures/registry-recovery.js'
 import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
 import { nextChange } from './fixtures/storage-seed.js'
+
+const cleanupReports = vi.hoisted(() => vi.fn())
+vi.mock('@sozai/log', () => ({ getReporter: () => cleanupReports }))
 
 const groupID = 'registry-switch'
 const key = { groupID, incarnation: 1 }
@@ -103,6 +112,342 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
       return { fixture, owner, access, recovery, params, hooks: () => hooks }
     }
+    test('hook failure is reported and retried while the switch stays committed', async () => {
+      const s = await setup()
+      cleanupReports.mockClear()
+      const hook = vi.fn(async () => {
+        if (hook.mock.calls.length === 1) throw new Error('Cleanup failed once')
+      })
+      s.access.onRetire(hook)
+      const holder = openedDelivery.registryRetainedIngress(s.owner, key)
+      try {
+        const result = await run(s).catch((error: unknown) => error)
+        expect(result).toEqual(destination)
+        expect(await s.fixture.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 2 })
+        await expect.poll(() => hook.mock.calls.length).toBe(2)
+        expect(cleanupReports).toHaveBeenCalledWith('Source cleanup failed', expect.any(Error))
+        await expect
+          .poll(() => openedDelivery.registryRetainedIngress(s.owner, key))
+          .not.toBe(holder)
+        expect((await s.owner.access(groupID)).key).toEqual(destination)
+      } finally {
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test.each(['rollback', 'commit'] as const)(
+      'switch preparation calls zero terminal helpers until proven %s',
+      async (outcome) => {
+        const s = await setup()
+        const terminal = vi.fn(async () => {})
+        const scheduled = vi.spyOn(SourceCleanup.prototype, 'schedule')
+        s.access.onRetire(terminal)
+        const fault = s.fixture.armWorkFault(s.params.write.mutationID, 'pending')
+        const operation = run(s).catch((error: unknown) => error)
+        try {
+          await fault.rejected
+          expect(terminal).not.toHaveBeenCalled()
+          expect(s.hooks()).toBe(0)
+          await fault.finish(outcome)
+          await operation
+          if (outcome === 'commit') await expect.poll(() => terminal.mock.calls.length).toBe(1)
+          else {
+            expect(terminal).not.toHaveBeenCalled()
+            expect(scheduled).not.toHaveBeenCalled()
+          }
+        } finally {
+          scheduled.mockRestore()
+          await fault.finish(outcome)
+          await operation
+          await s.owner.dispose()
+          await s.fixture.close()
+        }
+      },
+    )
+
+    test('rejecting hook forever then registry dispose stops retries', async () => {
+      const s = await setup()
+      const hook = vi.fn(async () => {
+        throw new Error('Cleanup always fails')
+      })
+      s.access.onRetire(hook)
+      try {
+        expect(await run(s).catch((error: unknown) => error)).toEqual(destination)
+        await expect.poll(() => hook.mock.calls.length).toBeGreaterThanOrEqual(2)
+        await s.owner.dispose().catch(() => {})
+        const count = hook.mock.calls.length
+        vi.useFakeTimers()
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(hook).toHaveBeenCalledTimes(count)
+      } finally {
+        vi.useRealTimers()
+        await s.fixture.close()
+      }
+    })
+
+    test('pending opened work before submission blocks with switch-blocked and never submits', async () => {
+      const s = await setup()
+      const entry = entryCapability(s.fixture.device.groups)
+      if (entry === null) throw new Error('Missing entry')
+      const retirement = registryFixtureRetirement(s.owner)
+      const attemptBegin = retirement.beginRetirement.bind(retirement)
+      const pending = vi.spyOn(retirement, 'beginRetirement').mockImplementation((...args) => {
+        const attempt = attemptBegin(...args)
+        return { ...attempt, prepare: async () => ({ remaining: 1 }) }
+      })
+      const writes = vi.spyOn(entry, 'run')
+      try {
+        await expect(run(s)).rejects.toThrow('Opened preparation has remaining work')
+        expect(
+          writes.mock.calls.some(([request]) => request.mutationID === s.params.write.mutationID),
+        ).toBe(false)
+        expect(s.hooks()).toBe(0)
+        expect(await s.fixture.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
+      } finally {
+        pending.mockRestore()
+        writes.mockRestore()
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test('preparation never runs while entry ownership or a scheduler turn is held', async () => {
+      const s = await setup()
+      const entry = entryCapability(s.fixture.device.groups)
+      if (entry === null) throw new Error('Missing entry')
+      let prepared = false
+      registryFixtureRetirement(s.owner).onPrepared(key, async () => {
+        entry.assertRoot()
+        expect(entry.activity(groupID).pending).toBe(0)
+        expect(registrySourceExecutor(s.owner).executor.quiescing(key)).not.toBeNull()
+        await entry.read(groupID, async () => {})
+        prepared = true
+      })
+      try {
+        expect(await run(s)).toEqual(destination)
+        expect(prepared).toBe(true)
+      } finally {
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test('registry dispose with two retired failing sources and an active destination joins every ledger', async () => {
+      const s = await setup()
+      const retirement = registryFixtureRetirement(s.owner)
+      const stopped = [vi.fn(async () => {}), vi.fn(async () => {}), vi.fn(async () => {})] as const
+      const trace: Array<string> = []
+      const hook = async () => {
+        trace.push('retired hook')
+        throw new Error('Retired source hook failed')
+      }
+      retirement.capture(key, {
+        buildToken: {},
+        stopOpening: () => {},
+        peer: { dispose: stopped[0] },
+      })
+      s.access.onRetire(hook)
+      try {
+        expect(await run(s)).toEqual(destination)
+        const access = await s.owner.access(groupID)
+        access.onRetire(hook)
+        retirement.capture(destination, {
+          buildToken: {},
+          stopOpening: () => {},
+          peer: { dispose: stopped[1] },
+        })
+        const recovery = await s.fixture.confirmedRecovery(destination, {
+          confirm: true,
+          format: 'legacy',
+          registry: s.owner,
+        })
+        const next = await switchRecovery(s.owner, recovery.candidate, {
+          source: await s.owner.recoverySource(groupID),
+          rejoinID: recovery.record.id,
+          proof: recovery.proof,
+          write: {
+            mutationID: crypto.randomUUID(),
+            source: { rejoinID: recovery.record.id },
+            destination: {
+              control: {
+                cursor: {
+                  position: recovery.proof.position,
+                  epoch: Number(recovery.candidate.epoch),
+                },
+              },
+            },
+          },
+        })
+        expect(next).toEqual({ groupID, incarnation: 3 })
+        await s.owner.access(groupID)
+        retirement.capture(next, {
+          buildToken: {},
+          stopOpening: () => {},
+          peer: { dispose: stopped[2] },
+        })
+        const entry = entryCapability(s.fixture.device.groups)
+        if (entry === null) throw new Error('Missing entry')
+        const read = entry.read.bind(entry)
+        const barrier = vi.spyOn(entry, 'read').mockImplementation((...args) => {
+          trace.push('barrier')
+          return read(...args)
+        })
+        await expect(s.owner.dispose()).rejects.toBeInstanceOf(AggregateError)
+        expect(barrier).toHaveBeenCalledWith(groupID, expect.any(Function))
+        expect(trace.at(-1)).toBe('barrier')
+        for (const stop of stopped) expect(stop).toHaveBeenCalledTimes(1)
+        const reports = cleanupReports.mock.calls.length
+        vi.useFakeTimers()
+        await vi.advanceTimersByTimeAsync(30_000)
+        expect(cleanupReports).toHaveBeenCalledTimes(reports)
+        barrier.mockRestore()
+      } finally {
+        vi.useRealTimers()
+        await s.owner.dispose().catch(() => {})
+        await s.fixture.close()
+      }
+    })
+
+    test.each(['commit', 'rollback'] as const)(
+      'live preparation has zero terminal calls before phase 1 and during ambiguous %s',
+      async (outcome) => {
+        const fixture = await createRegistryFixture({ mode, setup: 'seeded', groupID })
+        const laneModule = (await import(
+          new URL('../../rpc/lib/app-lane.js', import.meta.url).href
+        )) as typeof AppLaneModule
+        const createLane = laneModule.createAppLane
+        let lane: AppLaneModule.AppLane | undefined
+        vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
+          lane = createLane(params)
+          return lane
+        })
+        let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
+        let fault: PendingFault | undefined
+        let operation: Promise<unknown> | undefined
+        let submitted = false
+        try {
+          running = await startLeaseRotationPeer({
+            mode,
+            fixture,
+            key,
+            outbox: fixture.device.groups.ports(key).outbox,
+          })
+          await running.owner.ready
+          const peer = running.owner.peer()
+          if (peer === null || lane === undefined) throw new Error('Missing live source')
+          const recovery = await fixture.confirmedRecovery(key, { confirm: true, format: 'legacy' })
+          gateRegistryMaintenance(fixture.registry).release()
+          await drainRegistryMaintenance(await fixture.registry.access(groupID))
+          const source = await fixture.registry.recoverySource(groupID)
+          const handoff = vi.spyOn(openedDelivery, 'handoffStoredOpened')
+          const join = vi.spyOn(openedDelivery, 'joinStoredOpened')
+          const stopOpening = vi.spyOn(lane, 'stopOpening')
+          const handoffOpened = vi.spyOn(lane, 'handoffOpened')
+          const drainOpened = vi.spyOn(peer, 'drainOpened')
+          const dispose = vi.spyOn(peer, 'dispose')
+          const hook = vi.fn(async () => {})
+          registryFixtureRetirement(fixture.registry).onPrepared(key, async () => {
+            expect(stopOpening).not.toHaveBeenCalled()
+            for (const spy of [handoff, join, handoffOpened, drainOpened, hook, dispose])
+              expect(spy).not.toHaveBeenCalled()
+          })
+          ;(await fixture.registry.access(groupID)).onRetire(hook)
+          const params = {
+            source,
+            rejoinID: recovery.record.id,
+            proof: recovery.proof,
+            write: {
+              mutationID: crypto.randomUUID(),
+              source: { rejoinID: recovery.record.id },
+              destination: {
+                control: {
+                  cursor: {
+                    position: recovery.proof.position,
+                    epoch: Number(recovery.candidate.epoch),
+                  },
+                },
+              },
+            },
+          }
+          const validate = vi.fn(() => {
+            expect(stopOpening).not.toHaveBeenCalled()
+            for (const spy of [handoff, join, handoffOpened, drainOpened, hook, dispose])
+              expect(spy).not.toHaveBeenCalled()
+          })
+          setAdmissionExecution(params, { submit: { validate } })
+          fault = fixture.armWorkFault(params.write.mutationID, 'pending')
+          operation = switchRecovery(fixture.registry, recovery.candidate, params).catch(
+            (error: unknown) => error,
+          )
+          await Promise.race([
+            fault.rejected.then(() => {
+              submitted = true
+            }),
+            operation.then((result) => {
+              throw result
+            }),
+          ])
+          expect(validate).toHaveBeenCalledTimes(1)
+          expect(stopOpening).toHaveBeenCalledTimes(1)
+          for (const spy of [handoff, join, handoffOpened, drainOpened, hook, dispose])
+            expect(spy).not.toHaveBeenCalled()
+          await fault.finish(outcome)
+          await operation
+          if (outcome === 'commit') {
+            await expect.poll(() => dispose.mock.calls.length).toBe(1)
+            expect(hook).toHaveBeenCalledTimes(1)
+            expect(handoff).toHaveBeenCalledTimes(1)
+            expect(handoffOpened).toHaveBeenCalled()
+            expect(join).toHaveBeenCalled()
+          } else {
+            for (const spy of [handoff, join, handoffOpened, drainOpened, hook, dispose])
+              expect(spy).not.toHaveBeenCalled()
+          }
+        } finally {
+          if (submitted) await fault?.finish(outcome)
+          await operation
+          running?.owner.dispose()
+          await running?.owner.drained().catch(() => {})
+          vi.restoreAllMocks()
+          await fixture.close()
+        }
+      },
+    )
+
+    test('registry dispose with an active source peer stops it through teardown and drains ownership after hook rejection', async () => {
+      const s = await setup()
+      const entry = entryCapability(s.fixture.device.groups)
+      if (entry === null) throw new Error('Missing entry')
+      const trace: Array<string> = []
+      const read = entry.read.bind(entry)
+      const barrier = vi.spyOn(entry, 'read').mockImplementation((...args) => {
+        trace.push('barrier')
+        return read(...args)
+      })
+      const dispose = vi.fn(async () => {
+        trace.push('peer stopped')
+      })
+      registryFixtureRetirement(s.owner).capture(key, {
+        buildToken: {},
+        stopOpening: () => {},
+        peer: { dispose },
+      })
+      s.access.onRetire(async () => {
+        trace.push('hook rejected')
+        throw new Error('Active hook failed')
+      })
+      try {
+        await expect(s.owner.dispose()).rejects.toMatchObject({ name: 'RegistryRetireHookError' })
+        expect(dispose).toHaveBeenCalledTimes(1)
+        expect(trace).toContain('hook rejected')
+        expect(trace.at(-1)).toBe('barrier')
+      } finally {
+        barrier.mockRestore()
+        await s.fixture.close()
+      }
+    })
+
     type Setup = Awaited<ReturnType<typeof setup>>
     const run = (s: Setup) => switchRecovery(s.owner, s.recovery.candidate, s.params)
     async function unchanged(s: Setup, name?: string) {
@@ -215,7 +560,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             destinationKey: phase === 'adopted' ? destination : null,
           }
           const save = () => s.fixture.installRows({ key, control: { putRejoin: record } })
-          if (phase === 'after-drain') s.access.onRetire(save)
+          if (phase === 'after-drain') registryFixtureRetirement(s.owner).onPrepared(key, save)
           else if (phase === 'work') {
             const capability = entryCapability(s.fixture.device.groups)
             if (capability === null) throw new Error('Missing entry capability')
@@ -434,7 +779,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         s.params.source = await s.owner.recoverySource(groupID)
         expect(await run(s)).toEqual(destination)
-        expect(s.hooks()).toBe(1)
+        await expect.poll(s.hooks).toBe(1)
         expect(await groups.loadState(key)).toMatchObject({ deleted: true })
         expect(await groups.loadState(destination)).toMatchObject({
           version: 1,
@@ -697,12 +1042,12 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('switch mid-write rollback', async () => {
+    test('switch mid-write rollback runs no teardown', async () => {
       const s = await setup()
       try {
         s.fixture.armWorkFault(s.params.write.mutationID, 'after-first-write')
         await unchanged(s)
-        expect(s.hooks()).toBe(1)
+        expect(s.hooks()).toBe(0)
         expect(await run(s)).toEqual(destination)
       } finally {
         await s.fixture.close()
@@ -721,7 +1066,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         expect(await run(s)).toEqual(destination)
         s.params.write.mutationID = 'different-replay-mutation'
         expect(await run(s)).toEqual(destination)
-        expect(s.hooks()).toBe(1)
+        await expect.poll(s.hooks).toBe(1)
         expect(s.fixture.restoreCount(groupID)).toBe(restores)
         expect(await s.fixture.inspectRows()).toEqual(before)
         s.params.proof = { ...s.params.proof, payloadDigest: 'different' }
@@ -787,7 +1132,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         await unchanged(s, 'RegistrySourceMovedError')
         expect(await control.load()).toEqual(before)
         expect(await control.lastMutation()).toBe(s.params.write.mutationID)
-        expect(s.hooks()).toBe(1)
+        expect(s.hooks()).toBe(0)
       } finally {
         await s.fixture.close()
       }
@@ -930,12 +1275,12 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('competing switches cannot undo winner fence', async () => {
+    test('competing switches cannot undo winner preparation fence', async () => {
       const s = await setup()
       const entered = deferred<void>()
       const released = deferred<void>()
       try {
-        s.access.onRetire(async () => {
+        registryFixtureRetirement(s.owner).onPrepared(key, async () => {
           entered.resolve()
           await released.promise
         })
@@ -1011,7 +1356,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(settled).toEqual({ value: destination })
             expect(await replay).toEqual({ value: destination })
             expect(changes).toEqual([null])
-            expect(s.hooks()).toBe(1)
+            await expect.poll(s.hooks).toBe(1)
           } else {
             expect(settled).toHaveProperty('error')
             expect(await s.fixture.inspectRows()).toEqual(before)
@@ -1020,9 +1365,9 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(await s.access.read().then((snapshot) => snapshot.source.key.groupID)).toBe(
               groupID,
             )
-            expect(s.hooks()).toBe(1)
+            expect(s.hooks()).toBe(0)
             expect(await run(s)).toEqual(destination)
-            expect(s.hooks()).toBe(2)
+            await expect.poll(s.hooks).toBe(1)
           }
         } finally {
           await s.fixture.close()

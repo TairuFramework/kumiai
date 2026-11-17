@@ -128,6 +128,7 @@ export type RegistryRowSetup = {
   manualRecoveries?: Array<ManualRecoveryRecord>
 }
 export type RegistryFixture = Omit<RegistryFixtureBase, 'reopen'> & {
+  onRetirePrepared(key: GroupKey, hook: () => Promise<void>): () => void
   resolveRecoverySwitch: RegistryRecoveryCoordinator['resolveRecoverySwitch']
   manageRecoveryCandidate: typeof manageRecoveryCandidate
   registry: GroupHandleRegistry
@@ -755,6 +756,7 @@ async function assemble(
       return history
     },
     manageRecoveryCandidate,
+    onRetirePrepared: (key, hook) => registryRetirement(fixture.registry).onPrepared(key, hook),
     resolveRecoverySwitch: (record) =>
       registryRecoveryCoordinator(fixture.registry).resolveRecoverySwitch(record),
     async confirmedRecovery(sourceKey, options) {

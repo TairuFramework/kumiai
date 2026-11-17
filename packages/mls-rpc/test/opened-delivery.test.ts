@@ -1308,7 +1308,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           }),
         })
         const detach = binding.attach(env.context, {
-          prepare: async () => ({ remaining: 0 }),
+          prepare: () => lane.prepareOpenedDrain(),
           handoff: () => lane.handoffOpened(),
           completed: (id) => lane.acknowledgeOpened(id),
           deliver: async () => {

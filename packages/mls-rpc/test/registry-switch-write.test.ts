@@ -334,8 +334,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const settlements = new Set<'committed' | 'rolled-back'>()
         const retirement = registryRetirement(s.owner)
         const begin = retirement.beginRetirement.bind(retirement)
-        const settlement = vi.spyOn(retirement, 'beginRetirement').mockImplementation((key) => {
-          const attempt = begin(key)
+        const settlement = vi.spyOn(retirement, 'beginRetirement').mockImplementation((...args) => {
+          const attempt = begin(...args)
           const settle = attempt.settle.bind(attempt)
           attempt.settle = (outcome) => {
             settlements.add(outcome)
@@ -1223,7 +1223,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('suspended retirement hook blocks destination writes', async () => {
+    test('suspended retirement hook runs after release while the switch commits', async () => {
       const s = await setup(mode)
       const entered = deferred<void>()
       const released = deferred<void>()
@@ -1236,15 +1236,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           await released.promise
         })
         const operation = s.run()
-        await Promise.race([
-          entered.promise,
-          operation.then(() => {
-            throw new Error('Switch completed before drain')
-          }),
-        ])
-        expect(await s.fixture.device.groups.loadState(destination)).toBeNull()
-        released.resolve()
+        await entered.promise
         await expect(operation).resolves.toEqual(destination)
+        expect(await s.fixture.device.groups.loadState(destination)).toMatchObject({
+          deleted: false,
+        })
+        // Cleanup holds no owner slot.
+        expect((await s.owner.access(groupID)).key).toEqual(destination)
+        released.resolve()
       } finally {
         released.resolve()
         await s.fixture.close()

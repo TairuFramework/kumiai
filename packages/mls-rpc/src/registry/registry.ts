@@ -32,6 +32,7 @@ import {
   handoffStoredOpened,
   joinStoredOpened,
   prepareStoredOpened,
+  releaseRegistryRetainedIngress,
   storedOpenedDeliveryContext,
 } from '../opened-delivery.js'
 import {
@@ -93,6 +94,7 @@ import {
 } from './safety.js'
 import { createRegistrySeed } from './seed.js'
 import { readRecoverySource } from './source.js'
+import { SourceCleanup, type TeardownLedger } from './source-cleanup.js'
 import { copyControlCommands } from './source-control-commands.js'
 import { registerSourceLoader, sourceCryptoScope } from './source-crypto-commands.js'
 import {
@@ -824,7 +826,29 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
       unsubscribe()
     }
   }
+  const ledgers = new Set<TeardownLedger>()
+  const cleanupScheduling = new SourceCleanup()
   const retirement = createRegistryRetirement({
+    ledgers,
+    schedule: (ledger) => cleanupScheduling.schedule(ledger),
+    finished: (key) => releaseRegistryRetainedIngress(registry, key),
+    async prepare(key) {
+      publishSwitchBlock(key.groupID, await readSwitchBlock(key))
+      const lifetime = await capability.read(key.groupID, (reads) => reads.lifetime())
+      for (
+        let incarnation = 1;
+        incarnation <= Math.min(lifetime?.latestIncarnation ?? key.incarnation, key.incarnation);
+        incarnation++
+      )
+        await finaliseAppSettlementsResult({
+          persistence: persistence.groups,
+          key: { groupID: key.groupID, incarnation },
+        })
+      await prepareStoredOpened(registryBinding, key)
+      const block = await readSwitchBlock(key)
+      publishSwitchBlock(key.groupID, block)
+      return { remaining: block?.pending ?? 0 }
+    },
     slot: groupSlot,
     assertEntry: assertLifecycleEntry,
     handoff: (key) => handoffStoredOpened(registryBinding, key),
@@ -1087,7 +1111,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     retirement.assertAvailable(key.groupID)
     await start()
     const slot = groupSlot(key.groupID)
-    const attempt = retirement.beginRetirement(key)
+    let attempt = retirement.beginRetirement(key)
     let unknown = false
     let stopObservation = () => {}
     function settle(outcome: 'committed' | 'rolled-back'): void {
@@ -1096,6 +1120,10 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     }
     try {
       for (let round = 0; round < 3; round++) {
+        if (round !== 0) {
+          attempt.settle('rolled-back')
+          attempt = retirement.beginRetirement(key)
+        }
         await attempt.drain()
         await retirement.drainOpened(key)
         await afterDrain?.()
@@ -1167,6 +1195,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
         // Adapter calls may use device roots. Drain them before acquiring any owner.
         await Promise.allSettled([
           cleanup.stop(),
+          cleanupScheduling.stop(),
           ...(starting === null ? [] : [starting]),
           ...inflight,
         ])
@@ -1180,7 +1209,13 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
             const attempt = slot.retirement?.attempt ?? retirement.beginRetirement(key)
             try {
               try {
-                await attempt.drain({ opened: false })
+                try {
+                  await attempt.drain({ opened: false })
+                } catch (error) {
+                  await retirement.finish(attempt).catch(() => {})
+                  throw error
+                }
+                await retirement.finish(attempt)
               } finally {
                 // Even a rejecting hook may have submitted completion work.
                 await capability.read(groupID, async () => {})
@@ -1190,14 +1225,25 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
             }
           }),
         )
-        const rejected = results.filter((result) => result.status === 'rejected')
-        if (rejected.length === 1) throw rejected[0]?.reason
-        if (rejected.length > 1)
-          throw new AggregateError(
-            rejected.map((result) => result.reason),
-            'Registry disposal failed',
+        try {
+          results.push(...(await Promise.allSettled([...ledgers].map((ledger) => ledger.finish()))))
+        } finally {
+          // Retired hooks can enqueue completion work after the active owner's drain.
+          results.push(
+            ...(await Promise.allSettled(
+              [...slots.keys()].map((groupID) => capability.read(groupID, async () => {})),
+            )),
           )
+        }
+        const failures = [
+          ...new Set(
+            results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : [])),
+          ),
+        ]
+        if (failures.length === 1) throw failures[0]
+        if (failures.length > 1) throw new AggregateError(failures, 'Registry disposal failed')
       } finally {
+        releaseRegistryRetainedIngress(registry)
         disposed = true
         for (const unsubscribe of observers) unsubscribe()
         observers.clear()

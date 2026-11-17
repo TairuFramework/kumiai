@@ -504,3 +504,15 @@ export function assertClosingMetadata(
   )
     conflict('Closing admission metadata requires frozen state')
 }
+
+export function afterClosingRelease(closing: ClosingMutation, fn: () => void): void {
+  const frozen = tokens.get(closing)
+  if (frozen === undefined) throw new PersistencePhaseError('Unknown closing mutation')
+  frozen.entry.afterRelease(fn)
+}
+
+export function onClosingSubmit(closing: ClosingMutation, close: () => void): void {
+  const frozen = tokens.get(closing)
+  if (frozen === undefined) throw new PersistencePhaseError('Unknown closing mutation')
+  frozen.entry.onSubmit({ close })
+}
