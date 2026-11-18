@@ -1,5 +1,5 @@
 import type { SubmitHook, TransactionWriteOutcome } from '@kumiai/rpc'
-import { defer, getRetryDelay } from '@sozai/async'
+import { defer, getRetryDelay, sleep } from '@sozai/async'
 
 import { registerMemoryFaults } from './memory-faults.js'
 import {
@@ -232,9 +232,7 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
         }
         release()
         if (!failed) return
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, delay)
-        })
+        await sleep(delay)
         delay = getRetryDelay(
           {
             maxAttempts: 1,

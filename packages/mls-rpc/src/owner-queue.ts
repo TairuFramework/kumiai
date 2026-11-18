@@ -1,5 +1,5 @@
 import type { SubmitHook } from '@kumiai/rpc'
-import { defer, toPromise } from '@sozai/async'
+import { defer, getRetryDelay, toPromise } from '@sozai/async'
 
 import {
   GroupStateConflictError,
@@ -644,7 +644,18 @@ export function createOwnerQueues(options?: {
               } catch {
                 assertRunning()
                 await delay(milliseconds)
-                milliseconds = Math.min(milliseconds * 2, 15000)
+                milliseconds = getRetryDelay(
+                  {
+                    maxAttempts: 1,
+                    backoff: {
+                      initialMs: milliseconds,
+                      multiplier: 2,
+                      maxMs: 15_000,
+                      jitter: false,
+                    },
+                  },
+                  2,
+                )
                 continue
               }
               assertRunning()

@@ -1058,6 +1058,45 @@ test('save rollback retries have backoff and a finite attempt bound', async () =
   }
 })
 
+test.each(['fake', 'real'] as const)(
+  'save retry yields to other work with %s timers',
+  async (timers) => {
+    const host = await setup()
+    if (timers === 'fake') vi.useFakeTimers()
+    try {
+      const order: Array<string> = []
+      const first = defer<void>()
+      const failure = new ControlWriteNotCommittedError('rollback')
+      const preparing = host
+        .make(async () => {
+          order.push('attempt')
+          if (order.length === 1) {
+            first.resolve()
+            throw failure
+          }
+          throw new TypeError('stop retry')
+        })
+        .prepareBuild(intent, host.frame)
+        .catch((error: unknown) => error)
+      await first.promise
+      await new Promise<void>((resolve) => {
+        setTimeout(() => {
+          order.push('other work')
+          resolve()
+        }, 0)
+        if (timers === 'fake') void vi.advanceTimersByTimeAsync(0)
+      })
+      expect(order).toEqual(['attempt', 'other work'])
+      if (timers === 'fake') await vi.advanceTimersByTimeAsync(100)
+      expect(await preparing).toBeInstanceOf(TypeError)
+      expect(order).toEqual(['attempt', 'other work', 'attempt'])
+      if (timers === 'fake') expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
 test('malformed journal surfaces before entering a transition', async () => {
   const host = await setup()
   const slot = await host.slot()

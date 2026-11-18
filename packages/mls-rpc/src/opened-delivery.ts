@@ -10,6 +10,7 @@ import {
   requireOpenedDeliveryContext,
   sortPendingAppFrames,
 } from '@kumiai/rpc'
+import { getRetryDelay } from '@sozai/async'
 
 import { coordinatorBinding, type EntryCapability, entryCapability } from './entry-capability.js'
 import { handlerCompletionForEntry } from './handler-completion.js'
@@ -231,7 +232,18 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
                 } catch {
                   assertHealthy(capability)
                   await pauseOpenedRetry(completionDelay, capability.failureSignal)
-                  completionDelay = Math.min(completionDelay * 2, 15000)
+                  completionDelay = getRetryDelay(
+                    {
+                      maxAttempts: 1,
+                      backoff: {
+                        initialMs: completionDelay,
+                        multiplier: 2,
+                        maxMs: 15_000,
+                        jitter: false,
+                      },
+                    },
+                    2,
+                  )
                 }
               }
               return true
@@ -241,7 +253,13 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
           } catch {
             assertHealthy(capability)
             await pauseOpenedRetry(delay, capability.failureSignal)
-            delay = Math.min(delay * 2, 15000)
+            delay = getRetryDelay(
+              {
+                maxAttempts: 1,
+                backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+              },
+              2,
+            )
           }
         }
       }),

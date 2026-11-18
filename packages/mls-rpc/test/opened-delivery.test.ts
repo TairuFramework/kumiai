@@ -360,25 +360,34 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       await env.fixture.close()
     })
 
-    test('rejected handler never completes its pending record', async () => {
-      const env = await setup(mode, supplied)
-      const saved = env.record('retry')
-      await env.plant([saved])
-      let allowed = false
-      let calls = 0
-      const drain = env.drain(async (record) => {
-        calls++
-        expect(record).toEqual(saved)
-        if (!allowed) throw new Error('handler refused')
-      })
-      await vi.waitFor(() => expect(calls).toBe(1))
-      expect(await env.pending()).toEqual([saved])
-      allowed = true
-      await drain
-      expect(calls).toBe(2)
-      expect(await env.pending()).toEqual([])
-      await env.fixture.close()
-    })
+    test.each(['fake', 'real'] as const)(
+      'rejected handler never completes its pending record with %s timers',
+      async (timers) => {
+        const env = await setup(mode, supplied)
+        const saved = env.record('retry')
+        await env.plant([saved])
+        if (timers === 'fake') vi.useFakeTimers()
+        try {
+          let allowed = false
+          let calls = 0
+          const drain = env.drain(async (record) => {
+            calls++
+            expect(record).toEqual(saved)
+            if (!allowed) throw new Error('handler refused')
+          })
+          await vi.waitFor(() => expect(calls).toBe(1))
+          expect(await env.pending()).toEqual([saved])
+          allowed = true
+          if (timers === 'fake') await vi.advanceTimersByTimeAsync(100)
+          await drain
+          expect(calls).toBe(2)
+          expect(await env.pending()).toEqual([])
+        } finally {
+          vi.useRealTimers()
+          await env.fixture.close()
+        }
+      },
+    )
 
     test('unknown protocol blocks without deleting or fetching', async () => {
       const env = await setup(mode, supplied)

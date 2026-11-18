@@ -28,7 +28,7 @@ import {
   StorageOutcomeUnknownError,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { getRetryDelay } from '@sozai/async'
+import { getRetryDelay, sleep } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 import { ciphersuites } from 'ts-mls'
@@ -505,7 +505,7 @@ export function createStandaloneControlBuildPort(
           )
             throw error
           if (attempts >= 8) throw error
-          await new Promise<void>((resolve) => setTimeout(resolve, delay))
+          await sleep(delay)
           delay = getRetryDelay(
             {
               maxAttempts: 1,

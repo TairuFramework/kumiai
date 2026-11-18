@@ -846,6 +846,42 @@ test('retries barrier faults outside transactions with capped backoff while B pr
   }
 })
 
+test.each(['fake', 'real'] as const)(
+  'barrier retry releases ownership with %s timers',
+  async (timers) => {
+    if (timers === 'fake') vi.useFakeTimers()
+    try {
+      const db = createMemoryTransaction({ rows: {} })
+      const faults = memoryFaults(db)
+      const fault = faults.rejectCommitPending()
+      await expect(db.transact(scope, async () => {})).rejects.toMatchObject({
+        name: 'StorageOutcomeUnknownError',
+      })
+      faults.failNext('status-read')
+      let completed = false
+      const barrier = db.completionBarrier(scope).then(() => {
+        completed = true
+      })
+      await fault.barrierWaiting
+      await fault.finish('rollback')
+      if (timers === 'fake') await vi.advanceTimersByTimeAsync(0)
+      await db.transact(otherScope, async () => {})
+      expect(completed).toBe(false)
+      if (timers === 'fake') {
+        expect(vi.getTimerCount()).toBe(1)
+        await vi.advanceTimersByTimeAsync(99)
+        expect(completed).toBe(false)
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      await barrier
+      expect(completed).toBe(true)
+      if (timers === 'fake') expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  },
+)
+
 test('pins the declared scope even when the caller mutates its input', async () => {
   const db = createMemoryTransaction({ rows: {} })
   const declared = { ...scope }

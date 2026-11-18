@@ -194,6 +194,46 @@ const sites = [
     formula: 'Math.min(backoff * 2, 15_000)',
     expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
   },
+  {
+    file: 'registry/source-cleanup.ts',
+    site: 0,
+    binding: 'delay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    formula: 'Math.min(delay * 2, 15000)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+  },
+  {
+    file: 'owner-queue.ts',
+    site: 0,
+    binding: 'milliseconds',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    formula: 'Math.min(milliseconds * 2, 15000)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+  },
+  {
+    file: 'opened-delivery.ts',
+    site: 0,
+    binding: 'completionDelay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    formula: 'Math.min(completionDelay * 2, 15000)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+  },
+  {
+    file: 'opened-delivery.ts',
+    site: 1,
+    binding: 'delay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    formula: 'Math.min(delay * 2, 15000)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+  },
 ]
 
 test.each(sites)('$file arithmetic site $site (cap $cap)', (site) => {
@@ -218,3 +258,13 @@ test.each(sites)('$file arithmetic site $site (cap $cap)', (site) => {
     value = actual
   }
 })
+
+test.each([...new Set(sites.map((site) => site.file))])(
+  '%s pins every retry expression',
+  (file) => {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
+    expect([...source.matchAll(/getRetryDelay\(/g)]).toHaveLength(
+      sites.filter((site) => site.file === file).length,
+    )
+  },
+)

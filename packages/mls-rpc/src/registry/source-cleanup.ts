@@ -1,4 +1,4 @@
-import { defer } from '@sozai/async'
+import { defer, getRetryDelay } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import type { GroupKey } from '../persistence-types.js'
@@ -95,7 +95,16 @@ export class SourceCleanup {
             ledger,
             setTimeout(() => {
               this.#timers.delete(ledger)
-              this.#run(ledger, Math.min(delay * 2, 15_000))
+              this.#run(
+                ledger,
+                getRetryDelay(
+                  {
+                    maxAttempts: 1,
+                    backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+                  },
+                  2,
+                ),
+              )
             }, delay),
           )
         },

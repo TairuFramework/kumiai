@@ -144,17 +144,7 @@ const sites = [
     formula:
       'Math.min(\n      recoveryBackoff * 2,\n      mls?.capturedRecovery === undefined ? 60_000 : 15_000,\n    )',
     expected: [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000],
-  },
-  {
-    file: 'peer.ts',
-    site: 3,
-    binding: 'recoveryBackoff',
-    initial: 1000,
-    cap: 15000,
-    counted: false,
-    formula:
-      'Math.min(\n      recoveryBackoff * 2,\n      mls?.capturedRecovery === undefined ? 60_000 : 15_000,\n    )',
-    expected: [1000, 2000, 4000, 8000, 15000, 15000],
+    capturedExpected: [1000, 2000, 4000, 8000, 15000, 15000],
   },
   {
     file: 'peer.ts',
@@ -322,21 +312,39 @@ test.each(sites)('$file arithmetic site $site (cap $cap)', (site) => {
   const source = readFileSync(new URL(`../src/${site.file}`, import.meta.url), 'utf8')
   const expression = expressions(source)[site.site]
   if (expression === undefined) throw new Error('Missing backoff expression')
-  let value = site.initial
-  for (const [attempt, expected] of site.expected.entries()) {
-    const context: Record<string, unknown> = {
-      getRetryDelay,
-      APP_CONTINUATION_BACKOFF_MAX_MS: 1000,
-      mls: site.cap === 15000 ? { capturedRecovery: {} } : {},
+  const variants = [
+    { cap: site.cap, expected: site.expected },
+    ...(site.capturedExpected === undefined
+      ? []
+      : [{ cap: 15000, expected: site.capturedExpected }]),
+  ]
+  for (const variant of variants) {
+    let value = site.initial
+    for (const [attempt, expected] of variant.expected.entries()) {
+      const context: Record<string, unknown> = {
+        getRetryDelay,
+        APP_CONTINUATION_BACKOFF_MAX_MS: 1000,
+        mls: variant.cap === 15000 ? { capturedRecovery: {} } : {},
+      }
+      const input = site.counted ? attempt : value
+      const [object, property] = site.binding.split('.')
+      if (object === undefined) throw new Error('Missing backoff binding')
+      context[object] = property === undefined ? input : { [property]: input }
+      const actual = site.counted || attempt > 0 ? runInNewContext(expression, context) : value
+      const original = site.counted || attempt > 0 ? runInNewContext(site.formula, context) : value
+      expect(original, `original attempt ${attempt}`).toBe(expected)
+      expect(actual, `production attempt ${attempt}`).toBe(expected)
+      value = actual
     }
-    const input = site.counted ? attempt : value
-    const [object, property] = site.binding.split('.')
-    if (object === undefined) throw new Error('Missing backoff binding')
-    context[object] = property === undefined ? input : { [property]: input }
-    const actual = site.counted || attempt > 0 ? runInNewContext(expression, context) : value
-    const original = site.counted || attempt > 0 ? runInNewContext(site.formula, context) : value
-    expect(original, `original attempt ${attempt}`).toBe(expected)
-    expect(actual, `production attempt ${attempt}`).toBe(expected)
-    value = actual
   }
 })
+
+test.each([...new Set(sites.map((site) => site.file))])(
+  '%s pins every retry expression',
+  (file) => {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
+    expect([...source.matchAll(/getRetryDelay\(/g)]).toHaveLength(
+      sites.filter((site) => site.file === file).length,
+    )
+  },
+)
