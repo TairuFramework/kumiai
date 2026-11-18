@@ -125,17 +125,26 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
     (event) => event.kind === 'published',
   )?.topicID
   if (topicID === undefined) throw new Error('Missing retained app topic')
-  let allowance = 0
   const connect = s.hub.connect.bind(s.hub)
+  let latestConnection: ReturnType<typeof connect> | undefined
+  let allowedConnection: ReturnType<typeof connect> | undefined
+  let firstPagePosition: string | undefined
+  let firstPageOnly = true
   vi.spyOn(s.hub, 'connect').mockImplementation((identity, options) => {
     const connection = connect(identity, options)
     if (identity.id === s.bob.identity.id) {
+      latestConnection = connection
       const fetch = connection.fetchTopic.bind(connection)
       vi.spyOn(connection, 'fetchTopic').mockImplementation((request) => {
         if (request.topicID === topicID) {
-          if (allowance === 0) return Promise.reject(new Error('HTTP app fetch paused'))
-          allowance--
-          return fetch({ ...request, limit: 1 })
+          // Drain staging and the ordinary delivery walk may both need this prefix.
+          // Bound the permitted page, rather than spending a shared request counter.
+          if (connection !== allowedConnection || (firstPageOnly && request.after != null))
+            return Promise.reject(new Error('HTTP app fetch paused'))
+          return fetch({ ...request, limit: 1 }).then((page) => {
+            firstPagePosition ??= page.messages[0]?.sequenceID
+            return page
+          })
         }
         return fetch(request)
       })
@@ -156,6 +165,8 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
   expect((await bob.registry.access(groupID)).epoch()).toBe(s.epoch + RETAINED_EPOCHS_DEFAULT)
   expect(bob.received(groupID)).toEqual([])
   const heldEpoch = (await bob.registry.access(groupID)).epoch()
+  const retiredConnection = latestConnection
+  if (retiredConnection === undefined) throw new Error('Missing paused connection')
   await bob.dispose()
   bob = await s.member('bob', bob)
   owner = await bob.start(groupID)
@@ -163,7 +174,16 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
     timeout,
   })
   expect((await bob.registry.access(groupID)).epoch()).toBe(heldEpoch)
-  allowance = 1
+  allowedConnection = latestConnection
+  // An obsolete instance must not gain permission when the current instance resumes.
+  const retiredFetch = vi
+    .spyOn(retiredConnection.client, 'fetchTopic')
+    .mockRejectedValue(new Error('Retired request reached the wire'))
+  await expect(
+    retiredConnection.fetchTopic({ subscriberDID: bob.identity.id, topicID, limit: 1 }),
+  ).rejects.toThrow('HTTP app fetch paused')
+  expect(retiredFetch).not.toHaveBeenCalled()
+  retiredFetch.mockRestore()
   const paging = owner.peer()
   if (paging === null) throw new Error('Missing paging peer')
   await paging.retryAppDelivery()
@@ -176,6 +196,16 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
     },
     { timeout },
   )
+  if (allowedConnection === undefined || firstPagePosition === undefined)
+    throw new Error('Missing first-page response')
+  await expect(
+    allowedConnection.fetchTopic({
+      subscriberDID: bob.identity.id,
+      topicID,
+      after: firstPagePosition,
+      limit: 1,
+    }),
+  ).rejects.toThrow('HTTP app fetch paused')
   // Handler observation precedes the completion write that prevents replay after reconstruction.
   const pending = (await bob.registry.access(groupID)).pending
   await vi.waitFor(async () => expect(await pending.list()).toEqual([]), { timeout })
@@ -186,7 +216,8 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
   await vi.waitFor(() => expect(owner.status()).toMatchObject({ kind: 'pending-app-drain' }), {
     timeout,
   })
-  allowance = Number.POSITIVE_INFINITY
+  allowedConnection = latestConnection
+  firstPageOnly = false
   const resumed = owner.peer()
   if (resumed === null) throw new Error('Missing resumed peer')
   await resumed.retryAppDelivery()
