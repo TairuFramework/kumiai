@@ -8,7 +8,9 @@ import { encodeAppAAD } from '../src/app-aad.js'
 import * as appLaneModule from '../src/app-lane.js'
 import { createAppLane, frameID } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
+import * as hostBoundaryModule from '../src/host-boundary.js'
 import { createHubMux } from '../src/hub-mux.js'
+import { bindOpenedDelivery, type OpenedDeliveryBinding } from '../src/opened-delivery.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { testAppLaneParams } from './fixtures/app-lane.js'
@@ -474,4 +476,78 @@ describe('durable app lane hygiene', () => {
     await lane.deliver()
     expect(resumed).toHaveBeenCalledTimes(2)
   })
+})
+
+test('r1 drained cleanup: rejecting idle still releases, detaches and closes settlement', async () => {
+  const failure = new Error('dispose-time coverage save failed')
+  const pending = pendingStore()
+  const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob', pending })
+  if (crypto.pending === undefined) throw new Error('Missing pending store')
+  const sources = new Set<Parameters<OpenedDeliveryBinding['attach']>[1]>()
+  const detached = vi.fn()
+  bindOpenedDelivery(crypto.pending, {
+    key: { groupID: 'memory-group', incarnation: 1 },
+    list: async () => [],
+    complete: async () => {},
+    claim: async (_record, invoke) => {
+      await invoke()
+      return true
+    },
+    attach: (_context, source) => {
+      sources.add(source)
+      return () => {
+        detached()
+        sources.delete(source)
+      }
+    },
+  })
+  const boundaries: Array<ReturnType<typeof hostBoundaryModule.createHostBoundary>> = []
+  const createBoundary = hostBoundaryModule.createHostBoundary
+  const boundaryFactory = vi
+    .spyOn(hostBoundaryModule, 'createHostBoundary')
+    .mockImplementation(() => {
+      const boundary = createBoundary()
+      vi.spyOn(boundary, 'close')
+      boundaries.push(boundary)
+      return boundary
+    })
+  let lane: ReturnType<typeof createAppLane> | undefined
+  const create = appLaneModule.createAppLane
+  const factory = vi.spyOn(appLaneModule, 'createAppLane').mockImplementation((params) => {
+    lane = create(params)
+    return lane
+  })
+  const member = makeMLSPeer(new DurableFakeHub(), 'bob', new Uint8Array(32).fill(21), {
+    crypto,
+    handlers: { 'chat/posted': async () => {} },
+  })
+  try {
+    await member.peer.replay()
+    if (lane === undefined) throw new Error('Missing lane')
+    expect(sources.size).toBe(1)
+    const completed = vi.spyOn(lane, 'acknowledgeOpened')
+    const released = vi.spyOn(lane, 'releaseOpened')
+    const idle = vi
+      .spyOn(lane, 'idle')
+      .mockRejectedValue(new Error('cleanup idle also failed'))
+      .mockRejectedValueOnce(failure)
+    await member.peer.dispose()
+    await expect(member.peer.drained()).rejects.toBe(failure)
+    expect(released).toHaveBeenCalledTimes(1)
+    expect(detached).toHaveBeenCalledTimes(1)
+    const settlement = boundaries[1]
+    if (settlement === undefined) throw new Error('Missing settlement boundary')
+    expect(settlement.close).toHaveBeenCalledTimes(1)
+    expect(() => settlement.wrap(pending).list()).toThrow('Host boundary is closed')
+    // A later storage completion enumerates attached sources; the disposed peer is gone.
+    await Promise.all([...sources].map((source) => source.completed('completed-after-drain')))
+    expect(completed).not.toHaveBeenCalled()
+    idle.mockRestore()
+  } finally {
+    vi.restoreAllMocks()
+    await member.peer.dispose()
+    await member.peer.drained()
+    factory.mockRestore()
+    boundaryFactory.mockRestore()
+  }
 })

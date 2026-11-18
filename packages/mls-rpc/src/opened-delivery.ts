@@ -245,6 +245,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
         let retryRecord: PendingAppFrame | undefined
         for (;;) {
           assertHealthy(capability)
+          retryRecord = undefined
           try {
             const delivered = await serial(state, protocol, async () => {
               const pending = await capability.read(key.groupID, (reads) =>
@@ -255,6 +256,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
               )
               if (record === undefined) {
                 resumed(protocol, retryRecord)
+                retryRecord = undefined
                 return false
               }
               retryRecord = record
@@ -298,6 +300,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
                 }
               }
               resumed(protocol, record)
+              retryRecord = undefined
               return true
             })
             if (!delivered) return
@@ -328,6 +331,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
     },
     (error: unknown) => {
       for (const reject of state.waiters) reject(error)
+      state.errors.clear()
       state.drain = undefined
     },
   )

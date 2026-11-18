@@ -364,7 +364,7 @@ test('later frame after a finite skip opens a new obligation', async () => {
   await skip(f.member.peer)
   expect((await f.store.exemptions(f.key)).at(-1)?.scope).toMatchObject({
     kind: 'topics',
-    topics: [{ after: null, targetHead: '006' }],
+    topics: [{ after: '005', targetHead: '006' }],
   })
 })
 

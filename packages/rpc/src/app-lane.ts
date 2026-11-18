@@ -352,7 +352,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (pending !== undefined) records?.delete(pending)
       if (records?.size === 0) pendingByTopic.delete(record.frame.topicID)
     }
-    pendingByID.delete(record.frame.id)
+    if (pendingByID.delete(record.frame.id)) deliveryResumed(record)
     restoredIDs.delete(record.frame.id)
     fixedWalkExemptIDs.delete(record.frame.id)
   }

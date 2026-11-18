@@ -2097,3 +2097,89 @@ for (const fault of ['dispatch', 'source completion'] as const) {
     }
   })
 }
+
+test('r1 stored attribution: failures after resume never name the completed record', async () => {
+  const env = await setup('double', false, 'peer factory')
+  const first = env.record('r1-first', 'chat', 4, 'B')
+  const second = env.record('r1-second', 'chat', 4, 'C')
+  await env.plant([first, second])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (binding === undefined) throw new Error('Missing opened binding')
+  const readFailure = new Error('protocol read failed after resume')
+  const recordFailure = new Error('second record dispatch failed')
+  let failRead = false
+  let recover = false
+  const read = env.capability.read
+  env.capability.read = async (...args) => {
+    if (failRead) {
+      failRead = false
+      throw readFailure
+    }
+    return read(...args)
+  }
+  const stalled = vi.fn()
+  const resumed = vi.fn()
+  const deliver = async (record: PendingAppFrame) => {
+    if (record.frame.id === second.frame.id && !recover) throw recordFailure
+  }
+  const detach = binding.attach(env.context, {
+    prepare: async () => ({ remaining: 0 }),
+    handoff: async () => {},
+    deliver,
+    completed: async () => {},
+    stalled,
+    resumed: (record) => {
+      resumed(record)
+      if (record.frame.id === first.frame.id) failRead = true
+    },
+  })
+  const joining = env.drain(deliver).then(
+    () => null,
+    (error: unknown) => error,
+  )
+  try {
+    expect(await joining).toBe(readFailure)
+    await vi.waitFor(() => expect(stalled).toHaveBeenCalledWith(second, recordFailure))
+    expect(stalled.mock.calls.every(([record]) => record.frame.id === second.frame.id)).toBe(true)
+    expect(
+      resumed.mock.calls.filter(([record]) => record.frame.id === first.frame.id),
+    ).toHaveLength(1)
+    recover = true
+    await vi.waitFor(() => env.drain(deliver), { timeout: 3000 })
+    expect(await env.pending()).toEqual([])
+  } finally {
+    recover = true
+    env.capability.read = read
+    detach()
+    await vi.waitFor(() => env.drain(deliver), { timeout: 3000 })
+    await env.fixture.close()
+  }
+})
+
+test('r1 minor 3: a cancelled worker drops errors before a new join', async () => {
+  const env = await setup('double', false, 'peer factory')
+  await env.plant([env.record('cancelled-run')])
+  const originalSignal = env.capability.failureSignal
+  const stop = new AbortController()
+  env.capability.failureSignal = stop.signal
+  const failure = new Error('delivery unavailable before cancellation')
+  let recover = false
+  const deliver = async () => {
+    if (!recover) throw failure
+  }
+  try {
+    await expect(env.drain(deliver)).rejects.toBe(failure)
+    stop.abort(new Error('worker cancelled'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    env.capability.failureSignal = originalSignal
+    recover = true
+    await expect(env.drain(deliver)).resolves.toBeUndefined()
+    expect(await env.pending()).toEqual([])
+  } finally {
+    recover = true
+    env.capability.failureSignal = originalSignal
+    await vi.waitFor(() => env.drain(deliver))
+    await env.fixture.close()
+  }
+})

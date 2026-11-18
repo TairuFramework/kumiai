@@ -6,7 +6,10 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
-import { registerAppCompletionCoverage } from '../src/app-completion-coverage.js'
+import {
+  type AppCompletionCoverageSource,
+  registerAppCompletionCoverage,
+} from '../src/app-completion-coverage.js'
 import * as appFrame from '../src/app-frame.js'
 import {
   type AppDeliveryResumed,
@@ -34,6 +37,7 @@ function fixture(
   options: {
     onAnchorRead?: () => void
     coverageAdvance?: () => Promise<void>
+    captureCoverage?: (source: AppCompletionCoverageSource) => void
     safetyHold?: () => SafetyHold
     segments?: boolean
     claim?: (record: PendingAppFrame, invoke: () => Promise<void>) => Promise<boolean>
@@ -134,11 +138,11 @@ function fixture(
     }),
     deliveryWalk: walk,
   }
-  if (options.coverageAdvance !== undefined)
-    registerAppCompletionCoverage(laneParams.completion, () => ({
-      advance: options.coverageAdvance as () => Promise<void>,
-      unbind() {},
-    }))
+  if (options.coverageAdvance !== undefined || options.captureCoverage !== undefined)
+    registerAppCompletionCoverage(laneParams.completion, (source) => {
+      options.captureCoverage?.(source)
+      return { advance: options.coverageAdvance ?? (async () => {}), unbind() {} }
+    })
   const lane = createAppLane(laneParams)
   onTestFinished(() => lane.dispose())
   const senders = new Map<number, ReturnType<typeof createFakeCrypto>>()
@@ -1218,4 +1222,36 @@ test('blind I3 live completion: a failed cursor save retains its retry and clear
   await expect(f.lane.idle()).resolves.toBeUndefined()
   expect(handler).toHaveBeenCalledTimes(1)
   expect(f.rows.size).toBe(0)
+})
+
+test('r1 cold completion: removing a previously failed record clears its error and stall', async () => {
+  let coverage: AppCompletionCoverageSource | undefined
+  const failure = new Error('live handler unavailable')
+  const stalled = vi.fn()
+  const resumed = vi.fn()
+  const f = fixture({
+    captureCoverage: (source) => {
+      coverage = source
+    },
+    claim: async () => {
+      throw failure
+    },
+    onAppDeliveryStalled: stalled,
+    onAppDeliveryResumed: resumed,
+  })
+  const record = await f.stage(await f.make(1))
+  f.lane.stopOpening({ committed: true })
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(stalled).toHaveBeenCalledWith(expect.objectContaining({ error: failure }))
+  await expect(f.lane.completeOpened()).rejects.toBe(failure)
+  // Another owner commits canonical completion and notifies the live coverage participant.
+  f.rows.delete(record.frame.id)
+  if (coverage === undefined) throw new Error('Missing completion coverage participant')
+  coverage.committed([record.frame.id], [])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(f.lane.pendingRecords()).toEqual([])
+  expect(resumed).toHaveBeenCalledTimes(1)
+  await expect(f.lane.completeOpened()).resolves.toBeUndefined()
+  expect(stalled).toHaveBeenCalledTimes(1)
 })

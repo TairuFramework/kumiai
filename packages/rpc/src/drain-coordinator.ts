@@ -294,14 +294,14 @@ export function createDrainCoordinator(params: {
   const observationReason = () =>
     holder.budget.available() ? ('observation-lost' as const) : ('fetch-capacity' as const)
   let coverageHealth = health()
-  const refreshCoverageHealth = () => {
+  const refreshCoverageHealth = (coveredItem?: Progress) => {
     const next = health()
     if (next === coverageHealth) return
     coverageHealth = next
     for (const item of progress.values()) {
+      if (item === coveredItem) continue
       item.complete = false
       item.exempted = false
-      item.frontier = null
       item.targetHead = null
     }
   }
@@ -690,8 +690,9 @@ export function createDrainCoordinator(params: {
           reason('held')
           return
         }
-        // The completed traversal includes ingress observed during its fetches.
-        coverageHealth = health()
+        // Rebuild other obligations' head coverage after a mid-traversal pause.
+        // Their already traversed prefixes remain valid.
+        refreshCoverageHealth(item)
         item.prefixUnknown ||= result.prefixUnknown
         if ('frontier' in result) {
           item.frontier = result.frontier

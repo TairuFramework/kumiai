@@ -7460,31 +7460,40 @@ export function createGroupPeerWithControlWalk<
       }
       if (disposePromise == null)
         return Promise.reject(new Error('Call dispose() before drained()'))
-      return boundary
-        .drained(disposePromise)
-        .then(() => appLane.idle())
-        .then(() => commitTail)
-        .then(async () => {
+      return boundary.drained(disposePromise).then(async () => {
+        let failure: { error: unknown } | undefined
+        try {
+          try {
+            await appLane.idle()
+          } catch (error) {
+            failure = { error }
+          }
+          await commitTail
           await internalDrain
           await Promise.allSettled([
             ...controlChecks,
             ...(controlPrerequisite === undefined ? [] : [controlPrerequisite]),
           ])
+          await logDelivery?.drained()
+        } catch (error) {
+          failure ??= { error }
+        } finally {
+          appLane.releaseOpened()
           try {
-            await logDelivery?.drained()
+            await appLane.idle()
+          } catch (error) {
+            failure ??= { error }
           } finally {
-            appLane.releaseOpened()
-            try {
-              await appLane.idle()
-            } finally {
-              // A disposed peer's opened waiter still observes later storage-only completions.
-              if (openedDrain === undefined) detachOpened?.()
-              else if (detachOpened !== undefined) void openedDrain.then(detachOpened, detachOpened)
-              settlementBoundary.close()
-              await settlementBoundary.drained(Promise.resolve())
-            }
+            // Successful opened waiters still observe later cold completions. Failed
+            // joins must detach now, even when a cached opened drain is pending.
+            if (failure !== undefined || openedDrain === undefined) detachOpened?.()
+            else if (detachOpened !== undefined) void openedDrain.then(detachOpened, detachOpened)
+            settlementBoundary.close()
+            await settlementBoundary.drained(Promise.resolve())
           }
-        })
+        }
+        if (failure !== undefined) throw failure.error
+      })
     },
     dispose: () => {
       try {

@@ -1910,3 +1910,75 @@ test('blind I2: capacity-paused drain stages retained bytes after storage recove
   expect(f.holder.entries()).toHaveLength(0)
   expect(f.context.validate(old, f.fenceContext)).toBe(false)
 })
+
+test.each(['budget', 'null-epoch'] as const)(
+  'r1 frontier: repeated %s health changes keep multi-page traversal bounded',
+  async (mode) => {
+    const f = await coordinatorFixture()
+    for (let n = 0; n < 630; n++) await f.append(1, f.topicID, 'alice', `frame ${n}`)
+    const fetch = vi.spyOn(f.hub, 'fetchTopic')
+    const attempt = traversalModule.runDrainAttempt
+    let changes = 0
+    vi.spyOn(traversalModule, 'runDrainAttempt').mockImplementation(async (params) => {
+      const result = await attempt(params)
+      // Exercise the next turn's health refresh, after saving this turn's prefix proof.
+      if (result.kind === 'continue' && changes < 6) {
+        const change = ++changes
+        setTimeout(() => {
+          if (mode === 'budget') {
+            f.holder.budget.charge(17 * 1024 * 1024)
+            expect(f.mux.observing()).toBe(false)
+            f.holder.budget.release(17 * 1024 * 1024)
+            expect(f.mux.observing()).toBe(true)
+          } else {
+            f.holder.add({
+              topicID: f.topicID,
+              logPosition: `junk-${change}`,
+              bytes: new Uint8Array([1, change]),
+            })
+          }
+        }, 0)
+      }
+      return result
+    })
+    vi.useFakeTimers()
+    f.coordinator.yielded(f.report)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(f.records.size).toBe(630)
+    expect(f.admit()).not.toBeNull()
+    expect(changes).toBe(6)
+    expect(
+      fetch.mock.calls.length,
+      'proved prefixes must not be fetched again',
+    ).toBeLessThanOrEqual(32)
+  },
+)
+
+test('r1 minor 1: a later topic health change refreshes earlier head coverage only', async () => {
+  const f = await coordinatorFixture()
+  await f.append()
+  await f.append(1, 'second-topic')
+  const segments = f.drainView.segments()
+  vi.spyOn(f.drainView, 'segments').mockReturnValue([
+    ...segments,
+    { anchorEpoch: 1, departedAt: null, topics: new Map([['chat', 'second-topic']]) },
+  ])
+  const fetch = f.hub.fetchTopic.bind(f.hub)
+  let changed = false
+  const calls = vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async (params) => {
+    const page = await fetch(params)
+    if (params.topicID === 'second-topic' && !changed) {
+      changed = true
+      f.holder.budget.charge(17 * 1024 * 1024)
+      f.holder.budget.release(17 * 1024 * 1024)
+    }
+    return page
+  })
+  vi.useFakeTimers()
+  f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(f.admit()).not.toBeNull()
+  expect(calls.mock.calls.filter(([params]) => params.topicID === f.topicID)).toHaveLength(2)
+  expect(calls.mock.calls.filter(([params]) => params.topicID === 'second-topic')).toHaveLength(1)
+})
