@@ -456,6 +456,7 @@ export {
 export { detectLeafAdmission, detectRosterChange } from './roster.js'
 export {
   type QuiesceLease,
+  quiesceAllowsWire,
   recordWireUse,
   requestWireUse,
   type SourceBinding,

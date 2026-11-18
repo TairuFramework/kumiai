@@ -19,6 +19,7 @@ import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js
 
 export async function startLeaseRotationPeer(params: {
   mode: 'real-mls' | 'double'
+  suspendControl?: true
   fixture: Awaited<ReturnType<typeof createRegistryFixture>>
   key: GroupKey
   outbox: AppOutbox
@@ -117,6 +118,7 @@ export async function startLeaseRotationPeer(params: {
       })
       const peerParams = {
         ...options,
+        suspendControl: params.suspendControl,
         openedDeliveryContext: options.openedDeliveryContext ?? params.openedDeliveryContext,
         hub: wire,
         onAppDrainAbandoned: params.onAppDrainAbandoned,

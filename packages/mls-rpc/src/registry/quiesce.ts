@@ -1,4 +1,10 @@
-import { type GroupKey, GroupQuiescedError, type QuiesceLease, type WireUse } from '@kumiai/rpc'
+import {
+  type GroupKey,
+  GroupQuiescedError,
+  type QuiesceLease,
+  quiesceAllowsWire,
+  type WireUse,
+} from '@kumiai/rpc'
 import { defer } from '@sozai/async'
 
 import type { AdmissionExecution } from './admission-configuration.js'
@@ -99,7 +105,7 @@ export function createSourceQuiesce(params: { beforeRefuse?: (key: GroupKey) => 
     },
     assertWire(key: GroupKey, use?: WireUse): void {
       const state = states.get(keyOf(key))
-      if (state?.wireClosed && use === undefined)
+      if (state?.wireClosed && !quiesceAllowsWire(use))
         throw new GroupQuiescedError(`Source quiesced for ${state.lease.transition}`, {
           key,
           released: state.released,

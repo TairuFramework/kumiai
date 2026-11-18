@@ -98,3 +98,5 @@ Expose `GroupPeer.drainSource(report)` and `DrainOutcome` for reversible source 
 Custom peer implementations register source-drain validation with `bindSourceDrainAdmission`. Standard peers register it automatically.
 
 Expose explicit source-unreadable and fence-retry detail reasons, and wake parked source drains directly when source work stops.
+
+Allow ordinary source peers to start with control suspended, preserving confirmed recovery records, app subscriptions and staged delivery. Refuse new control and app work while retaining the shared checkpoint and settlement wire allowlist.

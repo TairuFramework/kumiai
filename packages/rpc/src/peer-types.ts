@@ -267,6 +267,7 @@ export type GroupPeerParams<
   hub: LogHub
   retainedIngress?: RetainedIngress
   durableVersion?: DurableClock
+  suspendControl?: true
   sourceWire: SourceWireGate
   onSourceRevoked?: (error: Error) => void
   crypto: GroupCrypto

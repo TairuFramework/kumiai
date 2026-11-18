@@ -18,7 +18,6 @@ import {
 import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
-import type * as DrainModule from '../../rpc/lib/drain-coordinator.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { observeSourceClosure } from '../src/closing-preparation.js'
 import { createControlValidationPort } from '../src/control-validation.js'
@@ -33,19 +32,6 @@ import { destination, groupID, setupLiveSwitch, source } from './fixtures/live-s
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createPeerDouble } from './fixtures/peerDouble.js'
 import { createVersionedGroupPeer } from './fixtures/versioned-peer.js'
-
-const drainCoordinators = vi.hoisted(() => [] as Array<DrainModule.DrainCoordinator>)
-vi.mock('../../rpc/lib/drain-coordinator.js', async (original) => {
-  const module = await original<typeof DrainModule>()
-  return {
-    ...module,
-    createDrainCoordinator: (params: Parameters<typeof module.createDrainCoordinator>[0]) => {
-      const coordinator = module.createDrainCoordinator(params)
-      drainCoordinators.push(coordinator)
-      return coordinator
-    },
-  }
-})
 
 const { FakeHub } = (await import(
   new URL('../../rpc/test/fixtures/fake-hub.ts', import.meta.url).href
@@ -931,16 +917,12 @@ test.each(['revoked', 'removal-submitted'] as const)(
       evicted: [0, 1],
     }
     let result: unknown
-    let idle: { mockRestore(): void } | undefined
     const draining = s.peer.drainSource(report).then((value) => {
       result = value
       return value
     })
     try {
       await fetched.promise
-      const coordinator = drainCoordinators.at(-1)
-      if (coordinator === undefined) throw new Error('Missing coordinator')
-      idle = vi.spyOn(coordinator, 'retryNow').mockImplementation(() => {})
       if (event === 'revoked') s.revoke()
       else {
         const lifecycle = removalLifecycle(sourceDrainAdmission(s.peer))
@@ -955,7 +937,6 @@ test.each(['revoked', 'removal-submitted'] as const)(
         reason: 'fenced',
       })
     } finally {
-      idle?.mockRestore()
       vi.useRealTimers()
       fetch.resolve({ messages: [], head: null, oldest: null, gap: false })
       fetching.mockRestore()

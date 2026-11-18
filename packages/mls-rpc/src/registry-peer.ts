@@ -133,6 +133,8 @@ export type RegistryPeerOptions<TTx extends GroupTransaction = GroupTransaction>
   onRecovery?: (event: RecoveryEvent) => void | Promise<void>
   checkpoints: CheckpointService
   mls: GroupMLS
+  coldSource?: { confirmed: CapturedRejoinRecord }
+  suspendControl?: true
   recoveryOnly: boolean
   target: RecoveryRouting
   onConfirmedRecovery(handoff: ConfirmedRecoveryHandoff): void
@@ -697,7 +699,11 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       },
     })
   }
-  async function start(requested: GroupKey, manualInstallation = false): Promise<void> {
+  async function start(
+    requested: GroupKey,
+    manualInstallation = false,
+    coldSource?: RegistryPeerOptions<TTx>['coldSource'],
+  ): Promise<void> {
     if (disposed) return
     const source = await registry.recoverySource(requested.groupID)
     if (!sameStoredValue(source.key, requested))
@@ -734,11 +740,13 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       if (disposed || generation !== retirementGeneration) return
       const admission = mls.sendAdmission()
       const recoveryOnly =
-        manualSource ||
-        control.rejoin !== null ||
-        control.forkRecoveryAttempt != null ||
-        (!admission.admissible && admission.reason !== 'rotation-required')
-      if (!recoveryOnly) startingScheduler = rotationProducer(requested, mls)
+        coldSource === undefined &&
+        (manualSource ||
+          control.rejoin !== null ||
+          control.forkRecoveryAttempt != null ||
+          (!admission.admissible && admission.reason !== 'rotation-required'))
+      if (!recoveryOnly && coldSource === undefined)
+        startingScheduler = rotationProducer(requested, mls)
       if (disposed || generation !== retirementGeneration) return
       const sourceWire = await registry.sourceWire(requested)
       if (disposed || generation !== retirementGeneration) return
@@ -788,6 +796,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           : { hub: selectedTarget.hub, recoveryTarget: { ...target } }),
         checkpoints: createRegistryCheckpointService(registry, requested),
         recoveryOnly,
+        ...(coldSource === undefined ? {} : { coldSource, suspendControl: true as const }),
         target: { ...target },
         onConfirmedRecovery,
         onRecovery,

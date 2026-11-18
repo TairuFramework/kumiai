@@ -10,6 +10,7 @@ import type { AppWindowPruned } from '../../src/app-cursor.js'
 import type { AppDeliveryResumed, AppDeliveryStalled } from '../../src/app-lane.js'
 import type { AppOutbox } from '../../src/app-outbox.js'
 import type { AppPublicationPort } from '../../src/app-publication.js'
+import type { CheckpointService } from '../../src/checkpoint-types.js'
 import { digestAppliedCommit } from '../../src/classify.js'
 import { decodeCommitFrame, encodeCommitFrame } from '../../src/commit-frame.js'
 import type { FrameControlBuild } from '../../src/control/build.js'
@@ -153,6 +154,8 @@ export type MakeMLSPeerOptions = {
   completion?: HandlerCompletion<GroupTransaction>
   openedDeliveryContext?: OpenedDeliveryContext
   recoveryOnly?: boolean
+  suspendControl?: true
+  checkpoints?: CheckpointService
   onAppDrainAbandoned?: (notice: AppDrainNotice) => void
   continuation?: RecoveryContinuation | null
   recoveryCompletion?: RecoveryCompletion | null
@@ -356,6 +359,8 @@ export function makeMLSPeer(
     appPublication: application.appPublication,
     control,
     recoveryOnly: options.recoveryOnly,
+    suspendControl: options.suspendControl,
+    checkpoints: options.checkpoints,
     onAppDrainAbandoned: options.onAppDrainAbandoned,
     onConfirmedRecovery: options.onConfirmedRecovery,
     settleAcceptedRecovery:

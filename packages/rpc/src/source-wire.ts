@@ -29,3 +29,8 @@ export type SourceWireGate = {
   assertRequest(request: object): void
   onRevoked(listener: (error: Error) => void): () => void
 }
+
+/** Shared wire allowlist for source quiesce and suspended control. */
+export function quiesceAllowsWire(use?: WireUse): boolean {
+  return use !== undefined
+}

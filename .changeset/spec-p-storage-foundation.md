@@ -225,3 +225,5 @@ Route skips without an installed peer through the switch coordinator, requiring 
 Resolve registry readiness while an unreadable source awaits explicit give-up. Manual recovery carries its source-scope give-up authority through held source crypto.
 
 Unreadable sources stay `pending-app-drain` with reason `source-unreadable` until the host calls `skipAppDrain({ unknownExtent: true })`.
+
+Add cold-source peer options that preserve confirmed recovery records and start the source with control suspended and recovery-only mode disabled. Keep automatic rotation stopped during suspended source startup.

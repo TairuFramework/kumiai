@@ -168,6 +168,7 @@ export const peerHostFields = {
   recoveryTarget: 'data',
   manualRecovery: 'data',
   recoveryOnly: 'data',
+  suspendControl: 'data',
   onConfirmedRecovery: 'callback',
   settleAcceptedRecovery: 'callback',
   reconcileConfirmedRecovery: 'data',
@@ -225,6 +226,7 @@ export const peerDurableWriters = {
   deliverWelcome: 'none', // Host-owned delivery effect.
   recoveryTarget: 'none', // Routing data.
   manualRecovery: 'none', // Authority data.
+  suspendControl: 'none', // Source control policy only.
   recoveryOnly: 'none', // Mode data.
   onConfirmedRecovery: 'none', // Host notification.
   settleAcceptedRecovery: 'writer',

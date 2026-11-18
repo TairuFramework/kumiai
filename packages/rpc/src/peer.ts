@@ -105,6 +105,7 @@ import { createDrainCoordinator } from './drain-coordinator.js'
 import { type DurableClock, DurableClockError, durableClockOf } from './durable-clock.js'
 import {
   ControlSafetyImmutableError,
+  GroupQuiescedError,
   GroupSafetyHeldError,
   OperationOutcomeError,
   PeerDisposedError,
@@ -201,6 +202,7 @@ import type {
 import { bindRemovalLifecycle } from './removal.js'
 import { createRetainedIngress, retainedIngressFor } from './retained-ingress.js'
 import { detectLeafAdmission, detectRosterChange } from './roster.js'
+import { quiesceAllowsWire, requestWireUse } from './source-wire.js'
 import {
   APP_TOPIC_LABEL,
   commitTopic,
@@ -407,7 +409,25 @@ export function createGroupPeerWithControlWalk<
   }
   let sourceRevocation: Error | undefined
   let removalSubmitted = false
-  const sourceWire = input.sourceWire
+  const suspendControl = input.suspendControl === true
+  const assertControlActive = (): void => {
+    if (suspendControl) throw new GroupQuiescedError('Source control is suspended')
+  }
+  const sourceWire = suspendControl
+    ? {
+        binding: input.sourceWire.binding,
+        onRevoked: (listener: Parameters<typeof input.sourceWire.onRevoked>[0]) =>
+          input.sourceWire.onRevoked(listener),
+        assertInvocation(use?: Parameters<typeof input.sourceWire.assertInvocation>[0]) {
+          input.sourceWire.assertInvocation(use)
+          if (!quiesceAllowsWire(use)) assertControlActive()
+        },
+        assertRequest(request: object) {
+          input.sourceWire.assertRequest(request)
+          if (!quiesceAllowsWire(requestWireUse(request))) assertControlActive()
+        },
+      }
+    : input.sourceWire
   sourceWire.assertInvocation({ kind: 'authority' })
   if (input.manualRecovery !== undefined && input.recoveryOnly !== true)
     throw new TypeError('Manual recovery requires a recovery-only peer')
@@ -1406,6 +1426,7 @@ export function createGroupPeerWithControlWalk<
             removalCommitted() ||
             sourceStopped() ||
             safetyHold() !== null ||
+            params.suspendControl === true ||
             logSendsHeld() ||
             stranded ||
             (!floor.covered && floor.position !== null) ||
@@ -1421,6 +1442,7 @@ export function createGroupPeerWithControlWalk<
               removalCommitted() ||
               sourceStopped() ||
               safetyHold() !== null ||
+              params.suspendControl === true ||
               logSendsHeld() ||
               stranded ||
               (!floor.covered && floor.position !== null) ||
@@ -1930,6 +1952,7 @@ export function createGroupPeerWithControlWalk<
 
   const handleRecoveryConfirmRequest = (request: RecoveryConfirmRequest): void => {
     if (
+      params.suspendControl === true ||
       params.recoveryOnly === true ||
       mls == null ||
       rendezvousTopicID == null ||
@@ -2290,7 +2313,7 @@ export function createGroupPeerWithControlWalk<
   // ephemeral key inside the signed request — unless another responder's reply has already
   // been observed (storm-collapse), in which case the scheduled reply is cancelled.
   const handleRecoveryRequest = (request: { requestID: string; request: Uint8Array }): void => {
-    if (params.recoveryOnly) return
+    if (params.recoveryOnly || params.suspendControl) return
     const { requestID } = request
     if (
       mls == null ||
@@ -2407,7 +2430,7 @@ export function createGroupPeerWithControlWalk<
    * fails the head check, and the requester needs a second answer to fall through to.
    */
   const handleLedgerRequest = (request: { requestID: string; request: Uint8Array }): void => {
-    if (params.recoveryOnly) return
+    if (params.recoveryOnly || params.suspendControl) return
     if (
       mls == null ||
       rendezvousTopicID == null ||
@@ -3259,6 +3282,7 @@ export function createGroupPeerWithControlWalk<
 
   /** Walk commits, then request app delivery without waiting for pulls or host handlers. */
   const pullCommits = async (requireCompletePrefix = false): Promise<boolean> => {
+    if (params.suspendControl) return false
     commitLaneCaughtUp = mls == null
     if (disposed || safetyHold() !== null || removalCommitted() || quiescedCommit !== undefined)
       return false
@@ -3376,7 +3400,8 @@ export function createGroupPeerWithControlWalk<
     requestID: string
     request: Uint8Array
   }): Promise<boolean> => {
-    if (removalCommitted() || mls == null || rendezvousTopicID == null) return false
+    if (params.suspendControl || removalCommitted() || mls == null || rendezvousTopicID == null)
+      return false
     const port = mls
     const topicID = rendezvousTopicID
     return await replyWithReconciledGroupInfo({
@@ -3456,6 +3481,7 @@ export function createGroupPeerWithControlWalk<
     },
   })
   function advertiseBufferedControl(): void {
+    if (params.suspendControl) return
     if (
       controlBinding === undefined ||
       controlPreparationError !== undefined ||
@@ -3607,6 +3633,7 @@ export function createGroupPeerWithControlWalk<
     controlChecks.add(check)
   }
   async function reconcileBufferedControl(): Promise<boolean> {
+    if (params.suspendControl) return false
     if (controlPreparationError !== undefined) throw controlPreparationError
     if (!controlPreparationReady) {
       requestBufferedControl()
@@ -3745,7 +3772,7 @@ export function createGroupPeerWithControlWalk<
    * never become the cursor.
    */
   const onCommitDelivery = (_message: StoredMessage, ack: () => void): void => {
-    if (params.recoveryOnly || removalCommitted()) {
+    if (params.recoveryOnly || params.suspendControl || removalCommitted()) {
       ack()
       return
     }
@@ -4136,6 +4163,7 @@ export function createGroupPeerWithControlWalk<
     const snapshot = await refreshStoredControl(proven)
     if (
       snapshot === undefined ||
+      params.suspendControl ||
       params.recoveryOnly ||
       sourceStopped() ||
       removalCommitted() ||
@@ -4371,6 +4399,7 @@ export function createGroupPeerWithControlWalk<
   let welcomeTimer: ReturnType<typeof setTimeout> | undefined
   let welcomeBackoff = 1000
   const deliverPendingWelcomes = async (): Promise<void> => {
+    if (params.suspendControl) return
     if (disposed || control == null || deliverWelcome == null) return
     if (welcomeTimer != null) clearTimeout(welcomeTimer)
     welcomeTimer = undefined
@@ -4764,6 +4793,7 @@ export function createGroupPeerWithControlWalk<
   /** Replay saved bytes. The ordinary walk alone settles the source build. */
   const settleOperations = async (forRecovery = false): Promise<boolean> => {
     controlReplayed = true
+    if (params.suspendControl) return false
     if (
       control == null ||
       mls == null ||
@@ -4788,6 +4818,7 @@ export function createGroupPeerWithControlWalk<
   }
 
   const settleRejoinPublication = async (): Promise<void> => {
+    if (params.suspendControl) return
     if (
       control == null ||
       mls == null ||
@@ -4814,6 +4845,7 @@ export function createGroupPeerWithControlWalk<
   let operationBackoff = 1000
   let operationTimerDue = Number.POSITIVE_INFINITY
   const scheduleOperations = (delay = 0): void => {
+    if (params.suspendControl) return
     if (
       sourceStopped() ||
       removalCommitted() ||
@@ -5007,6 +5039,7 @@ export function createGroupPeerWithControlWalk<
    * retryable, degraded state, not an error the host can act on.
    */
   const ensureLedger = async (deadline: number): Promise<boolean> => {
+    if (params.suspendControl) return mls == null || (await mls.isLedgerComplete())
     if (removalCommitted() || safetyHold() !== null) return false
     if (mls == null || rendezvousTopicID == null) return true
     await repairRejoin()
@@ -5107,6 +5140,7 @@ export function createGroupPeerWithControlWalk<
   }
 
   const enqueueChecked = async (request: OperationRequest): Promise<void> => {
+    assertControlActive()
     assertSafetyOpen()
     if (params.recoveryOnly) throw new SendNotAdmissibleError('stranded')
     await ready
@@ -5177,7 +5211,7 @@ export function createGroupPeerWithControlWalk<
     try {
       assertNotDisposed()
       await drainCoordinator.giveUp('abandon', { unknownExtent: true })
-      if (params.recoveryOnly) return
+      if (params.recoveryOnly || params.suspendControl) return
       await runCompletionSerial(async () => {
         if (control == null) return
         const snapshot = await control.load()
@@ -5235,7 +5269,7 @@ export function createGroupPeerWithControlWalk<
     }
   }
   const replay = async (): Promise<{ reenact?: Array<string> }> => {
-    if (params.recoveryOnly) {
+    if (params.recoveryOnly || params.suspendControl) {
       await ready
       assertNotDisposed()
       return {}
@@ -6544,6 +6578,10 @@ export function createGroupPeerWithControlWalk<
   }
 
   const runRecovery = (trigger: RecoveryTrigger): Promise<{ advanced: boolean }> => {
+    if (params.suspendControl)
+      return trigger === 'consumer'
+        ? Promise.reject(new GroupQuiescedError('Source control is suspended'))
+        : Promise.resolve({ advanced: false })
     const safety = manual === undefined ? safetyHold() : null
     if (safety !== null)
       return trigger === 'consumer'
@@ -6860,6 +6898,7 @@ export function createGroupPeerWithControlWalk<
       if (stopped()) return
       const startupSnapshot = await control?.load()
       if (
+        !params.suspendControl &&
         startupSnapshot?.rejoin != null &&
         'format' in startupSnapshot.rejoin &&
         startupSnapshot.rejoin.stage !== 'adopted'
@@ -6890,37 +6929,38 @@ export function createGroupPeerWithControlWalk<
         if (stopped() || removalCommitted()) return
       }
       // Saved acceptances settle before the walker can meet our own unmerged commit.
-      await runSerial(async () => {
-        if (stopped()) return
-        await stepLiveBuild(operationDeps())
-        if (stopped() || hardControlHeld()) return
-        await settleRejoinPublication()
-        if (stopped()) return
-        await settleOperations()
-        if (stopped() || removalCommitted() || anchorRecoveryPending) return
-        const ledgerReady = await ensureLedger(Date.now() + recoveryTimeoutMs)
-        if (stopped()) return
-        if (ledgerReady && mls != null) await finalizeBootstrap(mls)
-        if (stopped()) return
-        await pullCommits()
-        // Returning valid bytes get first opportunity to consume restored work.
-        if (
-          startupCursor?.incomplete === true &&
-          durableCursor?.incomplete === true &&
-          durableCursor.epoch === appliedEpoch &&
-          !stranded &&
-          !healRequested &&
-          activeRecovery === null
-        )
-          retryRecovery()
-      }).catch(() => {})
+      if (!params.suspendControl)
+        await runSerial(async () => {
+          if (stopped()) return
+          await stepLiveBuild(operationDeps())
+          if (stopped() || hardControlHeld()) return
+          await settleRejoinPublication()
+          if (stopped()) return
+          await settleOperations()
+          if (stopped() || removalCommitted() || anchorRecoveryPending) return
+          const ledgerReady = await ensureLedger(Date.now() + recoveryTimeoutMs)
+          if (stopped()) return
+          if (ledgerReady && mls != null) await finalizeBootstrap(mls)
+          if (stopped()) return
+          await pullCommits()
+          // Returning valid bytes get first opportunity to consume restored work.
+          if (
+            startupCursor?.incomplete === true &&
+            durableCursor?.incomplete === true &&
+            durableCursor.epoch === appliedEpoch &&
+            !stranded &&
+            !healRequested &&
+            activeRecovery === null
+          )
+            retryRecovery()
+        }).catch(() => {})
       if (stopped() || removalCommitted()) return
       await buildEpoch()
       if (stopped()) return
       epochNeedsBuild = anchorPending != null
       if (anchorRecoveryPending) return
       // Close the publication gap after registering the app listeners.
-      if (crypto.pending != null) {
+      if (crypto.pending != null && !params.suspendControl) {
         try {
           await runSerial(async () => {
             if (stopped()) return
@@ -7043,7 +7083,10 @@ export function createGroupPeerWithControlWalk<
   ): ((...args: TArgs) => Promise<TResult>) => {
     return async (...args) => {
       if (disposed) return await fn(...args)
-      if (!completionOnly) assertLive()
+      if (!completionOnly) {
+        assertLive()
+        assertControlActive()
+      }
       // Check ownership synchronously, before any continuation can join the commit tail.
       params.appPublication?.assertRoot()
       return await fn(...args)
