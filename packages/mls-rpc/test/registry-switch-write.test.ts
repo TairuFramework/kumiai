@@ -18,16 +18,18 @@ import {
   signLedgerEntry,
   verifyRecoveryRequest,
 } from '@kumiai/mls'
-import { asLogPosition, type StagedAdoption } from '@kumiai/rpc'
+import { asLogPosition, type SourceBinding, type StagedAdoption } from '@kumiai/rpc'
 import { createCommit, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import * as closingPreparation from '../src/closing-preparation.js'
 import { observeSourceClosure } from '../src/closing-preparation.js'
 import { encodeControlJournal } from '../src/control-journal.js'
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createRecoverySwitchFactory, toRegistrySwitchWrite } from '../src/index.js'
 import { encodeStoredValue } from '../src/persistence-codec.js'
 import {
+  GroupStateConflictError,
   GroupStateUncertainError,
   RegistryResyncRefusedError,
   StorageOutcomeUnknownError,
@@ -331,6 +333,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const coordinator = registryRecoveryCoordinator(s.owner)
         const refusal = new Error('phase-one refusal')
         const closures: Array<string> = []
+        const bindings: Array<SourceBinding> = []
+        const admission = vi.spyOn(registrySourceExecutor(s.owner).control, 'admit')
         const run = recoveryEntry.runRecoveryEntry
         const execution = vi.spyOn(recoveryEntry, 'runRecoveryEntry')
         let refuse = true
@@ -373,7 +377,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           const id = s.write.mutationID
           s.recovery.source = await s.owner.recoverySource(groupID)
           execution.mockImplementation((executor, binding, command, input, signal, context) => {
-            if (command === 'recovery.switch.prepare')
+            if (command === 'recovery.switch.prepare') {
+              bindings.push(binding)
               context.submit = {
                 validate() {
                   if (refuse) throw refusal
@@ -382,11 +387,15 @@ for (const mode of ['real-mls', 'double'] as const) {
                   closures.push(s.write.mutationID)
                 },
               }
+            }
             return run(executor, binding, command, input, signal, context)
           })
           for (let retry = 0; retry < 2; retry++) {
             const before = await s.fixture.inspectRows()
+            admission.mockClear()
             await expect(s.run()).rejects.toBe(refusal)
+            expect(admission).toHaveBeenCalledExactlyOnceWith(key, 'recovery')
+            expect(bindings[retry]).toEqual(await requireValue(admission.mock.results[0]).value)
             expect(closures).toEqual([])
             expect(await s.fixture.inspectRows()).toEqual(before)
             expect(registrySourceExecutor(s.owner).executor.quiescing(key)).toBeNull()
@@ -402,7 +411,10 @@ for (const mode of ['real-mls', 'double'] as const) {
             s.recovery.source = await s.owner.recoverySource(groupID)
           }
           refuse = false
+          admission.mockClear()
           await expect(s.run()).resolves.toEqual(destination)
+          expect(admission).toHaveBeenCalledExactlyOnceWith(key, 'recovery')
+          expect(bindings[2]).toEqual(await requireValue(admission.mock.results[0]).value)
           expect(closures).toEqual([id])
           expect(preparations).toBe(3)
           expect(
@@ -411,11 +423,116 @@ for (const mode of ['real-mls', 'double'] as const) {
         } finally {
           execution.mockRestore()
           attempts.mockRestore()
+          admission.mockRestore()
           await s.owner.dispose()
           await s.fixture.close()
         }
       })
     }
+
+    test('storage rollback inputs survive a later fence abort under the same id', async () => {
+      const s = await setup(mode)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1700000000000)
+      const prepare = vi.spyOn(retirementPreparation, 'prepareIncarnationRetirement')
+      const run = recoveryEntry.runRecoveryEntry
+      const refusal = new Error('phase-one refusal after storage rollback')
+      const execution = vi.spyOn(recoveryEntry, 'runRecoveryEntry')
+      try {
+        const { plans, planKey } = await rolledBackRetirement(s)
+        const inherited = plans.get(planKey)
+        now.mockReturnValue(1700000010000)
+        execution.mockImplementation((executor, binding, command, input, signal, context) => {
+          if (command === 'recovery.switch.prepare')
+            context.submit = {
+              validate() {
+                throw refusal
+              },
+              close() {},
+            }
+          return run(executor, binding, command, input, signal, context)
+        })
+        await expect(s.run()).rejects.toBe(refusal)
+        expect
+          .soft(plans.get(planKey), 'fence abort retains the inherited storage retry inputs')
+          .toBe(inherited)
+        execution.mockRestore()
+        now.mockReturnValue(1700000020000)
+        await expect(s.run()).resolves.toEqual(destination)
+        expect(prepare).toHaveBeenCalledTimes(3)
+        const requests = await Promise.all(prepare.mock.results.map((result) => result.value))
+        expect(requests.map((request) => request.at)).toEqual([
+          1700000000000, 1700000000000, 1700000000000,
+        ])
+        expect(new Set(requests.map((request) => request.outcomeID)).size).toBe(1)
+        expect((await s.fixture.device.groups.ports(key).control.load()).rejoin).toMatchObject({
+          stage: 'adopted',
+          switchMutationID: s.write.mutationID,
+        })
+        expect(plans.has(planKey)).toBe(false)
+      } finally {
+        execution.mockRestore()
+        prepare.mockRestore()
+        now.mockRestore()
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test('discard conflict preserves the fence refusal and purges attempt-local retry inputs', async () => {
+      const s = await setup(mode)
+      const refusal = new Error('original phase-one refusal')
+      const conflict = new GroupStateConflictError('Closing discard attempt superseded')
+      const create = closingPreparation.createClosingPreparation
+      const closing = vi
+        .spyOn(closingPreparation, 'createClosingPreparation')
+        .mockImplementation((params) => {
+          const prepared = create(params)
+          prepared.closing.discard = () => {
+            throw conflict
+          }
+          return prepared
+        })
+      const planKey = JSON.stringify([groupID, s.write.mutationID])
+      let plans: Map<string, unknown> | undefined
+      const originalSet = Map.prototype.set
+      const capture = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+        this: Map<string, unknown>,
+        mapKey,
+        value,
+      ) {
+        if (mapKey === planKey && value !== null && typeof value === 'object' && 'at' in value)
+          plans = this
+        return originalSet.call(this, mapKey, value)
+      })
+      const run = recoveryEntry.runRecoveryEntry
+      const execution = vi
+        .spyOn(recoveryEntry, 'runRecoveryEntry')
+        .mockImplementation((executor, binding, command, input, signal, context) => {
+          if (command === 'recovery.switch.prepare')
+            context.submit = {
+              validate() {
+                throw refusal
+              },
+              close() {},
+            }
+          return run(executor, binding, command, input, signal, context)
+        })
+      try {
+        const result: unknown = await s.run().catch((error: unknown) => error)
+        expect.soft(result, 'discard conflict never replaces the original refusal').toBe(refusal)
+        expect.soft(refusal.cause, 'discard conflict is chained to the refusal').toBe(conflict)
+        expect(
+          requireValue(plans).has(planKey),
+          'discard conflict cannot skip retry-input cleanup',
+        ).toBe(false)
+      } finally {
+        execution.mockRestore()
+        capture.mockRestore()
+        closing.mockRestore()
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
 
     test('phase-one retirement-work refusal releases before a fresh same-id attempt', async () => {
       const s = await setup(mode)

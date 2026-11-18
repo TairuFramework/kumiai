@@ -641,6 +641,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     let stopObservation = () => {}
     let hooked = false
     let retryPlan: RetirementRetry | undefined
+    let createdRetryPlan: RetirementRetry | undefined
     function settle(outcome: 'committed' | 'rolled-back'): void {
       if (outcome === 'committed') {
         const saved = managedCandidates.get(environment.source().executor)?.get(input.id)
@@ -844,7 +845,8 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 restorePending: false,
               }
               // Only deterministic inputs survive rollback. Private rows are read anew under G.
-              const retry = retirementPlans.get(planKey) ?? {
+              const inheritedRetryPlan = retirementPlans.get(planKey)
+              const retry = inheritedRetryPlan ?? {
                 source: { ...source.key },
                 at: Date.now(),
                 outcomeID: crypto.randomUUID(),
@@ -922,6 +924,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 domain: await retirementDomain(reads, nextLifetime, [state]),
               })
               retryPlan = retry
+              createdRetryPlan = inheritedRetryPlan === undefined ? retry : undefined
               savedCandidate.retry = false
               frozenClosing = (frozen as typeof frozen & { closing: ClosingMutation }).closing
               onClosingSubmit(frozenClosing, () => attempt.close(write.mutationID))
@@ -1024,6 +1027,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             throw new GroupStateConflictError('Missing frozen switch')
           return { result, closing: frozenClosing }
         } catch (error) {
+          // Host submission hooks may throw the preparation loop's retry error too.
           if (!(error instanceof RetirementWorkChangedError) || fenceRefused()) throw error
           stopObservation()
         }
@@ -1032,9 +1036,15 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       // Outcome hooks own ambiguous settlement; a rejected host call does not prove rollback.
       if (!(hooked && error instanceof StorageOutcomeUnknownError)) settle('rolled-back')
       if (fenceRefused()) {
-        // Only phase-1 refusal proves the saved ID was never submitted.
-        closingPreparation?.discard(write.mutationID)
-        purgePlans(groupID)
+        // Phase-1 refusal proves this attempt was never submitted.
+        try {
+          closingPreparation?.discard(write.mutationID)
+        } catch (conflict) {
+          if (error instanceof Error) error.cause = conflict
+        } finally {
+          if (createdRetryPlan !== undefined && retirementPlans.get(planKey) === createdRetryPlan)
+            retirementPlans.delete(planKey)
+        }
       }
       throw error
     } finally {
