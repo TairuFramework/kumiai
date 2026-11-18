@@ -25,6 +25,7 @@ import {
   type SendAdmission,
   type SubmitHook,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { ownCommitTransition } from './control-journal.js'
@@ -163,10 +164,8 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
   let tail: Promise<void> = Promise.resolve()
   const serialise = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
     const previous = tail
-    let release: () => void = () => {}
-    tail = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const { promise, resolve: release } = defer<void>()
+    tail = promise
     await previous
     try {
       return await fn()

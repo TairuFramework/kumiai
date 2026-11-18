@@ -25,6 +25,7 @@ import {
   type PendingAppFrame,
 } from '@kumiai/rpc'
 import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
@@ -490,10 +491,8 @@ export async function createTransactionalAccess(
   let tail: Promise<void> = Promise.resolve()
   const locked = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
     const previous = tail
-    let release: () => void = () => {}
-    tail = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const { promise, resolve: release } = defer<void>()
+    tail = promise
     await previous
     try {
       return await fn()

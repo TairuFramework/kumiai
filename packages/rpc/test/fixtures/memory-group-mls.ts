@@ -4,6 +4,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
+import { defer } from '@sozai/async'
 import { canonicalStringify, fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import {
@@ -848,10 +849,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
   let tail: Promise<void> = Promise.resolve()
   const serialise = async <TValue>(fn: () => Promise<TValue>): Promise<TValue> => {
     const previous = tail
-    let release: () => void = () => {}
-    tail = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    const { promise, resolve: release } = defer<void>()
+    tail = promise
     await previous
     try {
       return await fn()
