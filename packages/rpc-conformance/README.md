@@ -51,6 +51,8 @@ group id gets a clean one.
 `vitest` is a peer dependency: the suites call `describe`/`test`/`expect` directly, so they run
 inside the caller's own vitest run.
 
+For pending-backed GroupMLS implementations, run `testGroupMLSConformance` with `obligated: true` and also run unobligated mode. Supply `createOwnAdmission` and `createReplacementAdmission`; obligated mode throws `TypeError` without these fixture factories. `createGroup` receives the `obligated` option. Its `ConformanceMLSGroup.observeSubmission(admission, close)` fixture observes submission closure. `ConformanceAdmissionContext.settled(token)` observes token settlement. The dedicated clauses test missing admission, refusal, validation, closure and settlement; ordinary lifecycle clauses supply valid coverage.
+
 ## Consumer-port suites take a harness
 
 A `GroupCrypto` on its own cannot be asked what happens at another epoch — moving between epochs is

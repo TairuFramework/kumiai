@@ -99,7 +99,6 @@ export { bindEvictionFencing } from './eviction-fencing.js'
 export {
   admitHandleEviction,
   bindEvictionSubmission,
-  captureEvictionReport,
   settleEvictionSubmission,
 } from './eviction-report.js'
 export { createGroupBatchScheduler } from './group-batch.js'

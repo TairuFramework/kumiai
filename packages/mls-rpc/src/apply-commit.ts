@@ -28,7 +28,7 @@ import { inboundCommitContext } from './inbound-commit.js'
 import type { LedgerEntrySlot } from './mls.js'
 import { admissionAccess } from './registry/admission-configuration.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
-import { persistEvictionSubmission } from './submission-tracker.js'
+import { trackEvictionSubmission } from './submission-tracker.js'
 
 /** Reserved by `@kumiai/mls` for its own control entries; never surfaced to a host. */
 const CONTROL_TYPE_PREFIX = 'kumiai.'
@@ -272,9 +272,11 @@ export async function processOwnedCommit(params: {
   let refusedEpoch: number | undefined
   let refusal: RecoveryRefusalReason | undefined
   let validation: 'unavailable' | undefined
+  let submission: ReturnType<typeof trackEvictionSubmission> | undefined
+  let committed = false
   try {
     requireEvictionFencing(access, 'mutate')
-    return await access.mutate(async (group, persist) => {
+    const outcome = await access.mutate(async (group, persist) => {
       if (group.epoch !== frameEpoch) {
         // Standalone access may move between inspection and mutation.
         refusedEpoch = Number(group.epoch)
@@ -320,25 +322,22 @@ export async function processOwnedCommit(params: {
             removal: candidate.state.groupActiveState.kind === 'removedFromGroup',
             admission: params.admission,
           })
-          return persistEvictionSubmission(
-            admissionAccess(access).mode === 'managed' ? undefined : submit,
-            (tracked) =>
-              persist(
-                candidate,
-                inboundCommitContext(
-                  group,
-                  before,
-                  candidate,
-                  commit,
-                  {
-                    ...ctx,
-                    submit: admissionAccess(access).mode === 'managed' ? submit : tracked,
-                    appDrainTransition: digestAppliedCommit(commit),
-                  },
-                  eligible.bindResult ||
-                    candidate.state.groupActiveState.kind === 'removedFromGroup',
-                ),
-              ),
+          if (submit !== undefined && admissionAccess(access).mode !== 'managed')
+            submission = trackEvictionSubmission(submit)
+          return persist(
+            candidate,
+            inboundCommitContext(
+              group,
+              before,
+              candidate,
+              commit,
+              {
+                ...ctx,
+                submit: submission?.submit ?? submit,
+                appDrainTransition: digestAppliedCommit(commit),
+              },
+              eligible.bindResult || candidate.state.groupActiveState.kind === 'removedFromGroup',
+            ),
           )
         },
       })
@@ -357,6 +356,9 @@ export async function processOwnedCommit(params: {
         ...(result.validation === undefined ? {} : { validation: result.validation }),
       }
     }, context.adoption)
+    submission?.assertComplete()
+    committed = true
+    return outcome
   } catch (error) {
     if (error instanceof EvictionRefused)
       return {
@@ -374,5 +376,7 @@ export async function processOwnedCommit(params: {
         ...(validation === undefined ? {} : { validation }),
       }
     throw error
+  } finally {
+    submission?.settle(committed ? 'committed' : 'rolled-back')
   }
 }

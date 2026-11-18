@@ -951,6 +951,7 @@ export function createDrainCoordinator(params: {
           if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
           return
         }
+        if (current.transition !== transition) return
         resnapshot()
         applyExemptions()
         const open = set

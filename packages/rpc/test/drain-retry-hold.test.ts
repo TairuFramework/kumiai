@@ -409,3 +409,29 @@ test.each(['successor', 'skip'] as const)(
     await draining
   },
 )
+
+test('give-up does not exempt a transition selected during its initial refresh', async () => {
+  const f = await fixture()
+  f.setUnreadable()
+  let release!: () => void
+  let entered!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  vi.spyOn(f.pending, 'exemptions').mockImplementationOnce(async () => {
+    entered()
+    await blocked
+    return []
+  })
+  const abandon = vi.spyOn(f.pending, 'abandon')
+  const givingUp = f.coordinator.giveUp('successor', { unknownExtent: true })
+  await started
+  f.coordinator.retrySubmission({ ...f.report, transition: 'source-B' }, new Error('retry B'))
+  release()
+  await givingUp
+  expect(abandon).not.toHaveBeenCalled()
+  expect(f.coordinator.detail()?.transition).toBe('source-B')
+})

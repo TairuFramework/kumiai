@@ -24,6 +24,13 @@ export function observeEvictionSubmission(
 }
 
 const settlements = new WeakMap<SubmitHook, (outcome?: 'committed' | 'rolled-back') => void>()
+/** Track a wrapper's root outcome without settling its underlying admission early. */
+export function registerEvictionSettlement(
+  hook: SubmitHook,
+  settle: (outcome?: 'committed' | 'rolled-back') => void,
+): void {
+  settlements.set(hook, settle)
+}
 export function settleEvictionSubmission(
   hook: SubmitHook,
   outcome?: 'committed' | 'rolled-back',

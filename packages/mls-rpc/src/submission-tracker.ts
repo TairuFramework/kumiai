@@ -5,7 +5,11 @@ import {
   type SubmitHook,
 } from '@kumiai/rpc'
 
-import { observeEvictionSubmission, settleEvictionSubmission } from './eviction-report.js'
+import {
+  observeEvictionSubmission,
+  registerEvictionSettlement,
+  settleEvictionSubmission,
+} from './eviction-report.js'
 import { SubmissionFenceError } from './persistence-errors.js'
 
 /** Each caller owns a tracker; an access cannot silently discard its admission context. */
@@ -59,19 +63,16 @@ export function trackEvictionAdmission(admission?: AdmissionContext) {
   }
 }
 
-/** Check inside the MLS persist callback so an unfenced received candidate rolls back. */
-export async function persistEvictionSubmission(
-  submit: SubmitHook | undefined,
-  persist: (submission: SubmitHook | undefined) => Promise<void>,
-): Promise<void> {
-  if (submit === undefined) return persist(undefined)
+/** A portable root may submit after its mutation callback and persist callbacks resolve. */
+export function trackEvictionSubmission(submit: SubmitHook) {
   let validated = false
   let closed = false
   let active = true
   let refusal: unknown
+  let rootOutcome: 'committed' | 'rolled-back' | undefined
   const tracked: SubmitHook = {
     validate(context) {
-      if (!active) throw new SubmissionFenceError('Persist has already settled')
+      if (!active) throw new SubmissionFenceError('Mutation has already settled')
       try {
         submit.validate?.(context)
         validated = true
@@ -81,22 +82,27 @@ export async function persistEvictionSubmission(
       }
     },
     close() {
-      if (!active || !validated || refusal !== undefined || closed)
-        throw new SubmissionFenceError('Submission closed without successful validation')
+      if (!active || !validated || refusal !== undefined || closed) return
       submit.close?.()
       closed = true
     },
   }
-  let committed = false
-  try {
-    await persist(tracked)
-    if (!validated || !closed || refusal !== undefined)
-      throw new SubmissionFenceError('Persist resolved without calling its submission fence', {
-        cause: refusal,
-      })
-    committed = true
-  } finally {
-    active = false
-    settleEvictionSubmission(submit, committed ? 'committed' : 'rolled-back')
+  registerEvictionSettlement(tracked, (outcome) => {
+    rootOutcome ??= outcome
+  })
+  return {
+    submit: tracked,
+    assertComplete() {
+      if (!validated || !closed || refusal !== undefined)
+        throw new SubmissionFenceError('Mutation resolved without calling its submission fence', {
+          cause: refusal,
+        })
+    },
+    settle(outcome: 'committed' | 'rolled-back') {
+      if (!active) return
+      active = false
+      settleEvictionSubmission(tracked)
+      settleEvictionSubmission(submit, rootOutcome ?? outcome)
+    },
   }
 }

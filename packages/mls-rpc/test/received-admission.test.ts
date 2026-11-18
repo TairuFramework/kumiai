@@ -13,6 +13,7 @@ import type {
   GroupTransaction,
   LogHub,
   ReadyControlScope,
+  SubmitHook,
 } from '@kumiai/rpc'
 import {
   asLogPosition,
@@ -36,12 +37,13 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { prepareControlOccurrence } from '../../rpc/lib/control-prepare.js'
 import type * as epochRuntime from '../../rpc/lib/peer-epoch.js'
+import type { PersistContext, UnmanagedHandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { bindEvictionFencing } from '../src/eviction-fencing.js'
-import { SubmissionFenceError } from '../src/index.js'
+import { bindEvictionSubmission, runSubmitHooks, SubmissionFenceError } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
   AdmissionMissingError,
@@ -1240,4 +1242,122 @@ test('compliant custom received access runs and settles the exported submission 
   })
   expect(admission.validate).toHaveBeenCalledTimes(1)
   expect(admission.settled).toHaveBeenCalledTimes(1)
+})
+
+async function deferredReceived(fence: boolean, failWrite = false) {
+  const f = await portable(true)
+  const events: Array<string> = []
+  const callbacks = { committed: [] as Array<() => void>, rolledBack: [] as Array<() => void> }
+  const access: UnmanagedHandleAccess = {
+    ...f.access,
+    async mutate(fn) {
+      const row = f.store.snapshot()
+      const state = decodeClientState(row.state)
+      if (state === undefined) throw new Error('Missing source state')
+      const working = await restoreGroup({
+        state,
+        credential: f.member.handle.credential,
+        ledgerEntries: row.ledger,
+        options: { keyRetention, resolveLedgerEntries: f.member.slot.resolve },
+      })
+      let staged: { candidate: GroupHandle; ctx?: PersistContext } | undefined
+      const hooks: Array<SubmitHook> = []
+      try {
+        const result = await fn(working, async (candidate, ctx) => {
+          staged = { candidate, ctx }
+          if (ctx?.submit !== undefined && fence)
+            bindEvictionSubmission(
+              {
+                onSubmit: (hook) => hooks.push(hook),
+                onCommit: (callback) => callbacks.committed.push(callback),
+                onRollback: (callback) => callbacks.rolledBack.push(callback),
+              },
+              ctx.submit,
+            )
+          events.push('persist-resolved')
+        })
+        events.push('callback-resolved')
+        if (staged !== undefined && fence) {
+          await f.store.save(
+            row.revision,
+            encodeClientState(staged.candidate.state),
+            staged.candidate.ledgerTokens,
+            undefined,
+            undefined,
+            () => {
+              runSubmitHooks(hooks, {
+                startVersion: () => Reflect.get(f.access, durableClockOf).current(),
+              })
+              events.push('fenced')
+              if (failWrite) throw new Error('Root write rejected')
+            },
+            staged.ctx?.appDrainTransition,
+          )
+          f.member.handle = staged.candidate
+          for (const callback of callbacks.committed) callback()
+        }
+        events.push('mutate-resolved')
+        return result
+      } catch (error) {
+        for (const callback of callbacks.rolledBack) callback()
+        throw error
+      }
+    },
+  }
+  bindDurableClock(Reflect.get(f.access, durableClockOf), access)
+  bindEvictionFencing(access)
+  bindAdmissionAccess(access, { mode: 'portable-obligated', lifecycleGeneration: 0 })
+  const mls = createGroupMLS({
+    ...testGroupMLSDependencies(access, f.store.control),
+    identity: f.member.identity,
+    entrySlot: f.member.slot,
+  })
+  const admission = {
+    ...admitting(),
+    validate: vi.fn(() => true),
+    settled: vi.fn(() => {
+      events.push('settled')
+    }),
+  }
+  return { ...f, mls, admission, events }
+}
+
+test('two-phase received custom access fences after persist and callback resolve', async () => {
+  const f = await deferredReceived(true)
+  const before = await f.mls.readEpoch()
+  expect(
+    await f.mls.processCommit({ commit: f.commit, context: {}, admission: f.admission }),
+  ).toMatchObject({ applied: true, advanced: true })
+  expect(await f.mls.readEpoch()).toBe(before + 1)
+  expect(f.events).toEqual([
+    'persist-resolved',
+    'callback-resolved',
+    'fenced',
+    'mutate-resolved',
+    'settled',
+  ])
+  expect(f.admission.validate).toHaveBeenCalledTimes(1)
+  expect(f.admission.settled).toHaveBeenCalledTimes(1)
+})
+
+test('declared two-phase received custom access that never fences is refused', async () => {
+  const f = await deferredReceived(false)
+  const before = f.store.snapshot()
+  await expect(
+    f.mls.processCommit({ commit: f.commit, context: {}, admission: f.admission }),
+  ).rejects.toMatchObject({ name: 'SubmissionFenceError' })
+  expect(f.store.snapshot()).toEqual(before)
+  expect(f.admission.validate).not.toHaveBeenCalled()
+  expect(f.admission.settled).toHaveBeenCalledTimes(1)
+})
+
+test('two-phase received write rejection settles after root rollback', async () => {
+  const f = await deferredReceived(true, true)
+  const before = f.store.snapshot()
+  await expect(
+    f.mls.processCommit({ commit: f.commit, context: {}, admission: f.admission }),
+  ).rejects.toThrow('Root write rejected')
+  expect(f.store.snapshot()).toEqual(before)
+  expect(f.admission.settled).toHaveBeenCalledTimes(1)
+  expect(f.events.at(-1)).toBe('settled')
 })

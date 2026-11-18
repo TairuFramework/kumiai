@@ -167,8 +167,7 @@ With a pending store, custom access must compose the eviction helpers and call
 contract; it does not add a fence to the host database. Obligated callers refuse undeclared
 `replace` and `mutate` implementations with `SubmissionFenceError` before entering them.
 Wrapping either method creates a new implementation that must be bound again.
-Caller trackers also refuse a declared implementation that drops admission, validation,
-closure or settlement. `simpleHandleAccess` already implements and declares this contract.
+A declared implementation that drops admission, validation, closure or settlement is detected after the write and reported as `SubmissionFenceError`; the eviction may already be durable. `simpleHandleAccess` already implements and declares this contract.
 
 The custom implementation owes these steps:
 
@@ -185,6 +184,8 @@ The custom implementation owes these steps:
   with no await before issuing the write. Its first pass validates every hook before its second pass closes any hook.
   `context.startVersion(groupID)` must return the root transaction's starting durable version.
   A two-phase root can use `bindEvictionSubmission(tx, hook)` to register the hook and settlement.
+  Received `persist` may resolve before submission; `mutate` must wait for the root outcome.
+  The caller checks fencing and settles admission after `mutate` resolves or rejects, preserving the root outcome.
 - For a standalone backend, call `settleEvictionSubmission(hook, 'committed' | 'rolled-back')`
   exactly once after the write outcome is known, including errors. Discard the candidate on rollback.
   Publish the handle and call `confirmAdopted()` only after a successful commit.

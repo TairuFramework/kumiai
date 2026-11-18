@@ -243,3 +243,9 @@ helpers and declare the completed methods with `bindEvictionFencing`; obligated 
 undeclared implementations before persistence and track admission, hook execution and settlement.
 See “A host's own `UnmanagedHandleAccess`” in the mls-rpc README for write-tick fencing, durable clocks,
 rollback and settlement. Run generic GroupMLS conformance in both modes, including own and replacement fixtures.
+
+Custom two-phase access may defer received submission until after its mutation callback resolves;
+received fencing and admission settlement now wait for the full `mutate` outcome.
+For `testGroupMLSConformance`, run both `obligated` modes and provide `createOwnAdmission`,
+`createReplacementAdmission`, `ConformanceMLSGroup.observeSubmission` and `ConformanceAdmissionContext.settled`.
+Obligated mode requires the admission fixtures; see the rpc-conformance README.
