@@ -17,6 +17,7 @@ import {
 } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { entryCapability } from '../../../packages/mls-rpc/src/entry-capability.js'
 import { deriveEntryKey, sealEntries } from '../../../packages/mls-rpc/src/index.js'
 import { recoveryTrustFor } from '../../../packages/mls-rpc/src/registry/trust.js'
 import { createCapturedRecoveryFixture } from './fixtures/fork-halt.js'
@@ -102,7 +103,7 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
   },
 )
 
-test('source drainage gates switching and a destination bootstrap crash preserves outcomes and owed Welcomes', async () => {
+test('the switch commits while source drainage is held; cleanup drains after proven commit; a destination bootstrap crash preserves outcomes and owed Welcomes', async () => {
   const s = await setup()
   const bob = s.bob
   const outcome = {
@@ -124,13 +125,23 @@ test('source drainage gates switching and a destination bootstrap crash preserve
   const drainage = new Promise<void>((resolve) => {
     releaseDrain = resolve
   })
+  const entry = entryCapability(bob.fixture.device.groups)
+  if (entry === null) throw new Error('Missing registry entry capability')
+  let commitProven = false
+  const stopObservation = entry.observe(bob.key.groupID, (observation) => {
+    if (observation.activeKey?.incarnation === 2) commitProven = true
+  })
   let draining = false
+  let drainStartedAfterCommit: boolean | undefined
+  let drainFinished = false
   const source = bob.peer
   const drained = source.drained.bind(source)
   vi.spyOn(source, 'drained').mockImplementation(async () => {
+    drainStartedAfterCommit = commitProven
     draining = true
     await drainage
     await drained()
+    drainFinished = true
   })
   let releaseCreate = () => {}
   const creation = new Promise<void>((resolve) => {
@@ -144,20 +155,25 @@ test('source drainage gates switching and a destination bootstrap crash preserve
     }
   }
   cleanup.push(async () => {
+    stopObservation()
     releaseDrain()
     releaseCreate()
   })
   const recovery = source.recover()
   void recovery.catch(() => {})
   await expect.poll(() => draining, { timeout: 10_000 }).toBe(true)
-  expect((await bob.fixture.device.groups.load(bob.key.groupID))?.activeIncarnation).toBe(1)
+  expect(drainStartedAfterCommit, 'source drainage starts only after commit proof').toBe(true)
+  expect((await bob.fixture.device.groups.load(bob.key.groupID))?.activeIncarnation).toBe(2)
+  expect(drainFinished).toBe(false)
   expect(bob.created.map(({ key }) => key.incarnation)).toEqual([1])
-  releaseDrain()
   await expect.poll(() => destinationWaiting, { timeout: 10_000 }).toBe(true)
+  expect(drainFinished, 'destination startup proceeds while source drainage is held').toBe(false)
   const destination = { ...bob.key, incarnation: 2 }
   expect((await bob.control.load()).rejoin?.stage).toBe('adopted')
   expect((await bob.control.load()).outcomes).toContainEqual(outcome)
   expect((await bob.control.load()).welcomes).toEqual([welcome])
+  releaseDrain()
+  await expect.poll(() => drainFinished, { timeout: 10_000 }).toBe(true)
   bob.owner.dispose()
   releaseCreate()
   await bob.owner.drained()
