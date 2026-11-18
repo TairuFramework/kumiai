@@ -1027,6 +1027,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     const staged = recoveryCandidateStaged(executor.executor, candidate)
     if (record.trigger === 'automatic') automaticRegistrySwitches.add(candidate)
     let activeReport: EvictionReport | undefined
+    let cancelSourceRetry: (() => void) | undefined
     try {
       const request = {
         source,
@@ -1072,6 +1073,9 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           coordinatorDraining = false
         }
         const peer = current
+        if (peer !== null)
+          cancelSourceRetry = () =>
+            removalLifecycle(sourceDrainAdmission(peer))?.abandon(report.transition)
         if (peer === null || unreadable || record.authorisationID != null) {
           coordinatorDraining = true
           if (record.authorisationID != null)
@@ -1191,6 +1195,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       setAdmissionExecution(request, execution)
       await registry.switchIncarnation(candidate, request)
     } finally {
+      cancelSourceRetry?.()
       automaticRegistrySwitches.delete(candidate)
       if (switchReport === activeReport) switchReport = null
     }

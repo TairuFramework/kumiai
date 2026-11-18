@@ -61,6 +61,7 @@ export type DrainCoordinator = {
   context(): AdmissionContext
   yielded(report: EvictionReport): void
   retrySubmission(report: EvictionReport, error: unknown): void
+  cancelRetry(transition?: string, keepDetail?: boolean): void
   retryNow(): void
   detail(): PendingAppDrain | null
   onSettled(listener: () => void): () => void
@@ -123,31 +124,86 @@ export function createDrainCoordinator(params: {
   let running = false
   let rerun = false
   let waiting = false
+  let stalled = false
   let exemptions: Array<AppDrainExemption> = []
   let exemptionVersion = -1
   let exemptionRead = 0
   let cancellation = 0
   let givingUp: Promise<void> = Promise.resolve()
   let retryCheckpointHold: (() => void) | undefined
+  let retryReleaseTimer: ReturnType<typeof setTimeout> | undefined
+  let validationRefused = false
   const holds = new Map<CoverageToken, () => void>()
-  const tokens = new WeakMap<CoverageToken, { invalid: boolean; writing: boolean }>()
+  const tokens = new WeakMap<
+    CoverageToken,
+    {
+      invalid: boolean
+      writing: boolean
+      retrySuppressed: boolean
+      refused: boolean
+    }
+  >()
+  const releaseRetry = () => {
+    clearTimeout(retryReleaseTimer)
+    retryReleaseTimer = undefined
+    retryCheckpointHold?.()
+    retryCheckpointHold = undefined
+  }
+  const setWaiting = (value: boolean) => {
+    if (value && stalled) return
+    waiting = value
+    if (!value) {
+      timer?.cancel()
+      timer = undefined
+      nextRetryAt = null
+    }
+    clearTimeout(retryReleaseTimer)
+    retryReleaseTimer = undefined
+    // Coverage can finish before a host reselects. Give it one backoff to recapture.
+    if (!value && retryCheckpointHold !== undefined)
+      retryReleaseTimer = setTimeout(() => {
+        retryReleaseTimer = undefined
+        if (!waiting) releaseRetry()
+      }, backoff)
+  }
+  const cancelRetry = (transition?: string, keepDetail = stalled) => {
+    if (transition !== undefined && current?.transition !== transition) return
+    setWaiting(false)
+    releaseRetry()
+    // A fatal worker stops retrying but must keep its failure visible.
+    stalled = keepDetail
+    fenceRetry = false
+    validationRefused = false
+  }
   const releaseToken = (token: CoverageToken) => {
     holds.get(token)?.()
     holds.delete(token)
   }
   const releaseHold = () => {
     for (const token of holds.keys()) releaseToken(token)
-    retryCheckpointHold?.()
-    retryCheckpointHold = undefined
+    releaseRetry()
+    validationRefused = false
   }
-  const durableChanged = () => {
-    // A pre-admission checkpoint refresh may still commit while its token is held.
-    // Keep suppression across refusal/recapture, or each retry can start another refresh.
-    retryCheckpointHold ??= params.holdCheckpoints?.()
-    reason('fence-retry')
+  const fenceRefused = (
+    failureReason: PendingAppDrain['topics'][number]['reason'],
+    error: unknown,
+    state?: NonNullable<ReturnType<typeof tokens.get>>,
+  ) => {
+    if (disposed || stalled || state?.refused) return false
+    if (state !== undefined) state.refused = true
+    // A second refusal under continuous suppression comes from another writer.
+    // Let checkpoints run after this attempt instead of extending suppression forever.
+    if (retryCheckpointHold !== undefined || state?.retrySuppressed) releaseRetry()
+    else retryCheckpointHold = params.holdCheckpoints?.()
+    reason(failureReason)
     fenceRetry = true
-    waiting = true
-    lastError = new Error('durable-changed')
+    setWaiting(true)
+    lastError = error
+    validationRefused = state !== undefined
+    // Handle/host callers may never retry. Still finish coverage and arm the backstop.
+    void Promise.resolve().then(() => {
+      if (waiting && !running && timer === undefined) void run()
+    })
     return false
   }
   const clock = params.durableClock
@@ -195,10 +251,7 @@ export function createDrainCoordinator(params: {
     if (await params.isAdopted?.(report)) {
       if (current !== report) return
       cancellation++
-      waiting = false
-      timer?.cancel()
-      timer = undefined
-      nextRetryAt = null
+      setWaiting(false)
       release()
       set = createObligationSet(identifyFrame)
       progress.clear()
@@ -228,6 +281,7 @@ export function createDrainCoordinator(params: {
     const next = view.authority()
     if (next === authority) return
     authority = next
+    if (next === 'closed') cancelRetry()
     for (const listener of [...authorityListeners]) listener(next)
   }
   const health = () => mux.observationHealth() + observerFailures
@@ -397,6 +451,7 @@ export function createDrainCoordinator(params: {
     settled.clear()
     current = { ...report, key: { ...report.key }, evicted: [...report.evicted] }
     admitted = undefined
+    stalled = false
     releaseHold()
     exemptions = []
     exemptionVersion = -1
@@ -465,10 +520,7 @@ export function createDrainCoordinator(params: {
   const settleExemptions = () => {
     applyExemptions()
     if (!covered()) return
-    waiting = false
-    timer?.cancel()
-    timer = undefined
-    nextRetryAt = null
+    setWaiting(false)
     reservation.close()
     for (const listener of [...listeners]) listener()
   }
@@ -497,7 +549,7 @@ export function createDrainCoordinator(params: {
     try {
       if (view.authority() === 'closed') {
         release()
-        waiting = false
+        setWaiting(false)
         return
       }
       if (view.authority() === 'held') {
@@ -644,9 +696,9 @@ export function createDrainCoordinator(params: {
       }
       if (covered()) {
         fenceRetry = false
-        waiting = false
-        reservation.close()
         if (madeProgress) backoff = 100
+        setWaiting(false)
+        reservation.close()
         for (const listener of [...listeners]) listener()
       }
     } catch (error) {
@@ -670,6 +722,7 @@ export function createDrainCoordinator(params: {
   const context: AdmissionContext = {
     admit: (report) => {
       select(report)
+      if (stalled) return null
       resnapshot()
       applyExemptions()
       if (exemptionVersion !== (clock?.current() ?? 0) && matchingExemptions().length > 0)
@@ -706,9 +759,11 @@ export function createDrainCoordinator(params: {
       const release = params.holdCheckpoints?.()
       if (release !== undefined) holds.set(token, release)
       // Transfer retry suppression only after the new token owns its hold.
-      retryCheckpointHold?.()
-      retryCheckpointHold = undefined
-      tokens.set(token, { invalid: false, writing: false })
+      const retrySuppressed = retryCheckpointHold !== undefined
+      releaseRetry()
+      validationRefused = false
+      stalled = false
+      tokens.set(token, { invalid: false, writing: false, retrySuppressed, refused: false })
       return token
     },
     advanceExpected: (token, tx) => {
@@ -764,25 +819,26 @@ export function createDrainCoordinator(params: {
         (clock !== undefined &&
           token.durable.writeVersion !== submit.startVersion(token.key.groupID))
       )
-        return durableChanged()
+        return fenceRefused('fence-retry', new Error('durable-changed'), state)
       if (token.basis === 'exemption') {
         if (exemptionVersion !== (clock?.current() ?? 0) || !unknownExemption()) return false
       }
       if (token.basis !== 'exemption' && (!observing() || token.observationHealth !== health())) {
-        reason('observation-lost')
-        return false
+        return fenceRefused('observation-lost', new Error('App drain observation lost'), state)
       }
       if (token.durable.retainedIngress !== holder.version()) {
-        reason('fence-retry')
-        fenceRetry = true
-        lastError = new Error('App drain fence invalidated by durable ingress change')
-        return false
+        return fenceRefused(
+          'fence-retry',
+          new Error('App drain fence invalidated by durable ingress change'),
+          state,
+        )
       }
       if (token.basis !== 'exemption' && token.version !== set.version()) {
-        reason('fence-retry')
-        fenceRetry = true
-        lastError = new Error('App drain fence invalidated by occurrence change')
-        return false
+        return fenceRefused(
+          'fence-retry',
+          new Error('App drain fence invalidated by occurrence change'),
+          state,
+        )
       }
       return (
         (token.basis === 'coverage' || token.basis === 'exemption') &&
@@ -961,6 +1017,9 @@ export function createDrainCoordinator(params: {
         }
         cancellation++
         settleExemptions()
+      }).then(() => {
+        if (cause === 'skip') releaseRetry()
+        else cancelRetry()
       }),
     drop: (frame) =>
       serialGiveUp(async () => {
@@ -999,17 +1058,20 @@ export function createDrainCoordinator(params: {
     yielded: (report) => {
       if (disposed) return
       select(report)
-      waiting = true
+      setWaiting(true)
       if (timer === undefined) void run()
     },
     retrySubmission: (report, error) => {
       if (disposed) return
       select(report)
-      durableChanged()
+      if (stalled) return
+      if (!validationRefused) fenceRefused('fence-retry', error)
+      validationRefused = false
       lastError = error
       schedule(backoff)
       backoff = Math.min(backoff * 2, 15_000)
     },
+    cancelRetry,
     retryNow: () => {
       if (disposed) return
       checkAuthority()
@@ -1021,7 +1083,7 @@ export function createDrainCoordinator(params: {
       if (waiting) void run()
     },
     detail: () =>
-      current === undefined || !waiting
+      current === undefined || (!waiting && !stalled)
         ? null
         : {
             kind: 'pending-app-drain',

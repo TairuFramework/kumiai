@@ -1009,6 +1009,9 @@ export function createGroupPeerWithControlWalk<
       }
     },
   })
+  removal.onAbandon((transition) =>
+    drainCoordinator.cancelRetry(transition, controlPreparationError !== undefined),
+  )
   drainCoordinator.onSettled(() => {
     if (disposed || removalCommitted()) return
     appLane.kick()
@@ -7159,56 +7162,62 @@ export function createGroupPeerWithControlWalk<
       assertOpenedDeliveryEntry(openedContext, openedScope)
       const generation = sourceDrainGeneration
       sourceDrainTransition = report.transition
-      for (;;) {
-        if (disposed) return { kind: 'aborted', reason: 'disposed' }
-        if (generation !== sourceDrainGeneration || sourceStopped())
-          return { kind: 'aborted', reason: 'fenced' }
-        const changed = defer<void>()
-        const stopSettled = drainCoordinator.onSettled(changed.resolve)
-        const stopAuthority = drainCoordinator.onAuthorityChanged(() => changed.resolve())
-        sourceDrainWaiters.add(changed.resolve)
-        try {
-          if (suspendControl && params.appOutbox !== undefined) {
-            sourceOwedUncertified = false
-            for (const entry of await params.appOutbox.list()) {
-              if (
-                entry.lastAttempt !== null &&
-                (await params.appOutbox.loadSettlement(entry.seq)) === null
-              ) {
-                sourceOwedUncertified = true
-                break
+      let proven = false
+      try {
+        for (;;) {
+          if (disposed) return { kind: 'aborted', reason: 'disposed' }
+          if (generation !== sourceDrainGeneration || sourceStopped())
+            return { kind: 'aborted', reason: 'fenced' }
+          const changed = defer<void>()
+          const stopSettled = drainCoordinator.onSettled(changed.resolve)
+          const stopAuthority = drainCoordinator.onAuthorityChanged(() => changed.resolve())
+          sourceDrainWaiters.add(changed.resolve)
+          try {
+            if (suspendControl && params.appOutbox !== undefined) {
+              sourceOwedUncertified = false
+              for (const entry of await params.appOutbox.list()) {
+                if (
+                  entry.lastAttempt !== null &&
+                  (await params.appOutbox.loadSettlement(entry.seq)) === null
+                ) {
+                  sourceOwedUncertified = true
+                  break
+                }
               }
             }
-          }
-          const token = evictionAdmission.admit(report)
-          if (token !== null) {
-            if (token.basis === 'exemption') {
-              try {
-                const exemption = (await crypto.pending?.exemptions(report.key))?.find(
-                  (row) => row.transition === report.transition && row.scope.kind === 'source',
-                )
-                if (disposed || generation !== sourceDrainGeneration || sourceStopped()) {
+            const token = evictionAdmission.admit(report)
+            if (token !== null) {
+              if (token.basis === 'exemption') {
+                try {
+                  const exemption = (await crypto.pending?.exemptions(report.key))?.find(
+                    (row) => row.transition === report.transition && row.scope.kind === 'source',
+                  )
+                  if (disposed || generation !== sourceDrainGeneration || sourceStopped()) {
+                    evictionAdmission.settled?.(token)
+                    return { kind: 'aborted', reason: disposed ? 'disposed' : 'fenced' }
+                  }
+                  if (exemption !== undefined) {
+                    evictionAdmission.settled?.(token)
+                    return { kind: 'exempt', exemption }
+                  }
+                } catch (error) {
                   evictionAdmission.settled?.(token)
-                  return { kind: 'aborted', reason: disposed ? 'disposed' : 'fenced' }
+                  throw error
                 }
-                if (exemption !== undefined) {
-                  evictionAdmission.settled?.(token)
-                  return { kind: 'exempt', exemption }
-                }
-              } catch (error) {
-                evictionAdmission.settled?.(token)
-                throw error
               }
+              proven = true
+              return { kind: 'proven', token }
             }
-            return { kind: 'proven', token }
+            drainCoordinator.yielded(report)
+            await changed.promise
+          } finally {
+            stopSettled()
+            stopAuthority()
+            sourceDrainWaiters.delete(changed.resolve)
           }
-          drainCoordinator.yielded(report)
-          await changed.promise
-        } finally {
-          stopSettled()
-          stopAuthority()
-          sourceDrainWaiters.delete(changed.resolve)
         }
+      } finally {
+        if (!proven) drainCoordinator.cancelRetry(report.transition)
       }
     },
     appDrain: () => drainCoordinator.detail(),

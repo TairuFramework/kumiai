@@ -706,7 +706,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           let checkpointWorker: ReturnType<typeof createWorker> | undefined
           let checkpointService: Parameters<typeof createWorker>[0]['checkpoints'] | undefined
           let checkpointTurn: Promise<void> | undefined
-          const checkpointWindow = Promise.withResolvers<void>()
+          const checkpointWindow = defer<void>()
           let releaseCheckpointRead: (() => void) | undefined
           const captureCheckpoint = vi
             .spyOn(checkpointModule, 'createCheckpointWorker')
@@ -1179,7 +1179,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   await checkpointWorker.resume()
                   const read = checkpointService.readRecords.bind(checkpointService)
                   vi.spyOn(checkpointService, 'readRecords').mockImplementation(async () => {
-                    const gate = Promise.withResolvers<void>()
+                    const gate = defer<void>()
                     releaseCheckpointRead = gate.resolve
                     await gate.promise
                     return read()

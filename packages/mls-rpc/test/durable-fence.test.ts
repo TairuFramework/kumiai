@@ -402,11 +402,21 @@ test('durable refusal holds checkpoints across recapture, and disposal releases 
   const next = f.context.admit(f.report)
   if (next === null) throw new Error('Missing retry token')
   expect(retryRelease).toHaveBeenCalledTimes(1)
+  expect(f.held.mock.invocationCallOrder[2]).toBeLessThan(
+    retryRelease.mock.invocationCallOrder[0] ?? 0,
+  )
   expect(f.held.mock.results[2]?.value).not.toHaveBeenCalled()
   await f.write()
   await expect(f.submit(next)).rejects.toThrow('durable-changed')
   f.context.settled?.(next)
-  const parkedRelease = f.held.mock.results[3]?.value
+  // A refusal after the protected retry yields to the external writer.
+  expect(f.held).toHaveBeenCalledTimes(3)
+  const fresh = f.context.admit(f.report)
+  if (fresh === null) throw new Error('Missing fresh token')
+  await f.write()
+  await expect(f.submit(fresh)).rejects.toThrow('durable-changed')
+  f.context.settled?.(fresh)
+  const parkedRelease = f.held.mock.results[4]?.value
   expect(parkedRelease).toBeTypeOf('function')
   expect(parkedRelease).not.toHaveBeenCalled()
   f.coordinator.dispose()

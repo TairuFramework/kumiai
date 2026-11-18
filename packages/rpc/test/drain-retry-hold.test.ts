@@ -1,0 +1,363 @@
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import type { EvictionReport } from '../src/admission.js'
+import { giveUpAppDrain, sourceDrainAdmission } from '../src/app-drain-giveup.js'
+import type { DrainAuthority } from '../src/app-lane.js'
+import type { CheckpointRecord } from '../src/checkpoint-types.js'
+import { createCheckpointWorker } from '../src/checkpoint-worker.js'
+import type { GroupCrypto } from '../src/crypto.js'
+import * as coordinatorModule from '../src/drain-coordinator.js'
+import { createDrainCoordinator } from '../src/drain-coordinator.js'
+import { createHubMux } from '../src/hub-mux.js'
+import { removalLifecycle } from '../src/removal.js'
+import { FakeHub } from './fixtures/fake-hub.js'
+import { makeMLSPeer } from './fixtures/peer.js'
+
+const cleanups: Array<() => void | Promise<void>> = []
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+async function fixture() {
+  vi.useFakeTimers()
+  const key = { groupID: 'retry-hold', incarnation: 1 }
+  const report: EvictionReport = {
+    key,
+    lifecycleGeneration: 1,
+    transition: 'removal',
+    path: 'received',
+    fromEpoch: 1,
+    toEpoch: 1,
+    removal: true,
+    evicted: [1],
+  }
+  const mux = createHubMux({
+    hub: new FakeHub(),
+    localDID: 'bob',
+    sourceWire: createMemorySourceWire(key),
+    onReceiveEnded() {},
+  })
+  let authority: DrainAuthority = 'open'
+  let adopted = false
+  let version = 0
+  let holds = 0
+  let lowest = Number.POSITIVE_INFINITY
+  const publication = vi.fn(async () => ({ sequenceID: '1' }))
+  let records: Array<CheckpointRecord> = [
+    {
+      kind: 'publication',
+      id: 'debt',
+      key,
+      factID: 'fact',
+      frame: new Uint8Array([1]),
+      publishID: 'publish',
+      accepted: false,
+      nextHeartbeatAt: null,
+    },
+  ]
+  const worker = createCheckpointWorker({
+    key,
+    recoverySecret: new Uint8Array(32),
+    now: Date.now,
+    random: () => 0,
+    networkAllowed: () => true,
+    mux: {
+      onInbound: () => () => {},
+      publish: publication,
+      fetchTopic: async () => ({ messages: [], head: null, oldest: null, gap: false }),
+    },
+    checkpoints: {
+      readRecords: async () => structuredClone(records),
+      signInstalled: async () => new Uint8Array([1]),
+      compare: async () => ({ kind: 'invalid' }),
+      exportCheckpoints: async () => [],
+      checkpointFact: async () => null,
+      checkpointCoverage: async () => ({
+        groupID: key.groupID,
+        current: null,
+        retained: [],
+        effectiveFloor: null,
+        gaps: [],
+      }),
+      importCheckpoint: async () => {},
+      forkNotices: async () => [],
+      ackForkNotice: async () => {},
+      events: async () => [],
+      updateRecords: async (change) => {
+        records = records.filter(
+          (row) =>
+            !change.put?.some((next) => next.id === row.id) && !change.remove?.includes(row.id),
+        )
+        records.push(...structuredClone(change.put ?? []))
+      },
+    },
+  })
+  const coordinator = createDrainCoordinator({
+    key,
+    mux,
+    now: Date.now,
+    initialised: Promise.resolve(),
+    relevantProtocols: new Set(),
+    durableClock: { current: () => version },
+    holdCheckpoints: () => {
+      holds++
+      const release = worker.hold()
+      return () => {
+        holds--
+        lowest = Math.min(lowest, holds)
+        release()
+      }
+    },
+    isAdopted: async () => adopted,
+    crypto: {
+      frameEpoch: () => 1,
+      pending: { exemptions: async () => [] },
+    } as unknown as GroupCrypto,
+    lane: {
+      heldFrames: () => [],
+      retentionDrain: () => ({
+        authority: () => authority,
+        segments: () => [],
+        frontier: async () => null,
+        walk: { frontier: () => null, version: () => 0 },
+        stage: async () => {
+          throw new Error('No frames')
+        },
+      }),
+    },
+  })
+  cleanups.push(
+    () => mux.dispose(),
+    () => worker.dispose(),
+    () => coordinator.dispose(),
+  )
+  const context = coordinator.context()
+  const admit = () => {
+    const token = context.admit(report)
+    if (token === null) throw new Error('Missing token')
+    return token
+  }
+  const refuse = () => {
+    const token = admit()
+    version++ // An external canonical writer, independent of the checkpoint worker.
+    expect(context.validate(token, { startVersion: () => version })).toBe(false)
+    context.settled?.(token)
+  }
+  const initial = admit()
+  await worker.start()
+  context.settled?.(initial)
+  refuse()
+  expect(holds).toBe(1)
+  expect(publication).not.toHaveBeenCalled()
+  return {
+    coordinator,
+    context,
+    report,
+    mux,
+    admit,
+    refuse,
+    holds: () => holds,
+    foreignWrite: () => {
+      version++
+    },
+    fenceContext: { startVersion: () => version },
+    resetLowest: () => {
+      lowest = holds
+    },
+    lowest: () => lowest,
+    setAuthority: (value: DrainAuthority) => {
+      authority = value
+    },
+    adopt: () => {
+      adopted = true
+    },
+    async resumed() {
+      expect(holds, 'all checkpoint holds released').toBe(0)
+      await worker.resume()
+      expect(publication, 'checkpoint publication resumes').toHaveBeenCalledTimes(1)
+    },
+  }
+}
+
+test.each(['successor', 'manual-recovery', 'skip'] as const)(
+  'give-up %s releases retry suppression without another admit',
+  async (cause) => {
+    const f = await fixture()
+    await f.coordinator.giveUp(cause, { unknownExtent: true })
+    await f.resumed()
+  },
+)
+
+test('closed authority releases retry suppression', async () => {
+  const f = await fixture()
+  f.setAuthority('closed')
+  f.coordinator.retryNow()
+  await vi.advanceTimersByTimeAsync(0)
+  await f.resumed()
+})
+
+test('host refusal without a caller retry releases after coverage and one backoff', async () => {
+  const f = await fixture()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(f.coordinator.detail()).toBeNull()
+  expect(f.holds()).toBe(1)
+  await vi.advanceTimersByTimeAsync(199)
+  expect(f.holds()).toBe(1)
+  await vi.advanceTimersByTimeAsync(1)
+  await f.resumed()
+})
+
+test('re-admission transfers the hold without a gap', async () => {
+  const f = await fixture()
+  f.resetLowest()
+  const token = f.admit()
+  expect(f.lowest()).toBe(1)
+  expect(f.holds()).toBe(1)
+  f.context.settled?.(token)
+  await f.resumed()
+})
+
+test.each(['supersession', 'adoption', 'dispose'] as const)(
+  '%s releases retry suppression',
+  async (exit) => {
+    const f = await fixture()
+    if (exit === 'supersession') {
+      const token = f.context.admit({ ...f.report, transition: 'next' })
+      if (token !== null) f.context.settled?.(token)
+    } else if (exit === 'adoption') {
+      f.adopt()
+      await f.coordinator.refreshExemptions()
+    } else f.coordinator.dispose()
+    await f.resumed()
+  },
+)
+
+test('external contention yields checkpoints after one protected retry', async () => {
+  const f = await fixture()
+  f.refuse()
+  await f.resumed()
+  f.refuse()
+  expect(f.holds()).toBe(1)
+  f.coordinator.dispose()
+})
+
+test.each(['observation', 'retained-ingress', 'occurrence'] as const)(
+  '%s refusal uses retry suppression too',
+  async (reason) => {
+    const f = await fixture()
+    const token = f.admit()
+    // First finish the preceding retry, so this is an unprotected new attempt.
+    f.context.settled?.(token)
+    const next = f.admit()
+    if (reason === 'observation')
+      vi.spyOn(f.mux, 'observationHealth').mockReturnValue(next.observationHealth + 1)
+    else if (reason === 'retained-ingress')
+      f.mux.retainedIngress().add({ topicID: 'app', logPosition: '1', bytes: new Uint8Array([1]) })
+    else next.version--
+    expect(f.context.validate(next, { startVersion: () => next.durable.writeVersion })).toBe(false)
+    f.context.settled?.(next)
+    expect(f.holds()).toBe(1)
+    f.coordinator.dispose()
+    await f.resumed()
+  },
+)
+
+async function peerFixture() {
+  const f = await fixture()
+  const capture = vi
+    .spyOn(coordinatorModule, 'createDrainCoordinator')
+    .mockReturnValue(f.coordinator)
+  const member = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(7))
+  capture.mockRestore()
+  cleanups.push(async () => {
+    await member.peer.dispose()
+    await member.peer.drained()
+  })
+  await member.peer.replay()
+  const lifecycle = removalLifecycle(sourceDrainAdmission(member.peer))
+  if (lifecycle === undefined) throw new Error('Missing removal lifecycle')
+  return { ...f, peer: member.peer, lifecycle }
+}
+
+test.each(['removal abandon', 'switch refusal', 'switch cancellation'] as const)(
+  '%s cancels the live peer retry and resumes checkpoints',
+  async () => {
+    const f = await peerFixture()
+    f.lifecycle.retry(f.report, new Error('Retry preparation'))
+    f.lifecycle.abandon(f.report.transition)
+    expect(f.coordinator.detail()).toBeNull()
+    await f.resumed()
+    // An obsolete cancellation must not cancel a new transition's retry.
+    f.coordinator.retrySubmission({ ...f.report, transition: 'new' }, new Error('New attempt'))
+    f.lifecycle.abandon(f.report.transition)
+    expect(f.holds()).toBe(1)
+    f.coordinator.cancelRetry('new')
+  },
+)
+
+test('a source-drain exception cancels its pending retry', async () => {
+  const f = await peerFixture()
+  const error = new Error('Host refused source drain')
+  vi.spyOn(f.context, 'admit').mockImplementation(() => {
+    throw error
+  })
+  await expect(f.peer.drainSource(f.report)).rejects.toBe(error)
+  await f.resumed()
+})
+
+test('give-up fences a parked source drain and cancels its retry', async () => {
+  const f = await peerFixture()
+  const admit = vi.spyOn(f.context, 'admit').mockReturnValue(null)
+  const pending = f.peer.drainSource(f.report)
+  await giveUpAppDrain(f.peer, 'successor')
+  expect(await pending).toEqual({ kind: 'aborted', reason: 'fenced' })
+  admit.mockRestore()
+  await f.resumed()
+})
+
+test('another refusal while the retry hold is held releases rather than overwriting it', async () => {
+  const f = await fixture()
+  // The adapter's retry notification for the same validation must not count twice.
+  f.coordinator.retrySubmission(f.report, new Error('same refusal'))
+  expect(f.holds()).toBe(1)
+  f.coordinator.retrySubmission(f.report, new Error('another refusal'))
+  await f.resumed()
+  f.coordinator.retrySubmission(f.report, new Error('next refusal'))
+  expect(f.holds()).toBe(1)
+  f.coordinator.dispose()
+})
+
+test('a stopped source returns fenced and releases its retry hold', async () => {
+  const f = await peerFixture()
+  f.lifecycle.close()
+  await expect(f.peer.drainSource(f.report)).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+  await f.resumed()
+})
+
+test('a late validation after disposal cannot retake a checkpoint hold', async () => {
+  const f = await fixture()
+  const protectedToken = f.admit()
+  f.context.settled?.(protectedToken)
+  const token = f.admit()
+  f.foreignWrite()
+  f.coordinator.dispose()
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  await f.resumed()
+})
+
+test('fatal cancellation keeps its diagnostic while releasing checkpoint suppression', async () => {
+  const f = await fixture()
+  const fatal = new Error('Opened worker failed')
+  f.coordinator.retrySubmission(f.report, fatal)
+  f.coordinator.cancelRetry(f.report.transition, true)
+  // A queued prerequisite notification can arrive after the worker latches fatal.
+  f.coordinator.yielded(f.report)
+  f.coordinator.retryNow()
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(f.context.admit(f.report)).toBeNull()
+  expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
+  await f.resumed()
+})
