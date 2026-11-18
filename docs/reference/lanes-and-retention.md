@@ -103,7 +103,8 @@ On `gap: true`, `onAppWindowPruned` reports that fetch's own cursor and `oldest:
 Null means the retained window is empty. Surviving frames still deliver.
 Notices deduplicate per topic and cursor in memory. A restart may repeat a notice, and no cursor produces no notice.
 The notice contains no wall-clock time. Hosts derive any date description from their own state.
-Persisted notices can be lost on crash or disposal, so hosts recover required state from stores.
+Window-pruning notices can be lost on crash or disposal, so hosts recover required state from stores.
+Durable app-drain abandonment notices instead replay until acknowledged.
 
 A commit-topic gap strands the peer as `retention-gap` and starts confirmed recovery after the lane releases.
 Removing only its cursor frame leaves coverage intact. A fresh joiner rejoins only when an uncovered floor leaves a publication at risk.
@@ -114,3 +115,36 @@ An ephemeral frame reaches a receiver when the hub accepted it after that receiv
 Its listeners must register within the acknowledgement TTL, while the receiver still holds the frame's epoch.
 Early subscription on anchor capture and pending-frame handover cover the single-epoch walk window.
 Before subscription acknowledgement, beyond the TTL, or across further epoch advances, ephemeral delivery remains best-effort.
+
+## Retention-aware catch-up
+
+Hub retention measures time; MLS key retention measures epoch transitions.
+The yielding app drain stages retained ciphertext before a commit would evict its epoch keys.
+A member more than its key-retention window behind can therefore receive every still-readable retained frame.
+This guarantee covers protocols with retained-log handlers, including plain function handlers with durable pending storage.
+Ephemeral traffic, streams and signals remain outside durable staging.
+
+`pending-app-drain` reports failed or stalled fetches, storage failures, lost observation and fence retries.
+`appDrain()` exposes the detail independently of lifecycle status. Retries back off from 100 ms to 15 seconds without an attempt limit.
+`retryAppDelivery()` retries immediately. Safety holds suspend drainage; they do not discard the backlog.
+Hub-pruned missing bytes and the unknown prefix of a cursorless first fetch remain outside the guarantee.
+Locally retained bytes still require settlement even when the hub reports a gap.
+
+`skipAppDrain({ topics })` records a durable give-up for the selected obligations.
+Unknown extent or lost observation requires `skipAppDrain({ unknownExtent: true })`.
+A finite decision covers only its recorded interval. Later relevant arrivals require another decision.
+`abandon()`, manual recovery and successor retirement explicitly give up their source backlog.
+Seed replacement and deletion also record unknown-extent give-up atomically with their lifecycle change.
+Every give-up creates a durable notice, never a delivery claim. Already staged plaintext remains deliverable.
+Notices survive incarnation retirement and replay until acknowledged; acknowledgement removes only the notice.
+
+Confirmed live and cold switches drain the source before retirement.
+Cold startup can resolve `RegistryPeer.ready` while `peer()` is still null; hosts wait for switch completion or peer creation.
+Unreadable sources remain pending, with `AppDrainSourceUnreadableError` identifying an unreadable extent without a topic.
+Explicit unknown-extent skip is the give-up remedy. A suspended source refuses `dropAppFrame`; use `skipAppDrain` instead.
+Restore quarantine instead fails with `GroupUnavailableError` reason `restore-pending`, and unknown-extent skip rejects.
+Complete the D2 resync boundary, then create a new `RegistryPeer`; the failed coordinator is terminal.
+
+Switch preparation drains saved work reversibly, then validates the fence before closing source authority.
+Committed cleanup runs after ownership release and retries failed steps without repeating successful ones.
+Cleanup failures cannot roll back the installed destination or veto a committed switch.

@@ -42,55 +42,37 @@ A **segment** is the run of epochs between two roster changes: one stable topic.
 
 ## The returning-member drain
 
-A retained app frame is readable at exactly one moment: **the epoch it was sealed at**, before the
-commit that leaves it. After that apply the handle holds different key material and those bytes are
-ciphertext forever.
+Retained-log handlers require atomic durable pending storage. Before a transition evicts readable
+epochs, the commit walk yields until the peer settles their retained app frames.
+Ordinary transitions within key retention continue without waiting for handlers.
+Removal and replacement drain every readable source epoch, including the current epoch.
 
-So the drain is **interleaved with the commit walk, ahead of each apply** — never after it. It pulls
-the segment's topic on **every drain**, not once per segment: the log is not the same log at every
-epoch inside the segment — it grows, and a frame published while this peer walks is one a single
-pull could never see. Frames already seen are deduped by their `logPosition`, the place in the
-topic's log that the hub reports on a log-class push. The pull buffers the frames sealed and
-dispenses each epoch's as the walk passes through. The binding is per **frame-epoch**, not per
-rotation: a segment spanning five epochs is dispensed five times off the one pull. Delivered frames
-reach the host through the existing `handlers` map; there is no separate delivery API. Its own
-frames are not echoed back to it, as the live fan-out would not.
+Settlement means durable plaintext staging, completed or saved work, finished invalid-frame
+processing, or missing bytes within a hub-reported pruned gap. A gap never settles locally held ciphertext.
+The drain includes hot buffers, retained ingress, pushes and fetch responses.
+A first fetch without a cursor reports `prefix-unknown`; it cannot prove the unavailable prefix.
 
-> **The past-epoch window IS reachable here, and rpc still must not use it.** ts-mls holds key
-> material for 4 past epochs (`retainKeysForEpochs`, default 4; eviction _zeroes_ it), and it does
-> reach this port: a frame sealed at epoch 3 opens against a handle that `processMessage` carried
-> to epoch 4, while the same read six transitions on is refused with ts-mls's own "Cannot process
-> message, epoch too old" — measured, and the correction of an earlier claim here that the window
-> was unreachable. (That claim held only for a handle **replaced wholesale**, as when a member
-> adopts the derived handle of a commit it authored: that handle starts with no history, which is
-> the case it was measured on.) Leaning on the window is wrong anyway, because it is spent by
-> **epoch transitions, not time**: a catch-up walk destroys the very keys it would need, and a
-> member away four commits could read where a member away a week could not. rpc reads at the
-> sealing epoch, full stop.
->
-> Three further structural bounds on that window, measured against `ts-mls@2.0.0-rc.13` and worth
-> having written down before anyone reaches for it again:
->
-> - **Past-epoch reads are application-messages-only, by explicit design.** A commit or proposal
->   from a former epoch throws rather than being processed, so a retained frame can never re-drive
->   group state — the window lets a peer read payloads it missed, never catch up through them.
-> - **A freshly joined handle's window is empty**, not partially filled. The join path, the create
->   path, and the **external-commit** path all initialize the history map from scratch, so a member
->   that resyncs by external commit — which is how a stranded peer rejoins — can read nothing
->   sealed before that rejoin, in principle and not merely in practice.
-> - **Within a single epoch the ordering slack is also bounded**: ts-mls keeps only the 10 most
->   recent skipped generations and caps forward jumps at 200. A drain reading one sender's frames
->   in generation order is unaffected; one reading them out of order can lose keys more than 10
->   generations behind the highest it has already consumed.
+A synchronous ingress observer invalidates coverage when relevant frames arrive after admission.
+The persistence fence validates coverage, observation health and durable versions immediately before submission.
+A refusal rolls back adoption and retries the drain. The source remains usable until submission passes the fence.
+Quiesce helps progress; the durable-version fence supplies safety.
+A relevant arrival after the write is issued remains concurrent with eviction, an explicit wire limitation.
 
-> None of this is tunable from `@kumiai/mls` today: `resolveMlsContext` never sets `clientConfig`,
-> and `GroupOptions` exposes no knob, so the defaults always apply. Widening the window would be a
-> code change here, not a caller option — and would trade a hard bound for a tunable one while
-> keeping stale key material alive longer, which is the wrong direction.
+The traversal uses its own frontier and never advances delivery or completion cursors.
+Staged plaintext waits for the delivery walk to reach its position, with older segments preceding newer ones.
+Expired segments with staged records keep their traversal across restart.
+Committed removal or retirement hands staged plaintext to the ordered plaintext-only dispatcher.
+Own frames are authenticated and settled without echoing them to their sender.
 
-**`unwrap` throwing is ordinary control flow** on every read path — it is how a frame says "not my
-epoch". An implementation that opens strictly at the current epoch is a correct implementation of
-the port.
+`keyRetention` comes from the MLS configuration, defaults to 4 and must be at most 32.
+Replacement cannot change retention. Catch-up can span more commits than that window because it stages before eviction.
+Past-epoch refusal still means the required key is absent; it is no longer accepted catch-up behaviour.
+Skipped-generation limits and hub pruning remain independent limits on readability.
+
+Fetch failures, stalls, storage failures and exhausted capacity remain `pending-app-drain` and retry.
+`appDrain()` exposes topic reasons, attempts, retry time and the last error even under a stronger lifecycle status.
+`retryAppDelivery()` retries immediately. Initial readiness does not imply drain completion.
+Only explicit host give-up can waive coverage. See [lanes and retention](./lanes-and-retention.md#retention-aware-catch-up).
 
 ## The cursor, and why the port has `frameEpoch`
 
@@ -216,7 +198,8 @@ WARNING: never await `drained()` inside that peer's counted callback or port inv
 Acceptance effects must be recoverable from the current durable handle, including effects missed after a crash or rejected callback.
 Operation replay alone cannot restore them once adoption settled the operation.
 The host can persist a dirty mark with handle advances and reconcile effects from current state.
-Persisted notices can be lost on crash or dispose. Notices are not replayed, so hosts recover required state from stores at startup.
+Transient lifecycle notices can be lost on crash or dispose, so hosts recover required state from stores at startup.
+Durable app-drain abandonment notices instead replay until acknowledged.
 
 
 ## Durable commit cursor

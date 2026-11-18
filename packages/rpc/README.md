@@ -216,7 +216,7 @@ peer's durable handler serves that source's backlog until detachment. Handoff st
 before storage delivery, retaining exclusive admission through completion. With neither handler,
 records remain pending and lifecycle waits. `deliverOpened` requires the shared `openedDeliveryContext`.
 `createOpenedAppHandler({ localDID, protocols, handlers, completion, openedDeliveryContext, suppress? })` builds a storage dispatcher.
-Custom `OpenedDeliveryBinding.attach` sources supply `deliver(record)`, `handoff()` and `completed(id)`.
+Custom `OpenedDeliveryBinding.attach` sources supply `prepare()`, `deliver(record)`, `handoff()` and `completed(id)`.
 Unknown protocols/procedures or handler failures retain records and retry.
 
 `OpenedDeliveryReentryError` refuses a handler joining its own peer drain/disposal or same-group
@@ -240,8 +240,8 @@ A never-settling handler keeps lifecycle blocked; elapsed time never permits era
 
 Durable delivery is off when `GroupCrypto.pending` is absent. Ephemeral events remain best effort;
 directed traffic and anycast requests and replies keep their existing live completion or expiry
-semantics. Log-intent pushes only wake a retained fetch: pushed bytes and positions never become
-pending records. The hub must have appended the frame to the topic log before pushing it.
+semantics. Log-intent pushes wake retained fetches. A retention drain also settles locally held relevant bytes through durable staging.
+The hub must append the frame to the topic log before pushing it.
 Frames pruned before a read, or lost after a failed durable open followed by retention expiry,
 cannot be recovered; `onAppWindowPruned` reports a visible gap. A hub that only sends a log frame
 by mailbox also gives no durable guarantee. Past-epoch frames open while their epoch remains retained.
@@ -462,7 +462,8 @@ Re-encoded no-entry commits ignore the blob. Named-entry recognition uses the re
 Failed copy recognition preserves the saved slot and unknown acceptance. Ordinary retries reuse exact saved bytes at a fresh head.
 Only refusal of the authenticated commit itself authorises a terminal negative verdict. Blob-negative verdicts remain advisory through replay and caches.
 
-The registry coordinator drains source callbacks and peer work before restoring the raw pending candidate and switching incarnations.
+The registry coordinator settles source app obligations and reversibly prepares opened work before switching incarnations.
+Source teardown runs after proven commit and ownership release.
 `RecoveryContinuationPort` retains the adopted record in source storage while the destination bootstraps, even after destination epoch advancement.
 `RecoveryCompletion` settles accepted source operations as unknown once, then records missing reenact tokens after destination ledger verification.
 Source outcomes, history and owed Welcomes remain serviceable. Destination state receives no source ratchets, applied rows, anchors or app cursors.
@@ -710,3 +711,29 @@ token's checkpoint hold.
 that lease. The peer parks an inbound commit until the matching lease releases, without
 consuming the occurrence or reporting a port failure. Detached `assertRequest` calls are
 supported.
+
+### Retention-aware app drainage
+
+Before eviction, removal or replacement makes source epochs unreadable, the peer settles relevant retained-log frames or durable explicit exemptions.
+Coverage includes retained local ciphertext, fetched frames and pushes observed before the commit write is issued.
+Hub gaps settle only missing bytes. Cursorless first fetches report `prefix-unknown`.
+An arrival during an already-issued write remains concurrent with eviction, the explicit wire exposure.
+
+The drain stages plaintext atomically without waiting for handler completion.
+Delivery keeps its own ordered traversal and completion cursor; staging never invents delivery or completion.
+Expired staged-only segments retain traversal across restart, and later segments wait for older eligibility frontiers.
+Committed terminal removal or retirement uses ordered plaintext-only delivery for remaining staged records.
+
+Every write validates observation health and durable versions synchronously at submission.
+A relevant arrival or changed durable state aborts adoption and retries with `pending-app-drain` detail.
+Fetch failure, stall, storage failure and capacity exhaustion never authorise dropping frames.
+`appDrain()` remains available under stronger statuses; `retryAppDelivery()` retries immediately.
+Retries back off from 100 ms to 15 seconds without an attempt limit. Readiness does not imply drain completion.
+
+`keyRetention` is an authoritative construction-time snapshot, at most 32, and cannot change across replacement.
+Retained-log handlers require durable pending storage, including plain function handlers.
+Portable write dependencies must share one branded `DurableClock`, including captured writers and external host writes.
+
+Only explicit host give-up waives frame coverage. Unknown extent or lost observation requires `skipAppDrain({ unknownExtent: true })`.
+Finite decisions cover only their recorded interval. Durable abandonment notices replay until acknowledged, independently of exemption lifetime.
+A suspended source refuses `dropAppFrame`; use `skipAppDrain` for durable give-up.

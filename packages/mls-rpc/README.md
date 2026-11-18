@@ -948,14 +948,15 @@ Detail includes the source key, transition, path, from/to and evicted epochs, pe
 `observation-lost` reports missing ingress coverage. `fence-retry` reports invalidated coverage even when all frame obligations have settled.
 Expected switch revocation is build-scoped and projects `switching`. Unmarked external revocation remains terminal.
 Destination installation clears the expected-closure mark. Callbacks from replaced builds cannot classify the destination's closure.
-A successful manual recovery installation clears `failed` and consumes the held coordinator failure, so the new run's `drained()` does not rethrow it.
+A successful manual recovery installation clears its recoverable failure and consumes the held error.
+Restore-quarantine failure is terminal for that coordinator; complete D2 resync and construct a new `RegistryPeer`.
 A newly installed build clears the previous build's `receive-ended`. Its own lane can report `receive-ended` again, including during construction.
 Notices from stopped or replaced builds are ignored. `drained()` still rethrows a held coordinator failure after disposal.
 Pass `onReceiveEnded` to handle lane loss and reconnect through a fresh peer. The callback receives `{ error?: unknown }` and cannot interrupt the registry by throwing.
 Pass `onRecovery` to receive coordinator failures through the existing rpc `RecoveryEvent` shape (`phase: 'failed'`, `reason: 'error'`).
 The event identifies the saved attempt and uses `target.topicID` as `groupID`. Callback failures cannot replace the coordinator error.
 Use the same callback for the incarnation peer's `onRecovery` to observe both recovery stages.
-An unresolved switch proof exposes `pending`, with no peer. Initial `ready` keeps waiting while that proof remains unresolved.
+An unresolved switch proof exposes `pending`, with no peer. On resumed confirmed switches, `ready` resolves independently of that proof.
 Retries have no count or elapsed-time bound. Their backoff caps at 15 seconds, and disposal stops retries.
 
 The host's `createPeerForIncarnation(key, options)` supplies the actual incarnation's control, crypto, anchor, cursor, outbox and `appPublication` ports.
@@ -965,7 +966,8 @@ both reconciliation callbacks, `continuation` and `recoveryCompletion`.
 Forward `internalOperations` unchanged so the registry can bind its private rotation enqueue and consume internal outcomes.
 `options.onReceiveEnded` is always set. Forward it unchanged on every build, including recovery-only builds.
 `onConfirmedRecovery` requires `settleAcceptedRecovery`. Direct construction without the settlement callback throws `TypeError`.
-The coordinator supplies both callbacks and waits for source completion and drainage before restoring the raw candidate.
+The coordinator supplies both callbacks and waits for source settlement before restoring the raw candidate.
+Switch preparation drains opened records reversibly; teardown follows proven commit and ownership release.
 It never retains the host-bound pending proxy.
 
 `createRecoverySwitchFactory` uses the saved `switchMutationID`. `toRegistrySwitchWrite` accepts only the adopted source record and destination cursor.
@@ -1133,7 +1135,7 @@ Their synchronous clock must also advance for external host writes. Reads and ro
 ### Registry app-drain give-up
 
 `RegistryPeer.skipAppDrain({ topics?, unknownExtent? })` delegates to the installed `GroupPeer`.
-It rejects when no peer is installed. Omit `topics` to cover every open obligation.
+Without an installed peer, it delegates to the switch coordinator. Omit `topics` to cover every open obligation.
 Unknown extent or lost observation requires `unknownExtent: true`.
 Finite skips cover their recorded interval. A later relevant frame creates another obligation.
 
@@ -1165,3 +1167,25 @@ invalidates own-write admission. An ambiguous incarnation switch releases its qu
 lease while durable proof remains pending; the durable fence supplies safety.
 Recovery storage continuations run through their existing completion capability and do
 not acquire quiesce admission.
+
+### Retention-aware confirmed switches
+
+Live and cold confirmed switches settle retained source app frames before retirement.
+Cold startup uses the ordinary host factory with `suspendControl` and `coldSource`.
+The source keeps app subscriptions, staging and opened-record dispatch while refusing new control and app publication.
+Owed/certified settlement remains available. `dropAppFrame` refuses on a suspended source; `skipAppDrain` is the durable give-up.
+
+After restart resumes a confirmed switch, `RegistryPeer.ready` can resolve while `peer()` remains null.
+Readiness signals initialisation only. Wait for switch completion or peer creation before using the destination.
+`pending-app-drain` and `appDrain()` expose source-drain progress and fence retries independently of readiness.
+
+An unreadable source waits for ordinary readability or explicit `skipAppDrain({ unknownExtent: true })`.
+`AppDrainSourceUnreadableError` is the typed signal for an unreadable extent with no topic inventory.
+Restore quarantine instead fails with `GroupUnavailableError` reason `restore-pending`; unknown-extent skip also rejects.
+The remedy is D2 resync followed by construction of a new `RegistryPeer`. The failed coordinator is terminal.
+
+Switch preparation drains opened records reversibly and retains the final empty-pending check.
+The submission fence validates observations and durable versions before revoking source authority.
+After proven commit and ownership release, cleanup hands off delivery, runs teardown hooks and stops the source peer.
+Failures are reported and retried without repeating successful steps or displacing the destination.
+Teardown hooks cannot veto a committed switch; a pre-submission veto belongs in reversible preparation.
