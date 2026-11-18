@@ -739,6 +739,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       const continuation = await params.continuation.loadRecoveryContinuation(requested)
       if (disposed || generation !== retirementGeneration) return
       const admission = mls.sendAdmission()
+      // TODO Task 25: validate coldSource.confirmed against the stored control.rejoin.
       const recoveryOnly =
         coldSource === undefined &&
         (manualSource ||

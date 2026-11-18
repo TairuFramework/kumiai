@@ -100,3 +100,5 @@ Custom peer implementations register source-drain validation with `bindSourceDra
 Expose explicit source-unreadable and fence-retry detail reasons, and wake parked source drains directly when source work stops.
 
 Allow ordinary source peers to start with control suspended, preserving confirmed recovery records, app subscriptions and staged delivery. Refuse new control and app work while retaining the shared checkpoint and settlement wire allowlist.
+
+Export `quiesceAllowsWire` so registry quiesce and suspended peers share the wire allowlist. Suspended peers refuse `dropAppFrame`; use durable `skipAppDrain` give-up for blocked source drainage. Frozen app pulls preserve unreadable future frames and let certified outbox work settle without new publication.

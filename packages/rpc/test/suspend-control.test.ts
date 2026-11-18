@@ -1,16 +1,21 @@
-import { encodeEventFrame } from '@kumiai/broadcast'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import { encodeEventFrame, encodeFrame } from '@kumiai/broadcast'
+import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
 import type { CheckpointRecord, CheckpointService } from '../src/checkpoint-types.js'
 import type { OperationRequest } from '../src/control/types.js'
 import { asLogPosition } from '../src/cursor.js'
+import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHostBoundary, peerHostFields, wrapPeerHost } from '../src/host-boundary.js'
+import { encodeLedgerRequest, encodeRecoveryRequest } from '../src/recovery.js'
 import type { CapturedRejoinRecord } from '../src/recovery-types.js'
-import { checkpointTopic, commitTopic } from '../src/topic.js'
-import { publishCommit } from './fixtures/commits.js'
+import { checkpointTopic, commitTopic, protocolTopic, rendezvousTopic } from '../src/topic.js'
+import { encodeSignedRecoveryConfirmation, publishCommit } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
+import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import {
   buildLegacyRejoinRecord,
   makeMLSPeer,
@@ -239,8 +244,10 @@ test('confirmed record untouched while source anchors and app subscriptions are 
   await original.control.apply({ putRejoin: record }, crypto.randomUUID())
   const anchor = await original.anchorStore.load()
   const exportSecret = vi.spyOn(original.crypto, 'exportSecret')
+  const recovered = vi.fn()
   const delivered: Array<unknown> = []
   const s = member(hub, {
+    onRecovery: recovered,
     restartOf: original,
     suspendControl: true,
     handlers: {
@@ -249,6 +256,7 @@ test('confirmed record untouched while source anchors and app subscriptions are 
       },
     },
   })
+  const requests = vi.spyOn(s.mls, 'createRecoveryRequest')
   await s.peer.replay()
   expect((await s.control.load()).rejoin).toEqual(record)
   expect(await s.anchorStore.load()).toEqual(anchor)
@@ -270,6 +278,8 @@ test('confirmed record untouched while source anchors and app subscriptions are 
   expect(drained.kind).toBe('proven')
   await vi.waitFor(() => expect(delivered).toEqual([{ text: 'saved plaintext' }]))
   expect(await s.crypto.pending?.list()).toEqual([])
+  expect(requests).toHaveBeenCalledTimes(0)
+  expect(recovered).toHaveBeenCalledTimes(0)
   expect((await s.control.load()).rejoin).toEqual(record)
 })
 
@@ -363,4 +373,188 @@ test('received commits cannot adopt while control is suspended', async () => {
   await s.peer.retryAppDelivery()
   expect(process).toHaveBeenCalledTimes(0)
   expect(s.mls.epoch()).toBe(1)
+})
+
+test.each(['request', 'ledger', 'confirm'] as const)(
+  'suspended inbound recovery handler refuses %s',
+  async (kind) => {
+    const hub = new FakeHub()
+    const jitter = vi.fn(() => 0)
+    const s = member(hub, { suspendControl: true, recovery: { getDelayMs: jitter } })
+    await s.peer.replay()
+    const bob = createMemoryGroupMLS({
+      localDID: 'bob',
+      members: ['alice', 'bob'],
+      recoverySecret: secret,
+    })
+    const requestID = `suspended-${kind}`
+    const signed = await bob.createRecoveryRequest({ requestID })
+    const verify = vi.spyOn(s.mls, 'verifyRecoveryRequest')
+    const groupInfo = vi.spyOn(s.mls, 'sealGroupInfo')
+    const ledger = vi.spyOn(s.mls, 'sealLedger')
+    const topicID = rendezvousTopic(secret)
+    await s.peer.mailbox.subscribe({ subscriberDID: 'alice', topicID })
+    const subscription = s.peer.mailbox.receive({ subscriberDID: 'alice', topicID })
+    let received = false
+    void subscription[Symbol.asyncIterator]()
+      .next()
+      .then(() => {
+        received = true
+      })
+    try {
+      const payload =
+        kind === 'confirm'
+          ? await encodeSignedRecoveryConfirmation(bob, {
+              requestID,
+              request: signed.request,
+              position: '000000000001',
+              commitDigest: 'suspended-confirm',
+              commit: new Uint8Array([1]),
+            })
+          : kind === 'ledger'
+            ? encodeLedgerRequest({ requestID, request: signed.request })
+            : encodeRecoveryRequest({ requestID, request: signed.request })
+      await hub.publish({
+        senderDID: 'bob',
+        topicID,
+        payload: encodeHandshakeFrame({
+          kind:
+            kind === 'confirm'
+              ? HANDSHAKE_KIND.recoveryConfirmRequest
+              : kind === 'ledger'
+                ? HANDSHAKE_KIND.ledgerRequest
+                : HANDSHAKE_KIND.recoveryRequest,
+          payload,
+        }),
+      })
+      await vi.waitFor(() => expect(received).toBe(true))
+      expect(jitter).toHaveBeenCalledTimes(0)
+      expect(verify).toHaveBeenCalledTimes(0)
+      expect(groupInfo).toHaveBeenCalledTimes(0)
+      expect(ledger).toHaveBeenCalledTimes(0)
+    } finally {
+      await subscription.return?.()
+    }
+  },
+)
+
+test('suspended responder refuses its reply without an unhandled rejection or stuck inbound lane', async () => {
+  const hub = new FakeHub()
+  const gate = createMemorySourceWire()
+  const attempts = vi.fn()
+  const handled = vi.fn(() => ({}))
+  const errors: Array<unknown> = []
+  const onRejection = (error: unknown) => {
+    errors.push(error)
+  }
+  process.on('unhandledRejection', onRejection)
+  const s = member(hub, {
+    suspendControl: true,
+    handlers: { 'chat/echo': handled },
+    sourceWire: {
+      ...gate,
+      assertInvocation(use) {
+        gate.assertInvocation(use)
+        if (use === undefined) attempts()
+      },
+    },
+  })
+  try {
+    await s.peer.replay()
+    const exported = await s.crypto.exportSecret({ label: 'kumiai/app-topic/v1' })
+    const topicID = protocolTopic({
+      secret: exported.secret,
+      epoch: exported.epoch,
+      protocol: 'chat',
+    })
+    const sender = createFakeCrypto({ localDID: 'bob', epoch: 1 })
+    const payload = await sender.wrap({
+      bytes: encodeFrame({
+        payload: {
+          typ: 'ctrl',
+          prc: 'chat/echo',
+          data: { kind: 'req', rid: 'suspended-reply', prm: {}, gather: true },
+        },
+      }),
+      aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
+    })
+    await hub.publish({ senderDID: 'bob', topicID, payload })
+    await vi.waitFor(() => expect(attempts).toHaveBeenCalledTimes(1))
+    await nextTurn()
+    expect(handled).toHaveBeenCalledTimes(1)
+    expect(errors).toEqual([])
+    expect(hub.published.filter((row) => row.senderDID === 'alice')).toEqual([])
+    // A second genuine frame proves the first open did not keep the inbound path occupied.
+    const second = await sender.wrap({
+      bytes: encodeFrame({
+        payload: {
+          typ: 'ctrl',
+          prc: 'chat/echo',
+          data: { kind: 'req', rid: 'suspended-reply-next', prm: {}, gather: true },
+        },
+      }),
+      aad: encodeAppAAD({ topicID, intent: 'ephemeral' }),
+    })
+    await hub.publish({ senderDID: 'bob', topicID, payload: second })
+    await vi.waitFor(() => expect(handled).toHaveBeenCalledTimes(2))
+    await nextTurn()
+    expect(errors).toEqual([])
+  } finally {
+    process.off('unhandledRejection', onRejection)
+  }
+})
+
+test('a suspended delivery handler observes dispatch refusal and completes the retained frame', async () => {
+  const hub = new FakeHub()
+  const refusals: Array<unknown> = []
+  const errors: Array<unknown> = []
+  const onRejection = (error: unknown) => {
+    errors.push(error)
+  }
+  process.on('unhandledRejection', onRejection)
+  let s: TestPeer
+  const delivered: Array<unknown> = []
+  s = member(hub, {
+    suspendControl: true,
+    handlers: {
+      'chat/posted': async (context: { data: unknown }) => {
+        const result = await s.peer
+          .protocol('chat')
+          .dispatch('chat/changed', { data: {} })
+          .then(
+            () => 'sent',
+            (error: unknown) => error,
+          )
+        refusals.push(result)
+        delivered.push(context.data)
+      },
+    },
+  })
+  const wraps = vi.spyOn(s.crypto, 'wrap')
+  try {
+    await s.peer.replay()
+    const exported = await s.crypto.exportSecret({ label: 'kumiai/app-topic/v1' })
+    const topicID = protocolTopic({
+      secret: exported.secret,
+      epoch: exported.epoch,
+      protocol: 'chat',
+    })
+    const payload = await createFakeCrypto({ localDID: 'bob', epoch: 1 }).wrap({
+      bytes: encodeEventFrame({
+        prc: 'chat/posted',
+        data: { text: 'delivered despite outbound refusal' },
+      }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    })
+    await hub.publish({ senderDID: 'bob', topicID, payload, retain: 'log' })
+    await vi.waitFor(() => expect(delivered).toHaveLength(1))
+    await vi.waitFor(async () => expect(await s.crypto.pending?.list()).toEqual([]))
+    await nextTurn()
+    expect(refusals).toEqual([expect.objectContaining({ name: 'GroupQuiescedError' })])
+    expect(errors).toEqual([])
+    expect(wraps).toHaveBeenCalledTimes(0)
+    expect(hub.published.filter((row) => row.senderDID === 'alice')).toEqual([])
+  } finally {
+    process.off('unhandledRejection', onRejection)
+  }
 })

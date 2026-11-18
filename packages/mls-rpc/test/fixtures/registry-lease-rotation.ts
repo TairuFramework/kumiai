@@ -19,6 +19,9 @@ import { createVersionedGroupPeer as createGroupPeer } from './versioned-peer.js
 
 export async function startLeaseRotationPeer(params: {
   mode: 'real-mls' | 'double'
+  hub?: LogHub & { published: Array<{ topicID: string; payload: Uint8Array }> }
+  onPing?: () => void
+  configureMLS?: (mls: GroupMLS) => GroupMLS
   suspendControl?: true
   fixture: Awaited<ReturnType<typeof createRegistryFixture>>
   key: GroupKey
@@ -44,7 +47,7 @@ export async function startLeaseRotationPeer(params: {
       published: Array<{ topicID: string; payload: Uint8Array }>
     }
   }
-  const hub = new FakeHub()
+  const hub = params.hub ?? new FakeHub()
   const wire = params.freezeHub
     ? Object.freeze<LogHub>({
         publish: (...args) => hub.publish(...args),
@@ -56,6 +59,7 @@ export async function startLeaseRotationPeer(params: {
     : hub
   const target = { targetID: 'lease-rotation-hub', topicID: 'lease-rotation-commits' }
   let mls: GroupMLS | undefined
+  let peerMLS: GroupMLS | undefined
   let receiver: GroupHandle | undefined
   let receiverSnapshot:
     | { state: Uint8Array; credential: GroupHandle['credential']; ledger: Array<string> }
@@ -116,9 +120,12 @@ export async function startLeaseRotationPeer(params: {
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })
+      peerMLS = params.configureMLS?.(options.mls) ?? options.mls
       const peerParams = {
         ...options,
+        mls: peerMLS,
         suspendControl: params.suspendControl,
+        ...(params.suspendControl ? { recoveryOnly: false } : {}),
         openedDeliveryContext: options.openedDeliveryContext ?? params.openedDeliveryContext,
         hub: wire,
         onAppDrainAbandoned: params.onAppDrainAbandoned,
@@ -132,9 +139,14 @@ export async function startLeaseRotationPeer(params: {
         appOutboxLimit: 4,
         localDID: fixture.identity.id,
         protocols: {
-          chat: { posted: { type: 'event', retain: 'log', data: { type: 'object' } } },
+          chat: {
+            posted: { type: 'event', retain: 'log', data: { type: 'object' } },
+            ping: { type: 'event', data: { type: 'object' } },
+          },
         } as const,
-        handlers: { chat: { posted: params.handler ?? (async () => {}) } },
+        handlers: {
+          chat: { posted: params.handler ?? (async () => {}), ping: params.onPing ?? (() => {}) },
+        },
         prepareBuild: build.prepareBuild,
         validation: api.createControlValidationPort({
           access,
@@ -161,7 +173,7 @@ export async function startLeaseRotationPeer(params: {
     hub,
     mls: () => {
       if (mls === undefined) throw new Error('Missing peer MLS')
-      return mls
+      return peerMLS ?? mls
     },
     frames() {
       return hub.published.filter((frame) => {

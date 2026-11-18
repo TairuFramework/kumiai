@@ -74,6 +74,7 @@ type Progress = {
   targetHead: string | null
 }
 export function createDrainCoordinator(params: {
+  frozenEpoch?: () => number
   mux: HubMux
   key?: EvictionReport['key']
   lane: Pick<AppLane, 'retentionDrain' | 'heldFrames'>
@@ -89,6 +90,11 @@ export function createDrainCoordinator(params: {
   onDeselected?: (report: EvictionReport) => void
 }): DrainCoordinator {
   const { mux, lane, crypto } = params
+  const observedEpoch = (bytes: Uint8Array): number | null => {
+    const epoch = crypto.frameEpoch(bytes)
+    const frozen = params.frozenEpoch?.()
+    return frozen !== undefined && epoch !== null && epoch > frozen ? null : epoch
+  }
   const view = lane.retentionDrain()
   const holder = mux.retainedIngress()
   const reservation = createDrainReservation({
@@ -243,7 +249,7 @@ export function createDrainCoordinator(params: {
       return
     }
     try {
-      occurrence.epoch = crypto.frameEpoch(bytes)
+      occurrence.epoch = observedEpoch(bytes)
     } catch (error) {
       observerFailures++
       failed = true
@@ -310,7 +316,7 @@ export function createDrainCoordinator(params: {
       heldFrames: [],
       openOnce: [],
       unmatchedPending: [],
-      frameEpoch: crypto.frameEpoch,
+      frameEpoch: observedEpoch,
     })
     for (const obligation of set.open()) {
       const key = obligationKey(obligation)
@@ -550,7 +556,7 @@ export function createDrainCoordinator(params: {
               view.authority() === 'closed'
             )
               return 'skip'
-            const epoch = crypto.frameEpoch(message.payload)
+            const epoch = observedEpoch(message.payload)
             return epoch === null
               ? 'invalid'
               : obligation.evicted.includes(epoch)

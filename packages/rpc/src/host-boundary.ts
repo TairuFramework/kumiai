@@ -226,8 +226,8 @@ export const peerDurableWriters = {
   deliverWelcome: 'none', // Host-owned delivery effect.
   recoveryTarget: 'none', // Routing data.
   manualRecovery: 'none', // Authority data.
-  suspendControl: 'none', // Source control policy only.
   recoveryOnly: 'none', // Mode data.
+  suspendControl: 'none', // Source control policy only.
   onConfirmedRecovery: 'none', // Host notification.
   settleAcceptedRecovery: 'writer',
   reconcileConfirmedRecovery: 'none', // Recovery identity data.

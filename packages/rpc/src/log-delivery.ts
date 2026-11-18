@@ -437,6 +437,25 @@ export function createLogDelivery(params: LogDeliveryParams) {
         immediate = removed && params.queue.lowestUnresolvedSeq() == null
         return
       }
+      const owed = await params.loadSettlement(entry.seq)
+      const attempt = entry.lastAttempt
+      if (
+        owed !== null &&
+        attempt !== null &&
+        owed.attemptID === attempt.publishID &&
+        owed.topicID === attempt.topicID
+      ) {
+        // A durable certificate survives a crash before removal, including a frozen source.
+        settlementSubmitted = true
+        await params.remove(entry.seq, {
+          incarnation: attempt.incarnation,
+          segment: attempt.segment,
+          topicID: owed.topicID,
+          position: owed.sequenceID,
+        })
+        params.queue.remove(entry.seq)
+        continue
+      }
       if (handoffHeld()) return
       const floor = params.floor()
       if (publications.get(entry.seq)?.epoch === floor.epoch) continue

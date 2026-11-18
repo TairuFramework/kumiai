@@ -125,6 +125,7 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
   batch?: AppBatchBinding
   /** Shared with the retention drain coordinator. */
   deliveryWalk: DeliveryWalk
+  skipOwnFrames?: boolean
   drainAuthority?: () => DrainAuthority
   openedHandler?: OpenedAppHandler<TTx>
   mux: HubMux
@@ -1003,6 +1004,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               if (fetched == null || compareLogPositions(position, fetched) > 0) {
                 cursor.fetched = position
               }
+              // Frozen sources must authenticate self hints before counting bytes as processed.
+              const own =
+                params.skipOwnFrames !== false && normalizeDID(message.senderDID) === localDID
               const restored = oversized
                 ? undefined
                 : pendingRecords.find(
@@ -1029,7 +1033,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                   sealed:
                     restored != null
                       ? { state: 'pending', id: restored.frame.id }
-                      : oversized || normalizeDID(message.senderDID) === localDID
+                      : oversized || own
                         ? { state: 'done' }
                         : { state: 'sealed', bytes: message.payload },
                 },
@@ -1037,7 +1041,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
               )
               cursor.accepted = position
               traverseDelivery(topic.topicID, position)
-              if (restored != null || oversized || normalizeDID(message.senderDID) === localDID)
+              if (restored != null || oversized || own)
                 deliveryWalk.settled(topic.topicID, frameID(topic.topicID, message.payload))
             }
             let highest: string | null = null
