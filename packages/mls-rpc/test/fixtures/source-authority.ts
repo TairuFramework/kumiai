@@ -2253,14 +2253,17 @@ export async function createSourceAuthorityFixture(
                 throw new Error('Confirmed publication record moved')
             })
           confirmedCallback({ record, completion })
-          for (
-            let turn = 0;
-            turn < 1000 && peerOwners.at(-1)?.status().kind === 'switching';
-            turn++
-          ) {
-            await flushReady()
-            await new Promise((resolve) => setTimeout(resolve, 1))
-          }
+          await vi.waitFor(
+            () => {
+              const owner = peerOwners.at(-1)
+              const status = owner?.status().kind
+              if (status === 'source-revoked' || status === 'disposed' || status === 'failed')
+                return
+              if (owner?.installedKey().incarnation !== key.incarnation + 1)
+                throw new Error('Confirmed switch has not settled')
+            },
+            { timeout: 5000 },
+          )
           lastResult = peerOwners.at(-1)?.status()
           break
         }

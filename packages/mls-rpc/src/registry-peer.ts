@@ -6,6 +6,7 @@ import type {
   CheckpointService,
   ConfirmedRecoveryHandoff,
   ControlStore,
+  EvictionReport,
   GroupMLS,
   GroupPeer,
   GroupProtocolDefinition,
@@ -30,11 +31,14 @@ import {
   assertOpenedDeliveryEntry,
   bindDurableClock,
   controlSafetyHeld,
+  EvictionRefused,
   giveUpAppDrain,
   isHardControlHold,
   type OpenedDeliveryContext,
   PeerRemovedError,
   RecoveryTargetBehindError,
+  removalLifecycle,
+  sourceDrainAdmission,
 } from '@kumiai/rpc'
 import { defer } from '@sozai/async'
 import { getReporter } from '@sozai/log'
@@ -65,6 +69,10 @@ import { RecoveryCandidateError, reconcileRecoveryCapture } from './recovery.js'
 import { recoveryCompletionContexts } from './recovery-completion-context.js'
 import { validateCapturedRecoveryRecord } from './recovery-record.js'
 import { releaseRecoveryRequest } from './recovery-request-keys.js'
+import {
+  type AdmissionExecution,
+  setAdmissionExecution,
+} from './registry/admission-configuration.js'
 import {
   bindRegistryManualRunner,
   registryRecoveryCoordinator,
@@ -891,6 +899,9 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     key = { ...requested }
     current = peer
     stoppedAppDrain = null
+    switchDrain = null
+    switchReport = null
+    coordinatorDraining = false
     token.expectedClosure = null
     // Explicit manual installation consumes the previous run's coordinator failure.
     if (manualInstallation) failure = null
@@ -903,6 +914,11 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     )
     await refreshCondition()
   }
+  const sourceDrainInitialised = defer<void>()
+  let switchDrain: PendingAppDrain | null = null
+  let switchReport: EvictionReport | null = null
+  let coordinatorDraining = false
+  const switchDrainWaiters = new Set<() => void>()
   async function accept(
     record: CapturedRejoinRecord,
     source: RegistryRecoverySource,
@@ -951,12 +967,140 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     const staged = recoveryCandidateStaged(executor.executor, candidate)
     if (record.trigger === 'automatic') automaticRegistrySwitches.add(candidate)
     try {
-      await registry.switchIncarnation(candidate, {
+      const request = {
         source,
         rejoinID: record.id,
         proof,
         write: toRegistrySwitchWrite({ record, staged, write: write(copyStoredValue(staged)) }),
-      })
+      }
+      const execution: AdmissionExecution = {}
+      execution.drainSource = async (report, unreadable) => {
+        const peer = current
+        switchReport = report
+        coordinatorDraining = false
+        if (peer === null && !unreadable && record.authorisationID == null) return
+        switchDrain = {
+          kind: 'pending-app-drain',
+          ...report,
+          topics: [],
+          attempts: 0,
+          nextRetryAt: null,
+        }
+        status = statusAfterWrite(status, switchDrain)
+        const generation = manualGeneration
+        if (peer === null || unreadable || record.authorisationID != null) {
+          coordinatorDraining = true
+          if (record.authorisationID != null)
+            await coordinator.skipSourceDrain(
+              report,
+              { unknownExtent: true },
+              record.authorisationID,
+            )
+          for (;;) {
+            const changed = defer<void>()
+            switchDrainWaiters.add(changed.resolve)
+            try {
+              const version = capability.entry.writeVersion(key.groupID)
+              const holder = registryRetainedIngress(registry, report.key)
+              const ingress = holder.version()
+              const exemption = await coordinator.sourceDrainExemption(report)
+              if (disposed || generation !== manualGeneration) throw new EvictionRefused(report)
+              if (exemption !== undefined) {
+                execution.submit = {
+                  validate(context) {
+                    if (
+                      context.startVersion(key.groupID) !== version ||
+                      holder.version() !== ingress
+                    )
+                      throw new EvictionRefused(report)
+                  },
+                }
+                break
+              }
+              sourceDrainInitialised.resolve()
+              await changed.promise
+            } finally {
+              switchDrainWaiters.delete(changed.resolve)
+            }
+          }
+          execution.retrySource = (error) => {
+            switchDrain = {
+              kind: 'pending-app-drain',
+              ...report,
+              topics: [],
+              attempts: 1,
+              nextRetryAt: Date.now() + 100,
+              lastError: error,
+            }
+            status = statusAfterWrite(status, switchDrain)
+          }
+          switchDrain = null
+          coordinatorDraining = false
+          status = statusAfterWrite(status, { kind: 'switching' })
+          return
+        }
+        const outcome = await peer.drainSource(report)
+        if (
+          generation !== manualGeneration ||
+          preparingManual ||
+          disposed ||
+          outcome.kind === 'aborted'
+        ) {
+          if (outcome.kind === 'proven') sourceDrainAdmission(peer)?.settled?.(outcome.token)
+          throw new EvictionRefused(report)
+        }
+        let admission = sourceDrainAdmission(peer)
+        if (admission === undefined) {
+          if (appDrainObligatedProtocols(peer)?.length !== 0)
+            throw new GroupStateConflictError('Source peer has no drain admission')
+          const holder = registryRetainedIngress(registry, report.key)
+          admission = {
+            admit: () => ({
+              ...report,
+              basis: 'coverage',
+              version: 0,
+              observationHealth: 0,
+              durable: {
+                writeVersion: capability.entry.writeVersion(key.groupID),
+                retainedIngress: holder.version(),
+              },
+            }),
+            validate: (token, context) =>
+              token.durable.writeVersion === context.startVersion(key.groupID) &&
+              token.durable.retainedIngress === holder.version(),
+          }
+        }
+        const token =
+          outcome.kind === 'proven' && sourceDrainAdmission(peer) !== undefined
+            ? outcome.token
+            : admission.admit(report)
+        if (token === null) throw new EvictionRefused(report)
+        const selected = admission
+        const lifecycle = removalLifecycle(selected)
+        execution.prepareSource = (work) => lifecycle?.prepare(token, work) ?? work()
+        execution.settleSource = () => selected.settled?.(token)
+        execution.retrySource = (error) => {
+          switchDrain = {
+            kind: 'pending-app-drain',
+            ...report,
+            topics: [],
+            attempts: 1,
+            nextRetryAt: Date.now() + 100,
+            lastError: error,
+          }
+          status = statusAfterWrite(status, switchDrain)
+          lifecycle?.retry(report, error)
+        }
+        execution.submit = {
+          validate(context) {
+            if (!selected.validate(token, context)) throw new EvictionRefused(report)
+          },
+        }
+        switchDrain = null
+        status = statusAfterWrite(status, { kind: 'switching' })
+      }
+      setAdmissionExecution(request, execution)
+      await registry.switchIncarnation(candidate, request)
     } finally {
       automaticRegistrySwitches.delete(candidate)
     }
@@ -1090,7 +1234,6 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           return
         }
         if (resolved.kind === 'rolled-back') {
-          status = statusAfterWrite(status, { kind: 'switching' })
           const control = await capability.entry.read(key.groupID, (reads) =>
             reads.control(key.incarnation),
           )
@@ -1168,7 +1311,6 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       !sameStoredValue(handoff.record.source.key, key)
     )
       return
-    status = statusAfterWrite(status, { kind: 'switching' })
     const generation = manualGeneration
     const completion = handoff.completion
     const running = Promise.resolve().then(async () => {
@@ -1234,7 +1376,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     return await promise
   }
   const appDrain = () => {
-    if (current !== null) return current.appDrain()
+    if (current !== null) return current.appDrain() ?? switchDrain
+    if (switchDrain !== null) return copyStoredValue(switchDrain)
     return stoppedAppDrain === null
       ? null
       : {
@@ -1247,6 +1390,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   function cancelRecovery(): void {
     manualGeneration++
     worker = null
+    for (const wake of switchDrainWaiters) wake()
     startingScheduler?.stop()
     if (timer !== undefined) clearTimeout(timer)
     wake?.()
@@ -1278,8 +1422,10 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   }
   giveUps.set(key.groupID, giveUpSuccessor)
   const unbindManual = bindRegistryManualRunner(registry, key.groupID, activateManual)
-  const ready = track(registry.start().then(resume))
-  void ready.catch((error: unknown) => {
+  const initialResume = track(registry.start().then(resume))
+  const ready = track(Promise.race([initialResume, sourceDrainInitialised.promise]))
+  void ready.catch(() => {})
+  void initialResume.catch((error: unknown) => {
     fail(error)
   })
   return {
@@ -1294,8 +1440,11 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     installedKey: () => ({ ...key }),
     appDrain,
     skipAppDrain: async (options) => {
-      if (current === null) throw new GroupStateConflictError('Group peer is not installed')
-      await current.skipAppDrain(options)
+      if (current !== null && !coordinatorDraining) await current.skipAppDrain(options)
+      else {
+        await coordinator.skipSourceDrain(switchReport, options)
+        for (const wake of switchDrainWaiters) wake()
+      }
     },
     listAppDrainNotices: () => coordinator.listAppDrainNotices(key.groupID),
     ackAppDrainNotice: (id) => coordinator.ackAppDrainNotice(key.groupID, id),
@@ -1318,6 +1467,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       assertOpenedDeliveryEntry(openedDeliveryContext, { key })
       if (disposed) return
       disposed = true
+      for (const wake of switchDrainWaiters) wake()
       stopExpectedClosure()
       buildToken = null
       startingScheduler?.stop()

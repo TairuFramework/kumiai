@@ -258,6 +258,17 @@ const ordinaryMLSMethods = [
 
 const recoveryOnlyMethods = {
   status: (member) => member.peer.status(),
+  drainSource: (member) =>
+    member.peer.drainSource({
+      key: { groupID: 'retirement', incarnation: 1 },
+      lifecycleGeneration: 0,
+      transition: 'source-switch',
+      path: 'replacement',
+      fromEpoch: 0,
+      toEpoch: 1,
+      removal: false,
+      evicted: [0],
+    }),
   appDrain: (member) => member.peer.appDrain(),
   skipAppDrain: (member) => member.peer.skipAppDrain({ unknownExtent: true }),
   listAppDrainNotices: (member) => member.peer.listAppDrainNotices(),

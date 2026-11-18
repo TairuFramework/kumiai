@@ -1,4 +1,4 @@
-import type { GroupPeer, GroupProtocolDefinition } from '@kumiai/rpc'
+import { bindAppDrainGiveUp, type GroupPeer, type GroupProtocolDefinition } from '@kumiai/rpc'
 import { expect } from 'vitest'
 
 type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
@@ -16,11 +16,21 @@ export function createPeerDouble(onDrain: () => Promise<void> = async () => {}):
     unsubscribe: unavailable,
     receive: unavailable,
   }
-  return {
+  const peer: Peer = {
     get mailbox() {
       return mailbox
     },
     status: () => ({ kind: disposed ? 'disposed' : 'running' }),
+    drainSource: async (report) => ({
+      kind: 'proven',
+      token: {
+        ...report,
+        basis: 'coverage',
+        version: 0,
+        observationHealth: 0,
+        durable: { writeVersion: 0, retainedIngress: 0 },
+      },
+    }),
     appDrain: () => null,
     skipAppDrain: async () => {},
     listAppDrainNotices: async () => [],
@@ -47,4 +57,6 @@ export function createPeerDouble(onDrain: () => Promise<void> = async () => {}):
       await onDrain()
     },
   }
+  bindAppDrainGiveUp(peer, async () => {}, [])
+  return peer
 }

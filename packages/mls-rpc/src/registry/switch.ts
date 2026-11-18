@@ -1,9 +1,10 @@
-import { encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
+import { decodeClientState, encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
 import {
   APP_TOPIC_LABEL,
   type CheckpointRecord,
   type ControlSnapshot,
   controlSafetyHeld,
+  type EvictionReport,
   effectiveRecoveryEpochFloor,
   type GroupKey,
   isHardControlHold,
@@ -37,6 +38,7 @@ import {
 } from '../manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import { ownerAttemptFenceRefused } from '../owner-queue.js'
+import { isStoredOpenFailure } from '../persistence-codec.js'
 import {
   DisplacedGroupHandleError,
   GroupStateConflictError,
@@ -58,6 +60,7 @@ import { recoveryTrustDigest } from '../recovery-trust-digest.js'
 import { clearGroupCondition } from '../safety-conditions.js'
 import {
   type AdmissionExecution,
+  admissionExecutionOf,
   setAdmission,
   transferAdmission,
 } from './admission-configuration.js'
@@ -387,18 +390,70 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       throw new GroupStateConflictError('Recovery candidate binding is superseded')
     if (!sameStoredValue(binding, saved.binding)) saved.retryBinding = copyStoredValue(binding)
     saved.automatic = automatic
-    const executionRequest = {
-      binding,
-      command: 'recovery.switch.prepare' as const,
-      input: [candidate, request] as RecoveryCommands['recovery.switch.prepare']['input'],
+    const execution = admissionExecutionOf(request)
+    try {
+      if (execution.drainSource !== undefined) {
+        let unreadable = false
+        const state = await capability
+          .read(request.source.key.groupID, (reads) => reads.state(request.source.key.incarnation))
+          .catch((error: unknown) => {
+            if (!isStoredOpenFailure(error)) throw error
+            unreadable = true
+            return null
+          })
+        const report = await capability.read(request.source.key.groupID, async () => {
+          let decoded: ReturnType<typeof decodeClientState>
+          try {
+            if (state != null && !state.deleted && state.state !== null)
+              decoded = decodeClientState(state.state)
+          } catch {
+            // Unsupported or malformed private state needs explicit unknown-extent authority.
+            unreadable = true
+          }
+          unreadable ||= decoded === undefined
+          const epoch = request.source.trust.installed.epoch
+          const report: EvictionReport = {
+            key: { ...request.source.key },
+            lifecycleGeneration: binding.generation,
+            transition: request.write.mutationID,
+            path: 'replacement',
+            fromEpoch: epoch,
+            toEpoch: saved.staged.epochAfter,
+            removal: false,
+            evicted: [
+              ...new Set([
+                epoch,
+                ...Array.from(decoded?.historicalReceiverData.keys() ?? [], Number),
+              ]),
+            ].sort((a, b) => a - b),
+          }
+          return report
+        })
+        // Release the read entry before awaiting delivery or completion roots.
+        await execution.drainSource(report, unreadable)
+        request.source = await capability.read(report.key.groupID, (reads) =>
+          readRecoverySource(reads, report.key.groupID),
+        )
+      }
+      const executionRequest = {
+        binding,
+        command: 'recovery.switch.prepare' as const,
+        input: [candidate, request] as RecoveryCommands['recovery.switch.prepare']['input'],
+      }
+      transferAdmission(request, executionRequest)
+      const completed = await source.executor.execute(executionRequest)
+      const result = switchResults.get(completed.value)
+      if (result === undefined) throw new GroupStateConflictError('Switch did not settle')
+      switchResults.delete(completed.value)
+      return result
+    } catch (error) {
+      if (execution.fenceRefused?.()) execution.retrySource?.(error)
+      throw error
+    } finally {
+      execution.settleSource?.()
     }
-    transferAdmission(request, executionRequest)
-    const completed = await source.executor.execute(executionRequest)
-    const result = switchResults.get(completed.value)
-    if (result === undefined) throw new GroupStateConflictError('Switch did not settle')
-    switchResults.delete(completed.value)
-    return result
   }
+
   async function semanticReplay(
     input: ManagedRecoveryCandidate,
     params: RegistrySwitchParams,
@@ -658,7 +713,8 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     }
     try {
       for (;;) {
-        const preparation = await attempt.prepare()
+        const preparation = await (execution.prepareSource?.(() => attempt.prepare()) ??
+          attempt.prepare())
         if (preparation.remaining !== 0)
           throw new RetirementWorkChangedError('Opened preparation has remaining work')
         assertSafety(
@@ -1037,14 +1093,26 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       if (!(hooked && error instanceof StorageOutcomeUnknownError)) settle('rolled-back')
       if (fenceRefused()) {
         // Phase-1 refusal proves this attempt was never submitted.
+        let discarded = false
         try {
           closingPreparation?.discard(write.mutationID)
+          discarded = true
         } catch (conflict) {
-          if (error instanceof Error) error.cause = conflict
-        } finally {
-          if (createdRetryPlan !== undefined && retirementPlans.get(planKey) === createdRetryPlan)
-            retirementPlans.delete(planKey)
+          discarded =
+            conflict instanceof GroupStateConflictError &&
+            conflict.message === 'Closing discard attempt superseded'
+          try {
+            if (error instanceof Error && error.cause === undefined) error.cause = conflict
+          } catch {
+            // Frozen host errors must preserve the original refusal.
+          }
         }
+        if (
+          discarded &&
+          createdRetryPlan !== undefined &&
+          retirementPlans.get(planKey) === createdRetryPlan
+        )
+          retirementPlans.delete(planKey)
       }
       throw error
     } finally {
@@ -1067,6 +1135,18 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
           })
           execution.lease = lease
           try {
+            if (execution.drainSource !== undefined) {
+              const current = await capability.read(origin.key.groupID, (reads) =>
+                readRecoverySource(reads, origin.key.groupID),
+              )
+              // Foreign progress remains guarded by the admitted token at submission phase 1.
+              matchSource(current, {
+                ...input.source,
+                stateVersion: current.stateVersion,
+                lifetimeRevision: current.lifetimeRevision,
+              })
+              input.source = current
+            }
             const prepared = await switchOwned(candidate, input, origin, signal, execution)
             switchResults.set(prepared.closing, prepared.result)
             lease.release()

@@ -55,6 +55,11 @@ export {
   type StreamingOpenResult,
 } from './app-batch.js'
 export type { AppCursorStore, AppWindowPruned } from './app-cursor.js'
+export {
+  bindAppDrainGiveUp,
+  bindSourceDrainAdmission,
+  sourceDrainAdmission,
+} from './app-drain-giveup.js'
 export { decodeAppEntry } from './app-entry.js'
 export {
   type AppEventPlaintext,
@@ -374,7 +379,7 @@ export {
   type StrandObservation,
 } from './peer.js'
 export type { PeerMailbox } from './peer-mailbox.js'
-export type { GroupPeerDropAppFrameParams } from './peer-types.js'
+export type { DrainOutcome, GroupPeerDropAppFrameParams } from './peer-types.js'
 export type { RetentionOfParams } from './protocol.js'
 export {
   defineGroupProtocol,

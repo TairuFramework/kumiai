@@ -11,7 +11,7 @@ import { EvictionRefused } from './admission.js'
 import type { Anchor, AnchorSlot } from './anchor.js'
 import { decodeAppAAD } from './app-aad.js'
 import { appBatch } from './app-batch.js'
-import { bindAppDrainGiveUp } from './app-drain-giveup.js'
+import { bindAppDrainGiveUp, bindSourceDrainAdmission } from './app-drain-giveup.js'
 import { RETAINED_EPOCHS_MAX } from './app-frame.js'
 import { type AppDeliveryResumed, type AppDeliveryStalled, createAppLane } from './app-lane.js'
 import { createAppOutboxAcceptance } from './app-outbox.js'
@@ -917,6 +917,7 @@ export function createGroupPeerWithControlWalk<
       .catch((error: unknown) => reportDrainNoticeFailure('App drain notice replay failed', error))
   }
   const checkpointHolds = createCheckpointHolds()
+  let sourceDrainTransition: string | undefined
   const drainCoordinator = createDrainCoordinator({
     mux,
     key: completion.key,
@@ -929,11 +930,13 @@ export function createGroupPeerWithControlWalk<
     now: createMonotoneClock(),
     openOnce: openOnceInventory,
     isAdopted: async (report) => {
-      // Control-bound peers use the admission epoch to avoid a quiesced source read during preparation.
+      // Selected source drains use the admission epoch during reversible retirement.
       const epoch =
         mls === undefined
           ? crypto.epoch()
-          : controlBinding !== undefined || params.recoveryOnly
+          : controlBinding !== undefined ||
+              params.recoveryOnly ||
+              sourceDrainTransition === report.transition
             ? mls.sendAdmission().epoch
             : await mls.readEpoch()
       const snapshot = await control?.load()
@@ -945,6 +948,8 @@ export function createGroupPeerWithControlWalk<
     onAbandoned: notifyDrainNotice,
     onDeselected: (report) => removal.abandon(report.transition),
   })
+  let sourceDrainGeneration = 0
+  const sourceDrainWaiters = new Set<() => void>()
   const evictionAdmission = drainCoordinator.context()
   const removal = bindRemovalLifecycle(evictionAdmission, {
     prepare: (token, work) =>
@@ -7092,6 +7097,50 @@ export function createGroupPeerWithControlWalk<
         return { kind: 'removed' }
       return drainCoordinator.detail() ?? { kind: initialisationComplete ? 'running' : 'starting' }
     },
+    drainSource: async (report) => {
+      assertOpenedDeliveryEntry(openedContext, openedScope)
+      const generation = sourceDrainGeneration
+      sourceDrainTransition = report.transition
+      for (;;) {
+        if (disposed) return { kind: 'aborted', reason: 'disposed' }
+        if (generation !== sourceDrainGeneration || sourceStopped())
+          return { kind: 'aborted', reason: 'fenced' }
+        const changed = defer<void>()
+        const stopSettled = drainCoordinator.onSettled(changed.resolve)
+        const stopAuthority = drainCoordinator.onAuthorityChanged(() => changed.resolve())
+        sourceDrainWaiters.add(changed.resolve)
+        try {
+          const token = evictionAdmission.admit(report)
+          if (token !== null) {
+            if (token.basis === 'exemption') {
+              try {
+                const exemption = (await crypto.pending?.exemptions(report.key))?.find(
+                  (row) => row.transition === report.transition && row.scope.kind === 'source',
+                )
+                if (disposed || generation !== sourceDrainGeneration || sourceStopped()) {
+                  evictionAdmission.settled?.(token)
+                  return { kind: 'aborted', reason: disposed ? 'disposed' : 'fenced' }
+                }
+                if (exemption !== undefined) {
+                  evictionAdmission.settled?.(token)
+                  return { kind: 'exempt', exemption }
+                }
+              } catch (error) {
+                evictionAdmission.settled?.(token)
+                throw error
+              }
+            }
+            return { kind: 'proven', token }
+          }
+          drainCoordinator.yielded(report)
+          await changed.promise
+        } finally {
+          stopSettled()
+          stopAuthority()
+          sourceDrainWaiters.delete(changed.resolve)
+        }
+      }
+    },
     appDrain: () => drainCoordinator.detail(),
     skipAppDrain: rootEntry(async (options) => {
       assertNotDisposed()
@@ -7346,9 +7395,16 @@ export function createGroupPeerWithControlWalk<
       return disposePromise
     },
   }
-  bindAppDrainGiveUp(peer, (cause) => drainCoordinator.giveUp(cause, { unknownExtent: true }), [
-    ...relevantProtocols,
-  ])
+  bindSourceDrainAdmission(peer, evictionAdmission)
+  bindAppDrainGiveUp(
+    peer,
+    async (cause) => {
+      await drainCoordinator.giveUp(cause, { unknownExtent: true })
+      sourceDrainGeneration++
+      for (const wake of sourceDrainWaiters) wake()
+    },
+    [...relevantProtocols],
+  )
   return {
     peer,
     durableClock,

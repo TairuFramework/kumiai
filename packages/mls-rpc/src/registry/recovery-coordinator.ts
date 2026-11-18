@@ -10,7 +10,10 @@ import {
 } from '@kumiai/mls'
 import {
   type AcceptedRejoinSettlement,
+  type AppDrainExemption,
   type AppDrainNotice,
+  type AppDrainSkipParams,
+  AppDrainUnknownExtentError,
   type BranchAbandonedEvent,
   type CapturedRecapture,
   type CapturedRejoinRecord,
@@ -18,6 +21,7 @@ import {
   type ControlChanges,
   type ControlSnapshot,
   controlSafetyHeld,
+  type EvictionReport,
   type ForkRecoveryAttempt,
   type ForkRecoveryAuthorisation,
   type GroupKey,
@@ -84,6 +88,12 @@ export type RecoverySwitchResolution =
   | { kind: 'committed'; destination: GroupKey }
   | { kind: 'rolled-back' | 'pending' }
 export type RegistryRecoveryCoordinator = {
+  sourceDrainExemption(report: EvictionReport): Promise<AppDrainExemption | undefined>
+  skipSourceDrain(
+    report: EvictionReport | null,
+    options?: AppDrainSkipParams,
+    authorisationID?: string,
+  ): Promise<void>
   listAppDrainNotices(groupID: string): Promise<Array<AppDrainNotice>>
   ackAppDrainNotice(groupID: string, id: string): Promise<void>
   prepareBranchAbandonment(params: {
@@ -166,6 +176,72 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
 }): void {
   const { entry, persistence } = params
   const coordinator: RegistryRecoveryCoordinator = {
+    sourceDrainExemption: async (report) =>
+      (
+        await entry.read(report.key.groupID, (reads) =>
+          reads.appDrainExemptions(report.key.incarnation),
+        )
+      ).find((row) => row.transition === report.transition && row.scope.kind === 'source'),
+    async skipSourceDrain(report, options, authorisationID) {
+      const selected = options ?? {}
+      entry.assertRoot()
+      if (report === null) {
+        if (selected.topics?.length) throw new TypeError('Unknown or stale app drain topic')
+        return
+      }
+      if (selected.topics?.length) throw new TypeError('Unknown or stale app drain topic')
+      if (!selected.unknownExtent) throw new AppDrainUnknownExtentError()
+      await entry.run(
+        { groupID: report.key.groupID, mutationID: crypto.randomUUID() },
+        async (reads) => {
+          const lifetime = await reads.lifetime()
+          if (lifetime?.activeIncarnation !== report.key.incarnation)
+            throw new GroupStateConflictError('App drain source moved')
+          const manual =
+            authorisationID === undefined
+              ? null
+              : manualRecoveryAttempt(await reads.checkpoints(), report.key, authorisationID)
+          if (manual !== null && manual.stage !== 'authorised')
+            throw new GroupStateConflictError('Manual recovery source moved')
+          const record =
+            manual === null ? (await reads.control(report.key.incarnation)).rejoin : manual.attempt
+          if (
+            record === null ||
+            !('format' in record) ||
+            record.stage !== 'confirmed' ||
+            record.switchMutationID !== report.transition
+          )
+            throw new GroupStateConflictError('App drain switch moved')
+          return {
+            expected: {
+              revision: lifetime.revision,
+              activeIncarnation: lifetime.activeIncarnation,
+            },
+            value: report,
+          }
+        },
+        async (stores) => {
+          const pending = stores.incarnation(report.key.incarnation).pending
+          const existing = await pending.exemptions(report.key)
+          if (
+            existing.some(
+              (row) => row.transition === report.transition && row.scope.kind === 'source',
+            )
+          )
+            return
+          await pending.abandon({
+            exemption: {
+              id: crypto.randomUUID(),
+              key: { ...report.key },
+              transition: report.transition,
+              scope: { kind: 'source', key: { ...report.key } },
+              cause: authorisationID === undefined ? 'skip' : 'manual-recovery',
+              at: Date.now(),
+            },
+          })
+        },
+      )
+    },
     listAppDrainNotices: (groupID) => persistence.listAppDrainNotices(groupID),
     ackAppDrainNotice: (groupID, id) => persistence.ackAppDrainNotice(groupID, id),
     async prepareBranchAbandonment(input) {

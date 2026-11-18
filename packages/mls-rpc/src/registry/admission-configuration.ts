@@ -12,6 +12,10 @@ export type AdmissionExecution = {
   submit?: SubmitHook
   lease?: QuiesceLease
   fenceRefused?: () => boolean
+  drainSource?: (report: EvictionReport, unreadable: boolean) => Promise<void>
+  prepareSource?: (work: () => Promise<{ remaining: number }>) => Promise<{ remaining: number }>
+  settleSource?: () => void
+  retrySource?: (error: unknown) => void
 }
 
 const admissions = new WeakMap<object, AdmissionExecution>()

@@ -217,3 +217,9 @@ Teardown hooks no longer veto a committed switch: switch preparation is reversib
 Seed-replace and delete atomically record an app-drain give-up notice when the source has retained obligations or its obligations are unknown.
 
 Keep the saved switch mutation ID across fence aborts, discarding volatile closing expectations and retirement inputs before retry.
+
+Drain retained source applications before confirmed live switches, expose pending drainage and fence retries, and preserve the saved switch identity.
+
+Route skips without an installed peer through the switch coordinator, requiring explicit unknown-extent authority for unreadable sources.
+
+Resolve registry readiness while an unreadable source awaits explicit give-up. Manual recovery carries its source-scope give-up authority through held source crypto.

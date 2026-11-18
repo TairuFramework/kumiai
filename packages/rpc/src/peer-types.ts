@@ -15,6 +15,7 @@ import type {
 import type { LogHub } from '@kumiai/hub-tunnel'
 import type { Runtime } from '@sozai/runtime'
 
+import type { CoverageToken, EvictionReport } from './admission.js'
 import type { AnchorStore } from './anchor.js'
 import type { AppCursorStore, AppWindowPruned } from './app-cursor.js'
 import type { AppDrainSkipParams } from './app-drain-giveup.js'
@@ -35,6 +36,7 @@ import type {
   WelcomeObligation,
 } from './control/types.js'
 import type {
+  AppDrainExemption,
   AppDrainNotice,
   GroupCrypto,
   GroupMLS,
@@ -61,6 +63,11 @@ import type {
 } from './recovery-types.js'
 import type { RetainedIngress } from './retained-ingress.js'
 import type { SourceWireGate } from './source-wire.js'
+
+export type DrainOutcome =
+  | { kind: 'proven'; token: CoverageToken }
+  | { kind: 'exempt'; exemption: AppDrainExemption }
+  | { kind: 'aborted'; reason: 'disposed' | 'fenced' }
 
 export const DEFAULT_RECOVERY_TIMEOUT_MS = 5000
 export const INTERNAL_OPERATION_PREFIX = 'kumiai/internal/'
@@ -430,6 +437,7 @@ export type GroupPeerDropAppFrameParams = {
 
 export type GroupPeer<Protocols extends Record<string, GroupProtocolDefinition>> = {
   status(): { kind: 'starting' | 'running' | 'disposed' | 'removed' } | PendingAppDrain
+  drainSource(report: EvictionReport): Promise<DrainOutcome>
   appDrain(): PendingAppDrain | null
   skipAppDrain(params?: AppDrainSkipParams): Promise<void>
   listAppDrainNotices(): Promise<Array<AppDrainNotice>>

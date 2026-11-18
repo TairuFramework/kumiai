@@ -1,3 +1,4 @@
+import type { AdmissionContext } from './admission.js'
 import type { AppDrainExemption } from './crypto.js'
 
 export type AppDrainSkipParams = { topics?: Array<string>; unknownExtent?: true }
@@ -10,6 +11,13 @@ export class AppDrainUnknownExtentError extends Error {
 
 type GiveUp = (cause: AppDrainExemption['cause']) => Promise<void>
 const giveUps = new WeakMap<object, GiveUp>()
+const admissions = new WeakMap<object, AdmissionContext>()
+export function sourceDrainAdmission(peer: object): AdmissionContext | undefined {
+  return admissions.get(peer)
+}
+export function bindSourceDrainAdmission(peer: object, admission: AdmissionContext): void {
+  admissions.set(peer, admission)
+}
 const obligations = new WeakMap<object, Array<string>>()
 /** Null means an attached custom peer has not supplied an obligation inventory. */
 export function appDrainObligatedProtocols(peer: object): Array<string> | null {

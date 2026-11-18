@@ -35,11 +35,12 @@ async function setup() {
 }
 
 test.each(['missing', 'unreadable', 'client-state'] as const)(
-  'real registry recovers %s private state from retained trust without opening the old handle',
+  'real registry recovers %s private state after explicit unknown-extent give-up without opening the old handle',
   { timeout: 60_000 },
   async (damage) => {
     const s = await setup()
     const bob = s.bob
+    const retiringKey = { ...bob.key }
     const before = await bob.fixture.device.groups.loadTrust(bob.key.groupID)
     await bob.stop()
     const newcomer = randomIdentity()
@@ -75,6 +76,15 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
     else await bob.fixture.corruptState(bob.key, damage)
     await bob.restart()
     await vi.waitFor(
+      () => expect(bob.owner.status()).toMatchObject({ kind: 'pending-app-drain' }),
+      { timeout: 30_000 },
+    )
+    expect(bob.owner.installedKey()).toEqual(retiringKey)
+    await expect(bob.owner.skipAppDrain()).rejects.toMatchObject({
+      name: 'AppDrainUnknownExtentError',
+    })
+    await bob.owner.skipAppDrain({ unknownExtent: true })
+    await vi.waitFor(
       async () => {
         expect(bob.owner.installedKey().incarnation).toBe(2)
         expect((await bob.control.load()).rejoin).toBeNull()
@@ -82,6 +92,14 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
         expect(await s.alice.mls.readEpoch()).toBe(epoch + 1)
       },
       { timeout: 30_000 },
+    )
+    expect(await bob.owner.listAppDrainNotices()).toContainEqual(
+      expect.objectContaining({
+        exemption: expect.objectContaining({
+          cause: 'skip',
+          scope: { kind: 'source', key: retiringKey },
+        }),
+      }),
     )
     const destination = bob.owner.installedKey()
     const state = await bob.fixture.device.groups.loadState(destination)

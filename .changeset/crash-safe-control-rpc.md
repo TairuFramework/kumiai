@@ -92,3 +92,7 @@ Close removal sources after all submission validations, coordinate reversible op
 Release unsubmitted removal resources when adoption, replacement or revocation abandons the transition. Document that handlers must not await removal or switch of their own group.
 
 Add `replace` and `delete` app-drain exemption causes and expose attached-source obligation enumeration.
+
+Expose `GroupPeer.drainSource(report)` and `DrainOutcome` for reversible source drainage before switching. Keep ingress and application completion live while waiting.
+
+Custom peer implementations register source-drain validation with `bindSourceDrainAdmission`. Standard peers register it automatically.

@@ -478,61 +478,81 @@ for (const mode of ['real-mls', 'double'] as const) {
       }
     })
 
-    test('discard conflict preserves the fence refusal and purges attempt-local retry inputs', async () => {
-      const s = await setup(mode)
-      const refusal = new Error('original phase-one refusal')
-      const conflict = new GroupStateConflictError('Closing discard attempt superseded')
-      const create = closingPreparation.createClosingPreparation
-      const closing = vi
-        .spyOn(closingPreparation, 'createClosingPreparation')
-        .mockImplementation((params) => {
-          const prepared = create(params)
-          prepared.closing.discard = () => {
-            throw conflict
-          }
-          return prepared
-        })
-      const planKey = JSON.stringify([groupID, s.write.mutationID])
-      let plans: Map<string, unknown> | undefined
-      const originalSet = Map.prototype.set
-      const capture = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
-        this: Map<string, unknown>,
-        mapKey,
-        value,
-      ) {
-        if (mapKey === planKey && value !== null && typeof value === 'object' && 'at' in value)
-          plans = this
-        return originalSet.call(this, mapKey, value)
-      })
-      const run = recoveryEntry.runRecoveryEntry
-      const execution = vi
-        .spyOn(recoveryEntry, 'runRecoveryEntry')
-        .mockImplementation((executor, binding, command, input, signal, context) => {
-          if (command === 'recovery.switch.prepare')
-            context.submit = {
-              validate() {
-                throw refusal
-              },
-              close() {},
+    test.each(['superseded', 'unreleased', 'existing-cause', 'frozen'] as const)(
+      'discard conflict preserves the fence refusal: %s',
+      async (branch) => {
+        const s = await setup(mode)
+        const refusal = new Error('original phase-one refusal')
+        const priorCause = new Error('prior cause')
+        if (branch === 'existing-cause') refusal.cause = priorCause
+        if (branch === 'frozen') Object.freeze(refusal)
+        const conflict = new GroupStateConflictError(
+          branch === 'unreleased'
+            ? 'Closing discard requires its released fence-refused attempt'
+            : 'Closing discard attempt superseded',
+        )
+        const create = closingPreparation.createClosingPreparation
+        const closing = vi
+          .spyOn(closingPreparation, 'createClosingPreparation')
+          .mockImplementation((params) => {
+            const prepared = create(params)
+            prepared.closing.discard = () => {
+              throw conflict
             }
-          return run(executor, binding, command, input, signal, context)
+            return prepared
+          })
+        const planKey = JSON.stringify([groupID, s.write.mutationID])
+        let plans: Map<string, unknown> | undefined
+        const originalSet = Map.prototype.set
+        const capture = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+          this: Map<string, unknown>,
+          mapKey,
+          value,
+        ) {
+          if (mapKey === planKey && value !== null && typeof value === 'object' && 'at' in value)
+            plans = this
+          return originalSet.call(this, mapKey, value)
         })
-      try {
-        const result: unknown = await s.run().catch((error: unknown) => error)
-        expect.soft(result, 'discard conflict never replaces the original refusal').toBe(refusal)
-        expect.soft(refusal.cause, 'discard conflict is chained to the refusal').toBe(conflict)
-        expect(
-          requireValue(plans).has(planKey),
-          'discard conflict cannot skip retry-input cleanup',
-        ).toBe(false)
-      } finally {
-        execution.mockRestore()
-        capture.mockRestore()
-        closing.mockRestore()
-        await s.owner.dispose()
-        await s.fixture.close()
-      }
-    })
+        const run = recoveryEntry.runRecoveryEntry
+        const execution = vi
+          .spyOn(recoveryEntry, 'runRecoveryEntry')
+          .mockImplementation((executor, binding, command, input, signal, context) => {
+            if (command === 'recovery.switch.prepare')
+              context.submit = {
+                validate() {
+                  throw refusal
+                },
+                close() {},
+              }
+            return run(executor, binding, command, input, signal, context)
+          })
+        try {
+          const result: unknown = await s.run().catch((error: unknown) => error)
+          expect.soft(result, 'discard conflict never replaces the original refusal').toBe(refusal)
+          expect
+            .soft(refusal.cause, 'cause is attached only when writable and absent')
+            .toBe(
+              branch === 'existing-cause' ? priorCause : branch === 'frozen' ? undefined : conflict,
+            )
+          expect(
+            requireValue(plans).has(planKey),
+            'only successful or superseded discard permits retry-input cleanup',
+          ).toBe(branch === 'unreleased')
+          if (branch === 'unreleased') {
+            closing.mockRestore()
+            execution.mockRestore()
+            await expect(s.run()).resolves.toEqual(destination)
+            expect(requireValue(plans).has(planKey)).toBe(false)
+          }
+        } finally {
+          execution.mockRestore()
+          capture.mockRestore()
+          closing.mockRestore()
+          await s.owner.dispose()
+          await s.fixture.close()
+        }
+      },
+    )
 
     test('phase-one retirement-work refusal releases before a fresh same-id attempt', async () => {
       const s = await setup(mode)

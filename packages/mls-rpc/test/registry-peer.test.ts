@@ -3221,7 +3221,7 @@ describe('registry peer drain status and expected closure', () => {
   })
 
   test.each(['no-reply', 'no-eligible-responder', 'target-behind'] as const)(
-    'onRecovery replaces switching with pending: %s',
+    'onRecovery reports pending before source selection: %s',
     async (pendingReason) => {
       const s = await setup(false)
       const completion = deferred<void>()
@@ -3231,7 +3231,7 @@ describe('registry peer drain status and expected closure', () => {
         const options = s.created[0]?.options
         if (options === undefined) throw new Error('Missing source build')
         options.onConfirmedRecovery({ record: s.recovery.record, completion: completion.promise })
-        expect(owner.status()).toEqual({ kind: 'switching' })
+        expect(owner.status()).toEqual({ kind: 'running' })
         await options.onRecovery?.({
           groupID,
           attemptID: s.recovery.record.id,
@@ -3250,7 +3250,7 @@ describe('registry peer drain status and expected closure', () => {
     },
   )
 
-  test('an unresolved live switch replaces switching with pending', async () => {
+  test('an unresolved live switch reports pending before source selection', async () => {
     const s = await setup(false)
     const coordinator = registryRecoveryCoordinator(s.f.registry)
     const resolve = vi
@@ -3264,7 +3264,7 @@ describe('registry peer drain status and expected closure', () => {
       if (options === undefined) throw new Error('Missing source build')
       vi.useFakeTimers()
       options.onConfirmedRecovery({ record: s.recovery.record, completion: Promise.resolve() })
-      expect(owner.status()).toEqual({ kind: 'switching' })
+      expect(owner.status()).toEqual({ kind: 'running' })
       await vi.advanceTimersByTimeAsync(0)
       expect(resolve).toHaveBeenCalled()
       expect(owner.status()).toEqual({ kind: 'pending' })
@@ -3553,7 +3553,7 @@ test('RegistryPeer notices use group persistence while no peer is installed and 
   try {
     await entered.promise
     expect(owner.peer()).toBeNull()
-    await expect(owner.skipAppDrain({ unknownExtent: true })).rejects.toThrow('not installed')
+    await expect(owner.skipAppDrain({ unknownExtent: true })).resolves.toBeUndefined()
     expect(await owner.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
     release.resolve()
     await owner.ready

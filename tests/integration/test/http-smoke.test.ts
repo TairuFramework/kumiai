@@ -1335,7 +1335,7 @@ async function ownLeaf(member: HttpMember, name: string, key: mlsRPC.GroupKey) {
   return node.leaf
 }
 
-test('lost local state resyncs automatically from retained trust over HTTP', async () => {
+test('lost local state resyncs from retained trust over HTTP after explicit unknown-extent give-up', async () => {
   const { inviter, joiner, member } = await joinedSetup()
   const source = { groupID, incarnation: 1 }
   const trust = await inspect(joiner, 'joiner').groups.loadTrust(groupID)
@@ -1383,8 +1383,24 @@ test('lost local state resyncs automatically from retained trust over HTTP', asy
   ).toMatchObject({ status: 'fulfilled' })
   const [startup] = await starting
   const owner = startup?.status === 'fulfilled' ? startup.value : null
+  if (owner != null) {
+    await waitFor('unreadable HTTP source drainage', () =>
+      expect(owner.status()).toMatchObject({ kind: 'pending-app-drain' }),
+    )
+    expect(owner.installedKey()).toEqual(source)
+    await expect(owner.skipAppDrain()).rejects.toMatchObject({ name: 'AppDrainUnknownExtentError' })
+    await owner.skipAppDrain({ unknownExtent: true })
+    expect(await owner.listAppDrainNotices()).toContainEqual(
+      expect.objectContaining({
+        exemption: expect.objectContaining({
+          cause: 'skip',
+          scope: { kind: 'source', key: source },
+        }),
+      }),
+    )
+  }
   await waitFor(
-    'automatic HTTP resync to a fresh incarnation at the inviter epoch',
+    'HTTP resync after explicit give-up to a fresh incarnation at the inviter epoch',
     async () => {
       // Startup refusal is already settled. Assert it after the recovery poll.
       if (owner == null) return
@@ -1397,14 +1413,14 @@ test('lost local state resyncs automatically from retained trust over HTTP', asy
     },
     30_000,
   )
-  expect(startup, 'retained trust permits automatic HTTP resync startup').toMatchObject({
+  expect(startup, 'retained trust permits HTTP recovery startup').toMatchObject({
     status: 'fulfilled',
   })
   if (owner == null) throw new Error('Missing reconstructed registry peer')
-  expect(owner.status(), 'retained trust permits automatic HTTP resync').toEqual({
+  expect(owner.status(), 'explicit give-up permits HTTP resync').toEqual({
     kind: 'running',
   })
-  expect(owner.installedKey(), 'automatic HTTP resync installs the next incarnation').toEqual({
+  expect(owner.installedKey(), 'HTTP resync installs the next incarnation').toEqual({
     groupID,
     incarnation: 2,
   })
