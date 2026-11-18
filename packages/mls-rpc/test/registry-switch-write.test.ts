@@ -37,8 +37,9 @@ import {
   encodeCapturedRecoveryCandidate,
 } from '../src/recovery-codec.js'
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
+import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import * as retirementPreparation from '../src/registry/retired.js'
-import { registryRetirement } from '../src/registry/retirement.js'
+import { RetirementWorkChangedError, registryRetirement } from '../src/registry/retirement.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import * as recoveryEntry from '../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
@@ -324,6 +325,227 @@ function retainedBytes(value: unknown): Array<Uint8Array> {
 
 for (const mode of ['real-mls', 'double'] as const) {
   describe(`captured restricted switch -- ${mode}`, () => {
+    for (const trigger of ['automatic', 'manual'] as const) {
+      test(`${trigger} switch fence abort retries under the same id`, async () => {
+        const s = await setup(mode)
+        const coordinator = registryRecoveryCoordinator(s.owner)
+        const refusal = new Error('phase-one refusal')
+        const closures: Array<string> = []
+        const run = recoveryEntry.runRecoveryEntry
+        const execution = vi.spyOn(recoveryEntry, 'runRecoveryEntry')
+        let refuse = true
+        let preparations = 0
+        const retirement = registryRetirement(s.owner)
+        const begin = retirement.beginRetirement.bind(retirement)
+        const attempts = vi.spyOn(retirement, 'beginRetirement').mockImplementation((...args) => {
+          const attempt = begin(...args)
+          const prepare = attempt.prepare.bind(attempt)
+          attempt.prepare = async () => {
+            preparations++
+            return await prepare()
+          }
+          return attempt
+        })
+        try {
+          if (trigger === 'manual') {
+            const store = coordinator.manualStore(key)
+            const choice = await store.authoriseManualRecovery(key, {
+              mode: 'resync',
+              targetID: s.record.target.targetID,
+              commitTopicID: s.record.target.topicID,
+              allowOpenFork: false,
+            })
+            Object.assign(s.record, { trigger, authorisationID: choice.id, switchMutationID: null })
+            s.write.source.authorisationID = choice.id
+            await store
+              .manualRecoveryControl(choice.id)
+              .apply({ putRejoin: s.record }, crypto.randomUUID())
+          } else {
+            s.record.switchMutationID = null
+            await s.fixture.installRows({ key, control: { putRejoin: s.record } })
+          }
+          await coordinator.assignSwitchID(s.record)
+          Object.assign(
+            s.record,
+            await coordinator.readRecoveryRecord(key, s.write.source.authorisationID),
+          )
+          s.write.mutationID = requireValue(s.record.switchMutationID)
+          const id = s.write.mutationID
+          s.recovery.source = await s.owner.recoverySource(groupID)
+          execution.mockImplementation((executor, binding, command, input, signal, context) => {
+            if (command === 'recovery.switch.prepare')
+              context.submit = {
+                validate() {
+                  if (refuse) throw refusal
+                },
+                close() {
+                  closures.push(s.write.mutationID)
+                },
+              }
+            return run(executor, binding, command, input, signal, context)
+          })
+          for (let retry = 0; retry < 2; retry++) {
+            const before = await s.fixture.inspectRows()
+            await expect(s.run()).rejects.toBe(refusal)
+            expect(closures).toEqual([])
+            expect(await s.fixture.inspectRows()).toEqual(before)
+            expect(registrySourceExecutor(s.owner).executor.quiescing(key)).toBeNull()
+            expect(() => retirement.assertAvailable(groupID)).not.toThrow()
+            expect(
+              await coordinator.readRecoveryRecord(key, s.write.source.authorisationID),
+            ).toMatchObject({ stage: 'confirmed', switchMutationID: id })
+            const state = requireValue(await s.fixture.device.groups.loadState(key))
+            await s.fixture.mutateMetadata(key, (metadata) => ({
+              ...(metadata as object),
+              version: state.version + 1,
+            }))
+            s.recovery.source = await s.owner.recoverySource(groupID)
+          }
+          refuse = false
+          await expect(s.run()).resolves.toEqual(destination)
+          expect(closures).toEqual([id])
+          expect(preparations).toBe(3)
+          expect(
+            await coordinator.readRecoveryRecord(key, s.write.source.authorisationID),
+          ).toMatchObject({ switchMutationID: id })
+        } finally {
+          execution.mockRestore()
+          attempts.mockRestore()
+          await s.owner.dispose()
+          await s.fixture.close()
+        }
+      })
+    }
+
+    test('phase-one retirement-work refusal releases before a fresh same-id attempt', async () => {
+      const s = await setup(mode)
+      const run = recoveryEntry.runRecoveryEntry
+      const refusal = new RetirementWorkChangedError('phase-one work refusal')
+      let refuse = true
+      const execution = vi
+        .spyOn(recoveryEntry, 'runRecoveryEntry')
+        .mockImplementation((executor, binding, command, input, signal, context) => {
+          if (command === 'recovery.switch.prepare')
+            context.submit = {
+              validate() {
+                if (refuse) {
+                  refuse = false
+                  throw refusal
+                }
+              },
+              close() {},
+            }
+          return run(executor, binding, command, input, signal, context)
+        })
+      try {
+        await expect(s.run()).rejects.toBe(refusal)
+        expect(registrySourceExecutor(s.owner).executor.quiescing(key)).toBeNull()
+        await expect(s.run()).resolves.toEqual(destination)
+      } finally {
+        execution.mockRestore()
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test('abort discards volatile expectations', async () => {
+      const s = await setup(mode)
+      const run = recoveryEntry.runRecoveryEntry
+      const refusal = new Error('phase-one refusal')
+      let refuse = true
+      const now = vi.spyOn(Date, 'now').mockReturnValue(1700000000000)
+      const prepare = vi.spyOn(retirementPreparation, 'prepareIncarnationRetirement')
+      const execution = vi
+        .spyOn(recoveryEntry, 'runRecoveryEntry')
+        .mockImplementation((executor, binding, command, input, signal, context) => {
+          if (command === 'recovery.switch.prepare')
+            context.submit = {
+              validate() {
+                if (refuse) throw refusal
+              },
+              close() {},
+            }
+          return run(executor, binding, command, input, signal, context)
+        })
+      try {
+        await expect(s.run()).rejects.toBe(refusal)
+        refuse = false
+        now.mockReturnValue(1700000010000)
+        await expect(s.run()).resolves.toEqual(destination)
+        expect(prepare).toHaveBeenCalledTimes(2)
+        const first = requireValue(await requireValue(prepare.mock.results[0]).value)
+        const second = requireValue(await requireValue(prepare.mock.results[1]).value)
+        expect(requireValue(first).at).toBe(1700000000000)
+        expect(requireValue(second).at).toBe(1700000010000)
+        expect(second.outcomeID).not.toBe(first.outcomeID)
+      } finally {
+        execution.mockRestore()
+        prepare.mockRestore()
+        now.mockRestore()
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test('restart resolves saved id then retries', async () => {
+      const s = await setup(mode)
+      const run = recoveryEntry.runRecoveryEntry
+      const refusal = new Error('phase-one refusal')
+      const execution = vi
+        .spyOn(recoveryEntry, 'runRecoveryEntry')
+        .mockImplementation((executor, binding, command, input, signal, context) => {
+          if (command === 'recovery.switch.prepare')
+            context.submit = {
+              validate() {
+                throw refusal
+              },
+              close() {},
+            }
+          return run(executor, binding, command, input, signal, context)
+        })
+      let restarted: typeof s.owner | undefined
+      try {
+        await expect(s.run()).rejects.toBe(refusal)
+        execution.mockRestore()
+        await s.owner.dispose()
+        restarted = createFixtureRegistry({
+          persistence: s.fixture.device,
+          providerID: s.fixture.device.providerID,
+          packages: s.fixture.packages,
+          recovery: s.fixture.environment,
+          restore: registryFixtureRestore(s.fixture),
+          restoreCandidate: async () => {
+            throw new Error('Unexpected restore')
+          },
+        })
+        const coordinator = registryRecoveryCoordinator(restarted)
+        const saved = requireValue(await coordinator.readRecoveryRecord(key))
+        if (!('format' in saved)) throw new Error('Missing captured record')
+        const resolve = vi.spyOn(s.fixture.device.groups, 'resolve')
+        await expect(coordinator.resolveRecoverySwitch(saved)).resolves.toEqual({
+          kind: 'rolled-back',
+        })
+        expect(resolve).toHaveBeenCalledWith(groupID, s.write.mutationID)
+        await expect(
+          switchRecovery(restarted, s.candidate, {
+            source: await restarted.recoverySource(groupID),
+            rejoinID: saved.id,
+            proof: s.proof,
+            write: s.write,
+          }),
+        ).resolves.toEqual(destination)
+        expect(await coordinator.readRecoveryRecord(key)).toMatchObject({
+          switchMutationID: s.write.mutationID,
+        })
+        resolve.mockRestore()
+      } finally {
+        execution.mockRestore()
+        await restarted?.dispose()
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
     test.each(['refuse', 'commit'] as const)(
       'switch submission hook fences the real write (%s)',
       async (outcome) => {

@@ -24,9 +24,11 @@ import {
 } from '../closing-preparation.js'
 import {
   type ClosingMutation,
+  type ClosingPreparation,
   coordinatorBinding,
   type EntryCapability,
   type EntryReads,
+  entryReadsAttempt,
 } from '../entry-capability.js'
 import {
   hasActiveManualRecovery,
@@ -34,6 +36,7 @@ import {
   saveManualRecovery,
 } from '../manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
+import { ownerAttemptFenceRefused } from '../owner-queue.js'
 import {
   DisplacedGroupHandleError,
   GroupStateConflictError,
@@ -475,6 +478,9 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
       !sameStoredValue(write.destination.control.cursor, cursor)
     )
       throw new RegistryResyncRefusedError({ reason: 'tuple' })
+    execution.fenceRefused = undefined
+    const fenceRefused = () => execution.fenceRefused?.() ?? false
+    let closingPreparation: ClosingPreparation | undefined
     let frozenClosing: ClosingMutation | undefined
     const authorisationID = write.source.authorisationID
     function assertChoice(records: Array<CheckpointRecord>): void {
@@ -673,6 +679,9 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
           const result = await capability.run(
             { groupID, mutationID: write.mutationID },
             async (reads, closing) => {
+              const ownerAttempt = entryReadsAttempt(reads)
+              execution.fenceRefused = () => ownerAttemptFenceRefused(ownerAttempt)
+              closingPreparation = closing
               const recoveryScope = await ownedRecoveryScope(
                 environment.source().executor,
                 binding,
@@ -1015,13 +1024,18 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             throw new GroupStateConflictError('Missing frozen switch')
           return { result, closing: frozenClosing }
         } catch (error) {
-          if (!(error instanceof RetirementWorkChangedError)) throw error
+          if (!(error instanceof RetirementWorkChangedError) || fenceRefused()) throw error
           stopObservation()
         }
       }
     } catch (error) {
       // Outcome hooks own ambiguous settlement; a rejected host call does not prove rollback.
       if (!(hooked && error instanceof StorageOutcomeUnknownError)) settle('rolled-back')
+      if (fenceRefused()) {
+        // Only phase-1 refusal proves the saved ID was never submitted.
+        closingPreparation?.discard(write.mutationID)
+        purgePlans(groupID)
+      }
       throw error
     } finally {
       stopDrainObservation()

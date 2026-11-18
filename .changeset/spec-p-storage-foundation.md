@@ -215,3 +215,5 @@ Retry rejected removal quiesce through a new admission and quiet preparation. Sc
 Teardown hooks no longer veto a committed switch: switch preparation is reversible, and source cleanup runs after the proven commit and owner release, with failures reported and retried. Seed-replace and delete keep their terminal drain and hook veto.
 
 Seed-replace and delete atomically record an app-drain give-up notice when the source has retained obligations or its obligations are unknown.
+
+Keep the saved switch mutation ID across fence aborts, discarding volatile closing expectations and retirement inputs before retry.
