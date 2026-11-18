@@ -952,6 +952,21 @@ describe('registry peer recovery coordination', () => {
   test('automatic retirement consumes authenticated advancing-state authority before fencing a live build', async () => {
     const s = await setup(false, undefined, true)
     let owner: api.RegistryPeer | undefined
+    const release = deferred<void>()
+    const settled = deferred<'refused' | 'committed'>()
+    const originalSwitch = s.f.registry.switchIncarnation.bind(s.f.registry)
+    vi.spyOn(s.f.registry, 'switchIncarnation').mockImplementation(async (...args) => {
+      try {
+        const result = await originalSwitch(...args)
+        settled.resolve('committed')
+        await release.promise
+        return result
+      } catch (error) {
+        settled.resolve('refused')
+        await release.promise
+        throw error
+      }
+    })
     try {
       const access = await s.f.registry.access(groupID)
       await s.f.acceptedOrdinary(access)
@@ -968,13 +983,15 @@ describe('registry peer recovery coordination', () => {
       const retirement = vi.spyOn(registryRetirement(s.f.registry), 'beginRetirement')
       owner = await s.start()
       await owner.ready
-      await vi.waitFor(() => expect(inspection).toHaveBeenCalledTimes(1))
+      expect(await settled.promise).toBe('refused')
+      expect(inspection).toHaveBeenCalledTimes(1)
       expect(confirmation).not.toHaveBeenCalled()
       expect(retirement).not.toHaveBeenCalled()
       expect(await s.f.inspectRows()).toEqual(before)
       expect(await s.f.device.groups.ports(source).control.load()).toEqual(control)
       expect(owner.installedKey()).toEqual(source)
     } finally {
+      release.resolve()
       owner?.dispose()
       await owner?.drained().catch(() => {})
       vi.restoreAllMocks()

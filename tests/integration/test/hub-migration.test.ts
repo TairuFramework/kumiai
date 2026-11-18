@@ -209,6 +209,10 @@ for (const context of ['supplied', 'absent'] as const) {
       }))
       active = await start(fixture, resolver)
       await active.owner.ready
+      await vi.waitFor(() => expect(active?.created).toHaveLength(1))
+      await vi.waitFor(() =>
+        expect(active?.owner.installedKey()).toEqual({ ...key, incarnation: 2 }),
+      )
       expect(active.created).toHaveLength(1)
       expect(active.created[0]).toMatchObject({
         hub: restored,

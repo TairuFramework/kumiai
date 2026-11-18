@@ -16,6 +16,7 @@ export {
 } from './app-completion-coverage.js'
 export {
   type AppDrainSkipParams,
+  AppDrainSourceUnreadableError,
   AppDrainUnknownExtentError,
   appDrainObligatedProtocols,
   giveUpAppDrain,

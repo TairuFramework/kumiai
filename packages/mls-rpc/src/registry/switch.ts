@@ -1,4 +1,4 @@
-import { decodeClientState, encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
+import { encodeClientState, type GroupHandle, relinquishSend } from '@kumiai/mls'
 import {
   APP_TOPIC_LABEL,
   type CheckpointRecord,
@@ -39,7 +39,6 @@ import {
 } from '../manual-recovery.js'
 import { copyStoredValue, sameStoredValue } from '../memory-incarnation-stores.js'
 import { ownerAttemptFenceRefused } from '../owner-queue.js'
-import { isStoredOpenFailure } from '../persistence-codec.js'
 import {
   DisplacedGroupHandleError,
   GroupStateConflictError,
@@ -66,6 +65,7 @@ import {
   transferAdmission,
 } from './admission-configuration.js'
 import type { ColdEnvironment } from './cold.js'
+import { readDrainSource } from './drain-source.js'
 import {
   checkForkRecoveryCaptureInReads,
   readRecoveryRecordInReads,
@@ -394,24 +394,8 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     const execution = admissionExecutionOf(request)
     try {
       if (execution.drainSource !== undefined) {
-        let unreadable = false
-        const state = await capability
-          .read(request.source.key.groupID, (reads) => reads.state(request.source.key.incarnation))
-          .catch((error: unknown) => {
-            if (!isStoredOpenFailure(error)) throw error
-            unreadable = true
-            return null
-          })
+        const extent = await readDrainSource(capability, request.source.key)
         const report = await capability.read(request.source.key.groupID, async () => {
-          let decoded: ReturnType<typeof decodeClientState>
-          try {
-            if (state != null && !state.deleted && state.state !== null)
-              decoded = decodeClientState(state.state)
-          } catch {
-            // Unsupported or malformed private state needs explicit unknown-extent authority.
-            unreadable = true
-          }
-          unreadable ||= decoded === undefined
           const epoch = request.source.trust.installed.epoch
           const report: EvictionReport = {
             key: { ...request.source.key },
@@ -421,17 +405,12 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
             fromEpoch: epoch,
             toEpoch: saved.staged.epochAfter,
             removal: false,
-            evicted: [
-              ...new Set([
-                epoch,
-                ...Array.from(decoded?.historicalReceiverData.keys() ?? [], Number),
-              ]),
-            ].sort((a, b) => a - b),
+            evicted: [...new Set([epoch, ...extent.historicalEpochs])].sort((a, b) => a - b),
           }
           return report
         })
         // Release the read entry before awaiting delivery or completion roots.
-        await execution.drainSource(report, unreadable)
+        await execution.drainSource(report, extent.unreadable)
         if (execution.submit === undefined)
           throw new GroupStateConflictError('Source drain requires submission validation')
         const refreshed = await capability.read(report.key.groupID, (reads) =>

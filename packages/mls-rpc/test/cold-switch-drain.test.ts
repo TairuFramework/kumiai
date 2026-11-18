@@ -1,18 +1,29 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { encodeClientState } from '@kumiai/mls'
-import type { EvictionReport, GroupPeer, GroupProtocolDefinition, LogHub } from '@kumiai/rpc'
+import type {
+  EvictionReport,
+  GroupPeer,
+  GroupPeerParams,
+  GroupProtocolDefinition,
+  LogHub,
+} from '@kumiai/rpc'
 import { bindDurableClock, durableClockOf, encodeAppAAD, frameID, protocolTopic } from '@kumiai/rpc'
 import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
+import { prepareCheckpointInstallation } from '../src/checkpoint-capture.js'
 import { observeSourceClosure } from '../src/closing-preparation.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto } from '../src/crypto.js'
-import { coordinatorBinding } from '../src/entry-capability.js'
+import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createLedgerEntrySlot, createRegistryGroupMLS } from '../src/index.js'
+import { admissionExecutionOf } from '../src/registry/admission-configuration.js'
+import * as drainSourceModule from '../src/registry/drain-source.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
+import { recoveryTrustFor } from '../src/registry/trust.js'
+import { preparedTransition } from './fixtures/closing.js'
 import { destination, setupLiveSwitch, source } from './fixtures/live-switch.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createPeerDouble } from './fixtures/peerDouble.js'
@@ -27,7 +38,12 @@ type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
 const chat = { posted: { type: 'event', retain: 'log', data: { type: 'object' } } } as const
 
 async function cold(
-  options: { gate?: Promise<void>; factoryReady?: Promise<void>; replayGate?: Promise<void> } = {},
+  options: {
+    gate?: Promise<void>
+    factoryReady?: Promise<void>
+    replayGate?: Promise<void>
+    noTopics?: boolean
+  } = {},
 ) {
   const s = await setupLiveSwitch(false, undefined, true, { mode: 'real-mls', context: 'supplied' })
   const hub = new FakeHub()
@@ -87,7 +103,7 @@ async function cold(
           })
         if (key.incarnation === 1) await options.factoryReady
         const ports = s.f.device.groups.ports(key)
-        const peer = createVersionedGroupPeer({
+        const peerParams: GroupPeerParams<{ chat: typeof chat }> = {
           ...peerOptions,
           hub,
           openedDeliveryContext,
@@ -123,9 +139,13 @@ async function cold(
               },
             },
           },
-        })
+        }
+        const peer = options.noTopics
+          ? createVersionedGroupPeer({ ...peerParams, protocols: {}, handlers: {} })
+          : createVersionedGroupPeer(peerParams)
         if (key.incarnation === 1) {
           sourcePeer = peer
+          vi.spyOn(peer, 'dispose')
           if (options.replayGate !== undefined) {
             const replay = peer.replay.bind(peer)
             peer.replay = async () => {
@@ -307,6 +327,17 @@ test('cold drain proves its own retained frames using applied MLS sender data', 
 
 test('a durable write between cold-switch admission and submission refuses at phase 1 with zero closure actions, then adopts on retry', async () => {
   const s = await cold()
+  await s.publish()
+  const failures: Array<boolean> = []
+  const originalSwitch = s.f.registry.switchIncarnation.bind(s.f.registry)
+  vi.spyOn(s.f.registry, 'switchIncarnation').mockImplementation(async (...args) => {
+    try {
+      return await originalSwitch(...args)
+    } catch (error) {
+      failures.push(admissionExecutionOf(args[1]).fenceRefused?.() ?? false)
+      throw error
+    }
+  })
   const executor = registrySourceExecutor(s.f.registry).executor
   const acquire = executor.quiesce.bind(executor)
   const closure = vi.fn()
@@ -329,7 +360,22 @@ test('a durable write between cold-switch admission and submission refuses at ph
       ).toBe(true),
     )
     expect(s.builds).toEqual([{ cold: true, suspended: true }])
-    expect(owner.appDrain()?.topics.every((topic) => topic.reason === 'fence-retry')).toBe(true)
+    expect(failures).toEqual([true])
+    const topics = owner.appDrain()?.topics
+    expect(topics?.length).toBeGreaterThan(0)
+    expect(topics?.every((topic) => topic.reason === 'fence-retry')).toBe(true)
+    const peer = s.peer()
+    if (peer === undefined) throw new Error('Missing cold peer')
+    expect(peer.status().kind).not.toBe('disposed')
+    expect(peer.dispose).not.toHaveBeenCalled()
+    const hiddenDetail = vi.spyOn(peer, 'appDrain').mockReturnValue(null)
+    try {
+      expect(owner.appDrain()?.topics.length).toBeGreaterThan(0)
+    } finally {
+      hiddenDetail.mockRestore()
+    }
+    expect(() => registryRetirement(s.f.registry).assertAvailable(source.groupID)).not.toThrow()
+    expect(s.begin.mock.calls.every(([, options]) => options?.reversible === true)).toBe(true)
     expect(closure).not.toHaveBeenCalled()
     expect(owner.installedKey()).toEqual(source)
     retry.resolve()
@@ -355,7 +401,7 @@ test('unreadable source reports source-unreadable and never opens', async () => 
     await owner.ready
     expect(owner.status()).toMatchObject({
       kind: 'pending-app-drain',
-      lastError: { message: 'source-unreadable' },
+      lastError: { name: 'AppDrainSourceUnreadableError' },
     })
     expect(owner.appDrain()).not.toHaveProperty('reason')
     expect(factory).not.toHaveBeenCalled()
@@ -471,77 +517,88 @@ test.each(['id', 'identity'] as const)(
   },
 )
 
-test('cold switch retains an owed outbox attempt that reached the hub without a durable certificate', async () => {
-  const s = await cold()
-  const outbox = s.f.device.groups.ports(source).outbox
-  await outbox.put({
-    seq: 1,
-    protocol: 'chat',
-    prc: 'posted',
-    data: encodeEventFrame({ prc: 'posted', data: { text: 'owed' } }),
-    status: 'accepted',
-    lastAttempt: null,
-  })
-  const certify = vi
-    .spyOn(outbox, 'recordSettlement')
-    .mockRejectedValue(new Error('Crash before durable certificate'))
-  const first = await startLeaseRotationPeer({
-    mode: 'real-mls',
-    fixture: s.f,
-    key: source,
-    outbox,
-    hub: s.hub,
-    openedDeliveryContext,
-  })
-  let owner: Awaited<ReturnType<typeof s.start>> | undefined
-  try {
-    await first.owner.ready
-    await vi.waitFor(() => expect(certify).toHaveBeenCalled())
-    expect(first.frames().length).toBeGreaterThan(0)
-    expect(await outbox.loadSettlement(1)).toBeNull()
-    expect((await outbox.list())[0]?.lastAttempt).not.toBeNull()
-    first.owner.dispose()
-    await first.owner.drained()
-    certify.mockRestore()
-    owner = await s.start()
-    await owner.ready
-    const coldOwner = owner
-    await vi.waitFor(() =>
-      expect(
-        coldOwner.installedKey().incarnation === 2 ||
-          coldOwner.appDrain()?.topics.some((topic) => topic.reason === 'source-unreadable'),
-      ).toBe(true),
-    )
-    expect(owner.installedKey(), 'hub bytes never certify an owed attempt').toEqual(source)
-    expect(await outbox.loadSettlement(1)).toBeNull()
-    expect(await outbox.list()).toHaveLength(1)
-    await expect(owner.skipAppDrain()).rejects.toMatchObject({ name: 'AppDrainUnknownExtentError' })
-    await owner.skipAppDrain({ unknownExtent: true })
-    await vi.waitFor(() => expect(coldOwner.installedKey()).toEqual(destination), {
-      timeout: 10000,
+test.each([false, true])(
+  'cold switch retains an owed outbox attempt without a certificate, no topics=%s',
+  async (noTopics) => {
+    const s = await cold({ noTopics })
+    const outbox = s.f.device.groups.ports(source).outbox
+    await outbox.put({
+      seq: 1,
+      protocol: 'chat',
+      prc: 'posted',
+      data: encodeEventFrame({ prc: 'posted', data: { text: 'owed' } }),
+      status: 'accepted',
+      lastAttempt: null,
     })
-    expect(await owner.listAppDrainNotices()).toContainEqual(
-      expect.objectContaining({
-        exemption: expect.objectContaining({
-          cause: 'skip',
-          scope: { kind: 'source', key: source },
+    const certify = vi
+      .spyOn(outbox, 'recordSettlement')
+      .mockRejectedValue(new Error('Crash before durable certificate'))
+    const first = await startLeaseRotationPeer({
+      mode: 'real-mls',
+      fixture: s.f,
+      key: source,
+      outbox,
+      hub: s.hub,
+      openedDeliveryContext,
+    })
+    let owner: Awaited<ReturnType<typeof s.start>> | undefined
+    try {
+      await first.owner.ready
+      await vi.waitFor(() => expect(certify).toHaveBeenCalled())
+      expect(first.frames().length).toBeGreaterThan(0)
+      expect(await outbox.loadSettlement(1)).toBeNull()
+      expect((await outbox.list())[0]?.lastAttempt).not.toBeNull()
+      first.owner.dispose()
+      await first.owner.drained()
+      certify.mockRestore()
+      owner = await s.start()
+      await owner.ready
+      const coldOwner = owner
+      await vi.waitFor(() =>
+        expect(
+          coldOwner.installedKey().incarnation === 2 ||
+            (noTopics && (coldOwner.appDrain()?.attempts ?? 0) > 0) ||
+            coldOwner.appDrain()?.lastError !== undefined ||
+            coldOwner.appDrain()?.topics.some((topic) => topic.reason === 'source-unreadable'),
+        ).toBe(true),
+      )
+      expect(owner.installedKey(), 'hub bytes never certify an owed attempt').toEqual(source)
+      if (noTopics) {
+        expect(owner.appDrain()?.topics).toEqual([])
+        expect(owner.appDrain()?.lastError).toMatchObject({ name: 'AppDrainSourceUnreadableError' })
+      }
+      expect(await outbox.loadSettlement(1)).toBeNull()
+      expect(await outbox.list()).toHaveLength(1)
+      await expect(owner.skipAppDrain()).rejects.toMatchObject({
+        name: 'AppDrainUnknownExtentError',
+      })
+      await owner.skipAppDrain({ unknownExtent: true })
+      await vi.waitFor(() => expect(coldOwner.installedKey()).toEqual(destination), {
+        timeout: 10000,
+      })
+      expect(await owner.listAppDrainNotices()).toContainEqual(
+        expect.objectContaining({
+          exemption: expect.objectContaining({
+            cause: 'skip',
+            scope: { kind: 'source', key: source },
+          }),
         }),
-      }),
-    )
-  } finally {
-    certify.mockRestore()
-    first.owner.dispose()
-    await first.owner.drained()
-    if (owner !== undefined) await close(s, owner)
-    else {
-      s.begin.mockRestore()
-      await s.f.close()
+      )
+    } finally {
+      certify.mockRestore()
+      first.owner.dispose()
+      await first.owner.drained()
+      if (owner !== undefined) await close(s, owner)
+      else {
+        s.begin.mockRestore()
+        await s.f.close()
+      }
     }
-  }
-})
+  },
+)
 
 test.each([false, true])(
-  'quarantined source reports source-unreadable without opening under recovery authority, missing ID=%s',
+  'quarantined source refuses give-up and control writes, missing ID=%s',
   async (missingID) => {
     const s = await setupLiveSwitch()
     if (missingID)
@@ -566,17 +623,29 @@ test.each([false, true])(
     const factory = vi.fn(async () => {
       throw new Error('Quarantined source must never open')
     })
+    const before = await s.f.device.groups.ports(source).control.load()
+    const beforeRows = await s.f.inspectRows()
     const owner = await s.start({ createPeer: factory })
     try {
       await owner.ready.catch(() => {})
       expect(owner.status()).toMatchObject({
-        kind: 'pending-app-drain',
-        lastError: { message: 'source-unreadable' },
+        kind: 'failed',
+        error: { name: 'GroupUnavailableError', reason: 'restore-pending' },
       })
       expect(factory).not.toHaveBeenCalled()
-      await expect(owner.skipAppDrain()).rejects.toMatchObject({
-        name: 'AppDrainUnknownExtentError',
+      await expect(owner.skipAppDrain({ unknownExtent: true })).rejects.toMatchObject({
+        name: 'GroupUnavailableError',
+        reason: 'restore-pending',
       })
+      expect(await s.f.device.groups.ports(source).control.load()).toEqual(before)
+      expect(await s.f.inspectRows()).toEqual(beforeRows)
+      expect(await owner.listAppDrainNotices()).toEqual([])
+      expect(
+        await s.f.registry.recoverySource(source.groupID).catch((error: unknown) => error),
+      ).toMatchObject({ reason: 'restore-pending' })
+      const entry = entryCapability(s.f.device.groups)
+      if (entry === null) throw new Error('Missing entry')
+      expect(await entry.read(source.groupID, (reads) => reads.appDrainExemptions(1))).toEqual([])
     } finally {
       owner.dispose()
       await owner.drained().catch(() => {})
@@ -639,7 +708,7 @@ test('a second coordinator cold build preserves the earlier source build cleanup
   }
 })
 
-test('device restore quarantine keeps the cold switch pending without constructing a source', async () => {
+test('device restore quarantine fails before constructing a source', async () => {
   const s = await setupLiveSwitch()
   const restored = await s.f.reopen()
   await restored.registry.declareRestoredFromBackup()
@@ -650,11 +719,15 @@ test('device restore quarantine keeps the cold switch pending without constructi
   try {
     await owner.ready.catch(() => {})
     expect(owner.status()).toMatchObject({
-      kind: 'pending-app-drain',
-      lastError: { message: 'source-unreadable' },
+      kind: 'failed',
+      error: { name: 'GroupUnavailableError', reason: 'restore-pending' },
     })
     expect(factory).not.toHaveBeenCalled()
-    await expect(owner.skipAppDrain()).rejects.toMatchObject({ name: 'AppDrainUnknownExtentError' })
+    await expect(owner.skipAppDrain({ unknownExtent: true })).rejects.toMatchObject({
+      name: 'GroupUnavailableError',
+      reason: 'restore-pending',
+    })
+    expect(await owner.listAppDrainNotices()).toEqual([])
   } finally {
     owner.dispose()
     await owner.drained().catch(() => {})
@@ -700,8 +773,239 @@ test('cold source initialisation keeps pending drainage visible until its proof'
         }),
       }),
     )
+    gate.resolve()
+    await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination), { timeout: 10000 })
   } finally {
     gate.resolve()
     await close(s, owner)
+  }
+})
+
+test.each(['id', 'identity'] as const)(
+  'moved confirmation refuses before createMLS: %s',
+  async (field) => {
+    const s = await setupLiveSwitch()
+    const retirement = registryRetirement(s.f.registry)
+    const capture = retirement.capture.bind(retirement)
+    let changing: Promise<void> | undefined
+    vi.spyOn(retirement, 'capture').mockImplementation((key, value) => {
+      if (key.incarnation === 1 && changing === undefined)
+        changing = s.f.installRows({
+          key: source,
+          control: {
+            putRejoin: {
+              ...s.recovery.record,
+              ...(field === 'id'
+                ? { id: crypto.randomUUID() }
+                : {
+                    candidateIdentity: {
+                      ...s.recovery.record.candidateIdentity,
+                      authenticator: new Uint8Array(32),
+                    },
+                  }),
+            },
+          },
+        })
+      return capture(key, value)
+    })
+    const createMLS = vi.fn(async (key: typeof source) =>
+      createRegistryGroupMLS({
+        registry: s.f.registry,
+        key,
+        recovery: s.f.environment,
+        target: s.recovery.record.target,
+        identity: s.f.identity,
+        entrySlot: createLedgerEntrySlot(),
+      }),
+    )
+    const owner = await s.start({ createMLS })
+    try {
+      await owner.ready.catch(() => {})
+      await vi.waitFor(() => expect(owner.status().kind).toBe('failed'))
+      await changing
+      expect(createMLS).not.toHaveBeenCalled()
+      expect(s.created).toEqual([])
+    } finally {
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      vi.restoreAllMocks()
+      await s.f.close()
+    }
+  },
+)
+
+test('cached ordinary access cannot restart a drain over undecodable source bytes', async () => {
+  const s = await cold()
+  const cached = await s.f.registry.access(source.groupID)
+  await s.confirm()
+  await s.f.corruptState(source, 'client-state')
+  const access = vi.spyOn(s.f.registry, 'access').mockResolvedValue(cached)
+  const switching = vi.spyOn(s.f.registry, 'switchIncarnation')
+  const owner = await s.start()
+  try {
+    await owner.ready
+    await vi.waitFor(() =>
+      expect((owner.appDrain()?.attempts ?? 0) >= 2 || switching.mock.calls.length > 1).toBe(true),
+    )
+    expect(switching).toHaveBeenCalledTimes(1)
+    expect(access).not.toHaveBeenCalled()
+    expect(s.builds).toEqual([])
+  } finally {
+    owner.dispose()
+    await owner.drained()
+    access.mockRestore()
+    switching.mockRestore()
+    await close(s, owner)
+  }
+})
+
+test('disposing an unreadable wait never starts another readability probe', async () => {
+  const s = await setupLiveSwitch()
+  await s.f.corruptState(source, 'client-state')
+  const probe = vi.spyOn(drainSourceModule, 'readDrainSource')
+  const owner = await s.start()
+  try {
+    await owner.ready
+    await vi.waitFor(() => expect(owner.appDrain()?.nextRetryAt).toEqual(expect.any(Number)))
+    const before = probe.mock.calls.length
+    owner.dispose()
+    await owner.drained()
+    expect(probe.mock.calls.length).toBe(before)
+  } finally {
+    owner.dispose()
+    await owner.drained()
+    probe.mockRestore()
+    await s.f.close()
+  }
+})
+
+test('a completed D2 provider boundary allows a new cold switch after quarantine', async () => {
+  const s = await setupLiveSwitch()
+  const life = await s.f.device.groups.load(source.groupID)
+  if (life === null) throw new Error('Missing source lifetime')
+  const quarantine = crypto.randomUUID()
+  await s.f.device.groups.transition(
+    { groupID: source.groupID, mutationID: quarantine, expected: life },
+    async (stores) => {
+      await stores.lifetime.save({
+        ...life,
+        revision: life.revision + 1,
+        mutationID: quarantine,
+        restorePending: true,
+      })
+    },
+  )
+  const held = await s.start()
+  try {
+    await held.ready.catch(() => {})
+    expect(held.status()).toMatchObject({ kind: 'failed', error: { reason: 'restore-pending' } })
+    held.dispose()
+    await held.drained().catch(() => {})
+    const current = await s.f.device.groups.load(source.groupID)
+    if (current === null) throw new Error('Missing quarantined source')
+    const completed = crypto.randomUUID()
+    // Model the provider's committed D2 installation with a fresh incarnation and identity.
+    const before = await s.f.device.groups.loadState(source)
+    const priorTrust = await s.f.device.groups.loadTrust(source.groupID)
+    if (before === null || priorTrust === null) throw new Error('Missing D2 source')
+    const candidate = s.recovery.candidate
+    const state = {
+      ...destination,
+      version: 1,
+      deleted: false as const,
+      terminal: false,
+      epoch: Number(candidate.epoch),
+      epochAuthenticator: candidate.state.keySchedule.epochAuthenticator,
+      state: encodeClientState(candidate.state),
+      credential: candidate.credential,
+      ledger: candidate.ledgerTokens,
+      senderHWM: 0,
+    }
+    const tombstone = { ...source, version: before.version + 1, deleted: true as const }
+    const life = {
+      ...current,
+      latestIncarnation: 2,
+      activeIncarnation: 2,
+      revision: current.revision + 1,
+      mutationID: completed,
+      restorePending: false,
+    }
+    const trust = await recoveryTrustFor(candidate, destination, priorTrust)
+    const checkpoint = await prepareCheckpointInstallation({
+      key: destination,
+      handle: candidate,
+      mutationID: completed,
+      stateVersion: state.version,
+      previousFact: null,
+    })
+    await preparedTransition(
+      s.f.device.groups,
+      { groupID: source.groupID, mutationID: completed, expected: current },
+      { lifetime: life, states: [tombstone, state] },
+      async (stores) => {
+        await stores.incarnation(1).state.save(tombstone)
+        await stores.incarnation(1).control.apply({ deleteRejoin: true }, completed)
+        await stores.lifetime.save(life)
+        await stores.incarnation(2).state.save(state)
+        await stores.trust.save(trust)
+        await stores.checkpoints.put(checkpoint)
+        await stores.checkpoints.put({
+          kind: 'publication',
+          id: `publication:${checkpoint.id}`,
+          key: destination,
+          factID: checkpoint.id,
+          frame: null,
+          publishID: null,
+          accepted: false,
+          nextHeartbeatAt: null,
+        })
+      },
+    )
+    expect((await s.f.device.groups.load(source.groupID))?.restorePending).toBe(false)
+    await s.f.confirmedRecovery(destination, { format: 'captured', confirm: true })
+    const resumed = await s.start({ key: destination })
+    try {
+      await vi.waitFor(() =>
+        expect(resumed.installedKey()).toEqual({ ...destination, incarnation: 3 }),
+      )
+      expect(resumed.status()).toEqual({ kind: 'running' })
+    } finally {
+      resumed.dispose()
+      await resumed.drained()
+    }
+  } finally {
+    held.dispose()
+    await held.drained().catch(() => {})
+    await s.f.close()
+  }
+})
+
+test('ordinary startup readiness waits for peer creation', async () => {
+  const s = await setupLiveSwitch(false)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const owner = await s.start({
+    createPeer: async () => {
+      entered.resolve()
+      await release.promise
+      return createPeerDouble()
+    },
+  })
+  let ready = false
+  void owner.ready.then(() => {
+    ready = true
+  })
+  try {
+    await entered.promise
+    expect(ready).toBe(false)
+    release.resolve()
+    await owner.ready
+    expect(owner.peer()).toBeDefined()
+    expect(owner.installedKey()).toEqual(source)
+  } finally {
+    release.resolve()
+    owner.dispose()
+    await owner.drained()
+    await s.f.close()
   }
 })

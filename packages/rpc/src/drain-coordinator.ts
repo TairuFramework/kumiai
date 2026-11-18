@@ -2,7 +2,11 @@ import type { StoredMessage } from '@kumiai/hub-protocol'
 import { onAbort, ScheduledTimeout } from '@sozai/async'
 
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
-import { type AppDrainSkipParams, AppDrainUnknownExtentError } from './app-drain-giveup.js'
+import {
+  type AppDrainSkipParams,
+  AppDrainSourceUnreadableError,
+  AppDrainUnknownExtentError,
+} from './app-drain-giveup.js'
 import { APP_PULL_DEADLINE_MS, type AppLane, type DrainAuthority } from './app-lane.js'
 import type { AppDrainExemption, AppDrainNotice, ExemptionScope, GroupCrypto } from './crypto.js'
 import { compareLogPositions } from './cursor.js'
@@ -628,6 +632,7 @@ export function createDrainCoordinator(params: {
         return
       }
       if (params.unreadableSource?.()) {
+        lastError = new AppDrainSourceUnreadableError()
         reason('source-unreadable')
         return
       }
@@ -673,6 +678,7 @@ export function createDrainCoordinator(params: {
         (params.unreadableSource?.() ||
           (view.authority() === 'unreadable' && set.open().length > 0))
       ) {
+        lastError = new AppDrainSourceUnreadableError()
         reason('source-unreadable')
         return null
       }

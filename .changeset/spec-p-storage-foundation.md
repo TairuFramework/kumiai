@@ -233,3 +233,5 @@ Drain readable cold sources through factory-created suspended peers before retir
 Classify only consumed own application generations as authenticated duplicates. Preserve staging of unconsumed own generations and pending drainage throughout cold initialisation.
 
 Keep coordinator-owned give-up decisions available while a cold source is still initialising.
+
+Expose `AppDrainSourceUnreadableError` for unreadable extents, including uncertified owed rows with no topics. Restore-quarantined sources instead fail with `GroupUnavailableError` reason `restore-pending`; give-up rejects without writes and the remedy is D2 resync. Check stored confirmation before creating MLS and use the same raw-state readability predicate for switch admission and retry polling.

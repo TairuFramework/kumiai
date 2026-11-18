@@ -363,7 +363,7 @@ test('unreadable source waits for unknownExtent skip without an installed peer',
     )
     expect(owner.status()).toMatchObject({
       kind: 'pending-app-drain',
-      lastError: { message: 'source-unreadable' },
+      lastError: { name: 'AppDrainSourceUnreadableError' },
     })
     let initialised = false
     void owner.ready.then(() => {

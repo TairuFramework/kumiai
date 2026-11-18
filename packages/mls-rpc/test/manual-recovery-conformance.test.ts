@@ -2046,6 +2046,8 @@ test.each(['successor only', 'superseded resync'] as const)(
     })
     const key = { groupID: 'manual-recovery', incarnation: 1 }
     let owner: api.RegistryPeer | undefined
+    const entered = deferred<void>()
+    const release = deferred<void>()
     try {
       const recovery = await fixture.confirmedRecovery(key)
       if (!('format' in recovery.record)) throw new Error('Missing ordinary X')
@@ -2078,6 +2080,12 @@ test.each(['successor only', 'superseded resync'] as const)(
         mode: 'successor',
         successor: { groupID: 'unexecuted-successor', incarnation: 1 },
       })
+      const originalSwitch = fixture.registry.switchIncarnation.bind(fixture.registry)
+      vi.spyOn(fixture.registry, 'switchIncarnation').mockImplementation(async (...args) => {
+        entered.resolve()
+        await release.promise
+        return await originalSwitch(...args)
+      })
       const started = await manualOwner(
         fixture,
         async () => {
@@ -2087,9 +2095,13 @@ test.each(['successor only', 'superseded resync'] as const)(
         { targetID: record.target.targetID, topicID: record.target.topicID },
       )
       owner = started.owner
-      await owner.ready
+      await entered.promise
       expect(owner.status().kind).not.toBe('failed')
+      expect(owner.installedKey()).toEqual(key)
+      release.resolve()
+      await owner.ready
       await vi.waitFor(() => expect(owner?.installedKey()).toEqual({ ...key, incarnation: 2 }))
+      expect(owner.status().kind).not.toBe('failed')
       const outcomes = await api.listRetiredOutcomes({ persistence: fixture.device.groups, key })
       expect(outcomes).toEqual(
         abandonedID === undefined
@@ -2116,6 +2128,7 @@ test.each(['successor only', 'superseded resync'] as const)(
         )
       }
     } finally {
+      release.resolve()
       owner?.dispose()
       await owner?.drained()
       await fixture.close()

@@ -9,6 +9,13 @@ export class AppDrainUnknownExtentError extends Error {
   }
 }
 
+export class AppDrainSourceUnreadableError extends Error {
+  override name = 'AppDrainSourceUnreadableError'
+  constructor() {
+    super('Source application extent is unreadable; explicit unknownExtent authority is required')
+  }
+}
+
 type GiveUp = (cause: AppDrainExemption['cause']) => Promise<void>
 const giveUps = new WeakMap<object, GiveUp>()
 const admissions = new WeakMap<object, AdmissionContext>()
