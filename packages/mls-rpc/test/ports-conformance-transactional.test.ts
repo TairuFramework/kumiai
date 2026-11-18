@@ -2,6 +2,7 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import { confirmationTag, decodeClientState, encodeClientState } from '@kumiai/mls'
 import {
   type AuthenticatedRosterAbsence,
+  asLogPosition,
   bindDurableClock,
   bindRemovalLifecycle,
   type CapturedRecoveryPort,
@@ -176,10 +177,27 @@ testPendingGroupCryptoConformance({
         return {
           transition,
           adopt: async () => {
-            await latestHost.access.mutate((handle, persist) =>
-              handle.processMessage({
-                message: commit,
-                persist: (current) => persist(current, { appDrainTransition: transition }),
+            const epoch = latestHost.access.epoch()
+            await latestHost.access.mutate(
+              (handle, persist) =>
+                handle.processMessage({
+                  message: commit,
+                  persist: (current) => persist(current, { appDrainTransition: transition }),
+                }),
+              () => ({
+                mutationID: crypto.randomUUID(),
+                changes: {
+                  putApplied: [
+                    {
+                      epoch,
+                      digest: transition,
+                      payloadDigest: transition,
+                      sequenceID: asLogPosition(String(epoch)),
+                      opID: null,
+                      removed: false,
+                    },
+                  ],
+                },
               }),
             )
           },

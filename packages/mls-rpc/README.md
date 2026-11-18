@@ -911,6 +911,9 @@ retirement join it per group. Pending declared restore blocks ordinary finalisat
 for persisted opened records and admitted completions. It does not decrypt sealed backlog.
 Create a replacement peer to resume opening. `dispose()`/`drained()` alone wait for admitted callbacks.
 `registry.drainOpened(key)` and `drainStoredOpened` serve stored plaintext without restoring old crypto.
+Delivery and source-completion faults reject current joins with the error and are reported while
+the storage worker keeps retrying under its protocol claim. Attached peers receive stalled/resumed
+notices. Rejoin after recovery; a rejected join preserves the saved plaintext and retry ownership.
 
 Pass optional `deliverOpened(record)` and `openedDeliveryContext` to `createGroupHandleRegistry`
 for delivery without an attached peer. `deliverOpened` requires the context. Reuse that exact context

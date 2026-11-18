@@ -145,8 +145,11 @@ function storeOver(
   records: Map<string, PendingAppFrame>,
   counter: { version: number; clock?: DurableClock } = { version: 0 },
   retainedDrain?: ReturnType<typeof createPendingDrainDouble>,
+  appliedInventory = { current: () => initial.control },
 ): TransactionalStore {
   let row = initial
+  // Forks replace the authoritative fixture row while retaining the pending-store participant.
+  appliedInventory.current = () => row.control
   counter.clock ??= { current: () => counter.version }
   const clock = counter.clock
   let tail: Promise<void> = Promise.resolve()
@@ -166,6 +169,7 @@ function storeOver(
     createPendingDrainDouble({
       key,
       records,
+      appliedTransitions: () => appliedInventory.current().applied.map((entry) => entry.digest),
       committed: () => {
         counter.version++
       },
@@ -355,6 +359,7 @@ function storeOver(
         records,
         counter,
         drain,
+        appliedInventory,
       )
     },
     save: (expected, state, ledger, record, write, fence, appDrainTransition) => {

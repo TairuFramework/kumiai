@@ -37,7 +37,7 @@ function pendingStore() {
 }
 
 describe('durable app lane hygiene', () => {
-  test('idle joins completion work admitted while another handler is suspended', async () => {
+  test('idle reports a failed handler while another admitted completion can still settle', async () => {
     const hub = new DurableFakeHub()
     const mux = createHubMux({
       sourceWire: createMemorySourceWire(),
@@ -109,17 +109,24 @@ describe('durable app lane hygiene', () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     lane.dispose()
     let idle = false
-    const drain = lane.idle().then(() => {
-      idle = true
-    })
+    const drain = lane.idle().then(
+      () => {
+        idle = true
+        return null
+      },
+      (error: unknown) => error,
+    )
     const record = lane.pendingRecords().find((record) => record.frame.protocol === 'other')
     if (record === undefined) throw new Error('Missing retained record')
     await saving.promise
     first.resolve()
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(idle).toBe(false)
+    expect(await drain).toMatchObject({ message: 'Retain the failed live record' })
     saved.resolve()
-    await drain
+    await vi.waitFor(() =>
+      expect([...pending.rows.values()].map((record) => record.frame.protocol)).toEqual(['chat']),
+    )
     expect(cursor.stored(otherTopic)).toBeNull()
     expect([...pending.rows.values()].map((record) => record.frame.protocol)).toEqual(['chat'])
     lane.releaseOpened()

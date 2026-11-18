@@ -317,6 +317,31 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       },
     )
 
+    test('blind M2: first give-up after adoption refuses without notice or write', async () => {
+      const fixture = await createFixture('drain-first-after-adoption')
+      const adoption = await fixture.prepareAppDrainAdoption()
+      await adoption.adopt()
+      const ref = reference(fixture, new Uint8Array(), 'key')
+      const key = { groupID: ref.groupID, incarnation: ref.incarnation }
+      const before = fixture.receiver.durableClock?.current()
+      await expect(
+        fixture.receiver.pending.abandon({
+          exemption: {
+            id: 'too-late',
+            key,
+            transition: adoption.transition,
+            scope: { kind: 'source', key },
+            cause: 'skip',
+            at: 17,
+          },
+        }),
+      ).rejects.toThrow('already adopted')
+      expect(await fixture.receiver.pending.exemptions(key)).toEqual([])
+      expect(await fixture.receiver.pending.listAppDrainNotices()).toEqual([])
+      expect(fixture.receiver.durableClock?.current()).toBe(before)
+      expect(await fixture.appDrainAdoptedCount()).toBe(0)
+    })
+
     test('adopted-transition tombstone count is bounded by decisions', async () => {
       const fixture = await createFixture('drain-adopt-bound')
       for (let index = 0; index < 3; index++) {

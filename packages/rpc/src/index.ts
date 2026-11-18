@@ -17,6 +17,7 @@ export {
 export {
   type AppDrainSkipParams,
   AppDrainSourceUnreadableError,
+  AppDrainSupersededError,
   AppDrainUnknownExtentError,
   appDrainObligatedProtocols,
   giveUpAppDrain,

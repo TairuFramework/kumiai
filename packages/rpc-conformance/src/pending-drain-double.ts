@@ -11,6 +11,8 @@ export function createPendingDrainDouble(
     key?: { groupID: string; incarnation: number }
     records?: Map<string, { frame: { topicID: string; position: string } }>
     committed?(): void
+    /** Retained applied commits from the fixture control store, not decision tombstones. */
+    appliedTransitions?(): Iterable<string> | Promise<Iterable<string>>
   } = {},
 ) {
   let exemptions = new Map<string, ConformanceAppDrainExemption>()
@@ -74,6 +76,11 @@ export function createPendingDrainDouble(
       if (previous !== undefined || notice !== undefined) return
       if ([...adopted.values()].some((rows) => rows.some((row) => row.id === exemption.id)))
         throw new Error('Conflicting app drain exemption')
+      if (
+        exemption.transition !== null &&
+        [...((await params.appliedTransitions?.()) ?? [])].includes(exemption.transition)
+      )
+        throw new Error('App drain transition already adopted')
       if (drop !== undefined && params.records === undefined)
         throw new Error('Drop requires atomic pending-record participant')
       if (drop !== undefined && (drop.position.length === 0 || drop.position.length > 64))
@@ -138,7 +145,11 @@ export function createPendingDrainDouble(
     /** Called in the fixture's adopting write, before publication of its new state. */
     adoptTransition(transition: string) {
       const removed = [...exemptions.values()].filter((row) => row.transition === transition)
-      if (removed.length === 0) return
+      if (removed.length === 0) {
+        if (params.appliedTransitions === undefined)
+          throw new Error('Adoption requires fixture applied-transition inventory')
+        return
+      }
       for (const row of removed) exemptions.delete(row.id)
       adopted.set(transition, removed)
     },

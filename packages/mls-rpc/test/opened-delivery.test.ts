@@ -312,18 +312,28 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       const detach = binding.attach(env.context, source('detached'))
       detach()
       let settled = false
-      const drain = env.fixture.registry.drainOpened(env.key).then(() => {
-        settled = true
-      })
+      const drain = env.fixture.registry.drainOpened(env.key).then(
+        () => {
+          settled = true
+          return null
+        },
+        (error: unknown) => error,
+      )
       let removeReplacement: (() => void) | undefined
       try {
         await new Promise((resolve) => setTimeout(resolve, 30))
         expect(delivered).toEqual([])
         expect(settled).toBe(false)
+        expect(await drain).toMatchObject({ message: 'Missing opened delivery handler' })
         expect(await env.pending()).toHaveLength(1)
         removeReplacement = binding.attach(env.context, source('replacement'))
-        await vi.waitFor(() => expect(settled).toBe(true), { timeout: 2000 })
-        await drain
+        await vi.waitFor(
+          async () => {
+            await env.fixture.registry.drainOpened(env.key)
+            settled = true
+          },
+          { timeout: 2000 },
+        )
         expect(delivered).toEqual(['replacement'])
         expect(await env.pending()).toEqual([])
       } finally {
@@ -370,16 +380,21 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         try {
           let allowed = false
           let calls = 0
-          const drain = env.drain(async (record) => {
+          const handler = async (record: PendingAppFrame) => {
             calls++
             expect(record).toEqual(saved)
             if (!allowed) throw new Error('handler refused')
-          })
+          }
+          const drain = env.drain(handler).then(
+            () => null,
+            (error: unknown) => error,
+          )
           await vi.waitFor(() => expect(calls).toBe(1))
+          expect(await drain).toMatchObject({ message: 'handler refused' })
           expect(await env.pending()).toEqual([saved])
           allowed = true
           if (timers === 'fake') await vi.advanceTimersByTimeAsync(100)
-          await drain
+          await vi.waitFor(() => env.drain(handler))
           expect(calls).toBe(2)
           expect(await env.pending()).toEqual([])
         } finally {
@@ -406,18 +421,23 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         handlers: { chat: { posted: async () => {} } },
       })
       let settled = false
-      const drain = env.drain(async (record) => {
+      const deliver = async (record: PendingAppFrame) => {
         if (!registered) await handler.deliver(record)
-      })
-      void drain.then(() => {
-        settled = true
-      })
+      }
+      const drain = env.drain(deliver).then(
+        () => {
+          settled = true
+          return null
+        },
+        (error: unknown) => error,
+      )
       await new Promise((resolve) => setTimeout(resolve, 30))
       expect(settled).toBe(false)
+      expect(await drain).toMatchObject({ message: 'Unknown opened protocol: unknown' })
       expect(await env.pending()).toEqual([saved])
       expect((await env.fixture.inspectRows()).pending).toEqual(sealed)
       registered = true
-      await drain
+      await vi.waitFor(() => env.drain(deliver))
       await env.fixture.close()
     })
 
@@ -707,7 +727,14 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           expect(result).toBe(env.capability.failureSignal?.reason)
           await expect(resolving).rejects.toBe(env.capability.failureSignal?.reason)
         } else {
-          await drain
+          if (outcome === 'rollback') {
+            await expect(drain).rejects.toThrow('Memory commit outcome unknown')
+            await vi.waitFor(() =>
+              env.drain(async (record) => {
+                delivered.push(record)
+              }),
+            )
+          } else await drain
           expect(await resolving).toBe(outcome === 'commit' ? 'committed' : 'rolled-back')
           expect(await env.pending()).toEqual([])
           expect(delivered.every((record) => record.idempotencyKey === 'original-proof')).toBe(true)
@@ -2011,4 +2038,62 @@ for (const mode of ['real-mls', 'double'] as const) {
       )
     })
   }
+}
+
+for (const fault of ['dispatch', 'source completion'] as const) {
+  test(`blind I3 stored: ${fault} rejects join while durable retries recover`, async () => {
+    const env = await setup('double', false, 'peer factory')
+    const saved = env.record('blind-retry')
+    await env.plant([saved])
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const binding = openedDeliveryBinding(access.pending)
+    if (binding === undefined) throw new Error('Missing opened binding')
+    let blocked = true
+    const failure = new Error(`persistent ${fault} failure`)
+    const deliver = vi.fn(async () => {
+      if (fault === 'dispatch' && blocked) throw failure
+    })
+    const completed = vi.fn(async () => {
+      if (fault === 'source completion' && blocked) throw failure
+    })
+    const stalled = vi.fn()
+    const resumed = vi.fn()
+    const detach = binding.attach(env.context, {
+      stalled,
+      resumed,
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      deliver,
+      completed,
+    })
+    const joining = env.drain(deliver).then(
+      () => null,
+      (error: unknown) => error,
+    )
+    try {
+      await vi.waitFor(() => expect(fault === 'dispatch' ? deliver : completed).toHaveBeenCalled())
+      const outcome = await Promise.race([
+        joining,
+        new Promise((resolve) => setTimeout(() => resolve('unexplained pending join'), 50)),
+      ])
+      expect(outcome).toBe(failure)
+      expect(stalled).toHaveBeenCalledWith(saved, failure)
+      blocked = false
+      await vi.waitFor(
+        async () => {
+          await expect(env.drain(deliver)).resolves.toBeUndefined()
+        },
+        { timeout: 3000 },
+      )
+      expect(await env.pending()).toEqual([])
+      expect(resumed).toHaveBeenCalledWith(saved)
+      if (fault === 'source completion') expect(deliver).toHaveBeenCalledTimes(1)
+    } finally {
+      blocked = false
+      await joining
+      await env.drain(deliver)
+      detach()
+      await env.fixture.close()
+    }
+  })
 }

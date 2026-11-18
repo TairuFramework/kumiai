@@ -165,7 +165,9 @@ testPendingGroupCryptoConformance({
       fail: false,
     }
     const clock = { current: () => store.commits }
+    const appliedTransitions: Array<string> = []
     const drain = createPendingDrainDouble({
+      appliedTransitions: () => appliedTransitions,
       key: { groupID: member.handle.groupID, incarnation: 1 },
       records: store.records,
       committed: () => {
@@ -246,6 +248,8 @@ testPendingGroupCryptoConformance({
                 if (store.fail) throw new Error('database unavailable')
                 store.state = encodeClientState(handle.state)
                 drain.adoptTransition(transition)
+                appliedTransitions.push(transition)
+                if (appliedTransitions.length > 64) appliedTransitions.shift()
                 store.revision++
                 store.commits++
               },

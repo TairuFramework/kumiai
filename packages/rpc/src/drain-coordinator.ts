@@ -5,6 +5,7 @@ import type { AdmissionContext, CoverageToken, EvictionReport } from './admissio
 import {
   type AppDrainSkipParams,
   AppDrainSourceUnreadableError,
+  AppDrainSupersededError,
   AppDrainUnknownExtentError,
 } from './app-drain-giveup.js'
 import { APP_PULL_DEADLINE_MS, type AppLane, type DrainAuthority } from './app-lane.js'
@@ -287,6 +288,23 @@ export function createDrainCoordinator(params: {
   }
   const health = () => mux.observationHealth() + observerFailures
   const observing = () => mux.observing() && !failed
+  // Observed bytes can release capacity even while intake is intentionally paused.
+  // This permission never authorizes coverage admission or submission.
+  const canStage = () => observing() || (!failed && !holder.budget.available())
+  const observationReason = () =>
+    holder.budget.available() ? ('observation-lost' as const) : ('fetch-capacity' as const)
+  let coverageHealth = health()
+  const refreshCoverageHealth = () => {
+    const next = health()
+    if (next === coverageHealth) return
+    coverageHealth = next
+    for (const item of progress.values()) {
+      item.complete = false
+      item.exempted = false
+      item.frontier = null
+      item.targetHead = null
+    }
+  }
   const idOf = (entry: Occurrence) =>
     JSON.stringify([entry.topicID, entry.position, identifyFrame(entry.topicID, entry.bytes)])
   const reason = (value: PendingAppDrain['topics'][number]['reason']) => {
@@ -563,11 +581,12 @@ export function createDrainCoordinator(params: {
         return
       }
       resnapshot()
-      if (!observing() && !unknownExemption()) {
+      refreshCoverageHealth()
+      if (!canStage() && !unknownExemption()) {
         void refreshExemptions().catch((error: unknown) => {
           lastError = error
         })
-        reason('observation-lost')
+        reason(observationReason())
         return
       }
       if (
@@ -584,8 +603,8 @@ export function createDrainCoordinator(params: {
         settleExemptions()
         return
       }
-      if (!observing()) {
-        reason('observation-lost')
+      if (!canStage()) {
+        reason(observationReason())
         return
       }
       if (!reservation.active()) reservation.open(mux.outstandingAppRequests(), [])
@@ -642,7 +661,7 @@ export function createDrainCoordinator(params: {
               disposed ||
               current !== selected ||
               turn !== cancellation ||
-              !observing() ||
+              !canStage() ||
               view.authority() === 'closed' ||
               view.authority() === 'held'
             )
@@ -663,13 +682,16 @@ export function createDrainCoordinator(params: {
         )
           return
         if (!observing()) {
-          reason('observation-lost')
+          refreshCoverageHealth()
+          reason(observationReason())
           return
         }
         if (view.authority() === 'held') {
           reason('held')
           return
         }
+        // The completed traversal includes ingress observed during its fetches.
+        coverageHealth = health()
         item.prefixUnknown ||= result.prefixUnknown
         if ('frontier' in result) {
           item.frontier = result.frontier
@@ -732,12 +754,13 @@ export function createDrainCoordinator(params: {
       select(report)
       if (stalled) return null
       resnapshot()
+      refreshCoverageHealth()
       applyExemptions()
       if (exemptionVersion !== (clock?.current() ?? 0) && matchingExemptions().length > 0)
         return null
       const exemption = exemptionVersion === (clock?.current() ?? 0) && unknownExemption()
       if (!exemption && !observing()) {
-        reason('observation-lost')
+        reason(observationReason())
         return null
       }
       if (
@@ -832,7 +855,7 @@ export function createDrainCoordinator(params: {
         if (exemptionVersion !== (clock?.current() ?? 0) || !unknownExemption()) return false
       }
       if (token.basis !== 'exemption' && (!observing() || token.observationHealth !== health())) {
-        return fenceRefused('observation-lost', new Error('App drain observation lost'), state)
+        return fenceRefused(observationReason(), new Error('App drain observation lost'), state)
       }
       if (token.durable.retainedIngress !== holder.version()) {
         return fenceRefused(
@@ -915,15 +938,20 @@ export function createDrainCoordinator(params: {
     givingUp = next.catch(() => {})
     return next
   }
+  const assertSelected = (report: EvictionReport) => {
+    if (disposed || current !== report) throw new AppDrainSupersededError()
+  }
   const writeExemption = async (
+    report: EvictionReport,
     scope: ExemptionScope,
     cause: AppDrainExemption['cause'],
     drop?: { frameID: string; topicID: string; position: string },
   ) => {
-    const report = current
-    if (report === undefined || crypto.pending === undefined) return
-    if (await params.isAdopted?.(report))
-      throw new TypeError('App drain transition is already adopted')
+    assertSelected(report)
+    if (crypto.pending === undefined) return
+    const adopted = await params.isAdopted?.(report)
+    assertSelected(report)
+    if (adopted) throw new TypeError('App drain transition is already adopted')
     const exemption: AppDrainExemption = {
       id: globalThis.crypto.randomUUID(),
       key: { ...report.key },
@@ -933,25 +961,27 @@ export function createDrainCoordinator(params: {
       at: params.now(),
     }
     await crypto.pending.abandon({ exemption, ...(drop === undefined ? {} : { drop }) })
-    await refreshExemptions()
     params.onAbandoned?.({ id: exemption.id, exemption })
+    assertSelected(report)
+    await refreshExemptions()
+    assertSelected(report)
   }
   return {
     refreshExemptions,
     giveUp: (cause, options = {}) => {
-      let transition: string | undefined
+      const report = current
       return serialGiveUp(async () => {
-        transition = current?.transition
-        if (current === undefined) {
+        if (report === undefined) {
           if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
           return
         }
+        assertSelected(report)
         await refreshExemptions()
         if (current === undefined) {
           if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
           return
         }
-        if (current.transition !== transition) return
+        assertSelected(report)
         resnapshot()
         applyExemptions()
         const open = set
@@ -981,7 +1011,7 @@ export function createDrainCoordinator(params: {
         if (targeted.length === 0) {
           if (params.unreadableSource?.() && options.topics === undefined) {
             if (!options.unknownExtent) throw new AppDrainUnknownExtentError()
-            await writeExemption({ kind: 'source', key: { ...current.key } }, cause)
+            await writeExemption(report, { kind: 'source', key: { ...report.key } }, cause)
             settleExemptions()
           }
           return
@@ -998,13 +1028,14 @@ export function createDrainCoordinator(params: {
         )
           throw new AppDrainUnknownExtentError()
         if (cause !== 'skip') {
-          await writeExemption({ kind: 'source', key: { ...current.key } }, cause)
+          await writeExemption(report, { kind: 'source', key: { ...report.key } }, cause)
           cancellation++
         } else if (options.unknownExtent && targeted.length === open.length) {
-          await writeExemption({ kind: 'source', key: { ...current.key } }, cause)
+          await writeExemption(report, { kind: 'source', key: { ...report.key } }, cause)
         } else if (options.unknownExtent) {
           for (const obligation of targeted)
             await writeExemption(
+              report,
               {
                 kind: 'unbounded',
                 topicID: obligation.topicID,
@@ -1014,6 +1045,7 @@ export function createDrainCoordinator(params: {
             )
         } else {
           await writeExemption(
+            report,
             {
               kind: 'topics',
               topics: targeted.map((obligation) => ({
@@ -1029,9 +1061,9 @@ export function createDrainCoordinator(params: {
         cancellation++
         settleExemptions()
       }).then(() => {
-        if (transition === undefined) return
-        if (cause === 'skip') releaseRetry(transition)
-        else cancelRetry(transition)
+        if (report === undefined || current !== report) return
+        if (cause === 'skip') releaseRetry(report.transition)
+        else cancelRetry(report.transition)
       })
     },
     drop: (frame) =>
@@ -1064,7 +1096,10 @@ export function createDrainCoordinator(params: {
           params.onAbandoned?.(notice)
           return
         }
-        await writeExemption({ kind: 'occurrence', ...frame }, 'drop-frame', frame)
+        const report = current
+        if (report === undefined) return
+        await writeExemption(report, { kind: 'occurrence', ...frame }, 'drop-frame', frame)
+        assertSelected(report)
         applyExemptions()
       }),
     context: () => context,
@@ -1127,7 +1162,7 @@ export function createDrainCoordinator(params: {
                   after: item?.frontier ?? null,
                   targetHead: item?.targetHead ?? null,
                   reason: !observing()
-                    ? 'observation-lost'
+                    ? observationReason()
                     : item?.reason === 'budget'
                       ? 'fetching'
                       : (item?.reason ?? 'fetching'),

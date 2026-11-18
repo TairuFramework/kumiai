@@ -396,7 +396,7 @@ test.each(['successor', 'skip'] as const)(
     await vi.advanceTimersByTimeAsync(0)
     f.coordinator.retrySubmission(b, new Error('fetch-capacity'))
     release()
-    await giveUp
+    await expect(giveUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
     expect(f.peer.appDrain(), 'B remains visible after A settles').not.toBeNull()
     expect(f.holds(), 'B keeps its checkpoint retry hold').toBe(1)
     const attempts = f.coordinator.detail()?.attempts ?? 0
@@ -431,7 +431,7 @@ test('give-up does not exempt a transition selected during its initial refresh',
   await started
   f.coordinator.retrySubmission({ ...f.report, transition: 'source-B' }, new Error('retry B'))
   release()
-  await givingUp
+  await expect(givingUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
   expect(abandon).not.toHaveBeenCalled()
   expect(f.coordinator.detail()?.transition).toBe('source-B')
 })

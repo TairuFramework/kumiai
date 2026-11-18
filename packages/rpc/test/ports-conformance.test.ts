@@ -119,7 +119,10 @@ testPendingGroupCryptoConformance({
       fail: false,
     }
     const versioned = createVersionedDoubles()
+    let adoptionSequence = 0
+    const appliedTransitions: Array<string> = []
     const drain = createPendingDrainDouble({
+      appliedTransitions: () => appliedTransitions,
       key: { groupID: 'pending-group', incarnation: 1 },
       records: store.records,
       committed: versioned.externalWrite,
@@ -148,16 +151,21 @@ testPendingGroupCryptoConformance({
       receiver,
       restore: async () =>
         createFakeCrypto({ epoch: 1, localDID: 'did:key:bob', pending, state: store.state }),
-      prepareAppDrainAdoption: async () => ({
-        transition: 'fake-adoption',
-        adopt: async () => {
-          if (store.fail) throw new Error('database unavailable')
-          drain.adoptTransition('fake-adoption')
-          receiver.setEpoch(receiver.epoch() + 1)
-          store.state = receiver.saveState()
-          versioned.externalWrite()
-        },
-      }),
+      prepareAppDrainAdoption: async () => {
+        const transition = `fake-adoption:${++adoptionSequence}`
+        return {
+          transition,
+          adopt: async () => {
+            if (store.fail) throw new Error('database unavailable')
+            drain.adoptTransition(transition)
+            appliedTransitions.push(transition)
+            if (appliedTransitions.length > 64) appliedTransitions.shift()
+            receiver.setEpoch(receiver.epoch() + 1)
+            store.state = receiver.saveState()
+            versioned.externalWrite()
+          },
+        }
+      },
       failAbandonAfterFirstWrite: drain.failAfterFirstWrite,
       appDrainAdoptedCount: async () => drain.adoptedTransitionCount(),
       appDrainCursor: drain.cursor,

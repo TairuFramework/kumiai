@@ -921,11 +921,16 @@ export function createGroupPeerWithControlWalk<
       relevantProtocols.add(name)
   }
   const reportDrainNoticeFailure = getReporter(['kumiai', 'rpc'], '@kumiai/rpc')
+  const reportDrainListenerFailure = (error: unknown) => {
+    try {
+      reportDrainNoticeFailure('App drain abandonment listener failed', error)
+    } catch {}
+  }
   const notifyDrainNotice = (notice: AppDrainNotice) => {
     try {
-      params.onAppDrainAbandoned?.(notice)
+      void Promise.resolve(params.onAppDrainAbandoned?.(notice)).catch(reportDrainListenerFailure)
     } catch (error) {
-      reportDrainNoticeFailure('App drain abandonment listener failed', error)
+      reportDrainListenerFailure(error)
     }
   }
   const notifyDrainNotices = () => {
@@ -935,7 +940,11 @@ export function createGroupPeerWithControlWalk<
       .then((notices) => {
         for (const notice of notices) notifyDrainNotice(notice)
       })
-      .catch((error: unknown) => reportDrainNoticeFailure('App drain notice replay failed', error))
+      .catch((error: unknown) => {
+        try {
+          reportDrainNoticeFailure('App drain notice replay failed', error)
+        } catch {}
+      })
   }
   const checkpointHolds = createCheckpointHolds()
   let sourceOwedUncertified = false
@@ -1031,6 +1040,8 @@ export function createGroupPeerWithControlWalk<
           prepare: () => prepareOpenedDrain(),
           handoff: () => appLane.handoffOpened(),
           completed: (id) => appLane.acknowledgeOpened(id),
+          stalled: appLane.deliveryStalled,
+          resumed: appLane.deliveryResumed,
           canDeliver: () => !disposed,
           handler: openedHandler,
         })
@@ -1058,6 +1069,9 @@ export function createGroupPeerWithControlWalk<
       if (records !== undefined) await appLane.restore(records)
       await appLane.completeOpened()
     })()
+    void openedDrain.catch(() => {
+      openedDrain = undefined
+    })
     return openedDrain
   }
 

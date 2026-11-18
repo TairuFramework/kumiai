@@ -11,6 +11,7 @@ import {
   sortPendingAppFrames,
 } from '@kumiai/rpc'
 import { getRetryDelay } from '@sozai/async'
+import { getReporter } from '@sozai/log'
 
 import { coordinatorBinding, type EntryCapability, entryCapability } from './entry-capability.js'
 import { handlerCompletionForEntry } from './handler-completion.js'
@@ -31,6 +32,8 @@ type DeliveryState = {
   sources: Set<Parameters<OpenedDeliveryBinding['attach']>[1]>
   context?: OpenedDeliveryContext
   drain?: Promise<void>
+  errors: Map<string, { error: unknown }>
+  waiters: Set<(error: unknown) => void>
 }
 const registryContexts = new WeakMap<object, OpenedDeliveryContext>()
 export function bindRegistryOpenedContext(
@@ -62,7 +65,13 @@ function deliveryState(binding: object, key: GroupKey): DeliveryState {
   const id = JSON.stringify([key.groupID, key.incarnation])
   let state = groups.get(id)
   if (state === undefined) {
-    state = { key: { ...key }, lanes: new Map(), sources: new Set() }
+    state = {
+      key: { ...key },
+      lanes: new Map(),
+      sources: new Set(),
+      errors: new Map(),
+      waiters: new Set(),
+    }
     groups.set(id, state)
   }
   return state
@@ -171,7 +180,43 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
   capability.assertRoot()
   const state = deliveryState(binding, key)
   bindContext(state, context)
-  if (state.drain !== undefined) return await state.drain
+  const join = async () => {
+    if (state.errors.size > 0) throw state.errors.values().next().value?.error
+    let reject!: (error: unknown) => void
+    const failed = new Promise<never>((_resolve, fail) => {
+      reject = fail
+    })
+    state.waiters.add(reject)
+    try {
+      await Promise.race([state.drain, failed])
+    } finally {
+      state.waiters.delete(reject)
+    }
+  }
+  if (state.drain !== undefined) return await join()
+  const report = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
+  const stalled = (protocol: string, error: unknown, record?: PendingAppFrame) => {
+    state.errors.set(protocol, { error })
+    for (const reject of state.waiters) reject(error)
+    try {
+      report('Stored app delivery stalled; retrying', error)
+    } catch {}
+    if (record !== undefined)
+      for (const source of state.sources) {
+        try {
+          source.stalled?.(record, error)
+        } catch {}
+      }
+  }
+  const resumed = (protocol: string, record?: PendingAppFrame) => {
+    state.errors.delete(protocol)
+    if (record !== undefined)
+      for (const source of state.sources) {
+        try {
+          source.resumed?.(record)
+        } catch {}
+      }
+  }
   const completion = handlerCompletionForEntry({ capability, binding, key })
   const supplied =
     params.openedHandler?.({ key: { ...key }, completion, openedDeliveryContext: context }) ??
@@ -197,6 +242,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
     await Promise.all(
       [...protocols].map(async (protocol) => {
         let delay = 100
+        let retryRecord: PendingAppFrame | undefined
         for (;;) {
           assertHealthy(capability)
           try {
@@ -207,7 +253,11 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
               const record = sortPendingAppFrames(pending).find(
                 (record) => record.frame.protocol === protocol,
               )
-              if (record === undefined) return false
+              if (record === undefined) {
+                resumed(protocol, retryRecord)
+                return false
+              }
+              retryRecord = record
               const source = [...state.sources].find((source) => source.canDeliver?.() !== false)
               const fallback = source?.handler ?? source?.deliver
               const dispatcher =
@@ -229,8 +279,9 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
                     [...state.sources].map((source) => source.completed(record.frame.id)),
                   )
                   break
-                } catch {
+                } catch (error) {
                   assertHealthy(capability)
+                  stalled(protocol, error, record)
                   await pauseOpenedRetry(completionDelay, capability.failureSignal)
                   completionDelay = getRetryDelay(
                     {
@@ -246,12 +297,14 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
                   )
                 }
               }
+              resumed(protocol, record)
               return true
             })
             if (!delivered) return
             delay = 100
-          } catch {
+          } catch (error) {
             assertHealthy(capability)
+            stalled(protocol, error, retryRecord)
             await pauseOpenedRetry(delay, capability.failureSignal)
             delay = getRetryDelay(
               {
@@ -265,12 +318,20 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
       }),
     )
   }
-  state.drain = run()
-  try {
-    await state.drain
-  } finally {
-    state.drain = undefined
-  }
+  // Keep retry ownership after a join reports failure. Every caller can rejoin recovery.
+  const work = run()
+  state.drain = work
+  void work.then(
+    () => {
+      state.drain = undefined
+      state.errors.clear()
+    },
+    (error: unknown) => {
+      for (const reject of state.waiters) reject(error)
+      state.drain = undefined
+    },
+  )
+  await join()
 }
 
 const registryIngress = new WeakMap<object, Map<string, RetainedIngress>>()

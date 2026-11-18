@@ -60,7 +60,11 @@ async function fixture(
   })
   const key = { groupID: 'memory-group', incarnation: 1 }
   const records = new Map<string, PendingAppFrame>()
-  const store = createPendingDrainDouble({ key, records })
+  const store = createPendingDrainDouble({
+    key,
+    records,
+    appliedTransitions: async () => (await member.control.load()).applied.map((row) => row.digest),
+  })
   let failOpen = false
   const crypto = createFakeCrypto({
     epoch: 1,
@@ -360,7 +364,7 @@ test('later frame after a finite skip opens a new obligation', async () => {
   await skip(f.member.peer)
   expect((await f.store.exemptions(f.key)).at(-1)?.scope).toMatchObject({
     kind: 'topics',
-    topics: [{ after: '005', targetHead: '006' }],
+    topics: [{ after: null, targetHead: '006' }],
   })
 })
 
@@ -410,7 +414,11 @@ for (const cause of ['manual-recovery', 'successor'] as const) {
   })
 }
 
-test('notice replay survives restart and a throwing listener never blocks give-up', async () => {
+test('blind M1: notice replay observes async abandonment rejections', async () => {
+  const unhandled: Array<unknown> = []
+  const onUnhandled = (error: unknown) => unhandled.push(error)
+  process.on('unhandledRejection', onUnhandled)
+  releases.push(() => process.off('unhandledRejection', onUnhandled))
   const logs: Array<LogRecord> = []
   setup({
     sinks: { capture: (record) => logs.push(record) },
@@ -419,12 +427,14 @@ test('notice replay survives restart and a throwing listener never blocks give-u
       { category: ['kumiai'], lowestLevel: 'debug', sinks: ['capture'] },
     ],
   })
-  const listener = vi.fn(() => {
+  const listener = vi.fn(async () => {
     throw new Error('host listener failed')
   })
   const f = await pendingAdoption(await fixture({ onAppDrainAbandoned: listener }))
   await skip(f.member.peer, { unknownExtent: true })
   await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(unhandled).toEqual([])
   expect(logs.some((record) => renderLogMessage(record).includes('listener failed'))).toBe(true)
   f.release.resolve()
   await f.adopting
@@ -441,7 +451,7 @@ test('notice replay survives restart and a throwing listener never blocks give-u
   })
   const expected = await notices(f.member.peer)
   await f.member.peer.dispose()
-  const replayed = vi.fn(() => {
+  const replayed = vi.fn(async () => {
     throw new Error('replayed listener failed')
   })
   const restarted = makeMLSPeer(f.hub, 'bob', new Uint8Array(32).fill(117), {
@@ -456,6 +466,8 @@ test('notice replay survives restart and a throwing listener never blocks give-u
     await restarted.peer.ackAppDrainNotice(notice.id)
   }
   expect(await restarted.peer.listAppDrainNotices()).toEqual([])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(unhandled).toEqual([])
 })
 
 test.each([false, true])(
@@ -973,4 +985,59 @@ test('repeated no-obligation drops leave no exemption rows or synthetic transiti
       (await notices(f.member.peer)).every((notice) => notice.exemption.transition === null),
     ).toBe(true)
   }
+})
+
+test('blind I1: partial unknown skip stops when T2 supersedes T1 between writes', async () => {
+  const f = await fixture()
+  vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
+    ['second', 'third'].map((topicID) => ({
+      protocol: 'chat',
+      topicID,
+      position: '001',
+      bytes: new Uint8Array([1]),
+      segment: null,
+    })),
+  )
+  f.context.admit(f.report)
+  const entered = defer<void>()
+  const release = defer<void>()
+  releases.push(() => release.resolve())
+  const read = f.crypto.pending.exemptions.bind(f.crypto.pending)
+  let writes = 0
+  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    const result = await abandon(input)
+    writes++
+    return result
+  })
+  vi.spyOn(f.crypto.pending, 'exemptions').mockImplementation(async (key) => {
+    if (writes === 1) {
+      entered.resolve()
+      await release.promise
+    }
+    return read(key)
+  })
+  const outcome = f.coordinator
+    .giveUp('skip', {
+      topics: [f.topicID, 'second'],
+      unknownExtent: true,
+    })
+    .then(
+      () => null,
+      (error: unknown) => error,
+    )
+  await entered.promise
+  const next = { ...f.report, transition: 'T2', evicted: [1, 2] }
+  f.context.admit(next)
+  f.coordinator.yielded(next)
+  release.resolve()
+  const error = await outcome
+  const rows = await f.store.exemptions(f.key)
+  expect(
+    rows.some((row) => row.transition === 'T2'),
+    'no decision ever names T2',
+  ).toBe(false)
+  expect(rows).toHaveLength(1)
+  expect(error).toMatchObject({ name: 'AppDrainSupersededError' })
+  expect(f.coordinator.detail()?.transition).toBe('T2')
 })

@@ -686,7 +686,7 @@ test.each([false, true])(
     await vi.advanceTimersByTimeAsync(0)
     expect(f.holder.budget.bytes()).toBe(78_643_200)
     expect(f.mux.observing()).toBe(false)
-    expect(f.coordinator.detail()?.topics[0]?.reason).toBe('observation-lost')
+    expect(f.coordinator.detail()?.topics[0]?.reason).toBe('fetch-capacity')
     expect(f.coordinator.detail()?.nextRetryAt).toBe(now + 100)
     expect(f.records.size).toBe(0)
     expect(f.admit()).toBeNull()
@@ -1307,7 +1307,10 @@ test('a resumed observer still invalidates tokens from before the pause by healt
   f.mux.resume()
   await vi.waitFor(() => expect(f.mux.observing()).toBe(true))
   expect(f.context.validate(token, f.fenceContext)).toBe(false)
-  expect(f.admit()).not.toBeNull()
+  expect(f.admit()).toBeNull()
+  f.coordinator.yielded(f.report)
+  f.coordinator.retryNow()
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull())
 })
 
 test('the drain waits on initialised while ready can remain pending', async () => {
@@ -1873,4 +1876,37 @@ test('adoption refresh abandons the selected removal before clearing its status'
   await f.coordinator.refreshExemptions()
   expect(deselected).toHaveBeenCalledExactlyOnceWith(report)
   expect(f.coordinator.detail()).toBeNull()
+})
+
+test('blind I2: capacity-paused drain stages retained bytes after storage recovers', async () => {
+  const f = await coordinatorFixture()
+  const old = await f.settle()
+  const stage = f.drainView.stage.bind(f.drainView)
+  let blocked = true
+  const staged = vi.spyOn(f.drainView, 'stage').mockImplementation(async (...args) => {
+    if (blocked) throw new Error('storage blocked')
+    return stage(...args)
+  })
+  // Real valid ciphertext, large enough to fill the shared 16 MiB budget.
+  for (let n = 0; n < 22; n++) {
+    const message = await f.append(1, f.topicID, 'alice', 'x'.repeat(786432))
+    f.holder.add({ topicID: f.topicID, logPosition: message.sequenceID, bytes: message.payload })
+    if (n === 0) {
+      f.coordinator.yielded(f.report)
+      await vi.waitFor(() => expect(staged).toHaveBeenCalled())
+    }
+  }
+  expect(f.holder.budget.available()).toBe(false)
+  expect(f.mux.observing()).toBe(false)
+  expect(f.context.validate(old, f.fenceContext)).toBe(false)
+  expect(f.admit()).toBeNull()
+  expect(f.coordinator.detail()?.topics[0]?.reason).toBe('fetch-capacity')
+  blocked = false
+  // No host retry/resume; the coordinator's own backoff must drain the debt.
+  await vi.waitFor(() => expect(f.records.size).toBe(22), { timeout: 10000 })
+  await vi.waitFor(() => expect(f.admit()).not.toBeNull(), { timeout: 10000 })
+  expect(staged).toHaveBeenCalled()
+  expect(f.holder.budget.available()).toBe(true)
+  expect(f.holder.entries()).toHaveLength(0)
+  expect(f.context.validate(old, f.fenceContext)).toBe(false)
 })

@@ -307,7 +307,7 @@ export type GroupPeerParams<
    *
    * Fire-and-forget: a throw is swallowed and the drain carries on.
    */
-  onAppDrainAbandoned?: (notice: AppDrainNotice) => void
+  onAppDrainAbandoned?: (notice: AppDrainNotice) => void | Promise<void>
   onAppWindowPruned?: (event: AppWindowPruned) => void | Promise<void>
   onSafetyEvent?: (event: GroupSafetyEvent) => void | Promise<void>
   onStrand?: (observation: StrandObservation) => void | Promise<void>

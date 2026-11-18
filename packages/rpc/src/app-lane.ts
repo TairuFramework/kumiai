@@ -78,7 +78,7 @@ export type AppDeliveryStalled = {
   topicID: string
   position: string
   error: Error
-  reason?: 'unknown-protocol' | 'future-epoch' | 'missing-log'
+  reason?: 'unknown-protocol' | 'future-epoch' | 'missing-log' | 'delivery-failed'
 }
 
 export type AppDeliveryResumed = Omit<AppDeliveryStalled, 'error'> & {
@@ -226,6 +226,8 @@ export type AppLane = {
   prepareOpenedDrain: () => Promise<{ remaining: number }>
   handoffOpened: () => Promise<void>
   acknowledgeOpened: (id: string) => Promise<void>
+  deliveryStalled: (record: PendingAppFrame, error: unknown) => void
+  deliveryResumed: (record: PendingAppFrame) => void
   /** Stop admitting cursor work from cold completion notices. */
   releaseOpened: () => void
   /** Stop queued retries and prevent new handler calls. */
@@ -369,12 +371,14 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const finishingRecords = new Set<Promise<void>>()
   const deliveringRecords = new Set<Promise<unknown>>()
   let openedFailure: unknown
+  const deliveryErrors = new Map<string, { error: unknown }>()
+  const deliveryError = () => openedFailure ?? deliveryErrors.values().next().value?.error
   let deliveryHandedOff = false
   let openedReleased = false
   const openedWaiters = new Set<{ resolve(): void; reject(error: unknown): void }>()
   const notifyOpened = (): void => {
     if (
-      openedFailure === undefined &&
+      deliveryError() === undefined &&
       (openedFrameIDs.size !== 0 ||
         pendingRecords.length !== 0 ||
         deliveringRecords.size !== 0 ||
@@ -382,7 +386,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     )
       return
     for (const waiter of openedWaiters) {
-      if (openedFailure !== undefined) waiter.reject(openedFailure)
+      if (deliveryError() !== undefined) waiter.reject(deliveryError())
       else waiter.resolve()
     }
     openedWaiters.clear()
@@ -489,6 +493,27 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     }
     blockingFrames.set(key, event)
     notifyAppHost(onAppDeliveryStalled, { ...event, error })
+  }
+  const deliveryStalled = (record: PendingAppFrame, error: unknown): void => {
+    const previous = deliveryErrors.get(record.frame.id)
+    deliveryErrors.set(record.frame.id, { error })
+    if (previous !== undefined && previous.error !== error)
+      blockingFrames.delete(
+        blockingKey(record.frame.topicID, record.frame.position, record.frame.id),
+      )
+    reportBlocked(
+      record.frame.protocol,
+      record.frame.topicID,
+      record.frame.position,
+      record.frame.id,
+      error instanceof Error ? error : new Error('App delivery failed', { cause: error }),
+      'delivery-failed',
+    )
+    notifyOpened()
+  }
+  const deliveryResumed = (record: PendingAppFrame): void => {
+    deliveryErrors.delete(record.frame.id)
+    resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
   }
   const reportUnknown = (record: PendingAppFrame): void => {
     if (
@@ -1209,16 +1234,19 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         ?.find((frame) => frame.position === record.frame.position)
       if (buffered !== undefined) completedIDs.add(record.frame.id)
       removePendingRecord(record)
-      resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
       resumeUnknown(record)
       if (buffered?.sealed.state === 'pending' && buffered.sealed.id === record.frame.id)
         buffered.sealed = { state: 'done' }
       const frames = segment.get(record.frame.topicID)
       if (frames !== undefined) await advanceCursor(record.frame.topicID, frames)
-      if (!disposed && !deliveryHandedOff && !openedOnly) expireTopics()
       notifyOpened()
     })
     if (advance) await coverageBinding?.advance()
+    deliveryResumed(record)
+    await runAppLane(async () => {
+      if (!disposed && !deliveryHandedOff && !openedOnly) expireTopics()
+      notifyOpened()
+    })
   }
 
   const deliverRecord = async (
@@ -1247,7 +1275,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           return
         } catch (error) {
           if (params.openedFailureSignal?.aborted) throw params.openedFailureSignal.reason
-          if (!disposed && !deliveryHandedOff) throw error
+          deliveryStalled(record, error)
+          // Completion already removed the durable row. Keep this claim until its
+          // remaining cursor/coverage work succeeds, including on the live lane.
           await new Promise<void>((resolve, reject) => {
             const signal = params.openedFailureSignal
             const abort = () => {
@@ -1300,6 +1330,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       .catch((error: unknown) => {
         const worker = deliveryWorker(name)
         worker.failed = true
+        deliveryStalled(record, error)
         if (params.openedFailureSignal?.aborted) openedFailure = error
         if (!worker.running) retryWorker(name)
         return false
@@ -2277,6 +2308,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       openedReleased = true
       coverageBinding?.unbind()
     },
+    deliveryStalled,
+    deliveryResumed,
     acknowledgeOpened: async (id) => {
       const record = pendingRecords.find((record) => record.frame.id === id)
       if (record === undefined && openedFrameIDs.delete(id)) {
@@ -2286,6 +2319,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (record !== undefined) {
         if (openedReleased) {
           removePendingRecord(record)
+          deliveryResumed(record)
           notifyOpened()
           return
         }
@@ -2342,7 +2376,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         }
       }
       retryDelivery()
-      if (openedFailure !== undefined) throw openedFailure
+      if (deliveryError() !== undefined) throw deliveryError()
       if (
         openedFrameIDs.size === 0 &&
         pendingRecords.length === 0 &&
@@ -2357,9 +2391,22 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     idle: async () => {
       await Promise.allSettled([...pageDrains])
       if (openedFailure !== undefined) throw openedFailure
-      while (deliveringRecords.size !== 0 || finishingRecords.size !== 0)
-        await Promise.allSettled([...deliveringRecords, ...finishingRecords])
-      if (openedFailure !== undefined) throw openedFailure
+      // Idle joins admitted work, not dormant records left for a replacement peer.
+      if (deliveringRecords.size === 0 && finishingRecords.size === 0) return
+      if (deliveryError() !== undefined) throw deliveryError()
+      while (deliveringRecords.size !== 0 || finishingRecords.size !== 0) {
+        const waiter = defer<void>()
+        openedWaiters.add(waiter)
+        try {
+          await Promise.race([
+            Promise.allSettled([...deliveringRecords, ...finishingRecords]),
+            waiter.promise,
+          ])
+        } finally {
+          openedWaiters.delete(waiter)
+        }
+      }
+      if (deliveryError() !== undefined) throw deliveryError()
     },
     restore: async (records): Promise<void> => {
       await runAppLane(async () => {

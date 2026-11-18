@@ -97,6 +97,8 @@ export type OpenedDeliveryBinding = {
       prepare(): Promise<{ remaining: number }>
       handoff(): Promise<void>
       completed(id: string): Promise<void>
+      stalled?(record: PendingAppFrame, error: unknown): void
+      resumed?(record: PendingAppFrame): void
       /** Withdraw fallback admission independently of in-flight completion tracking. */
       canDeliver?(): boolean
     } & (

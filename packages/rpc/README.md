@@ -186,7 +186,9 @@ The port's `unwrap(bytes, { expectedAAD, frame })` must atomically save the cons
 state and the pending record before resolving. A failed save must leave the handle openable and
 throw an error recognized by `isAppFrameStorageError`; the app lane retries without advancing
 past that frame. `onAppDeliveryStalled` reports a persistent storage block, a missing protocol on
-restore, or a future-epoch frame once per blocking frame. A missing-protocol record stays
+restore, or a future-epoch frame once per blocking frame. Durable dispatch and completion
+failures report `reason: 'delivery-failed'` with the error and keep retrying. Recovery clears
+the current failure and emits `onAppDeliveryResumed`. A missing-protocol record stays
 pending and can be delivered after that protocol is registered on a later start. An operator can
 call `retryAppDelivery(topicID?)` to reset backoff and schedule an immediate retained pull and
 matching delivery workers without replacing the peer. It returns when the attempt is scheduled.
@@ -214,7 +216,9 @@ With `@kumiai/mls-rpc`, `registry.drainOpened(key)` drains persisted plaintext t
 storage worker. Registry `deliverOpened(record)` takes precedence; without it, an attached source
 peer's durable handler serves that source's backlog until detachment. Handoff stops the live lane
 before storage delivery, retaining exclusive admission through completion. With neither handler,
-records remain pending and lifecycle waits. `deliverOpened` requires the shared `openedDeliveryContext`.
+records remain pending and the join reports the missing handler. `deliverOpened` requires the shared `openedDeliveryContext`.
+A delivery fault rejects current drain/idle joins with its error while durable retries continue.
+Call the drain again to join recovery; a failed join does not discard saved plaintext.
 `createOpenedAppHandler({ localDID, protocols, handlers, completion, openedDeliveryContext, suppress? })` builds a storage dispatcher.
 Custom `OpenedDeliveryBinding.attach` sources supply `prepare()`, `deliver(record)`, `handoff()` and `completed(id)`.
 Unknown protocols/procedures or handler failures retain records and retry.
@@ -264,7 +268,9 @@ Finite skips cover exactly `(after, targetHead]`. Later relevant frames open ano
 An unknown target or lost observation requires `await peer.skipAppDrain({ unknownExtent: true })`.
 An unknown-extent skip covering every open obligation writes one atomic source decision and one notice.
 A partial multi-topic unknown-extent skip commits each topic separately. If a later topic fails, retry the same selection.
-The retry preserves completed topic decisions and writes only the remaining topics.
+The retry preserves completed topic decisions and writes only the remaining topics. If selection changes
+during a skip, it rejects with `AppDrainSupersededError` and stops writing. Earlier decisions remain
+bound to the original transition; inspect the new drain before authorizing another skip.
 Without this explicit authority, the call rejects with `AppDrainUnknownExtentError`.
 Unknown-extent exemptions apply only to the selected source and transition.
 `abandon()`, manual recovery and successor imply unknown extent and cancel the drain without waiting for readiness.

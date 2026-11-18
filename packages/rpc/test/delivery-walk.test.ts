@@ -6,6 +6,7 @@ import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
 import { encodeAppAAD } from '../src/app-aad.js'
+import { registerAppCompletionCoverage } from '../src/app-completion-coverage.js'
 import * as appFrame from '../src/app-frame.js'
 import {
   type AppDeliveryResumed,
@@ -32,6 +33,7 @@ afterEach(() => vi.useRealTimers())
 function fixture(
   options: {
     onAnchorRead?: () => void
+    coverageAdvance?: () => Promise<void>
     safetyHold?: () => SafetyHold
     segments?: boolean
     claim?: (record: PendingAppFrame, invoke: () => Promise<void>) => Promise<boolean>
@@ -132,6 +134,11 @@ function fixture(
     }),
     deliveryWalk: walk,
   }
+  if (options.coverageAdvance !== undefined)
+    registerAppCompletionCoverage(laneParams.completion, () => ({
+      advance: options.coverageAdvance as () => Promise<void>,
+      unbind() {},
+    }))
   const lane = createAppLane(laneParams)
   onTestFinished(() => lane.dispose())
   const senders = new Map<number, ReturnType<typeof createFakeCrypto>>()
@@ -1146,5 +1153,69 @@ test('unusable restored plaintext still waits for earlier sealed bytes', async (
   await f.lane.deliver()
   await f.workers()
   expect(f.seen).toEqual([position(10), position(20)])
+  expect(f.rows.size).toBe(0)
+})
+
+test('blind I3 live: retry errors are visible, joins reject, and recovery clears the stall', async () => {
+  const failure = new Error('claim backend unavailable')
+  let blocked = true
+  let currentFailure = failure
+  const stalled = vi.fn()
+  const resumed = vi.fn()
+  const f = fixture({
+    claim: async (_record, invoke) => {
+      if (blocked) throw currentFailure
+      await invoke()
+      return true
+    },
+    onAppDeliveryStalled: stalled,
+    onAppDeliveryResumed: resumed,
+  })
+  await f.stage(await f.make(1))
+  f.lane.stopOpening({ committed: true })
+  const joining = f.lane.completeOpened().then(
+    () => null,
+    (error: unknown) => error,
+  )
+  await f.workers()
+  expect(stalled).toHaveBeenCalledWith(expect.objectContaining({ error: failure }))
+  expect(await joining).toBe(failure)
+  expect(f.rows.size).toBe(1)
+  currentFailure = new Error('claim failed again')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(stalled).toHaveBeenLastCalledWith(expect.objectContaining({ error: currentFailure }))
+  blocked = false
+  await vi.advanceTimersByTimeAsync(2000)
+  await f.lane.completeOpened()
+  expect(f.rows.size).toBe(0)
+  expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ settlement: 'resumed' }))
+})
+
+test('blind I3 live completion: a failed cursor save retains its retry and clears on recovery', async () => {
+  const failure = new Error('cursor backend unavailable')
+  let blocked = true
+  const stalled = vi.fn()
+  const resumed = vi.fn()
+  const handler = vi.fn(async () => {})
+  const advance = vi.fn(async () => {
+    if (handler.mock.calls.length > 0 && blocked) throw failure
+  })
+  const f = fixture({
+    handler,
+    coverageAdvance: advance,
+    onAppDeliveryStalled: stalled,
+    onAppDeliveryResumed: resumed,
+  })
+  await f.stage(await f.make(1))
+  f.lane.stopOpening({ committed: true })
+  f.lane.retryDelivery()
+  await f.workers()
+  expect(stalled).toHaveBeenCalledWith(expect.objectContaining({ error: failure }))
+  await expect(f.lane.idle()).rejects.toBe(failure)
+  blocked = false
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ settlement: 'resumed' }))
+  await expect(f.lane.idle()).resolves.toBeUndefined()
+  expect(handler).toHaveBeenCalledTimes(1)
   expect(f.rows.size).toBe(0)
 })

@@ -2,6 +2,13 @@ import type { AdmissionContext } from './admission.js'
 import type { AppDrainExemption } from './crypto.js'
 
 export type AppDrainSkipParams = { topics?: Array<string>; unknownExtent?: true }
+export class AppDrainSupersededError extends Error {
+  override name = 'AppDrainSupersededError'
+  constructor() {
+    super('App drain selection was superseded')
+  }
+}
+
 export class AppDrainUnknownExtentError extends Error {
   override name = 'AppDrainUnknownExtentError'
   constructor() {
