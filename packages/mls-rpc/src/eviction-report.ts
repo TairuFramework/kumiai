@@ -15,6 +15,14 @@ import {
   setAdmission,
 } from './registry/admission-configuration.js'
 
+const observers = new WeakMap<AdmissionContext, (phase: 'close' | 'settled') => void>()
+export function observeEvictionSubmission(
+  admission: AdmissionContext,
+  observe: (phase: 'close' | 'settled') => void,
+): void {
+  observers.set(admission, observe)
+}
+
 const settlements = new WeakMap<SubmitHook, (outcome?: 'committed' | 'rolled-back') => void>()
 export function settleEvictionSubmission(
   hook: SubmitHook,
@@ -54,6 +62,17 @@ function readable(handle: GroupHandle): Array<number> {
       ...[...handle.state.historicalReceiverData.keys()].map(Number),
     ]),
   ].sort((a, b) => a - b)
+}
+
+export function handleEvicts(
+  before: GroupHandle,
+  candidate: GroupHandle,
+  path: EvictionReport['path'],
+): boolean {
+  if (candidate.state.groupActiveState.kind === 'removedFromGroup' || path === 'replacement')
+    return true
+  const retained = new Set(readable(candidate))
+  return readable(before).some((epoch) => !retained.has(epoch))
 }
 
 /** Capture before processing: the persist hook sees the same handle with candidate state. */
@@ -109,6 +128,7 @@ export function admitHandleEviction(
   const submission = report.removal ? removalSubmission(admission) : undefined
   const hook: SubmitHook = {
     close() {
+      observers.get(admission)?.('close')
       if (submission !== undefined) {
         closed = true
         submission.close?.()
@@ -122,6 +142,7 @@ export function admitHandleEviction(
     },
   }
   settlements.set(hook, (outcome) => {
+    observers.get(admission)?.('settled')
     admission.settled?.(token)
     if (closed && outcome !== undefined && source.mode === 'portable-obligated')
       removalLifecycle(admission)?.settled(outcome === 'committed')

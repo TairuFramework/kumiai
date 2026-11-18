@@ -143,7 +143,8 @@ export function createDrainCoordinator(params: {
       refused: boolean
     }
   >()
-  const releaseRetry = () => {
+  const releaseRetry = (transition?: string) => {
+    if (transition !== undefined && current?.transition !== transition) return
     clearTimeout(retryReleaseTimer)
     retryReleaseTimer = undefined
     retryCheckpointHold?.()
@@ -937,8 +938,10 @@ export function createDrainCoordinator(params: {
   }
   return {
     refreshExemptions,
-    giveUp: (cause, options = {}) =>
-      serialGiveUp(async () => {
+    giveUp: (cause, options = {}) => {
+      let transition: string | undefined
+      return serialGiveUp(async () => {
+        transition = current?.transition
         if (current === undefined) {
           if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
           return
@@ -1025,9 +1028,11 @@ export function createDrainCoordinator(params: {
         cancellation++
         settleExemptions()
       }).then(() => {
-        if (cause === 'skip') releaseRetry()
-        else cancelRetry()
-      }),
+        if (transition === undefined) return
+        if (cause === 'skip') releaseRetry(transition)
+        else cancelRetry(transition)
+      })
+    },
     drop: (frame) =>
       serialGiveUp(async () => {
         await refreshExemptions()

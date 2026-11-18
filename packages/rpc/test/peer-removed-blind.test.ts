@@ -226,7 +226,6 @@ test.each([false, true])(
     const secret = new Uint8Array(32).fill(91)
     const entered = defer<void>()
     const release = defer<void>()
-    const finalise = defer<void>()
     const finalised = defer<void>()
     const alice = makeRoomPeer(hub, 'alice', secret, {})
     const bob = makeRoomPeer(hub, 'bob', secret, {
@@ -242,8 +241,9 @@ test.each([false, true])(
       const outbox = bob.appOutbox
       const remove = outbox.remove.bind(outbox)
       const removals = vi.spyOn(outbox, 'remove').mockImplementation(async (...args) => {
-        if (certified) await finalise.promise
         try {
+          // Keep the certified row owed without an indefinitely active clock writer.
+          if (certified) throw new Error('Certified settlement refused before persistence')
           return await remove(...args)
         } finally {
           finalised.resolve()
@@ -273,7 +273,6 @@ test.each([false, true])(
       expect((await bob.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
       expect(bob.mls.epoch(), 'removal commits without advancing the source epoch').toBe(1)
       if (certified) {
-        finalise.resolve()
         await finalised.promise
       }
       removals.mockClear()
@@ -309,7 +308,6 @@ test.each([false, true])(
         )
       }
     } finally {
-      finalise.resolve()
       release.resolve()
       await Promise.all([alice.peer.dispose(), bob.peer.dispose()])
       await Promise.all([alice.peer.drained(), bob.peer.drained()])

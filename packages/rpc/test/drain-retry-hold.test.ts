@@ -40,6 +40,9 @@ async function fixture() {
     sourceWire: createMemorySourceWire(key),
     onReceiveEnded() {},
   })
+  let unreadable = false
+  const pending = { exemptions: async () => [], abandon: async (_input: unknown) => true }
+  const isAdopted = vi.fn(async () => adopted)
   let authority: DrainAuthority = 'open'
   let adopted = false
   let version = 0
@@ -111,10 +114,11 @@ async function fixture() {
         release()
       }
     },
-    isAdopted: async () => adopted,
+    isAdopted,
+    unreadableSource: () => unreadable,
     crypto: {
       frameEpoch: () => 1,
-      pending: { exemptions: async () => [] },
+      pending,
     } as unknown as GroupCrypto,
     lane: {
       heldFrames: () => [],
@@ -154,6 +158,11 @@ async function fixture() {
   expect(publication).not.toHaveBeenCalled()
   return {
     coordinator,
+    pending,
+    isAdopted,
+    setUnreadable: () => {
+      unreadable = true
+    },
     context,
     report,
     mux,
@@ -361,3 +370,42 @@ test('fatal cancellation keeps its diagnostic while releasing checkpoint suppres
   expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
   await f.resumed()
 })
+
+test.each(['successor', 'skip'] as const)(
+  'give-up of A preserves a concurrent source B retry (%s)',
+  async (cause) => {
+    const f = await peerFixture()
+    f.setUnreadable()
+    let release!: () => void
+    let entered!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    vi.spyOn(f.pending, 'abandon').mockImplementation(async () => {
+      entered()
+      await blocked
+      return true
+    })
+    const giveUp = f.coordinator.giveUp(cause, { unknownExtent: true })
+    await started
+    const b = { ...f.report, transition: 'source-B', path: 'replacement' as const }
+    const draining = f.peer.drainSource(b)
+    await vi.advanceTimersByTimeAsync(0)
+    f.coordinator.retrySubmission(b, new Error('fetch-capacity'))
+    release()
+    await giveUp
+    expect(f.peer.appDrain(), 'B remains visible after A settles').not.toBeNull()
+    expect(f.holds(), 'B keeps its checkpoint retry hold').toBe(1)
+    const attempts = f.coordinator.detail()?.attempts ?? 0
+    f.coordinator.retryNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.coordinator.detail()?.attempts, 'retryNow restarts B').toBeGreaterThan(attempts)
+    expect(f.peer.appDrain()).not.toBeNull()
+    f.lifecycle.close()
+    f.coordinator.retryNow()
+    await draining
+  },
+)

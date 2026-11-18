@@ -30,8 +30,11 @@ import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import { ownCommitTransition } from './control-journal.js'
 import { propagateDurableClock } from './durable-clock.js'
-import { admitHandleEviction, settleEvictionSubmission } from './eviction-report.js'
+import { bindEvictionFencing, requireEvictionFencing } from './eviction-fencing.js'
+import { admitHandleEviction, handleEvicts, settleEvictionSubmission } from './eviction-report.js'
 import { DisplacedGroupHandleError, SubmissionFenceError } from './persistence-errors.js'
+import { admissionAccess } from './registry/admission-configuration.js'
+import { trackEvictionAdmission } from './submission-tracker.js'
 import { runSubmitHooks } from './submit-hooks.js'
 
 export type PersistContext = {
@@ -111,19 +114,25 @@ export async function guardedReplace({
   adoption,
   admission,
 }: GuardedReplaceParams): Promise<EvictionInstallResult> {
+  requireEvictionFencing(access, 'replace')
   const guard = retainsKnownEffects(next)
   let ran = false
+  let evicts = false
+  const tracker = trackEvictionAdmission(admission)
   try {
     await access.replace(
       next,
       adoption,
       async (live) => {
+        evicts = handleEvicts(live, next, 'replacement')
         await guard(live)
         ran = true
         return true
       },
-      admission,
+      admissionAccess(access).mode === 'portable-obligated' ? tracker.admission : admission,
     )
+    if (ran && evicts && admissionAccess(access).mode === 'portable-obligated')
+      tracker.assertComplete()
   } catch (error) {
     if (error instanceof EvictionRefused)
       return {
@@ -132,6 +141,8 @@ export async function guardedReplace({
         prerequisite: { kind: 'app-drain', report: error.report },
       }
     throw error
+  } finally {
+    tracker.settle()
   }
   if (!ran) throw new Error('UnmanagedHandleAccess.replace did not run its guard')
 }
@@ -362,7 +373,7 @@ export function simpleHandleAccess(params: SimpleHandleAccessParams): UnmanagedH
         return result
       }),
   }
-  return propagateDurableClock(access, [params.persist, params.adopt])
+  return bindEvictionFencing(propagateDurableClock(access, [params.persist, params.adopt]))
 }
 
 export type GroupReadSnapshot = {

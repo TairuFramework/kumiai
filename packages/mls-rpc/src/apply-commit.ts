@@ -22,10 +22,13 @@ import {
 import type { PersistContext, UnmanagedControlHandleAccess } from './access.js'
 import { copyBytes } from './bytes.js'
 import { assertSealedEntryBlob, deriveEntryKey, openEntries } from './crypto.js'
+import { requireEvictionFencing } from './eviction-fencing.js'
 import { admitHandleEviction, captureEvictionReport } from './eviction-report.js'
 import { inboundCommitContext } from './inbound-commit.js'
 import type { LedgerEntrySlot } from './mls.js'
+import { admissionAccess } from './registry/admission-configuration.js'
 import type { SourceCryptoScope } from './registry/source-crypto-commands.js'
+import { persistEvictionSubmission } from './submission-tracker.js'
 
 /** Reserved by `@kumiai/mls` for its own control entries; never surfaced to a host. */
 const CONTROL_TYPE_PREFIX = 'kumiai.'
@@ -270,6 +273,7 @@ export async function processOwnedCommit(params: {
   let refusal: RecoveryRefusalReason | undefined
   let validation: 'unavailable' | undefined
   try {
+    requireEvictionFencing(access, 'mutate')
     return await access.mutate(async (group, persist) => {
       if (group.epoch !== frameEpoch) {
         // Standalone access may move between inspection and mutation.
@@ -316,16 +320,25 @@ export async function processOwnedCommit(params: {
             removal: candidate.state.groupActiveState.kind === 'removedFromGroup',
             admission: params.admission,
           })
-          return persist(
-            candidate,
-            inboundCommitContext(
-              group,
-              before,
-              candidate,
-              commit,
-              { ...ctx, submit, appDrainTransition: digestAppliedCommit(commit) },
-              eligible.bindResult || candidate.state.groupActiveState.kind === 'removedFromGroup',
-            ),
+          return persistEvictionSubmission(
+            admissionAccess(access).mode === 'managed' ? undefined : submit,
+            (tracked) =>
+              persist(
+                candidate,
+                inboundCommitContext(
+                  group,
+                  before,
+                  candidate,
+                  commit,
+                  {
+                    ...ctx,
+                    submit: admissionAccess(access).mode === 'managed' ? submit : tracked,
+                    appDrainTransition: digestAppliedCommit(commit),
+                  },
+                  eligible.bindResult ||
+                    candidate.state.groupActiveState.kind === 'removedFromGroup',
+                ),
+              ),
           )
         },
       })

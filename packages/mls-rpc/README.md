@@ -142,7 +142,7 @@ A host with its own handle store implements the port instead:
   An open may have committed its consumed receive state before publishing its handle.
 - `read(fn)` lends the handle for the callback only. `mutate(fn, adoption?)` serialises with every other
   operation and resolves after the state is stored. `fn`'s `persist` argument goes to
-  `processMessage` and `bootstrapLedger`. `replace(next, adoption?, prepare?)` stores before publishing.
+  `processMessage` and `bootstrapLedger`. `replace(next, adoption?, prepare?, admission?)` stores before publishing.
   A transactional host may restore a fresh handle per mutation, discard it on rollback, and publish on commit.
 - An `AdoptionWriteFactory` receives `{ incarnation, epochAfter, removed, epochAuthenticator }` from the staged handle.
   Invoke it before saving, including self-removal. Commit its `AdoptionWrite` atomically with the state.
@@ -161,6 +161,41 @@ A host with its own handle store implements the port instead:
   On a revision conflict it retries from a fresh handle. Faults from `persistOpened`, from the staging
   callback the adapter hands `fn`, and from anything the adapter raises around `fn` come back as
   `AppFrameStorageError`, which the lane retries.
+
+With a pending store, custom access must compose the eviction helpers and call
+`bindEvictionFencing(access)` on its completed implementation. This declares its write-boundary
+contract; it does not add a fence to the host database. Obligated callers refuse undeclared
+`replace` and `mutate` implementations with `SubmissionFenceError` before entering them.
+Wrapping either method creates a new implementation that must be bound again.
+Caller trackers also refuse a declared implementation that drops admission, validation,
+closure or settlement. `simpleHandleAccess` already implements and declares this contract.
+
+The custom implementation owes these steps:
+
+- Expose `keyRetention` from the configured receive-key window. Reject replacements with a different window.
+- Bind the same `DurableClock` to access, pending storage, control and the adoption port using `bindDurableClock`.
+  `groupDurableVersion` supplies the group clock for a root transaction.
+- On `replace`, reconcile own receive progress before calling exported `admitHandleEviction`.
+  Pass the fourth `admission` argument, the current and candidate handles, exact key and transition,
+  and path `own` or `replacement`. Use `ownCommitTransition(write)` for an own journal with an occurrence.
+  A recovery replacement evicts every readable source epoch.
+- In the persist callback given to `mutate`, preserve `ctx.submit` and `ctx.appDrainTransition`.
+  Received commits already took admission; do not admit them again.
+- At the actual atomic write boundary, run `runSubmitHooks(hooks, context)` synchronously,
+  with no await before issuing the write. Its first pass validates every hook before its second pass closes any hook.
+  `context.startVersion(groupID)` must return the root transaction's starting durable version.
+  A two-phase root can use `bindEvictionSubmission(tx, hook)` to register the hook and settlement.
+- For a standalone backend, call `settleEvictionSubmission(hook, 'committed' | 'rolled-back')`
+  exactly once after the write outcome is known, including errors. Discard the candidate on rollback.
+  Publish the handle and call `confirmAdopted()` only after a successful commit.
+
+Never catch `EvictionRefused`, write the candidate, and then rethrow. Never turn a failed
+validation into a successful save. A fence refusal aborts the transaction before any eviction,
+control mutation or closure. The custom access and its backend remain a trusted host boundary;
+calling `bindEvictionFencing` is a promise to implement these steps, not an automatic database wrapper.
+Run `testGroupMLSConformance` in both modes, with `obligated: true` for the pending-backed fixture,
+and supply `createOwnAdmission` and `createReplacementAdmission` so all three paths are covered.
+The obligated group fixture also implements `observeSubmission(admission, close)` to observe removal closure at submission.
 
 ## Control settlement and Welcome obligations
 

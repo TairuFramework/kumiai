@@ -9,6 +9,7 @@ import {
 import {
   type AuthenticatedRosterAbsence,
   bindDurableClock,
+  bindRemovalLifecycle,
   type CapturedRecoveryPort,
   digestAppliedCommit,
   type GroupCrypto,
@@ -35,11 +36,13 @@ import { expect, test } from 'vitest'
 import type { UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
+import { bindAdmissionAccess } from '../src/registry/admission-configuration.js'
 import {
   createCapturedRealRecovery,
   createForkRecoveryRealFixture,
 } from './fixtures/captured-recovery.js'
 import { sealDeliveredEntries } from './fixtures/delivered-entries.js'
+import { managedOwnAdmissionFixture, ownAdmissionFixture } from './fixtures/own-admission.js'
 import {
   buildPortCommit,
   buildPortExternalCommit,
@@ -59,6 +62,7 @@ import {
   testHandleAccess,
 } from './fixtures/real-group.js'
 import { registryHandle } from './fixtures/registry-welcome.js'
+import { replacement } from './fixtures/replacement-admission.js'
 import { MemoryControlHandle, restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
 import { createTransactionalStore } from './fixtures/transactional-access.js'
 
@@ -290,197 +294,231 @@ testPendingGroupCryptoConformance({
   },
 })
 
-for (const mode of ['real-mls', 'double'] as const) {
-  testGroupMLSConformance({
-    createCapturedRecovery: () => createCapturedRealRecovery(false, mode),
-    label: `createGroupMLS over ${mode} / direct`,
-    createBoundRecovery: async (binding, subject) => {
-      const boundMode = mode
-      const configured = new Set<UnmanagedHandleAccess>()
-      const fixture = await createRealBoundRecovery(
-        async (member) => {
-          member.handle = await registryHandle({
-            mode: boundMode,
-            handle: member.handle,
-            options: { resolveLedgerEntries: member.slot.resolve },
-          })
-          const store = createTransactionalStore(member.handle)
-          const access = portAccess(
-            persistedTestAccess(
-              {
-                handle: () => member.handle,
-                adopt: (next) => {
-                  member.handle = next
-                },
-              },
-              store,
-            ),
-            boundMode,
-          )
-          configured.add(access)
-          return { access, control: store.control }
-        },
-        { mode: boundMode, responderMode: subject === 'responder' ? boundMode : undefined },
-        binding,
-      )
-      if (subject === 'responder') {
-        expect(configured.has(fixture.responderAccess)).toBe(true)
-        if (boundMode === 'double')
-          expect(await fixture.responderHandle()).toBeInstanceOf(MemoryControlHandle)
-      }
-      return fixture
-    },
-    createGroup: async ({ size, id }) => {
-      const groupMode = portMode(mode, id)
-      const group = await createPortGroup(groupMode, size, `mls-conformance-${id}`)
-      let hintOffset = 0
-      const stores = group.members.map((member) => createTransactionalStore(member.handle))
-      return {
-        buildUnavailableCommit: () => buildPortUnavailableCommit(groupMode, group),
-        readEvidence: (index) => {
-          const store = stores[index]
-          if (store === undefined) throw new Error('missing store')
-          return store.readEvidence()
-        },
-        groupID: group.committer.handle.groupID,
-        restartMember: async (index) => {
-          const member = group.members[index]
-          const store = stores[index]
-          if (member == null || store == null) throw new Error('missing member')
-          const row = store.snapshot()
-          const state = decodeClientState(row.state)
-          if (state == null) throw new Error('bad stored state')
-          let handle = await (groupMode === 'double' ? restoreMemoryControlHandle : restoreGroup)({
-            state,
-            credential: member.handle.credential,
-            ledgerEntries: row.ledger,
-            options: { resolveLedgerEntries: member.slot.resolve },
-          })
-          return {
-            did: member.identity.id,
-            mls: createGroupMLS({
-              identity: member.identity,
-              entrySlot: member.slot,
-              ...testGroupMLSDependencies(
-                portAccess(
-                  persistedTestAccess(
-                    {
-                      handle: () => handle,
-                      adopt: (next) => {
-                        handle = next
-                      },
-                    },
-                    store,
-                  ),
-                  groupMode,
-                ),
-                store.control,
-              ),
-            }),
-          }
-        },
-        otherGroupMember: async (index) => {
-          const member = group.members[index]
-          if (member == null) throw new Error('missing member')
-          const other = await createPortGroup(groupMode, 1, `other-${id}`, [member.identity])
-          const joined = other.members[0]
-          if (joined == null) throw new Error('missing other member')
-          const store = createTransactionalStore(joined.handle)
-          return {
-            did: joined.identity.id,
-            mls: createGroupMLS({
-              identity: joined.identity,
-              entrySlot: joined.slot,
-              ...testGroupMLSDependencies(
-                portAccess(
-                  persistedTestAccess(
-                    {
-                      handle: () => joined.handle,
-                      adopt: (next) => {
-                        joined.handle = next
-                      },
-                    },
-                    store,
-                  ),
-                  groupMode,
-                ),
-                store.control,
-              ),
-            }),
-          }
-        },
-        confirmationTag,
-        buildRotation: async (index) => {
-          const member = group.members[index]
-          if (member == null) throw new Error('missing member')
-          return await buildPortRotation(groupMode, member.handle)
-        },
-        pauseNextSave: (index, pause) => {
-          const store = stores[index]
-          if (store == null) throw new Error('missing store')
-          store.beforeWrite = async () => {
-            store.beforeWrite = undefined
-            await pause()
-          }
-        },
-        sealVerdictPayload: async ({ member: index, request, verdict }) => {
-          const member = group.members[index]
-          if (member == null) throw new Error('missing member')
-          return await sealRealRecoveryVerdict(member, request, verdict)
-        },
-        setEpochHintOffset: (offset) => {
-          hintOffset = offset
-        },
-        committerDID: group.committer.identity.id,
-        members: group.members.map((member, index) => ({
-          did: member.identity.id,
-          mls: createGroupMLS({
-            ...testGroupMLSDependencies(
-              (() => {
-                const store = stores[index]
-                if (store == null) throw new Error('missing store')
-                const base = testHandleAccess({
-                  stateVersion: () => store.snapshot().revision,
+for (const mode of ['real-mls', 'double'] as const)
+  for (const obligated of [false, true]) {
+    testGroupMLSConformance({
+      obligated,
+      createOwnAdmission: () =>
+        mode === 'real-mls'
+          ? ownAdmissionFixture()
+          : managedOwnAdmissionFixture('double', 'absent'),
+      createReplacementAdmission: () => replacement(mode),
+      createCapturedRecovery: () => createCapturedRealRecovery(false, mode),
+      label: `createGroupMLS over ${mode} / direct / obligated ${obligated}`,
+      createBoundRecovery: async (binding, subject) => {
+        const boundMode = mode
+        const configured = new Set<UnmanagedHandleAccess>()
+        const fixture = await createRealBoundRecovery(
+          async (member) => {
+            member.handle = await registryHandle({
+              mode: boundMode,
+              handle: member.handle,
+              options: { resolveLedgerEntries: member.slot.resolve },
+            })
+            const store = createTransactionalStore(member.handle)
+            const access = portAccess(
+              persistedTestAccess(
+                {
                   handle: () => member.handle,
                   adopt: (next) => {
                     member.handle = next
                   },
-                  persist: (handle, write, context) =>
-                    store.save(
-                      store.snapshot().revision,
-                      encodeClientState(handle.state),
-                      handle.ledgerTokens,
-                      undefined,
-                      write,
-                      context.fence,
-                      context.appDrainTransition,
+                },
+                store,
+              ),
+              boundMode,
+            )
+            configured.add(access)
+            return { access, control: store.control }
+          },
+          { mode: boundMode, responderMode: subject === 'responder' ? boundMode : undefined },
+          binding,
+        )
+        if (subject === 'responder') {
+          expect(configured.has(fixture.responderAccess)).toBe(true)
+          if (boundMode === 'double')
+            expect(await fixture.responderHandle()).toBeInstanceOf(MemoryControlHandle)
+        }
+        return fixture
+      },
+      createGroup: async ({ size, id, obligated: requestedObligated }) => {
+        const groupMode = portMode(mode, id)
+        const group = await createPortGroup(groupMode, size, `mls-conformance-${id}`)
+        const fixtureAccess = (...args: Parameters<typeof portAccess>) => {
+          if (requestedObligated)
+            bindAdmissionAccess(args[0], { mode: 'portable-obligated', lifecycleGeneration: 0 })
+          const access = portAccess(...args)
+          if (requestedObligated)
+            bindAdmissionAccess(access, { mode: 'portable-obligated', lifecycleGeneration: 0 })
+          return access
+        }
+        let hintOffset = 0
+        const stores = group.members.map((member) => createTransactionalStore(member.handle))
+        return {
+          observeSubmission: (admission, close) => {
+            bindRemovalLifecycle(admission, {
+              close,
+              prepare: async () => ({ remaining: 0 }),
+              settled: () => {},
+              retry: () => {},
+            })
+          },
+          buildUnavailableCommit: () => buildPortUnavailableCommit(groupMode, group),
+          readEvidence: (index) => {
+            const store = stores[index]
+            if (store === undefined) throw new Error('missing store')
+            return store.readEvidence()
+          },
+          groupID: group.committer.handle.groupID,
+          restartMember: async (index) => {
+            const member = group.members[index]
+            const store = stores[index]
+            if (member == null || store == null) throw new Error('missing member')
+            const row = store.snapshot()
+            const state = decodeClientState(row.state)
+            if (state == null) throw new Error('bad stored state')
+            let handle = await (groupMode === 'double' ? restoreMemoryControlHandle : restoreGroup)(
+              {
+                state,
+                credential: member.handle.credential,
+                ledgerEntries: row.ledger,
+                options: { resolveLedgerEntries: member.slot.resolve },
+              },
+            )
+            return {
+              did: member.identity.id,
+              mls: createGroupMLS({
+                identity: member.identity,
+                entrySlot: member.slot,
+                ...testGroupMLSDependencies(
+                  fixtureAccess(
+                    persistedTestAccess(
+                      {
+                        handle: () => handle,
+                        adopt: (next) => {
+                          handle = next
+                        },
+                      },
+                      store,
                     ),
-                })
-                return { ...portAccess(base, groupMode), epoch: () => base.epoch() + hintOffset }
-              })(),
-              stores[index]?.control,
-            ),
-            identity: member.identity,
-            entrySlot: member.slot,
-          }),
-        })),
-        buildCommit: async (options) => {
-          const source = group.committer.handle
-          const commit = await buildPortCommit(groupMode, group, options ?? {})
-          return {
-            commit,
-            context: {
-              senderDID: group.committer.identity.id,
-              sealedEntries: await sealDeliveredEntries(source, [...group.bodies.values()]),
-            },
-          }
-        },
-        buildExternalCommit: async (params) =>
-          await buildPortExternalCommit(groupMode, group, params),
-      }
-    },
-  })
-}
+                    groupMode,
+                  ),
+                  store.control,
+                ),
+              }),
+            }
+          },
+          otherGroupMember: async (index) => {
+            const member = group.members[index]
+            if (member == null) throw new Error('missing member')
+            const other = await createPortGroup(groupMode, 1, `other-${id}`, [member.identity])
+            const joined = other.members[0]
+            if (joined == null) throw new Error('missing other member')
+            const store = createTransactionalStore(joined.handle)
+            return {
+              did: joined.identity.id,
+              mls: createGroupMLS({
+                identity: joined.identity,
+                entrySlot: joined.slot,
+                ...testGroupMLSDependencies(
+                  fixtureAccess(
+                    persistedTestAccess(
+                      {
+                        handle: () => joined.handle,
+                        adopt: (next) => {
+                          joined.handle = next
+                        },
+                      },
+                      store,
+                    ),
+                    groupMode,
+                  ),
+                  store.control,
+                ),
+              }),
+            }
+          },
+          confirmationTag,
+          buildRotation: async (index) => {
+            const member = group.members[index]
+            if (member == null) throw new Error('missing member')
+            return await buildPortRotation(groupMode, member.handle)
+          },
+          pauseNextSave: (index, pause) => {
+            const store = stores[index]
+            if (store == null) throw new Error('missing store')
+            store.beforeWrite = async () => {
+              store.beforeWrite = undefined
+              await pause()
+            }
+          },
+          sealVerdictPayload: async ({ member: index, request, verdict }) => {
+            const member = group.members[index]
+            if (member == null) throw new Error('missing member')
+            return await sealRealRecoveryVerdict(member, request, verdict)
+          },
+          setEpochHintOffset: (offset) => {
+            hintOffset = offset
+          },
+          committerDID: group.committer.identity.id,
+          members: group.members.map((member, index) => ({
+            did: member.identity.id,
+            mls: createGroupMLS({
+              ...testGroupMLSDependencies(
+                (() => {
+                  const store = stores[index]
+                  if (store == null) throw new Error('missing store')
+                  const base = testHandleAccess({
+                    stateVersion: () => store.snapshot().revision,
+                    handle: () => member.handle,
+                    adopt: (next) => {
+                      member.handle = next
+                    },
+                    persist: (handle, write, context) =>
+                      store.save(
+                        store.snapshot().revision,
+                        encodeClientState(handle.state),
+                        handle.ledgerTokens,
+                        undefined,
+                        write,
+                        context.fence,
+                        context.appDrainTransition,
+                      ),
+                  })
+                  const access = {
+                    ...fixtureAccess(base, groupMode),
+                    epoch: () => base.epoch() + hintOffset,
+                  }
+                  if (requestedObligated)
+                    bindAdmissionAccess(access, {
+                      mode: 'portable-obligated',
+                      lifecycleGeneration: 0,
+                    })
+                  return access
+                })(),
+                stores[index]?.control,
+              ),
+              identity: member.identity,
+              entrySlot: member.slot,
+            }),
+          })),
+          buildCommit: async (options) => {
+            const source = group.committer.handle
+            const commit = await buildPortCommit(groupMode, group, options ?? {})
+            return {
+              commit,
+              context: {
+                senderDID: group.committer.identity.id,
+                sealedEntries: await sealDeliveredEntries(source, [...group.bodies.values()]),
+              },
+            }
+          },
+          buildExternalCommit: async (params) =>
+            await buildPortExternalCommit(groupMode, group, params),
+        }
+      },
+    })
+  }
 
 test('real captured port exposes bound fork authority', async () => {
   const fixture = await createCapturedRealRecovery()

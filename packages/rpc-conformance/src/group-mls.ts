@@ -1,6 +1,7 @@
 import { defer } from '@sozai/async'
 
 import type { ConformanceCheckpointRecord } from './checkpoint.js'
+import { testOwnAdmissionConformance } from './control-store.js'
 import type { ConformanceSubmitContext } from './persistence-fixture.js'
 /**
  * Conformance suite for the `GroupMLS` consumer port of `@kumiai/rpc`.
@@ -144,6 +145,7 @@ export type ConformanceEvictionReport = {
   evicted: Array<number>
 }
 export type ConformanceAdmissionContext = {
+  settled?(token: NonNullable<ReturnType<ConformanceAdmissionContext['admit']>>): void
   admit(report: ConformanceEvictionReport): {
     basis: 'coverage' | 'exemption'
     key: ConformanceGroupKey
@@ -376,6 +378,7 @@ export type ConformanceMLSGroupSealVerdictPayloadParams = {
 }
 
 export type ConformanceMLSGroup = {
+  observeSubmission?(admission: ConformanceAdmissionContext, close: () => void): void
   readEvidence(member: number): Promise<{
     source: ConformanceAdoptionExpected
     applied: ConformanceControlSnapshot['applied']
@@ -435,11 +438,17 @@ export type ConformanceMLSGroup = {
 }
 
 export type GroupMLSConformanceParamsCreateGroupParams = {
+  obligated?: boolean
   size: number
   id: string
 }
 
 export type GroupMLSConformanceParams = {
+  obligated?: boolean
+  createOwnAdmission?: Parameters<typeof testOwnAdmissionConformance>[0]['createFixture']
+  createReplacementAdmission?: Parameters<
+    typeof testReplacementAdmissionConformance
+  >[0]['createFixture']
   /** Prefix for the describe block, so a failure names the implementation it came from. */
   label: string
   /** A fresh group of `size` ports plus an outside committer. `id` is unique per case. */
@@ -488,6 +497,7 @@ export function testReceivedAdmissionConformance(params: {
   label: string
   createFixture(): Promise<{
     obligated: boolean
+    observeSubmission?(admission: ConformanceAdmissionContext, close: () => void): void
     observePersist?(observe: () => void): void
     mls: ConformanceGroupMLS
     commit: ConformanceCommit
@@ -555,6 +565,62 @@ export function testReceivedAdmissionConformance(params: {
         expect(await f.snapshot()).toEqual(before)
         const restored = await f.restart()
         expect(await restored.rosterEntries()).toEqual(roster)
+        expect(await f.snapshot()).toEqual(before)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('obligated submission validates and settles its token', async () => {
+      const f = await params.createFixture()
+      try {
+        if (!f.obligated) return
+        const token = (report: ConformanceEvictionReport) => ({
+          ...report,
+          basis: 'coverage' as const,
+          version: 0,
+          observationHealth: 0,
+          durable: { writeVersion: 0, retainedIngress: 0 },
+        })
+        const validate = vi.fn(() => true)
+        const settled = vi.fn()
+        const close = vi.fn()
+        const admission = { admit: token, validate, settled }
+        f.observeSubmission?.(admission, close)
+        expect(
+          await f.mls.processCommit({
+            ...f.commit,
+            admission,
+          }),
+        ).toMatchObject({ applied: true })
+        expect(validate).toHaveBeenCalledTimes(1)
+        expect(settled).toHaveBeenCalledTimes(1)
+        if (f.observeSubmission !== undefined) expect(close).toHaveBeenCalledTimes(1)
+      } finally {
+        await f.dispose?.()
+      }
+    })
+    test('obligated submission fence refusal preserves durable state', async () => {
+      const f = await params.createFixture()
+      try {
+        if (!f.obligated) return
+        const before = await f.snapshot()
+        const validate = vi.fn(() => false)
+        expect(
+          await f.mls.processCommit({
+            ...f.commit,
+            admission: {
+              admit: (report) => ({
+                ...report,
+                basis: 'coverage',
+                version: 0,
+                observationHealth: 0,
+                durable: { writeVersion: 0, retainedIngress: 0 },
+              }),
+              validate,
+            },
+          }),
+        ).toMatchObject({ applied: false, advanced: false, prerequisite: { kind: 'app-drain' } })
+        expect(validate).toHaveBeenCalledTimes(1)
         expect(await f.snapshot()).toEqual(before)
       } finally {
         await f.dispose?.()
@@ -662,12 +728,26 @@ export function testReplacementAdmissionConformance(params: {
 }
 
 export function testGroupMLSConformance(params: GroupMLSConformanceParams): void {
+  if (
+    params.obligated &&
+    (params.createOwnAdmission === undefined || params.createReplacementAdmission === undefined)
+  )
+    throw new TypeError(
+      'Obligated GroupMLS conformance requires own and replacement admission fixtures',
+    )
   testReceivedAdmissionConformance({
     label: params.label,
     createFixture: async () => {
-      const group = await params.createGroup({ size: 2, id: 'received-admission' })
+      const group = await params.createGroup({
+        size: 2,
+        id: 'received-admission',
+        obligated: params.obligated,
+      })
+      if (params.obligated && group.observeSubmission === undefined)
+        throw new TypeError('Obligated fixture must observe submission closure')
       return {
-        obligated: false,
+        obligated: params.obligated ?? false,
+        observeSubmission: group.observeSubmission,
         observePersist: (observe) =>
           group.pauseNextSave(0, async () => {
             observe()
@@ -681,6 +761,14 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     },
   })
 
+  if (params.createOwnAdmission !== undefined)
+    testOwnAdmissionConformance({ label: params.label, createFixture: params.createOwnAdmission })
+  if (params.createReplacementAdmission !== undefined)
+    testReplacementAdmissionConformance({
+      label: params.label,
+      createFixture: params.createReplacementAdmission,
+    })
+
   const { label, createGroup } = params
 
   const withGroup = async (
@@ -688,7 +776,46 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
     id: string,
     run: (group: ConformanceMLSGroup) => Promise<void>,
   ): Promise<void> => {
-    const group = await createGroup({ size, id })
+    const group = await createGroup({ size, id, obligated: params.obligated })
+    // Ordinary lifecycle clauses supply valid coverage; dedicated clauses below test missing/refused coverage.
+    if (params.obligated) {
+      const admission: ConformanceAdmissionContext = {
+        admit: (report) => ({
+          ...report,
+          basis: 'coverage',
+          version: 0,
+          observationHealth: 0,
+          durable: { writeVersion: 0, retainedIngress: 0 },
+        }),
+        validate: () => true,
+      }
+      const wrap = (mls: ConformanceGroupMLS): ConformanceGroupMLS => ({
+        ...mls,
+        processCommit: (input) =>
+          mls.processCommit({ ...input, admission: input.admission ?? admission }),
+        applyRecovery: async (input) => {
+          const pending = await mls.applyRecovery(input)
+          if (pending === null || 'renewalRequired' in pending) return pending
+          return {
+            ...pending,
+            onAccepted: (write, context) => pending.onAccepted(write, context ?? admission),
+          }
+        },
+        restoreRecovery: async (...args) => {
+          const pending = await mls.restoreRecovery(...args)
+          return {
+            ...pending,
+            onAccepted: (write, context) => pending.onAccepted(write, context ?? admission),
+          }
+        },
+      })
+      for (const member of group.members) member.mls = wrap(member.mls)
+      const restart = group.restartMember
+      group.restartMember = async (index) => {
+        const member = await restart(index)
+        return { ...member, mls: wrap(member.mls) }
+      }
+    }
     try {
       await run(group)
     } finally {

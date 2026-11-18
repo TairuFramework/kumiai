@@ -19,6 +19,7 @@ import { fromUTF, toUTF } from '@sozai/codec'
 import { expect, test } from 'vitest'
 
 import { testReplacementAdmissionConformance } from '../../rpc-conformance/src/group-mls.js'
+import type { AdmissionContext } from '../src/admission.js'
 import type { AppOutbox } from '../src/app-outbox.js'
 import { digestAppliedCommit } from '../src/classify.js'
 import {
@@ -28,6 +29,7 @@ import {
   type PendingAppFrame,
 } from '../src/crypto.js'
 import { bindDurableClock } from '../src/durable-clock.js'
+import { bindRemovalLifecycle } from '../src/removal.js'
 import { createMemoryAnchorStore } from './fixtures/anchor.js'
 import { sealDeliveredEntries } from './fixtures/commits.js'
 import { createFakeCrypto } from './fixtures/fake-crypto.js'
@@ -46,6 +48,7 @@ import {
   sealMemoryRecoveryVerdict,
   tagMemoryCommit,
 } from './fixtures/memory-group-mls.js'
+import { memorySafetyHost } from './fixtures/memory-safety-host.js'
 import { createMemoryAppOutbox } from './fixtures/outbox.js'
 
 /**
@@ -259,292 +262,340 @@ test.each([
   expect(receiver.leaves()).toEqual(['alice', 'bob'])
 })
 
-testGroupMLSConformance({
-  createCapturedRecovery: createCapturedMemoryRecovery,
-  label: 'createMemoryGroupMLS',
-  createBoundRecovery: async (kind = 'root') => {
-    const newcomer = await createIdentity({
-      keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
-      didMethod: 'peer:4',
-    })
-    const newcomerLongForm = newcomer.longForm
-    if (newcomerLongForm == null) throw new Error('Missing admission long form')
-    const binding: MemoryRecoveryBinding = {
-      id: 'controller',
-      prefix: ['inception'],
-      ...(kind === 'membership'
-        ? { member: { add: 'member-add', g: 0 }, iat: 100 }
-        : {
-            capability:
-              kind === 'mbr'
-                ? JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat: 100 })
-                : 'initial-capability',
-          }),
-    }
-    let offered = binding
-    const admissionCapability = (add: string) =>
-      JSON.stringify({ mbr: { add, g: 0 }, iat: 100, aud: newcomer.id })
-    const controllerLog: MemoryControllerLog = {
-      chain: ['inception'],
-      grants: ['initial-capability', 'renewed-capability'].map((capability) => ({
-        capability,
-        did: 'bob',
-        key: 'bob-key',
-      })),
-      events: [
-        {
-          id: 'member-add',
-          op: 'add',
-          target: 'member-add',
-          member: { did: 'bob', key: 'bob-key' },
-          grants: [
-            ...[100, 110].map((iat) => ({
-              capability: JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat }),
-              did: 'bob',
-              key: 'bob-key',
-            })),
-            {
-              capability: admissionCapability('member-add'),
-              did: newcomer.id,
-              key: 'newcomer-key',
-            },
-          ],
-        },
-      ],
-    }
-    const options = {
-      binding,
-      controllerLog,
-      signatureKey: 'bob-key',
-      recoveryBinding: async () => offered,
-      members: ['alice', 'bob'],
-    }
-    const requester = createMemoryGroupMLS({ ...options, localDID: 'bob' })
-    const responder = createMemoryGroupMLS({ ...options, localDID: 'alice' })
-    return {
-      requesterDID: 'bob',
-      denialAliases: { long: newcomerLongForm, short: newcomer.id },
-      buildRecoveryCommit: async () => ({
-        commit: encodeMemoryCommit(await responder.readEpoch(), 'bob', [], {
-          authenticator: responder.authenticator(),
-          external: true,
-          bindings: { bob: binding },
-          signatureKeys: { bob: 'bob-key' },
-        }),
-        context: {},
-      }),
-      requester,
-      responder,
-      ratchet: async () => {
-        requester.adopt(requester.buildCommit())
-      },
-      replaceBinding: async () => {
-        offered =
-          kind === 'membership'
-            ? { ...binding, iat: 110 }
-            : {
-                ...binding,
-                capability:
-                  kind === 'mbr'
-                    ? JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat: 110 })
-                    : 'renewed-capability',
-              }
-      },
-      buildManagementCommit: async (op) => {
-        const event =
-          op === 'log'
-            ? {
-                id: 'new-add',
-                op: 'add',
-                target: 'unknown-add',
-                member: { did: newcomer.id, key: 'newcomer-key' },
-                grants: [
-                  {
-                    capability: admissionCapability('unknown-add'),
-                    did: newcomer.id,
-                    key: 'newcomer-key',
-                  },
-                ],
-              }
-            : op === 'deny'
-              ? { id: 'denial', op: 'deny', target: newcomer.id }
-              : op === 'deny-alias'
-                ? { id: 'alias-denial', op: 'deny', target: newcomerLongForm }
-                : { id: 'removal', op: 'remove', target: 'member-add' }
-        const token = `management:${JSON.stringify({ op: op === 'log' ? 'log' : 'revoke', proof: { chain: [], events: [event] }, effects: op === 'log' ? [] : [event] })}`
-        const commit = responder.buildCommit([token])
-        const sealedEntries = await sealDeliveredEntries(responder.epoch(), [token])
-        responder.adopt(commit)
-        return { commit, entries: [token], context: { sealedEntries } }
-      },
-      buildAdmission: async (authority) => ({
-        commit: encodeMemoryCommit(await responder.readEpoch(), 'alice', [], {
-          authenticator: responder.authenticator(),
-          adds: [newcomer.id],
-          signatureKeys: { [newcomer.id]: 'newcomer-key' },
-          bindings: {
-            [newcomer.id]:
-              authority === 'foreign'
-                ? binding
-                : {
-                    id: binding.id,
-                    prefix: binding.prefix,
-                    capability: admissionCapability(
-                      authority === 'unavailable' ? 'unknown-add' : 'member-add',
-                    ),
-                  },
-          },
-        }),
-        context: {},
-      }),
-    }
-  },
-  createGroup: async ({ size, id }) => {
-    let hintOffset = 0
-    const dids = Array.from({ length: size }, (_, index) => didAt(index))
-    const roster = [COMMITTER_DID, ...dids]
-    // A NON-EMPTY LEDGER, because several clauses have no subject without one — the head check
-    // has nothing to doctor against an empty list, and it would pass by taking its early return
-    // while the same clause against real MLS (whose invites enact role entries) does real work.
-    // A conformance clause exercised on one side only is the thing these suites exist to prevent.
-    const ledgerTokens = [`ledger-a-${id}`, `ledger-b-${id}`]
-    const databases = dids.map(() => createMemoryHostDatabase())
-    const members = dids.map((did, index) => ({
-      did,
-      mls: createMemoryGroupMLS({
-        groupID: id,
-        hostDB: databases[index],
-        localDID: did,
-        members: roster,
-        epoch: 0,
-        bodies: ledgerTokens,
-      }),
-    }))
-    // The committer is OUTSIDE `members`, so every commit the suite hands a port is a RECEIVED
-    // one. It keeps its own epoch: building a commit is what advances its author, and nothing
-    // else may advance a member.
-    const committer = createMemoryGroupMLS({
-      groupID: id,
-      localDID: COMMITTER_DID,
-      members: roster,
-      bodies: ledgerTokens,
-    })
-    let committerEpoch = 0
-    // Disambiguates repeated `{ adds: true }` calls within one group's lifetime.
-    let addCount = 0
-
-    // Enact the ledger entries, so every member holds the same non-empty ledger the way it would
-    // in life: a commit carrying them, applied. No new harness method — the group simply comes
-    // with a ledger, as the real one does.
-    const seed = encodeMemoryCommit(
-      committerEpoch,
-      COMMITTER_DID,
-      ledgerTokens.map(memoryEntryID),
-      { authenticator: memoryAuthenticator(committer) },
-    )
-    await committer.adopt(seed)
-    committerEpoch += 1
-    for (const member of members) {
-      await member.mls.processCommit({
-        commit: seed,
-        context: {
-          senderDID: COMMITTER_DID,
-          sealedEntries: await sealDeliveredEntries(member.mls.epoch(), ledgerTokens),
-        },
+for (const obligated of [false, true])
+  testGroupMLSConformance({
+    obligated,
+    createOwnAdmission: async () => {
+      const f = await memorySafetyHost('generic-own-admission', true)
+      let reconciled = false
+      const carry = f.mls.carryReceiveProgress
+      f.mls.carryReceiveProgress = (candidate) => {
+        carry(candidate)
+        reconciled = true
+      }
+      return {
+        adopt: await f.prepareAdoption(),
+        candidateEpoch: f.mls.epoch() + 1,
+        commitDigest: f.commitDigest,
+        reconciled: () => reconciled,
+        snapshot: () => f.mls.database().snapshot('generic-own-admission'),
+        beforeWrite: (fn) => f.mls.database().seam('before-save', fn),
+      }
+    },
+    createReplacementAdmission: createReplacementAdmissionFixture,
+    createCapturedRecovery: createCapturedMemoryRecovery,
+    label: `createMemoryGroupMLS / obligated ${obligated}`,
+    createBoundRecovery: async (kind = 'root') => {
+      const newcomer = await createIdentity({
+        keys: [{ purpose: 'sig', alg: 'EdDSA', privateKey: new Uint8Array(32).fill(63) }],
+        didMethod: 'peer:4',
       })
-    }
-
-    return {
-      groupID: id,
-      restartMember: async (index) => {
-        const member = members[index]
-        const database = databases[index]
-        if (member == null || database == null) throw new Error('missing member')
-        const state = await database.loadState(id)
-        if (state == null) throw new Error('missing state')
-        const mls = createMemoryGroupMLS({ groupID: id, hostDB: database, localDID: member.did })
-        mls.restoreState(state)
-        return { did: member.did, mls }
-      },
-      otherGroupMember: async (index) => {
-        const did = didAt(index)
-        return { did, mls: createMemoryGroupMLS({ groupID: `${id}-other`, localDID: did }) }
-      },
-      confirmationTag: ({ key, requestID }) =>
-        encodeMultibase(hmac(sha256, key, fromUTF(requestID))),
-      buildRotation: async (index) => {
-        const member = members[index]
-        if (member == null) throw new Error('missing member')
-        return member.mls.buildCommit()
-      },
-      pauseNextSave: (index, pause) => {
-        const database = databases[index]
-        if (database == null) throw new Error('missing database')
-        database.seam('before-save', pause)
-      },
-      sealVerdictPayload: async ({ member: index, request, verdict }) => {
-        const member = members[index]
-        if (member == null) throw new Error('missing member')
-        return sealMemoryRecoveryVerdict(request, member.did, verdict)
-      },
-      members: members.map((member) => ({
-        did: member.did,
-        mls: { ...member.mls, epoch: () => member.mls.epoch() + hintOffset },
-      })),
-      setEpochHintOffset: (offset) => {
-        hintOffset = offset
-      },
-      committerDID: COMMITTER_DID,
-      readEvidence: (index) => {
-        const member = members[index]
-        if (member === undefined) throw new Error('missing member')
-        return member.mls.readEvidence()
-      },
-      buildUnavailableCommit: async () =>
-        tagMemoryCommit(
-          fromUTF(
-            JSON.stringify({
-              epoch: committerEpoch,
-              committerDID: COMMITTER_DID,
-              entryIDs: [],
-              signerDID: COMMITTER_DID,
-              missingProposal: true,
+      const newcomerLongForm = newcomer.longForm
+      if (newcomerLongForm == null) throw new Error('Missing admission long form')
+      const binding: MemoryRecoveryBinding = {
+        id: 'controller',
+        prefix: ['inception'],
+        ...(kind === 'membership'
+          ? { member: { add: 'member-add', g: 0 }, iat: 100 }
+          : {
+              capability:
+                kind === 'mbr'
+                  ? JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat: 100 })
+                  : 'initial-capability',
             }),
-          ),
-          memoryAuthenticator(committer),
-        ),
-      buildCommit: async (options) => {
-        const removes = options?.removes == null ? undefined : [didAt(options.removes)]
-        // A genuinely new identity — never one already modelled in `members` — so a reuse test
-        // can tell "the freed leaf went to an arrival" from "the freed leaf went to a DID the
-        // suite already knew about".
-        const adds =
-          options?.adds === true ? [`did:key:conformance-newcomer-${id}-${addCount++}`] : undefined
-        const commit = encodeMemoryCommit(committerEpoch, COMMITTER_DID, [], {
-          authenticator: memoryAuthenticator(committer),
-          ...(removes != null && { removes }),
-          ...(adds != null && { adds }),
+      }
+      let offered = binding
+      const admissionCapability = (add: string) =>
+        JSON.stringify({ mbr: { add, g: 0 }, iat: 100, aud: newcomer.id })
+      const controllerLog: MemoryControllerLog = {
+        chain: ['inception'],
+        grants: ['initial-capability', 'renewed-capability'].map((capability) => ({
+          capability,
+          did: 'bob',
+          key: 'bob-key',
+        })),
+        events: [
+          {
+            id: 'member-add',
+            op: 'add',
+            target: 'member-add',
+            member: { did: 'bob', key: 'bob-key' },
+            grants: [
+              ...[100, 110].map((iat) => ({
+                capability: JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat }),
+                did: 'bob',
+                key: 'bob-key',
+              })),
+              {
+                capability: admissionCapability('member-add'),
+                did: newcomer.id,
+                key: 'newcomer-key',
+              },
+            ],
+          },
+        ],
+      }
+      const options = {
+        binding,
+        controllerLog,
+        signatureKey: 'bob-key',
+        recoveryBinding: async () => offered,
+        members: ['alice', 'bob'],
+      }
+      const requester = createMemoryGroupMLS({ ...options, localDID: 'bob' })
+      const responder = createMemoryGroupMLS({ ...options, localDID: 'alice' })
+      return {
+        requesterDID: 'bob',
+        denialAliases: { long: newcomerLongForm, short: newcomer.id },
+        buildRecoveryCommit: async () => ({
+          commit: encodeMemoryCommit(await responder.readEpoch(), 'bob', [], {
+            authenticator: responder.authenticator(),
+            external: true,
+            bindings: { bob: binding },
+            signatureKeys: { bob: 'bob-key' },
+          }),
+          context: {},
+        }),
+        requester,
+        responder,
+        ratchet: async () => {
+          requester.adopt(requester.buildCommit())
+        },
+        replaceBinding: async () => {
+          offered =
+            kind === 'membership'
+              ? { ...binding, iat: 110 }
+              : {
+                  ...binding,
+                  capability:
+                    kind === 'mbr'
+                      ? JSON.stringify({ mbr: { add: 'member-add', g: 0 }, iat: 110 })
+                      : 'renewed-capability',
+                }
+        },
+        buildManagementCommit: async (op) => {
+          const event =
+            op === 'log'
+              ? {
+                  id: 'new-add',
+                  op: 'add',
+                  target: 'unknown-add',
+                  member: { did: newcomer.id, key: 'newcomer-key' },
+                  grants: [
+                    {
+                      capability: admissionCapability('unknown-add'),
+                      did: newcomer.id,
+                      key: 'newcomer-key',
+                    },
+                  ],
+                }
+              : op === 'deny'
+                ? { id: 'denial', op: 'deny', target: newcomer.id }
+                : op === 'deny-alias'
+                  ? { id: 'alias-denial', op: 'deny', target: newcomerLongForm }
+                  : { id: 'removal', op: 'remove', target: 'member-add' }
+          const token = `management:${JSON.stringify({ op: op === 'log' ? 'log' : 'revoke', proof: { chain: [], events: [event] }, effects: op === 'log' ? [] : [event] })}`
+          const commit = responder.buildCommit([token])
+          const sealedEntries = await sealDeliveredEntries(responder.epoch(), [token])
+          responder.adopt(commit)
+          return { commit, entries: [token], context: { sealedEntries } }
+        },
+        buildAdmission: async (authority) => ({
+          commit: encodeMemoryCommit(await responder.readEpoch(), 'alice', [], {
+            authenticator: responder.authenticator(),
+            adds: [newcomer.id],
+            signatureKeys: { [newcomer.id]: 'newcomer-key' },
+            bindings: {
+              [newcomer.id]:
+                authority === 'foreign'
+                  ? binding
+                  : {
+                      id: binding.id,
+                      prefix: binding.prefix,
+                      capability: admissionCapability(
+                        authority === 'unavailable' ? 'unknown-add' : 'member-add',
+                      ),
+                    },
+            },
+          }),
+          context: {},
+        }),
+      }
+    },
+    createGroup: async ({ size, id, obligated: requestedObligated }) => {
+      let hintOffset = 0
+      const dids = Array.from({ length: size }, (_, index) => didAt(index))
+      const roster = [COMMITTER_DID, ...dids]
+      // A NON-EMPTY LEDGER, because several clauses have no subject without one — the head check
+      // has nothing to doctor against an empty list, and it would pass by taking its early return
+      // while the same clause against real MLS (whose invites enact role entries) does real work.
+      // A conformance clause exercised on one side only is the thing these suites exist to prevent.
+      const ledgerTokens = [`ledger-a-${id}`, `ledger-b-${id}`]
+      const databases = dids.map(() => createMemoryHostDatabase())
+      const members = dids.map((did, index) => ({
+        did,
+        mls: createMemoryGroupMLS({
+          obligated: requestedObligated,
+          groupID: id,
+          hostDB: databases[index],
+          localDID: did,
+          members: roster,
+          epoch: 0,
+          bodies: ledgerTokens,
+        }),
+      }))
+      // The committer is OUTSIDE `members`, so every commit the suite hands a port is a RECEIVED
+      // one. It keeps its own epoch: building a commit is what advances its author, and nothing
+      // else may advance a member.
+      const committer = createMemoryGroupMLS({
+        groupID: id,
+        localDID: COMMITTER_DID,
+        members: roster,
+        bodies: ledgerTokens,
+      })
+      let committerEpoch = 0
+      // Disambiguates repeated `{ adds: true }` calls within one group's lifetime.
+      let addCount = 0
+
+      // Enact the ledger entries, so every member holds the same non-empty ledger the way it would
+      // in life: a commit carrying them, applied. No new harness method — the group simply comes
+      // with a ledger, as the real one does.
+      const seed = encodeMemoryCommit(
+        committerEpoch,
+        COMMITTER_DID,
+        ledgerTokens.map(memoryEntryID),
+        { authenticator: memoryAuthenticator(committer) },
+      )
+      await committer.adopt(seed)
+      committerEpoch += 1
+      for (const member of members) {
+        await member.mls.processCommit({
+          admission: requestedObligated
+            ? {
+                admit: (report) => ({
+                  ...report,
+                  basis: 'coverage',
+                  version: 0,
+                  observationHealth: 0,
+                  durable: { writeVersion: 0, retainedIngress: 0 },
+                }),
+                validate: () => true,
+              }
+            : undefined,
+          commit: seed,
+          context: {
+            senderDID: COMMITTER_DID,
+            sealedEntries: await sealDeliveredEntries(member.mls.epoch(), ledgerTokens),
+          },
         })
-        await committer.adopt(commit)
-        committerEpoch += 1
-        return { commit, context: { senderDID: COMMITTER_DID } }
-      },
-      buildExternalCommit: async ({ rejoining, forgeAs }) => ({
-        genuine: encodeMemoryCommit(committerEpoch, didAt(rejoining), [], {
-          authenticator: memoryAuthenticator(committer),
-          external: true,
+      }
+
+      return {
+        observeSubmission: (admission, close) => {
+          bindRemovalLifecycle(admission, {
+            close,
+            prepare: async () => ({ remaining: 0 }),
+            settled: () => {},
+            retry: () => {},
+          })
+        },
+        groupID: id,
+        restartMember: async (index) => {
+          const member = members[index]
+          const database = databases[index]
+          if (member == null || database == null) throw new Error('missing member')
+          const state = await database.loadState(id)
+          if (state == null) throw new Error('missing state')
+          const mls = createMemoryGroupMLS({
+            groupID: id,
+            hostDB: database,
+            localDID: member.did,
+            obligated: requestedObligated,
+          })
+          mls.restoreState(state)
+          return { did: member.did, mls }
+        },
+        otherGroupMember: async (index) => {
+          const did = didAt(index)
+          return { did, mls: createMemoryGroupMLS({ groupID: `${id}-other`, localDID: did }) }
+        },
+        confirmationTag: ({ key, requestID }) =>
+          encodeMultibase(hmac(sha256, key, fromUTF(requestID))),
+        buildRotation: async (index) => {
+          const member = members[index]
+          if (member == null) throw new Error('missing member')
+          return member.mls.buildCommit()
+        },
+        pauseNextSave: (index, pause) => {
+          const database = databases[index]
+          if (database == null) throw new Error('missing database')
+          database.seam('before-save', pause)
+        },
+        sealVerdictPayload: async ({ member: index, request, verdict }) => {
+          const member = members[index]
+          if (member == null) throw new Error('missing member')
+          return sealMemoryRecoveryVerdict(request, member.did, verdict)
+        },
+        members: members.map((member) => ({
+          did: member.did,
+          mls: { ...member.mls, epoch: () => member.mls.epoch() + hintOffset },
+        })),
+        setEpochHintOffset: (offset) => {
+          hintOffset = offset
+        },
+        committerDID: COMMITTER_DID,
+        readEvidence: (index) => {
+          const member = members[index]
+          if (member === undefined) throw new Error('missing member')
+          return member.mls.readEvidence()
+        },
+        buildUnavailableCommit: async () =>
+          tagMemoryCommit(
+            fromUTF(
+              JSON.stringify({
+                epoch: committerEpoch,
+                committerDID: COMMITTER_DID,
+                entryIDs: [],
+                signerDID: COMMITTER_DID,
+                missingProposal: true,
+              }),
+            ),
+            memoryAuthenticator(committer),
+          ),
+        buildCommit: async (options) => {
+          const removes = options?.removes == null ? undefined : [didAt(options.removes)]
+          // A genuinely new identity — never one already modelled in `members` — so a reuse test
+          // can tell "the freed leaf went to an arrival" from "the freed leaf went to a DID the
+          // suite already knew about".
+          const adds =
+            options?.adds === true
+              ? [`did:key:conformance-newcomer-${id}-${addCount++}`]
+              : undefined
+          const commit = encodeMemoryCommit(committerEpoch, COMMITTER_DID, [], {
+            authenticator: memoryAuthenticator(committer),
+            ...(removes != null && { removes }),
+            ...(adds != null && { adds }),
+          })
+          await committer.adopt(commit)
+          committerEpoch += 1
+          return { commit, context: { senderDID: COMMITTER_DID } }
+        },
+        buildExternalCommit: async ({ rejoining, forgeAs }) => ({
+          genuine: encodeMemoryCommit(committerEpoch, didAt(rejoining), [], {
+            authenticator: memoryAuthenticator(committer),
+            external: true,
+          }),
+          // The forgery a publisher holding no key can produce from a frame it observed: the
+          // claimed author is rewritten and the signature still belongs to the original signer.
+          forged: encodeMemoryCommit(committerEpoch, forgeAs, [], {
+            authenticator: memoryAuthenticator(committer),
+            external: true,
+            signerDID: didAt(rejoining),
+          }),
         }),
-        // The forgery a publisher holding no key can produce from a frame it observed: the
-        // claimed author is rewritten and the signature still belongs to the original signer.
-        forged: encodeMemoryCommit(committerEpoch, forgeAs, [], {
-          authenticator: memoryAuthenticator(committer),
-          external: true,
-          signerDID: didAt(rejoining),
-        }),
-      }),
-    }
-  },
-})
+      }
+    },
+  })
 
 testAppOutboxConformance({ label: 'createMemoryAppOutbox', createOutbox: createMemoryAppOutbox })
 const _outboxIsAPort = (outbox: AppOutbox): ConformanceAppOutbox => outbox
@@ -723,32 +774,33 @@ testForkRecoveryConformance({
   createFixture: createForkRecoveryMemoryFixture,
 })
 
+async function createReplacementAdmissionFixture() {
+  const mls = createMemoryGroupMLS({
+    localDID: 'bob',
+    storageID: 'replacement-admission',
+    members: ['alice', 'bob'],
+    recoverySecret: new Uint8Array(32).fill(73),
+  })
+  await mls.persistInitialState()
+  const requestID = 'replacement-admission'
+  const request = await mls.createRecoveryRequest({ requestID })
+  const pending = await mls.applyRecovery({
+    sealed: await mls.sealGroupInfo(request.request),
+    requestID,
+    requestKey: request.requestKey,
+  })
+  if (pending === null || 'renewalRequired' in pending) throw new Error('Missing pending recovery')
+  return {
+    install: (admission: AdmissionContext) =>
+      pending.onAccepted(() => ({ mutationID: requestID, changes: {} }), admission),
+    readable: [mls.epoch()],
+    transition: digestAppliedCommit(pending.candidateIdentity.authenticator),
+    snapshot: () => mls.database().snapshot('replacement-admission'),
+    beforeWrite: (fn: () => void) => mls.database().seam('before-save', fn),
+  }
+}
+
 testReplacementAdmissionConformance({
   label: 'memory group MLS',
-  createFixture: async () => {
-    const mls = createMemoryGroupMLS({
-      localDID: 'bob',
-      storageID: 'replacement-admission',
-      members: ['alice', 'bob'],
-      recoverySecret: new Uint8Array(32).fill(73),
-    })
-    await mls.persistInitialState()
-    const requestID = 'replacement-admission'
-    const request = await mls.createRecoveryRequest({ requestID })
-    const pending = await mls.applyRecovery({
-      sealed: await mls.sealGroupInfo(request.request),
-      requestID,
-      requestKey: request.requestKey,
-    })
-    if (pending === null || 'renewalRequired' in pending)
-      throw new Error('Missing pending recovery')
-    return {
-      install: (admission) =>
-        pending.onAccepted(() => ({ mutationID: requestID, changes: {} }), admission),
-      readable: [mls.epoch()],
-      transition: digestAppliedCommit(pending.candidateIdentity.authenticator),
-      snapshot: () => mls.database().snapshot('replacement-admission'),
-      beforeWrite: (fn) => mls.database().seam('before-save', fn),
-    }
-  },
+  createFixture: createReplacementAdmissionFixture,
 })

@@ -236,3 +236,10 @@ Check stored confirmation before creating MLS and use the same raw-state readabi
 When a restart resumes a confirmed switch, `RegistryPeer.ready` may resolve while `peer()` is null. Hosts migrating to 0.14 poll `status().kind === 'running'` and `peer() !== null` before using the peer. For a specific destination, also check `installedKey()` matches its key.
 
 Unreadable sources stay `pending-app-drain` until ordinary readability returns or the host calls `skipAppDrain({ unknownExtent: true })`. Known topics report `source-unreadable`. An unreadable extent without topics, including uncertified owed rows, exposes `appDrain()?.lastError instanceof AppDrainSourceUnreadableError` (imported from `@kumiai/rpc`). Restore-quarantined sources instead fail with `GroupUnavailableError` reason `restore-pending`, including unknown-extent skip. Complete D2 resync and create a new `RegistryPeer`; the failed coordinator is terminal. Suspended sources reject `dropAppFrame` with `GroupQuiescedError`; use durable `skipAppDrain` instead.
+
+Hosts such as Kubun that supply their own `UnmanagedHandleAccess` must migrate their pending-backed
+access to the eviction submission contract before using 0.14. Compose the exported admission/fence
+helpers and declare the completed methods with `bindEvictionFencing`; obligated callers now reject
+undeclared implementations before persistence and track admission, hook execution and settlement.
+See “A host's own `UnmanagedHandleAccess`” in the mls-rpc README for write-tick fencing, durable clocks,
+rollback and settlement. Run generic GroupMLS conformance in both modes, including own and replacement fixtures.

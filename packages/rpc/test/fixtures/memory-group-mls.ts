@@ -64,6 +64,7 @@ import {
   type ResyncProof,
   validateCaptureHead,
 } from '../../src/recovery-types.js'
+import { removalSubmission } from '../../src/removal.js'
 import { commitTopic } from '../../src/topic.js'
 import { createFakeCrypto, FAKE_BASE_SECRET, fakeEpochSecret } from './fake-crypto.js'
 import { createMemoryHostDatabase, type MemoryHostDatabase, memoryInboundWrite } from './host-db.js'
@@ -2856,7 +2857,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           error.name = 'AdmissionMissingError'
           throw error
         }
-        if ((removed || report.evicted.length !== 0) && admission?.admit(report) === null)
+        const token = removed || report.evicted.length !== 0 ? admission?.admit(report) : undefined
+        if (token === null)
           return {
             applied: false,
             advanced: false,
@@ -2873,8 +2875,23 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
             storageID,
             state,
             write === undefined ? undefined : memoryInboundWrite(write, state),
+            token === undefined || admission === undefined
+              ? undefined
+              : {
+                  fence() {
+                    if (
+                      !admission.validate(token, {
+                        startVersion: () => hostDB.clock(storageID).current(),
+                      })
+                    )
+                      throw new EvictionRefused(report)
+                    if (removed) removalSubmission(admission)?.close?.()
+                  },
+                },
           )
         } catch (error) {
+          if (error instanceof EvictionRefused)
+            return { applied: false, advanced: false, prerequisite: { kind: 'app-drain', report } }
           if (
             !(error instanceof Error) ||
             error.name !== 'StorageOutcomeUnknownError' ||
@@ -2888,6 +2905,8 @@ export function createMemoryGroupMLS(options: MemoryGroupMLSOptions = {}): Memor
           restoreState(committed)
           commits += 1
           return { applied: true, advanced: !removed, epochBefore, epochAfter }
+        } finally {
+          if (token !== undefined) admission?.settled?.(token)
         }
         if (!removed) advance(epochAfter)
         bodies = nextBodies

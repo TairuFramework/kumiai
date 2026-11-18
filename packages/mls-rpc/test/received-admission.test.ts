@@ -40,11 +40,13 @@ import { simpleHandleAccess } from '../src/access.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto } from '../src/crypto.js'
+import { bindEvictionFencing } from '../src/eviction-fencing.js'
 import { SubmissionFenceError } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
   AdmissionMissingError,
   admissionOf,
+  bindAdmissionAccess,
   setAdmission,
 } from '../src/registry/admission-configuration.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
@@ -64,7 +66,10 @@ import {
   testGroupMLSDependencies,
 } from './fixtures/real-group.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
-import { createTransactionalStore } from './fixtures/transactional-access.js'
+import {
+  createTransactionalAccess,
+  createTransactionalStore,
+} from './fixtures/transactional-access.js'
 import { createVersionedGroupPeerWithControlWalk } from './fixtures/versioned-peer.js'
 
 const capturedEpoch = vi.hoisted(() => ({
@@ -760,11 +765,15 @@ for (const mode of ['real-mls', 'double'] as const) {
     testReceivedAdmissionConformance({
       label: `registry / ${mode} / ownership context ${ownership}`,
       createFixture: async () => {
-        const f = await managed(ownership, mode, true)
+        const f = await managed(ownership, mode)
         return {
           obligated: true,
           observePersist: (observe) => f.f.onPhase('finalise', observe),
-          mls: f.mls,
+          mls: {
+            ...f.mls,
+            processCommit: (input: Parameters<typeof f.mls.processCommit>[0]) =>
+              f.mls.processCommit({ ...input, context: { ...f.input.context, ...input.context } }),
+          },
           commit: { commit: f.input.commit, context: {} },
           snapshot: () => f.group.fixture().inspectRows(),
           restart: async () => {
@@ -1187,4 +1196,48 @@ test('portable persist resolving without its fence fails through persist rollbac
   expect(admission.validate).not.toHaveBeenCalled()
   expect(encodeClientState(f.member.handle.state)).toEqual(before)
   expect(f.store.snapshot()).toEqual(beforeRows)
+})
+
+test('custom received access that skips fencing is refused before persistence', async () => {
+  const f = await portable(true)
+  const mutate = vi.fn()
+  const access = {
+    ...f.access,
+    mutate: new Proxy(f.access.mutate, {
+      apply(target, receiver, args) {
+        mutate()
+        return Reflect.apply(target, receiver, args)
+      },
+    }),
+  }
+  bindAdmissionAccess(access, { mode: 'portable-obligated', lifecycleGeneration: 0 })
+  const mls = createGroupMLS({
+    ...testGroupMLSDependencies(access, f.store.control),
+    identity: f.member.identity,
+    entrySlot: f.member.slot,
+  })
+  const before = f.store.snapshot()
+  await expect(
+    mls.processCommit({ commit: f.commit, context: {}, admission: admitting() }),
+  ).rejects.toMatchObject({ name: 'SubmissionFenceError' })
+  expect(mutate).not.toHaveBeenCalled()
+  expect(f.store.snapshot()).toEqual(before)
+})
+
+test('compliant custom received access runs and settles the exported submission hook', async () => {
+  const f = await portable(true)
+  const host = await createTransactionalAccess(f.member, f.store)
+  const access = bindEvictionFencing(host.access)
+  bindAdmissionAccess(access, { mode: 'portable-obligated', lifecycleGeneration: 0 })
+  const mls = createGroupMLS({
+    ...testGroupMLSDependencies(access, f.store.control),
+    identity: f.member.identity,
+    entrySlot: f.member.slot,
+  })
+  const admission = { ...admitting(), validate: vi.fn(() => true), settled: vi.fn() }
+  expect(await mls.processCommit({ commit: f.commit, context: {}, admission })).toMatchObject({
+    applied: true,
+  })
+  expect(admission.validate).toHaveBeenCalledTimes(1)
+  expect(admission.settled).toHaveBeenCalledTimes(1)
 })

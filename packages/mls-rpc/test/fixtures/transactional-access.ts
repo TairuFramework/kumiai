@@ -32,12 +32,17 @@ import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../s
 import { retainsKnownEffects } from '../../src/access.js'
 import type { SaveControlBuild } from '../../src/control-build.js'
 import { controlCompatible } from '../../src/control-compat.js'
-import { decodeControlJournal, ownCommitTransition } from '../../src/control-journal.js'
+import { decodeControlJournal } from '../../src/control-journal.js'
 import type { GroupCryptoParams } from '../../src/crypto.js'
-import { admitHandleEviction } from '../../src/eviction-report.js'
+import {
+  admitHandleEviction,
+  bindEvictionFencing,
+  ownCommitTransition,
+  runSubmitHooks,
+  settleEvictionSubmission,
+} from '../../src/index.js'
 import { sameStoredValue } from '../../src/memory-incarnation-stores.js'
 import { DisplacedGroupHandleError } from '../../src/persistence-errors.js'
-import { runSubmitHooks } from '../../src/submit-hooks.js'
 import type { RealMember } from './real-group.js'
 import { registryHandle } from './registry-welcome.js'
 import { MemoryControlHandle, restoreMemoryControlHandle } from './sealed-memory-mls.js'
@@ -662,23 +667,30 @@ export async function createTransactionalAccess(
           removal: installed.state.groupActiveState.kind === 'removedFromGroup',
           admission,
         })
-        await store.save(
-          row.revision,
-          encodeClientState(installed.state),
-          installed.ledgerTokens,
-          undefined,
-          write,
-          () =>
-            runSubmitHooks(submit === undefined ? [] : [submit], {
-              startVersion(groupID) {
-                if (groupID !== key.groupID) throw new Error('Transaction group mismatch')
-                return Reflect.get(store, durableClockOf).current()
-              },
-            }),
-          own
-            ? ownCommitTransition(write)
-            : digestAppliedCommit(installed.state.keySchedule.epochAuthenticator),
-        )
+        let committed = false
+        try {
+          await store.save(
+            row.revision,
+            encodeClientState(installed.state),
+            installed.ledgerTokens,
+            undefined,
+            write,
+            () =>
+              runSubmitHooks(submit === undefined ? [] : [submit], {
+                startVersion(groupID) {
+                  if (groupID !== key.groupID) throw new Error('Transaction group mismatch')
+                  return Reflect.get(store, durableClockOf).current()
+                },
+              }),
+            own
+              ? ownCommitTransition(write)
+              : digestAppliedCommit(installed.state.keySchedule.epochAuthenticator),
+          )
+          committed = true
+        } finally {
+          if (submit !== undefined)
+            settleEvictionSubmission(submit, committed ? 'committed' : 'rolled-back')
+        }
         publish(installed, row.revision + 1)
         next.confirmAdopted()
       }),
@@ -716,7 +728,7 @@ export async function createTransactionalAccess(
 
   const clock = Reflect.get(store, durableClockOf)
   return {
-    access: bindDurableClock(clock, access),
+    access: bindEvictionFencing(bindDurableClock(clock, access)),
     pending: bindDurableClock(clock, {
       ...store.drain,
       abandon: (input) => store.abandon(input),

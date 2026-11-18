@@ -13,8 +13,12 @@ import type { HandleAccess, UnmanagedControlHandleAccess } from './access.js'
 import { controlCompatible } from './control-compat.js'
 import { decodeControlJournal } from './control-journal.js'
 import { propagateDurableClock } from './durable-clock.js'
+import { requireEvictionFencing } from './eviction-fencing.js'
+import { handleEvicts } from './eviction-report.js'
 import { sameStoredValue } from './memory-incarnation-stores.js'
+import { admissionAccess } from './registry/admission-configuration.js'
 import { controlCommands } from './registry/source-control-commands.js'
+import { trackEvictionAdmission } from './submission-tracker.js'
 import { assertNotTerminal } from './terminal-admission.js'
 
 type StandaloneAdoptionParams = {
@@ -47,6 +51,7 @@ export function createControlAdoptionPort(
 function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): ControlAdoptionPort {
   return {
     async adopt(bytes, expected, write, admission) {
+      requireEvictionFencing(params.access, 'replace')
       const held = await params.access.readControl(async (scope) =>
         controlSafetyHeld(await scope.loadControl(params.control)),
       )
@@ -78,6 +83,8 @@ function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): Control
       }))
       const lastMutation = await params.control.lastMutation()
       let result: 'installed' | 'noop' | 'moved' = 'moved'
+      let evicts = false
+      const tracker = trackEvictionAdmission(admission)
       try {
         await params.access.replace(
           candidate,
@@ -133,11 +140,16 @@ function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): Control
               throw new SavedControlCompatibilityError(
                 'Recognised own occurrence has an incompatible saved candidate',
               )
+            evicts = handleEvicts(current, candidate, 'own')
             result = 'installed'
             return true
           },
-          admission,
+          admissionAccess(params.access).mode === 'portable-obligated'
+            ? tracker.admission
+            : admission,
         )
+        if (evicts && admissionAccess(params.access).mode === 'portable-obligated')
+          tracker.assertComplete()
       } catch (error) {
         if (error instanceof EvictionRefused)
           return {
@@ -151,6 +163,8 @@ function createStandaloneAdoptionPort(params: StandaloneAdoptionParams): Control
         )
           return 'moved'
         throw error
+      } finally {
+        tracker.settle()
       }
       return result
     },

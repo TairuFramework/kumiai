@@ -1,14 +1,7 @@
 import { encodeClientState, restoreGroup } from '@kumiai/mls'
 import type { AdmissionContext, AnchorSlot } from '@kumiai/rpc'
+import { controlBatch, digestAppliedCommit } from '@kumiai/rpc'
 import {
-  asLogPosition,
-  bindDurableClock,
-  controlBatch,
-  digestAppliedCommit,
-  durableClockOf,
-} from '@kumiai/rpc'
-import {
-  createPendingDrainDouble,
   testOwnAdmissionConformance,
   testReplacementAdmissionConformance,
 } from '@kumiai/rpc-conformance'
@@ -22,7 +15,6 @@ import {
   encodeControlJournal,
   ownCommitTransition,
 } from '../src/control-journal.js'
-import { createGroupCrypto } from '../src/crypto.js'
 import { createGroupMLS } from '../src/mls.js'
 import { admissionOf, bindAdmissionAccess } from '../src/registry/admission-configuration.js'
 import {
@@ -32,16 +24,11 @@ import {
 import { managedOwnAdmissionFixture, ownAdmissionFixture } from './fixtures/own-admission.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { portAccess } from './fixtures/port-group.js'
-import {
-  createRealGroup,
-  persistedTestAccess,
-  testGroupMLSDependencies,
-} from './fixtures/real-group.js'
+import { persistedTestAccess, testGroupMLSDependencies } from './fixtures/real-group.js'
 import { createRegistryCryptoGroup } from './fixtures/registry-crypto.js'
-import { registryHandle } from './fixtures/registry-welcome.js'
+import { replacement } from './fixtures/replacement-admission.js'
 import { createSealedControlAccess } from './fixtures/sealed-control-access.js'
 import { restoreMemoryControlHandle } from './fixtures/sealed-memory-mls.js'
-import { createTransactionalStore } from './fixtures/transactional-access.js'
 
 const admitting = (): AdmissionContext => ({
   admit: (report) => ({
@@ -88,121 +75,6 @@ for (const kind of ['simple', 'transactional'] as const) {
       expect.objectContaining({ toEpoch: f.candidateEpoch }),
     )
   })
-}
-
-async function replacement(mode: 'real-mls' | 'double' = 'real-mls') {
-  const group = await createRealGroup(2, crypto.randomUUID())
-  const member = group.members[0]
-  const responder = group.members[1]
-  if (member === undefined || responder === undefined) throw new Error('Missing recovery members')
-  for (const current of [member, responder])
-    current.handle = await registryHandle({
-      mode,
-      handle: current.handle,
-      options: { resolveLedgerEntries: current.slot.resolve },
-    })
-  const store = createTransactionalStore(member.handle)
-  const access = portAccess(
-    persistedTestAccess(
-      {
-        handle: () => member.handle,
-        adopt: (next) => {
-          member.handle = next
-        },
-      },
-      store,
-    ),
-    mode,
-  )
-  createGroupCrypto({
-    access,
-    pending: bindDurableClock(Reflect.get(access, durableClockOf), {
-      ...createPendingDrainDouble(),
-      list: async () => [],
-      complete: async () => {},
-      persistOpened: async () => {},
-    }),
-  })
-  const mls = createGroupMLS({
-    ...testGroupMLSDependencies(access, store.control),
-    identity: member.identity,
-    entrySlot: member.slot,
-  })
-  const other = createGroupMLS({
-    ...testGroupMLSDependencies(
-      persistedTestAccess({
-        handle: () => responder.handle,
-        adopt: (next) => {
-          responder.handle = next
-        },
-      }),
-    ),
-    identity: responder.identity,
-    entrySlot: responder.slot,
-  })
-  const requestID = crypto.randomUUID()
-  const { request, requestKey } = await mls.createRecoveryRequest({ requestID })
-  const pending = await mls.applyRecovery({
-    sealed: await other.sealGroupInfo(request),
-    requestID,
-    requestKey,
-  })
-  if (pending === null || 'renewalRequired' in pending) throw new Error('Missing recovery')
-  const source = (await store.readEvidence()).source
-  if (source.identity === null) throw new Error('Missing recovery source')
-  await store.control.apply(
-    {
-      putRejoin: {
-        id: requestID,
-        stage: 'confirmed',
-        publishID: requestID,
-        expectedHead: null,
-        payload: pending.commit,
-        payloadDigest: digestAppliedCommit(pending.commit),
-        requestID,
-        request,
-        requestKey,
-        candidate: pending.serialize(),
-        candidateIdentity: pending.candidateIdentity,
-        source: {
-          key: source.key,
-          epoch: source.identity.epoch,
-          authenticator: source.identity.authenticator,
-          head: null,
-        },
-        digest: digestAppliedCommit(pending.commit),
-        epochAfter: pending.epoch,
-        ledgerBefore: member.handle.ledgerTokens,
-        conflictEpoch: null,
-        position: asLogPosition('confirmed-recovery'),
-        verdict: new Uint8Array([1]),
-      },
-    },
-    crypto.randomUUID(),
-  )
-  const readable = [
-    ...new Set([
-      Number(member.handle.epoch),
-      ...[...member.handle.state.historicalReceiverData.keys()].map(Number),
-    ]),
-  ].sort((a, b) => a - b)
-  const install = (admission?: AdmissionContext) =>
-    pending.onAccepted(
-      () => ({ mutationID: requestID, changes: { deleteRejoin: true } }),
-      admission,
-    )
-  return {
-    pending,
-    mls,
-    store,
-    install,
-    readable,
-    transition: digestAppliedCommit(pending.candidateIdentity.authenticator),
-    snapshot: async () => structuredClone(store.snapshot()),
-    beforeWrite: (fn: () => void) => {
-      store.beforeWrite = fn
-    },
-  }
 }
 
 for (const mode of ['real-mls', 'double'] as const)

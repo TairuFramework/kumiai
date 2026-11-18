@@ -82,6 +82,7 @@ export {
   type ControlJournal,
   decodeControlJournal,
   encodeControlJournal,
+  ownCommitTransition,
 } from './control-journal.js'
 export { createControlValidationPort } from './control-validation.js'
 export type { DeriveEntryKeyParams, OpenEntriesParams, SealEntriesParams } from './crypto.js'
@@ -94,6 +95,13 @@ export {
   sealEntries,
 } from './crypto.js'
 export { groupDurableVersion } from './durable-clock.js'
+export { bindEvictionFencing } from './eviction-fencing.js'
+export {
+  admitHandleEviction,
+  bindEvictionSubmission,
+  captureEvictionReport,
+  settleEvictionSubmission,
+} from './eviction-report.js'
 export { createGroupBatchScheduler } from './group-batch.js'
 export { bindGroupBatchOptions, groupBatchFor } from './group-batch-binding.js'
 export { createHandlerCompletion, handlerCompletionForEntry } from './handler-completion.js'
@@ -268,3 +276,4 @@ export {
   type ManualRecovery,
   type RecoveryTarget,
 } from './safety.js'
+export { runSubmitHooks } from './submit-hooks.js'
