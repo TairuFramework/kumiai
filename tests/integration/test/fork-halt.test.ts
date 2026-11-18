@@ -8,6 +8,7 @@ import {
   HANDSHAKE_KIND,
   SendNotAdmissibleError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { bareTestHandle } from '../../../packages/mls-rpc/test/fixtures/real-group.js'
@@ -235,8 +236,8 @@ test.each(['commit', 'rollback'] as const)(
     const fault = f.registry.armNextWorkFault('pending')
     const apply = f.member.control.apply.bind(f.member.control)
     const writes = vi.spyOn(f.member.control, 'apply')
-    const retryEntered = Promise.withResolvers<void>()
-    const retryRelease = Promise.withResolvers<void>()
+    const retryEntered = defer<void>()
+    const retryRelease = defer<void>()
     let attempts = 0
     writes.mockImplementation(async (changes, mutationID) => {
       if (changes.forkHalt !== undefined && ++attempts === 2) {

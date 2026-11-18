@@ -1,5 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { forkEventID, recoveryUnavailableEventID, type SafetyHold } from '../src/control/safety.js'
@@ -187,7 +188,7 @@ test.each(['suspended', 'failed'] as const)(
     const hub = new FakeHub()
     const mls = createMemoryGroupMLS({ localDID: 'alice', recoverySecret: secret })
     const load = mls.control().load
-    const release = Promise.withResolvers<void>()
+    const release = defer<void>()
     const error = new Error('initial safety load failed')
     const control = {
       ...mls.control(),
@@ -232,8 +233,8 @@ test('reauthorize throws before ready after persisted safety latches', async () 
   const hub = new FakeHub()
   const mls = createMemoryGroupMLS({ localDID: 'alice', recoverySecret: secret })
   await persist(mls.control(), 'fork-halted')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let restoring = false
   const crypto = createFakeCrypto({
     durableClock: Reflect.get(mls, Symbol.for('@kumiai/rpc/durableClock')),
@@ -289,7 +290,7 @@ test.each(['enqueue', 'request', 'gather', 'to', 'resync'] as const)(
         return apply(changes, mutationID)
       },
     }
-    const release = Promise.withResolvers<void>()
+    const release = defer<void>()
     const crypto = createFakeCrypto({
       durableClock: Reflect.get(mls, Symbol.for('@kumiai/rpc/durableClock')),
       localDID: 'alice',
@@ -387,8 +388,8 @@ test('a halt discovered by the startup pull stops later runtime stages', async (
   await member.peer.drained()
   const fetch = hub.fetchTopic.bind(hub)
   let again: TestPeer | undefined
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
     if (params.topicID === commitTopic(secret)) {
       entered.resolve()

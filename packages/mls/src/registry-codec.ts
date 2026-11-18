@@ -81,7 +81,9 @@ function isDeviceRecord(value: unknown): value is DeviceRecord {
   return (
     isObject(value) &&
     Reflect.ownKeys(value).every((key) =>
-      ['controller', 'status', 'label', 'proofRef', 'reason', 'cascadedFrom'].includes(key as string),
+      ['controller', 'status', 'label', 'proofRef', 'reason', 'cascadedFrom'].includes(
+        key as string,
+      ),
     ) &&
     typeof value.controller === 'string' &&
     (value.status === 'active' || value.status === 'revoked') &&

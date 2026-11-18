@@ -11,6 +11,7 @@ import {
   PeerRemovedError,
   type SendAdmission,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createControlAdoptionPort } from '../src/control-adoption.js'
@@ -244,8 +245,8 @@ test.each(['load', 'validated', 'captured', 'boundary'] as const)(
 
 test('adoption rechecks terminal admission after its safety read before restore', async () => {
   const f = await controlAdoptionFixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let terminal = false
   const restore = vi.fn(f.restoreCandidate)
   const port = createControlAdoptionPort({
@@ -287,8 +288,8 @@ test.each(['restore', 'seal'] as const)(
     const group = await createRealGroup(1, 'terminal-capture')
     const member = group.members[0]
     if (member === undefined) throw new Error('Missing capture member')
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let admission: SendAdmission = { epoch: Number(member.handle.epoch), admissible: true }
     const base = testHandleAccess({ handle: () => member.handle, adopt: () => {} })
     const pause = async () => {

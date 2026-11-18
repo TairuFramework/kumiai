@@ -18,6 +18,7 @@ import {
   type GroupHandlerMetadata,
   protocolTopic,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { sealDeliveredEntries } from '../../../packages/mls-rpc/test/fixtures/delivered-entries.js'
@@ -621,7 +622,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
 
       // Nothing reached Carol: she was never online, and a subscription back-fills nothing.
       const carolPosted: Array<unknown> = []
-      const delivered = Promise.withResolvers<void>()
+      const delivered = defer<void>()
 
       // --- Carol comes back. Her handle is still at epoch 2. ---------------------------------
       expect(carolHandle.epoch).toBe(2n)
@@ -818,7 +819,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       })
 
       const seen: Array<unknown> = []
-      let delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+      let delivered = defer<NonNullable<GroupHandlerMetadata['frame']>>()
       const handlers = {
         'chat/posted': (ctx: { data: unknown } & GroupHandlerMetadata) => {
           if (ctx.frame === undefined) throw new Error('Missing durable frame')
@@ -865,7 +866,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       await flush()
 
       const restoredHandle = await restoreMemberHandle(bob, bobSlot)
-      delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+      delivered = defer<NonNullable<GroupHandlerMetadata['frame']>>()
       bob = makeMember({
         hub,
         identity: bobID,
@@ -882,7 +883,7 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       expect(seen).toEqual([{ text: 'before restart' }, { text: 'while away' }])
 
       // And a frame published after he is back is delivered live.
-      delivered = Promise.withResolvers<NonNullable<GroupHandlerMetadata['frame']>>()
+      delivered = defer<NonNullable<GroupHandlerMetadata['frame']>>()
       await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'after restart' } })
       await waitForDelivery([
         { text: 'before restart' },
@@ -1063,8 +1064,8 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
 
     await alice.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'at epoch one' } })
     const seen: Array<unknown> = []
-    const firstDelivery = Promise.withResolvers<void>()
-    const walkSuspended = Promise.withResolvers<void>()
+    const firstDelivery = defer<void>()
+    const walkSuspended = defer<void>()
     const abandoned = new Promise<never>(() => {})
     let crashOnDelivery = true
     const deliveries: Array<GroupHandlerMetadata & { data: unknown }> = []

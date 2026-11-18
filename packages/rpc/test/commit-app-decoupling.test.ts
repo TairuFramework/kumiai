@@ -1,5 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import type { HubFetchTopicParams, HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -81,8 +82,8 @@ function track<T>(task: Promise<T>): Promise<T> {
 }
 
 function gate() {
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   releases.push(release.resolve)
   return { entered, release }
 }
@@ -403,7 +404,7 @@ describe('app work leaves the commit queue', () => {
 
   test('a live arrival invalidates a commit snapshot already being fetched', async () => {
     const seen: Array<string> = []
-    const outcome = Promise.withResolvers<'stalled' | 'skipped'>()
+    const outcome = defer<'stalled' | 'skipped'>()
     const f = await setup({
       handlers: {
         'chat/posted': ({ data }: { data: { text: string } }) => void seen.push(data.text),

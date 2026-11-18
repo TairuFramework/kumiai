@@ -32,6 +32,7 @@ import {
   type Outcome,
   type StoredRejoinRecord,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { UnmanagedControlHandleAccess } from '../src/access.js'
@@ -795,8 +796,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       'restart after durable apply replays one %s loss without rebuilding',
       async (kind) => {
         const h = await setup(mode, kind)
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         try {
           h.afterApply(async () => {
             entered.resolve()

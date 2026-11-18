@@ -1,5 +1,6 @@
 import * as mls from '@kumiai/mls'
 import { GroupHandle, nobleCryptoProvider } from '@kumiai/mls'
+import { defer } from '@sozai/async'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import type { HandleAccess } from '../src/access.js'
@@ -327,8 +328,8 @@ test.each(['suite', 'sign'] as const)(
     const f = await setup()
     const source = registrySourceExecutor(f.fixture.registry)
     const binding = captureSourceBinding(source.executor, f.key)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const original = nobleCryptoProvider.getCiphersuiteImpl.bind(nobleCryptoProvider)
     let signs = 0
     const provider = vi
@@ -452,8 +453,8 @@ test('checkpoint signing enters the shared source scheduler', async () => {
   const coordinator = coordinatorBinding(f.fixture.device.groups)
   if (coordinator === null) throw new Error('Missing coordinator')
   const scheduler = groupBatchFor(coordinator, f.key.groupID)
-  const release = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
+  const release = defer<void>()
+  const entered = defer<void>()
   const active = scheduler.schedule({
     source: 'paused-open',
     kind: 'open',

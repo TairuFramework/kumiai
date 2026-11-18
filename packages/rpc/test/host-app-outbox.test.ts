@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { expect, test } from 'vitest'
 
 import type { AppOutboxEntry } from '../src/app-outbox.js'
@@ -50,8 +51,8 @@ async function setup() {
       obligation: await outbox.loadSettlement(0),
     }
   }
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   db.seam('before-apply', async () => {
     entered.resolve()
     await release.promise

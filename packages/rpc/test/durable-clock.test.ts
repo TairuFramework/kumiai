@@ -1,5 +1,6 @@
 import { createMemorySourceWire, createVersionedDoubles } from '@kumiai/rpc-conformance'
 import { peerDurableWriterKeys, versionedPeerParams } from '@kumiai/rpc-conformance/testing'
+import { defer } from '@sozai/async'
 import { expect, expectTypeOf, test } from 'vitest'
 
 import { legacyMigrationFixture } from '../../rpc-conformance/src/control-migration.js'
@@ -403,7 +404,7 @@ test('versioned double brands are non-enumerable and preserve existing owners', 
 })
 
 test('an unresolved double writer cannot leave a stable admission clock after committing', async () => {
-  const released = Promise.withResolvers<void>()
+  const released = defer<void>()
   let committed = false
   const params = versionedPeerParams({
     crypto: { pending: {} },

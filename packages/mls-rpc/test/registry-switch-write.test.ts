@@ -19,6 +19,7 @@ import {
   verifyRecoveryRequest,
 } from '@kumiai/mls'
 import { asLogPosition, type SourceBinding, type StagedAdoption } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { createCommit, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -47,7 +48,6 @@ import * as recoveryEntry from '../src/registry/source-recovery-commands.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
 import { verifyRegistryResync } from '../src/registry/verdict.js'
-import { deferred } from '../src/runtime.js'
 import { registryLeaseSnapshot } from '../src/testing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
@@ -1584,8 +1584,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('suspended retirement hook runs after release while the switch commits', async () => {
       const s = await setup(mode)
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       try {
         const access = await s.owner.access(groupID)
         await vi.waitFor(() => expect(registryLeaseSnapshot(access)).not.toBeNull())

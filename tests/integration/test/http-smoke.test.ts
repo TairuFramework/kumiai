@@ -16,6 +16,7 @@ import {
   recoveryUnavailableEventID,
   SendNotAdmissibleError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { createDeterministicAtRestCodec } from '../../../packages/mls-rpc/test/fixtures/at-rest.js'
@@ -504,8 +505,8 @@ test('rotation advances every member and keeps durable delivery', async () => {
 })
 
 test('host fork report halts sends over HTTP', async () => {
-  const opened = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const opened = defer<void>()
+  const release = defer<void>()
   onTestFinished(() => release.resolve())
   const { inviter, joiner, member } = await setup(
     {},
@@ -922,8 +923,8 @@ test('concurrent starts and sends share one initialization and wait for readines
   const { inviter } = await setup()
   const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
   if (original == null) throw new Error('Missing public registry peer implementation')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let constructions = 0
   const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementation(async (params) => {
     constructions++
@@ -1099,8 +1100,8 @@ test('disposal joins initialization before disposing the registry', async () => 
   const { inviter } = await setup()
   const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
   if (original == null) throw new Error('Missing public registry peer implementation')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const order: Array<string> = []
   const factory = vi.spyOn(mlsRPC, 'createRegistryPeer').mockImplementationOnce(async (params) => {
     const owner = await original(params)
@@ -1138,9 +1139,9 @@ for (const constructedDuringShutdown of [false, true]) {
     const { inviter } = await setup()
     const original = vi.mocked(mlsRPC.createRegistryPeer).getMockImplementation()
     if (original == null) throw new Error('Missing public registry peer implementation')
-    const constructed = Promise.withResolvers<void>()
-    const returnOwner = Promise.withResolvers<void>()
-    const pendingReady = Promise.withResolvers<void>()
+    const constructed = defer<void>()
+    const returnOwner = defer<void>()
+    const pendingReady = defer<void>()
     let readinessSettled = false
     let stopOwner: (() => void) | undefined
     let ownerDisposed = false
@@ -1462,7 +1463,7 @@ test('lost local state resyncs from retained trust over HTTP after explicit unkn
 test('hub outage retries identical bytes in process', async () => {
   let gateFor: string | undefined
   let gated = false
-  const release = Promise.withResolvers<void>()
+  const release = defer<void>()
   onTestFinished(() => release.resolve())
   const { attempts, failures } = observePublications({
     beforePublish: async ({ senderDID }) => {

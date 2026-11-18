@@ -418,7 +418,7 @@ test('peer backs off invalid full control pages and resets only after a valid pa
 
 test('peer keeps exactly one active control fetch across repeated wakeups', async () => {
   const s = await setup()
-  const pending = Promise.withResolvers<void>()
+  const pending = defer<void>()
   let active = 0
   let maxActive = 0
   let calls = 0
@@ -462,7 +462,7 @@ test.each(['resolve', 'reject'] as const)(
     const s = await setup()
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      const pending = Promise.withResolvers<void>()
+      const pending = defer<void>()
       let calls = 0
       s.fetch.mockImplementation(async ({ topicID }) => {
         if (topicID !== s.topicID) return { messages: [], head: null, oldest: null, gap: false }

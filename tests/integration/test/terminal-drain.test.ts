@@ -12,6 +12,7 @@ import {
   PeerRemovedError,
   protocolTopic,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { createHandlerCompletion } from '../../../packages/mls-rpc/src/handler-completion.js'
@@ -82,8 +83,8 @@ test('abandon releases a real MLS revoke blocked on an application submission', 
   const recipient = group.members[0]
   if (recipient === undefined) throw new Error('Missing recipient')
   const wire = createWireHub()
-  const release = Promise.withResolvers<void>()
-  const submitting = Promise.withResolvers<void>()
+  const release = defer<void>()
+  const submitting = defer<void>()
   let topicID: string | undefined
   let controlHandoffs = 0
   let appAcceptances = 0
@@ -166,7 +167,7 @@ test('terminal restart retains the outbox until real MLS plaintext delivery comp
     entrySlot: recipient.slot,
     durablePending: true,
   })
-  const handler = Promise.withResolvers<void>()
+  const handler = defer<void>()
   let again: Member | undefined
   try {
     await Promise.all([alice.peer.replay(), bob.peer.replay()])

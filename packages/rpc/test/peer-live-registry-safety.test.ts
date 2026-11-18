@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -172,8 +173,8 @@ test.each(reasons)(
       recoverySecret: secret,
       epoch: 1,
     })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const fetch = hub.fetchTopic.bind(hub)
     vi.spyOn(hub, 'fetchTopic').mockImplementationOnce(async (params) => {
       const result = await fetch(params)
@@ -232,8 +233,8 @@ test.each(reasons)(
     const hub = new FakeHub()
     const { alice, source } = member(hub)
     await alice.peer.replay()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const wrap = alice.crypto.wrap.bind(alice.crypto)
     vi.spyOn(alice.crypto, 'wrap').mockImplementationOnce(async (...args) => {
       const sealed = await wrap(...args)
@@ -293,8 +294,8 @@ test.each(reasons)(
           aad: encodeAppAAD({ topicID, intent: 'log' }),
         }),
       })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const open = alice.crypto.unwrap.bind(alice.crypto)
     const unwrap = vi.spyOn(alice.crypto, 'unwrap').mockImplementation(async (...args) => {
       const result = await open(...args)
@@ -328,8 +329,8 @@ test.each(reasons.flatMap((reason) => ['group', 'ledger'].map((kind) => [reason,
       recoverySecret: secret,
     })
     const { request } = await bob.createRecoveryRequest({ requestID: 'suspended-reply' })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const method = kind === 'group' ? 'sealGroupInfo' : 'sealLedger'
     const seal = alice.mls[method].bind(alice.mls)
     vi.spyOn(alice.mls, method).mockImplementation(async (request: Uint8Array) => {

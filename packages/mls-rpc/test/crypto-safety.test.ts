@@ -5,11 +5,11 @@ import {
   type SendAdmission,
 } from '@kumiai/rpc'
 import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { UnmanagedHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
-import { deferred } from '../src/runtime.js'
 import { createRealGroup, testHandleAccess } from './fixtures/real-group.js'
 
 const frame = {
@@ -125,8 +125,8 @@ for (const reason of ['fork-halted', 'recovery-unavailable'] as const) {
     })
     test.each(boundaries)('queued %s rechecks before crypto', async (boundary) => {
       const f = await fixture()
-      const started = deferred<void>()
-      const release = deferred<void>()
+      const started = defer<void>()
+      const release = defer<void>()
       const blocking = f.base.read(async () => {
         started.resolve()
         await release.promise
@@ -159,8 +159,8 @@ test.each(boundaries)(
   'queued %s refuses terminal admission before raw crypto',
   async (boundary) => {
     const f = await fixture()
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const read = f.access.read
     const mutate = f.access.mutate
     const open = f.access.open

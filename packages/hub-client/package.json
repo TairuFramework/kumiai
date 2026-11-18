@@ -40,6 +40,7 @@
     "@kumiai/hub-tunnel": "workspace:^",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
+    "@sozai/async": "catalog:",
     "@sozai/codec": "catalog:",
     "@sozai/runtime": "catalog:",
     "@sozai/stream": "catalog:"

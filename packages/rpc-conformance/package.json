@@ -35,6 +35,7 @@
     "test:types": "tsc --noEmit --skipLibCheck -p tsconfig.test.json"
   },
   "dependencies": {
+    "@sozai/async": "catalog:",
     "ts-mls": "catalog:"
   },
   "devDependencies": {

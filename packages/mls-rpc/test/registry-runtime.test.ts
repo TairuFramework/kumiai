@@ -12,6 +12,7 @@ import {
   recoveryUnavailableEventID,
   type SafetyHold,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -26,7 +27,6 @@ import { createRegistryRuntime } from '../src/registry/runtime.js'
 import { publicRuntimeFacts } from '../src/registry/runtime-facts.js'
 import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
-import { deferred } from '../src/runtime.js'
 import { gateRegistryMaintenance } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
@@ -519,7 +519,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const fixture = await create()
       try {
         const access = await registry(fixture).access(groupID)
-        const read = deferred<void>()
+        const read = defer<void>()
         access.runtime.onEpochChanged(() => {
           void fixture.device.groups.load(groupID).then(() => read.resolve(), read.reject)
         })
@@ -534,7 +534,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('slow rejecting and throwing listeners do not delay commits or FIFO notifications', async () => {
       const fixture = await create()
-      const pending = deferred<void>()
+      const pending = defer<void>()
       try {
         const access = await registry(fixture).access(groupID)
         const order: Array<string> = []

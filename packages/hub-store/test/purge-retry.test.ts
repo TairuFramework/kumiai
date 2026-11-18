@@ -1,5 +1,6 @@
 import type { Kysely } from '@hozon/db'
 import type { HubStoreEvents } from '@kumiai/hub-protocol'
+import { defer } from '@sozai/async'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
@@ -66,8 +67,8 @@ describe('SQLite purge retries', () => {
   })
 
   test('retention increase before retry preserves frames and deliveries without a removal event', async () => {
-    const reached = Promise.withResolvers<void>()
-    const released = Promise.withResolvers<void>()
+    const reached = defer<void>()
+    const released = defer<void>()
     let attempts = 0
     const f = await createFixture(async () => {
       attempts++

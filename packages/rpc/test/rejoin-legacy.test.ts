@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { digestAppliedCommit } from '../src/classify.js'
@@ -290,8 +291,8 @@ test('destination bounded commit walks wait for a complete ledger', async () => 
 
 test('disposal during source completion emits no bootstrap notice', async () => {
   const s = await setup()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const readSource = s.source.mls.readRecoverySource.bind(s.source.mls)
   vi.spyOn(s.source.mls, 'readRecoverySource').mockImplementation(async () => ({
     ...(await readSource()),

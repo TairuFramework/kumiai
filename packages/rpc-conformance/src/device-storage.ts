@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -32,14 +33,8 @@ export function testDeviceStorageConformance<TTx extends ConformanceGroupTransac
               ...(ownershipContext === undefined ? {} : { ownershipContext: ownershipContext() }),
             })
             const { device } = fixture.ports
-            let enter!: () => void
-            const entered = new Promise<void>((resolve) => {
-              enter = resolve
-            })
-            let release!: () => void
-            const released = new Promise<void>((resolve) => {
-              release = resolve
-            })
+            const { promise: entered, resolve: enter } = defer<void>()
+            const { promise: released, resolve: release } = defer<void>()
             let outcome: PromiseSettledResult<unknown> | undefined
             let nested: Promise<void> | undefined
             let transition: Promise<void> | undefined

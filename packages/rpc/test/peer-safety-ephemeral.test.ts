@@ -2,6 +2,7 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { encodeFrame } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -70,8 +71,8 @@ test.each(
   reasons.flatMap((reason) => ['broadcast', 'directed'].map((path) => [reason, path] as const)),
 )('directed and broadcast handoffs recheck (%s, %s)', async (reason, path) => {
   const { hub, member } = await fixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const wrap = member.crypto.wrap.bind(member.crypto)
   vi.spyOn(member.crypto, 'wrap').mockImplementation(async (...args) => {
     const bytes = await wrap(...args)
@@ -192,8 +193,8 @@ test.each(reasons)('unrouted NACK handoff rechecks after sealing (%s)', async (r
   const mux = createHubMux({ sourceWire: createMemorySourceWire(), hub, localDID: 'bob' })
   let safety: SafetyHold = null
   let receive: ((message: OpenedInbound) => void) | undefined
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const responder = createUnroutedTagResponder({
     mux,
     localDID: 'bob',
@@ -243,8 +244,8 @@ test.each(
 )(
   'already opened handler completes but its new reply is suppressed (%s, %s)',
   async (reason, path) => {
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const completed = vi.fn()
     const { hub, member } = await fixture({
       'chat/echo': async () => {
@@ -281,7 +282,7 @@ test.each(reasons)('gather callbacks cannot send after halt (%s)', async (reason
   })
   peers.push(alice)
   await alice.peer.replay()
-  const result = Promise.withResolvers<unknown>()
+  const result = defer<unknown>()
   let wrapsAfterLatch = -1
   await member.peer.protocol('chat').gather('chat/echo', {
     param: {},
@@ -322,8 +323,8 @@ test.each(
   ),
 )('automatic reply handoffs recheck after wrap (%s, %s)', async (reason, path) => {
   const crypto = createFakeCrypto({ localDID: 'bob' })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const wrap = crypto.wrap.bind(crypto)
   vi.spyOn(crypto, 'wrap').mockImplementation(async (...args) => {
     const sealed = await wrap(...args)

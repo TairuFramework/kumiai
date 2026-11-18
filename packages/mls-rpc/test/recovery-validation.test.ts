@@ -1,5 +1,6 @@
 import * as Mls from '@kumiai/mls'
 import { PeerRemovedError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
@@ -7,7 +8,6 @@ import * as Codec from '../src/recovery-codec.js'
 import { decodeRecoveryRecord } from '../src/recovery-record.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
-import { deferred } from '../src/runtime.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createRegistryFixture } from './fixtures/registry.js'
 import { flushReady } from './fixtures/source-executor.js'
@@ -160,8 +160,8 @@ test('branch abandonment is an owned recovery command', async () => {
   const actual = Mls.authenticateRecoveryReply
   const auth = vi.spyOn(Mls, 'authenticateRecoveryReply')
   const restore = vi.spyOn(Mls, 'restoreGroup')
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let work: Promise<unknown> | undefined
   let removal: Promise<void> | undefined
   try {

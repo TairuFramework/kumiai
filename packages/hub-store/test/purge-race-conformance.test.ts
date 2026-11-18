@@ -2,6 +2,7 @@ import type { Kysely } from '@hozon/db'
 import { sql } from '@hozon/db'
 import { testHubStorePurgeRaceConformance } from '@kumiai/hub-conformance'
 import type { HubStore } from '@kumiai/hub-protocol'
+import { defer } from '@sozai/async'
 import { afterEach, beforeEach, describe, expect, vi } from 'vitest'
 
 import { createHubStoreDefinition, getHubStore } from '../src/index.js'
@@ -36,8 +37,8 @@ for (const backend of backends()) {
           .compile()
           .sql.match(/from "([^"]+)"/)?.[1]
         if (table == null) throw new Error('Expected a prefixed messages table')
-        const reached = Promise.withResolvers<void>()
-        const released = Promise.withResolvers<void>()
+        const reached = defer<void>()
+        const released = defer<void>()
         let paused = false
         const selected = new WeakSet<object>()
         const plugin: Parameters<Kysely<HubTables>['withPlugin']>[0] = {
@@ -65,8 +66,8 @@ for (const backend of backends()) {
           adapter: purgerDB.adapter,
           options: { defaultRetention: 0 },
         })
-        const publisherReady = Promise.withResolvers<{ store: HubStore; pid: number | null }>()
-        const publisherClosed = Promise.withResolvers<void>()
+        const publisherReady = defer<{ store: HubStore; pid: number | null }>()
+        const publisherClosed = defer<void>()
         const connection = publisherTables.connection().execute(async (db) => {
           const pid =
             backend.name === 'postgres'

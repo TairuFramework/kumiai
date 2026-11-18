@@ -75,7 +75,7 @@ afterEach(() => vi.useRealTimers())
 
 describe('runtime helpers', () => {
   test('deferred resolves with the supplied value', async () => {
-    const { deferred } = await import('../src/runtime.js')
+    const { defer: deferred } = await import('@sozai/async')
     const pending = deferred<number>()
     pending.resolve(7)
     pending.reject(new Error('ignored'))
@@ -83,7 +83,7 @@ describe('runtime helpers', () => {
   })
 
   test('deferred rejects with the supplied reason', async () => {
-    const { deferred } = await import('../src/runtime.js')
+    const { defer: deferred } = await import('@sozai/async')
     const pending = deferred<number>()
     const reason = new Error('rejected')
     const rejected = expect(pending.promise).rejects.toBe(reason)

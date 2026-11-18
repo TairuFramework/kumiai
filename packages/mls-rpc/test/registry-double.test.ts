@@ -24,6 +24,7 @@ import {
   withCommitPermit,
 } from '@kumiai/mls'
 import { digestAppliedCommit } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import {
   type Commit,
   contentTypes,
@@ -1484,8 +1485,8 @@ describe('double application frames', () => {
     ).rejects.toThrow('Disk refused')
     expect(encodeClientState(local.state)).toEqual(before)
     let saved: Uint8Array | undefined
-    const gate = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const gate = defer<void>()
+    const entered = defer<void>()
     const opening = local.decryptStaged({
       message: frame,
       opts: {},

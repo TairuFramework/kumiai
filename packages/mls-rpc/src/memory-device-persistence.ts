@@ -1,3 +1,5 @@
+import { toPromise } from '@sozai/async'
+
 import { bindDeviceEntryCapability, type DeviceEntryCapability } from './device-entry-capability.js'
 import { coordinatorBinding, entryCapability } from './entry-capability.js'
 import type { LegacyCommitJournalBoundary } from './legacy-control-migration.js'
@@ -632,7 +634,7 @@ export function createMemoryDevicePersistence(params: {
               if (attempt.revoked) cancel()
             })
             const prepared = await Promise.race([
-              Promise.resolve().then(() =>
+              toPromise(() =>
                 entry.callback(() =>
                   prepare(
                     {

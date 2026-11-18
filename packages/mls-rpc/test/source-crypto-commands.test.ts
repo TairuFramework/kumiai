@@ -9,6 +9,7 @@ import {
   frameID,
   PeerRemovedError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
@@ -26,7 +27,6 @@ import type { SourceCryptoBodies } from '../src/registry/source-crypto-commands.
 import * as sourceCryptoCommands from '../src/registry/source-crypto-commands.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import {
   drainRegistryMaintenance,
   dropRegistryOwner,
@@ -138,8 +138,8 @@ async function removal(
       .then(() => undefined)
 }
 function pauseMethod(method: 'encryptApplication' | 'readSenderData' | 'exportSecret') {
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const original = GroupHandle.prototype[method]
   let armed = true
   const spy = vi.spyOn(GroupHandle.prototype, method)
@@ -172,8 +172,8 @@ describe('managed crypto commands', () => {
           return fn(reads)
         }),
       )
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       let armed = true
       probe.observe(async () => {
         if (armed) {
@@ -494,8 +494,8 @@ describe('managed crypto commands', () => {
       let senderAtPause: GroupHandle | undefined
       let primitiveCalls = 0
       let pause = false
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const calls = () => primitiveCalls++
       registryFixtureObserveRestoredControl(f, (handle) => {
         if (mode === 'real-mls') {
@@ -780,9 +780,9 @@ describe('managed crypto commands', () => {
                   },
                 },
               ]
-        const entered = deferred<void>()
-        const release = deferred<void>()
-        const queued = deferred<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
+        const queued = defer<void>()
         let stateReads = 0
         const read = entry.read.bind(entry)
         vi.spyOn(entry, 'read').mockImplementation((id, fn) => {

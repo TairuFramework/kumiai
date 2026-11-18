@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -62,7 +63,7 @@ describe('durable pending restoration', () => {
       },
     })
     let second: ReturnType<typeof makeMLSPeer> | undefined
-    const handler = Promise.withResolvers<void>()
+    const handler = defer<void>()
     try {
       await first.peer.protocol('chat').to('alice')
       hub.detach('bob')

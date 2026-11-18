@@ -32,6 +32,7 @@ import {
 } from '@kumiai/rpc'
 import type { CommitOnceEvidence, StorageTestPorts } from '@kumiai/rpc-conformance'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { expect, vi } from 'vitest'
 
@@ -81,7 +82,6 @@ import type {
 } from '../../src/persistence-types.js'
 import { registryOptions } from '../../src/registry/validation.js'
 import { createRegistryGroupMLS } from '../../src/registry-group-mls.js'
-import { deferred } from '../../src/runtime.js'
 import {
   createIncarnationStores,
   createMemoryDevicePersistence,
@@ -179,9 +179,9 @@ type WorkFaultPoint = 'pending' | 'after-first-write' | 'before-commit' | 'commi
 type WorkFaultControl = Pick<PendingCommitFault, 'rejected' | 'finish'>
 type ArmedWorkFault = {
   point: WorkFaultPoint
-  mutation: ReturnType<typeof deferred<string>>
-  rejected: ReturnType<typeof deferred<void>>
-  backend: ReturnType<typeof deferred<PendingCommitFault>>
+  mutation: ReturnType<typeof defer<string>>
+  rejected: ReturnType<typeof defer<void>>
+  backend: ReturnType<typeof defer<PendingCommitFault>>
 }
 type RegistryStoragePorts = {
   prepareInstallationCheckpoint: typeof prepareCheckpointInstallationFromTrust
@@ -308,7 +308,7 @@ export async function createStorageFixture(params: {
     done(): void
   }>()
   function trackPendingFault(fault: PendingCommitFault): PendingCommitFault {
-    const { promise, resolve } = Promise.withResolvers<void>()
+    const { promise, resolve } = defer<void>()
     const owner = { fault, rejected: false, completed: promise, done: resolve }
     pending.add(owner)
     void fault.rejected.then(() => {
@@ -327,14 +327,14 @@ export async function createStorageFixture(params: {
   const workFaults = new Map<string, ArmedWorkFault>()
   const proofHolds = new Map<
     string,
-    { started: ReturnType<typeof deferred<void>>; released: ReturnType<typeof deferred<void>> }
+    { started: ReturnType<typeof defer<void>>; released: ReturnType<typeof defer<void>> }
   >()
   function arm(point: WorkFaultPoint): ArmedWorkFault {
     return {
       point,
-      mutation: deferred<string>(),
-      rejected: deferred<void>(),
-      backend: deferred<PendingCommitFault>(),
+      mutation: defer<string>(),
+      rejected: defer<void>(),
+      backend: defer<PendingCommitFault>(),
     }
   }
   function pendingControl(armed: ArmedWorkFault): WorkFaultControl {
@@ -748,7 +748,7 @@ export async function createStorageFixture(params: {
     holdProof(mutationID) {
       active()
       if (proofHolds.has(mutationID)) throw new Error('Proof already held')
-      const value = { started: deferred<void>(), released: deferred<void>() }
+      const value = { started: defer<void>(), released: defer<void>() }
       proofHolds.set(mutationID, value)
       return { started: value.started.promise, release: () => value.released.resolve() }
     },
@@ -814,8 +814,8 @@ export async function createStorageFixture(params: {
       memoryFaults(db).forceCommittedRow('meta', physicalKey, changed)
     },
     pauseBarrier() {
-      const started = deferred<void>()
-      const release = deferred<void>()
+      const started = defer<void>()
+      const release = defer<void>()
       const barrier = db.completionBarrier.bind(db)
       const spy = vi.spyOn(db, 'completionBarrier').mockImplementation(async (scope) => {
         if (scope.groupID === null) return barrier(scope)
@@ -905,8 +905,8 @@ export async function createStorageFixture(params: {
     holdNextSeal() {
       active()
       if (sealLatch !== undefined) throw new Error('Seal already held')
-      const reached = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const reached = defer<void>()
+      const release = defer<void>()
       sealLatch = { reached: reached.resolve, wait: release.promise, release: release.resolve }
       return { reached: reached.promise, release: release.resolve }
     },
@@ -917,8 +917,8 @@ export async function createStorageFixture(params: {
     holdNextOpen() {
       active()
       if (openLatch !== undefined) throw new Error('Open already held')
-      const started = Promise.withResolvers<void>()
-      const released = Promise.withResolvers<void>()
+      const started = defer<void>()
+      const released = defer<void>()
       openLatch = { reached: started.resolve, wait: released.promise, release: released.resolve }
       return { started: started.promise, release: released.resolve }
     },
@@ -1829,7 +1829,7 @@ export async function runControlProofConflict(
   const baseline = h.publications.length
   const controlBefore = await h.control.load()
   const calls: Array<string> = []
-  const started = Promise.withResolvers<ReturnType<typeof h.fixture.rejectCommitPending>>()
+  const started = defer<ReturnType<typeof h.fixture.rejectCommitPending>>()
   h.armFault(
     stage,
     () => started.resolve(h.fixture.rejectCommitPending()),

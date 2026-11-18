@@ -1,4 +1,5 @@
 import { PeerRemovedError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
@@ -166,8 +167,8 @@ for (const context of [false, true]) {
     test('source closes before backend commit can precede proof', async () => {
       const f = await fixture()
       const binding = await f.control.admit(f.seed.key, 'source')
-      const proofEntered = Promise.withResolvers<void>()
-      const proofRelease = Promise.withResolvers<void>()
+      const proofEntered = defer<void>()
+      const proofRelease = defer<void>()
       const barrier = f.db.completionBarrier.bind(f.db)
       const spy = vi.spyOn(f.db, 'completionBarrier').mockImplementation(async (scope) => {
         await barrier(scope)
@@ -807,8 +808,8 @@ for (const context of [false, true]) {
     test('closing declaration preserves authority until submission phase 2', async () => {
       const f = await fixture()
       const binding = await f.control.admit(f.seed.key, 'source')
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const transact = f.db.transact.bind(f.db)
       let work = 0
       f.transactions.mockImplementationOnce(async (scope, callback, options) => {

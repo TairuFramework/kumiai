@@ -19,6 +19,7 @@ import {
   type ReadyControlScope,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -32,7 +33,6 @@ import { createLedgerEntrySlot } from '../src/mls.js'
 import { ReentrantOwnershipError, StorageOutcomeUnknownError } from '../src/persistence-errors.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import { testAdmission } from './fixtures/admission.js'
 import { authoringAccessFixture, rotationIntent } from './fixtures/authoring-access.js'
 import {
@@ -299,8 +299,8 @@ test('framing callback receives no private authority', async () => {
 
 test('control build owns every async private continuation', async () => {
   const f = await authoringAccessFixture('registry')
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
 
   const build = Mls.commitKeyRotation
   vi.spyOn(Mls, 'commitKeyRotation').mockImplementation(async (...args) => {
@@ -732,8 +732,8 @@ test('closing rollback requires fresh authority and refuses the old facade befor
 
 test('rotation and revoke retain leases and independent obligations', async () => {
   const f = await authoringAccessFixture('registry', 'committer')
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let work: Promise<unknown> | undefined
   let competitor: Promise<unknown> | undefined
   try {
@@ -911,8 +911,8 @@ test.each(
   'removal waits through owned control $phase work (context=$context)',
   async ({ context, phase }) => {
     const { group, f, remove } = await terminalFixture(context)
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let work: Promise<unknown> | undefined
     let removal: Promise<unknown> | undefined
     try {
@@ -998,8 +998,8 @@ test.each(['queued', 'private-await'] as const)(
   'control commands honour cancellation at %s',
   async (phase) => {
     const f = await authoringAccessFixture('registry')
-    const release = deferred<void>()
-    const entered = deferred<void>()
+    const release = defer<void>()
+    const entered = defer<void>()
     let work: Promise<unknown> | undefined
     try {
       const { registrySourceExecutor } = await import('../src/registry/source-executor.js')
@@ -1112,8 +1112,8 @@ test.each(
       entryLabel: label,
       ownershipContext: context ? createAsyncLocalOwnershipContext() : undefined,
     })
-    const release = deferred<void>()
-    const entered = deferred<void>()
+    const release = defer<void>()
+    const entered = defer<void>()
     let work: Promise<unknown> | undefined
     let competitor: Promise<unknown> | undefined
     try {

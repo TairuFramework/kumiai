@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import type { ConformanceControlChanges, ConformanceWelcomeObligation } from './control-store.js'
@@ -17,10 +18,7 @@ type RegistryConformanceParams<THandle extends ConformanceRegistryHandle> = {
 }
 
 function signal() {
-  let release!: () => void
-  const promise = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const { promise, resolve: release } = defer<void>()
   return { promise, release }
 }
 const turn = () => new Promise<void>((resolve) => setTimeout(resolve, 0))

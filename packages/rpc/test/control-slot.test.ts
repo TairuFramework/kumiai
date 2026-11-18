@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { EvictionRefused } from '../src/admission.js'
@@ -96,8 +97,8 @@ test('clock reporting during validation leaves only the fresh final outcome afte
   await member.peer.replay()
   const saved = await seedBuiltOperation(member, buildInviteCommit(member, 'guest'))
   const restore = member.validation.restoreValidation.bind(member.validation)
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   vi.spyOn(member.validation, 'restoreValidation').mockImplementation(async (built) => {
     entered.resolve()
     await release.promise
@@ -134,8 +135,8 @@ test('ambiguous own installation obeys an aborted signal without another install
   await member.peer.replay()
   const saved = await seedBuiltOperation(member, buildInviteCommit(member, 'guest'))
   const before = await member.control.load()
-  const entered = Promise.withResolvers<void>()
-  const read = Promise.withResolvers<string | null>()
+  const entered = defer<void>()
+  const read = defer<string | null>()
   vi.spyOn(member.control, 'lastMutation').mockImplementation(async () => {
     entered.resolve()
     return await read.promise
@@ -178,8 +179,8 @@ test('a stale installation under a safety hold changes no final outcome', async 
   peers.push(member)
   await member.peer.replay()
   const saved = await seedBuiltOperation(member, buildInviteCommit(member, 'guest'))
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const restore = member.validation.restoreValidation.bind(member.validation)
   vi.spyOn(member.validation, 'restoreValidation').mockImplementation(async (built) => {
     const validation = await restore(built)

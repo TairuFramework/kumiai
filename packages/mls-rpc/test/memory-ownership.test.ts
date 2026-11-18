@@ -1,4 +1,5 @@
 import type { ConformanceDeviceStores, StorageTestPorts } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import { createMemoryDevicePersistence } from '../src/memory-device-persistence.js'
@@ -18,7 +19,6 @@ import { createOwnerQueues, type OwnerEntry } from '../src/owner-queue.js'
 import { physicalRecordKey, topicLocator } from '../src/persistence-codec.js'
 import { GroupStateConflictError, PersistencePhaseError } from '../src/persistence-errors.js'
 import type { MemoryTransaction } from '../src/persistence-types.js'
-import { deferred } from '../src/runtime.js'
 import { createDeterministicAtRestCodec } from './fixtures/at-rest.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { createStorageFixture } from './fixtures/storage-persistence.js'
@@ -93,7 +93,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const latch = fixture.holdNextSeal()
         fixture.failNextSeal(new Error('obsolete seal failed'))
         const reason = new PersistencePhaseError('Retry the attempt')
-        const recorded = deferred<void>()
+        const recorded = defer<void>()
         try {
           await owners.run('transition', { groupID, ownerDID: null }, async (entry) => {
             await entry.enter('prepare')
@@ -147,8 +147,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       test('argument getters reject synchronous root reentrancy before a root can queue', async () => {
         const fixture = await createStorageFixture(options())
         const device = fixture.ports.device
-        const captured = deferred<void>()
-        const finish = deferred<void>()
+        const captured = defer<void>()
+        const finish = defer<void>()
         let nested: Promise<unknown> | undefined
         let entered = false
         try {
@@ -455,8 +455,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const before = await fixture.inspectRows()
         const db = createMemoryTransaction({ rows: before })
         const codec = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(98) })
-        const backend = deferred<void>()
-        const registered = deferred<void>()
+        const backend = defer<void>()
+        const registered = defer<void>()
         const readError = new Error('device read failed')
         let fail = true
         let completed = false
@@ -542,7 +542,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const fixture = await createStorageFixture(options())
           const device = fixture.ports.device
           const before = await fixture.inspectRows()
-          const latch = deferred<ReturnType<typeof fixture.holdNextSeal>>()
+          const latch = defer<ReturnType<typeof fixture.holdNextSeal>>()
           let operation!: Promise<unknown>
           let supplied!: ConformanceDeviceStores<MemoryTransaction>
           const suspend = async () => {

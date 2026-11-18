@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { forkEventID, recoveryUnavailableEventID, type SafetyHold } from '../src/control/safety.js'
@@ -132,8 +133,8 @@ test.each(reasons)('held confirmation refusal latches after abandon (%s)', async
   peers.push(alice, member)
   await alice.peer.replay()
   await member.peer.replay()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<never>()
+  const entered = defer<void>()
+  const release = defer<never>()
   vi.spyOn(member.mls, 'openRecoveryVerdict').mockImplementation(async () => {
     entered.resolve()
     return await release.promise
@@ -209,8 +210,8 @@ test.each(
     })
     peers.push(member)
     await member.peer.replay()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<never>()
+    const entered = defer<void>()
+    const release = defer<never>()
     vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation(async () => {
       entered.resolve()
       return await release.promise
@@ -298,8 +299,8 @@ test.each(
 )('mid-flight responder sealing cannot hand off (%s, %s)', async (reason, kind) => {
   const { member, hub } = await fixture()
   const send = await responderRequest(hub, member, kind)
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const method =
     kind === 'groupInfo'
       ? 'sealGroupInfo'
@@ -322,8 +323,8 @@ test.each(
 test.each(reasons)('ledger request stops after request creation await (%s)', async (reason) => {
   const { member, hub } = await fixture()
   vi.spyOn(member.mls, 'isLedgerComplete').mockResolvedValue(false)
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const create = member.mls.createRecoveryRequest.bind(member.mls)
   vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation(async (...args) => {
     const request = await create(...args)
@@ -348,8 +349,8 @@ test.each(reasons)(
   'automatic recovery continuation stops after request creation (%s)',
   async (reason) => {
     const { member, hub } = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const create = member.mls.createRecoveryRequest.bind(member.mls)
     vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation(async (...args) => {
       const request = await create(...args)
@@ -494,7 +495,7 @@ test.each(reasons)('queued confirmation opens and repeat sends stop (%s)', async
 
 test.each(reasons)('automatic recovery stops after a reply wait (%s)', async (reason) => {
   const { member, hub } = await fixture()
-  const created = Promise.withResolvers<{ requestID: string; request: Uint8Array }>()
+  const created = defer<{ requestID: string; request: Uint8Array }>()
   const create = member.mls.createRecoveryRequest.bind(member.mls)
   vi.spyOn(member.mls, 'createRecoveryRequest').mockImplementation(async (params) => {
     const { requestID } = params
@@ -571,8 +572,8 @@ test.each(reasons)(
     })
     if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
     const key = await pending.confirmationKey({ position: '000000000001', commitDigest: 'commit' })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let safety: SafetyHold = null
     const sealed = await alice.sealRecoveryVerdict({
       request,
@@ -625,8 +626,8 @@ test.each(reasons)(
   'automatic recovery continuation stops after the capture reply reread (%s)',
   async (reason) => {
     const { member, hub } = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let arm = false
     const load = member.control.load.bind(member.control)
     vi.spyOn(member.control, 'load').mockImplementation(async () => {
@@ -711,8 +712,8 @@ test.each(reasons)(
 test.each(reasons)('ledger responder stops after its completeness await (%s)', async (reason) => {
   const { member, hub } = await fixture()
   const send = await responderRequest(hub, member, 'ledger')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   vi.spyOn(member.mls, 'isLedgerComplete').mockImplementation(async () => {
     entered.resolve()
     await release.promise
@@ -743,7 +744,7 @@ test.each(reasons)(
       .spyOn(member.mls, 'openSealedLedger')
       .mockRejectedValue(new GroupSafetyHeldError(reason))
     const bootstrap = vi.spyOn(member.mls, 'bootstrapLedger')
-    const requested = Promise.withResolvers<void>()
+    const requested = defer<void>()
     const publish = hub.publish.bind(hub)
     vi.spyOn(hub, 'publish').mockImplementation(async (params) => {
       const result = await publish(params)

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { createMemorySourceWire, createPendingDrainDouble } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -162,10 +163,10 @@ describe('opened delivery', () => {
   })
 
   test('disposal does not release an opened drain waiter', async () => {
-    const handler = Promise.withResolvers<void>()
-    const completion = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
-    const completing = Promise.withResolvers<void>()
+    const handler = defer<void>()
+    const completion = defer<void>()
+    const entered = defer<void>()
+    const completing = defer<void>()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const complete = vi.fn(async () => {
       completing.resolve()
@@ -216,11 +217,11 @@ describe('opened delivery', () => {
   })
 
   test('disposal stops callback admission during an opened drain', async () => {
-    const first = Promise.withResolvers<void>()
-    const second = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
-    const completing = Promise.withResolvers<void>()
-    const completion = Promise.withResolvers<void>()
+    const first = defer<void>()
+    const second = defer<void>()
+    const entered = defer<void>()
+    const completing = defer<void>()
+    const completion = defer<void>()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
     const pending = ['first', 'second'].map((id, index) =>
       completeTestRecord(
@@ -312,8 +313,8 @@ describe('opened delivery', () => {
           pending = false
         },
       }
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let result: unknown
       const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {
         crypto,
@@ -509,8 +510,8 @@ describe('opened completion policies', () => {
   test('standalone opened helper retains lifecycle context after await', async () => {
     for (const mode of ['at-least-once', 'transactional'] as const) {
       const f = policyFixture()
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const opened = createOpenedAppHandler({
         ...f,
         handlers: {

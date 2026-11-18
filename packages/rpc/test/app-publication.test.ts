@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { type AppOutboxEntry, createAppOutboxAcceptance } from '../src/app-outbox.js'
@@ -439,10 +440,10 @@ test('a resend uses its own sequence across concurrent dispatch acceptance', asy
   const f = fixture()
   f.publish.mockReset().mockResolvedValue({ sequenceID: 'accepted' })
   f.probe.mockResolvedValue({ messages: [], head: null, gap: false, oldest: null })
-  const dispatchEntered = Promise.withResolvers<void>()
-  const resendEntered = Promise.withResolvers<void>()
-  const releaseDispatch = Promise.withResolvers<void>()
-  const releaseResend = Promise.withResolvers<void>()
+  const dispatchEntered = defer<void>()
+  const resendEntered = defer<void>()
+  const releaseDispatch = defer<void>()
+  const releaseResend = defer<void>()
   const put = f.outbox.put.bind(f.outbox)
   let dispatch: Promise<void> | undefined
   try {
@@ -506,8 +507,8 @@ for (const path of ['no-new-head', 'covered-walk'] as const) {
   }
   test(`both proof paths persist an obligation before freezing proof (${path})`, async () => {
     const f = await published()
-    const commit = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const commit = defer<void>()
+    const entered = defer<void>()
     const record = f.outbox.recordSettlement.bind(f.outbox)
     const recordSpy = vi.spyOn(f.outbox, 'recordSettlement').mockImplementation(async (...args) => {
       entered.resolve()
@@ -642,7 +643,7 @@ for (const path of ['no-new-head', 'covered-walk'] as const) {
     `late acknowledgement cannot certify a replacement attempt (%s / ${path})`,
     async (kind) => {
       const f = fixture()
-      const ack = Promise.withResolvers<{ sequenceID: string }>()
+      const ack = defer<{ sequenceID: string }>()
       f.publish
         .mockReset()
         .mockReturnValueOnce(ack.promise)
@@ -688,7 +689,7 @@ for (const path of ['no-new-head', 'covered-walk'] as const) {
 
 test('acknowledgement after walk cutoff cannot certify unchanged state (covered-walk)', async () => {
   const f = fixture()
-  const ack = Promise.withResolvers<{ sequenceID: string }>()
+  const ack = defer<{ sequenceID: string }>()
   f.publish.mockReset().mockReturnValue(ack.promise)
   const record = vi.spyOn(f.outbox, 'recordSettlement')
   try {
@@ -719,7 +720,7 @@ test('acknowledgement after walk cutoff cannot certify unchanged state (covered-
 
 test('no-new-head probe waits for acknowledgement before capturing its proof window', async () => {
   const f = fixture()
-  const ack = Promise.withResolvers<{ sequenceID: string }>()
+  const ack = defer<{ sequenceID: string }>()
   f.publish.mockReset().mockReturnValue(ack.promise)
   f.probe.mockResolvedValue({ messages: [], head: null, gap: false, oldest: null })
   const record = vi.spyOn(f.outbox, 'recordSettlement')
@@ -773,7 +774,7 @@ test('peer root entry checks ownership before joining its commit queue', async (
 
 test('log acceptance does not wait for a publication snapshot', async () => {
   const f = makeMLSPeer(new FakeHub(), 'adoption-root', new Uint8Array(32).fill(4))
-  const gate = Promise.withResolvers<AppPublicationSnapshot | null>()
+  const gate = defer<AppPublicationSnapshot | null>()
   let submission: Promise<void> | undefined
   try {
     await f.peer.replay()

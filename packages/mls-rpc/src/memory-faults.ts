@@ -1,3 +1,5 @@
+import { defer } from '@sozai/async'
+
 import type { MemoryDatabase, MemoryTransaction, PendingCommitFault } from './persistence-types.js'
 
 type SelectTransaction = (tx: MemoryTransaction) => boolean
@@ -42,17 +44,13 @@ export function registerMemoryFaults(
       commits.push({ value: 'reject', select })
     },
     rejectCommitPending(select) {
-      let rejected!: () => void
-      let waiting!: () => void
+      const { promise: rejectedPromise, resolve: rejected } = defer<void>()
+      const { promise: barrierWaiting, resolve: waiting } = defer<void>()
       let finishBackend!: (outcome: 'commit' | 'rollback') => void
       let finished: 'commit' | 'rollback' | undefined
       const fault: PendingCommitFault = {
-        rejected: new Promise<void>((resolve) => {
-          rejected = resolve
-        }),
-        barrierWaiting: new Promise<void>((resolve) => {
-          waiting = resolve
-        }),
+        rejected: rejectedPromise,
+        barrierWaiting,
         async finish(outcome) {
           await fault.rejected
           if (finished !== undefined) {

@@ -1,6 +1,7 @@
 import { setTimeout as settleBackend } from 'node:timers/promises'
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { testAppPublicationConformance } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import * as settlement from '../src/app-settlement.js'
@@ -193,7 +194,7 @@ for (const mode of ['real-mls', 'double'] as const)
         const before = await f.fixture.inspectRows()
         const fault = f.fixture.armNextWorkFault('before-commit')
         let retries = 0
-        const firstRetry = Promise.withResolvers<void>()
+        const firstRetry = defer<void>()
         f.fixture.onPhase('retry', () => {
           retries++
           firstRetry.resolve()
@@ -321,7 +322,7 @@ for (const mode of ['real-mls', 'double'] as const)
       test('cold and singleton settlements collect a bounded prefix', async () => {
         for (const client of ['singleton', 'cold']) {
           const f = await setup(2)
-          const gate = Promise.withResolvers<void>()
+          const gate = defer<void>()
           try {
             const scheduler = groupBatchFor(f.binding, f.key.groupID)
             const active = scheduler.schedule({
@@ -347,7 +348,7 @@ for (const mode of ['real-mls', 'double'] as const)
       })
       test('settlement collector preserves untouched suffix order', async () => {
         const f = await setup(2)
-        const release = Promise.withResolvers<void>()
+        const release = defer<void>()
         try {
           const scheduler = groupBatchFor(f.binding, f.key.groupID)
           const active = scheduler.schedule({

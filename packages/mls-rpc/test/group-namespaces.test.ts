@@ -7,6 +7,7 @@ import {
   type Operation,
   type Outcome,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createUnlockedCheckpointStore, openCheckpointRow } from '../src/checkpoint-store.js'
@@ -155,8 +156,8 @@ test.each(['load', 'resolve'] as const)(
   'fail-stop during %s preparation opens no marker transaction',
   async (operation) => {
     const backend = createMemoryTransaction({ rows: {} })
-    const reached = Promise.withResolvers<void>()
-    const resume = Promise.withResolvers<void>()
+    const reached = defer<void>()
+    const resume = defer<void>()
     const db: MemoryDatabase = {
       ...backend,
       async completionBarrier(scope) {
@@ -227,8 +228,8 @@ test('a retrying transition keeps its group slot across two provider transaction
   const db = createMemoryTransaction({ rows: {} })
   const owners = createOwnerQueues()
   const groups = createMemoryGroupPersistence({ owners, db, atRest, providerID: 'memory' })
-  const rolledBack = Promise.withResolvers<void>()
-  const retry = Promise.withResolvers<void>()
+  const rolledBack = defer<void>()
+  const retry = defer<void>()
   const write = owners.run('transition', { groupID, ownerDID: null }, async (entry) => {
     await entry.enter('prepare')
     await entry.enter('work')
@@ -809,8 +810,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('serialises every store operation behind an unrelated namespace seal', async () => {
       const { db, groups, seed } = await setup()
-      const entered = Promise.withResolvers<void>()
-      const released = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       let pause = true
       const paused = createMemoryGroupPersistence({
         owners: ownerQueues(db),
@@ -946,9 +947,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       const { db, groups } = await setup()
       const owners = ownerQueues(db)
       const before = db.snapshot()
-      const reached = Promise.withResolvers<void>()
-      const resume = Promise.withResolvers<void>()
-      const finished = Promise.withResolvers<void>()
+      const reached = defer<void>()
+      const resume = defer<void>()
+      const finished = defer<void>()
       const hooks: Array<string> = []
       const late: Array<unknown> = []
       const write = groups
@@ -1019,9 +1020,9 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('drains a copied rows-container alias before outcome and queued reads', async () => {
       const { db, groups } = await setup()
       const owners = ownerQueues(db)
-      const reached = Promise.withResolvers<void>()
-      const resume = Promise.withResolvers<void>()
-      const returned = Promise.withResolvers<void>()
+      const reached = defer<void>()
+      const resume = defer<void>()
+      const returned = defer<void>()
       const codec = {
         ...atRest,
         async seal(bytes: Uint8Array, aad: Uint8Array) {

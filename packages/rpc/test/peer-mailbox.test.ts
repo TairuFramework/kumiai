@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises'
 import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, LogHub, MailboxHubEvents } from '@kumiai/hub-tunnel'
 import { createMemorySourceWireAuthority } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 import { type LogRecord, reset, setup as setupLogging } from '@sozai/log'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
@@ -118,8 +119,8 @@ describe('peer mailbox', () => {
 
   test('subscribe settles after admission and propagates refusal', async () => {
     const inner = new DurableFakeHub()
-    const admission = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const admission = defer<void>()
+    const entered = defer<void>()
     const refusal = new RetentionExceededError('mailbox retention refused')
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
@@ -263,8 +264,8 @@ describe('peer mailbox', () => {
     ]),
   )('internal retention respects a $state public $initial admission', async (row) => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const admission = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const admission = defer<void>()
     const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
       if (request.topicID === topicID && request.retention === row.retention) {
         entered.resolve()
@@ -319,8 +320,8 @@ describe('peer mailbox', () => {
     'a refused public first subscribe preserves a waiting internal $window request',
     async (row) => {
       const inner = new DurableFakeHub()
-      const entered = Promise.withResolvers<void>()
-      const finish = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const finish = defer<void>()
       const publicRefusal = new RetentionExceededError('public window exceeds the maximum')
       const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
         if (request.topicID === topicID && request.retention === 2_592_002) {
@@ -384,8 +385,8 @@ describe('peer mailbox', () => {
     'a refused internal upgrade of a public $0 default notifies the host and preserves admission',
     async (state) => {
       const inner = new DurableFakeHub()
-      const entered = Promise.withResolvers<void>()
-      const finish = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const finish = defer<void>()
       const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
         if (request.topicID === topicID && request.retention == null) {
           entered.resolve()
@@ -502,8 +503,8 @@ describe('peer mailbox', () => {
     'an internal-only $state admission at $retention ignores later retention $nextRetention',
     async (row) => {
       const inner = new DurableFakeHub()
-      const entered = Promise.withResolvers<void>()
-      const finish = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const finish = defer<void>()
       const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
         if (request.topicID === topicID && request.retention === row.retention) {
           entered.resolve()
@@ -544,8 +545,8 @@ describe('peer mailbox', () => {
 
   test('an internal-only asking refusal ignores a later admissible retain', async () => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const finish = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const finish = defer<void>()
     const subscribe = vi.fn(async (request: Parameters<LogHub['subscribe']>[0]) => {
       if (request.topicID === topicID && request.retention === 2_592_001) {
         entered.resolve()
@@ -605,8 +606,8 @@ describe('peer mailbox', () => {
     'a public replacement after a $0 keeps its own refusal',
     async (origin) => {
       const inner = new DurableFakeHub()
-      const entered = Promise.withResolvers<void>()
-      const finish = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const finish = defer<void>()
       const subscribe = vi.fn((request: Parameters<LogHub['subscribe']>[0]) => {
         if (
           origin === 'released peer hold' &&
@@ -723,7 +724,7 @@ describe('peer mailbox', () => {
     const hub: LogHub = new DurableFakeHub()
     const { mailbox, member } = await setup(hub)
     await mailbox.subscribe({ subscriberDID: 'bob', topicID })
-    const finish = Promise.withResolvers<void>()
+    const finish = defer<void>()
     const unsubscribe = vi.spyOn(hub, 'unsubscribe').mockReturnValue(finish.promise)
     const disposal = member.peer.dispose()
     try {
@@ -840,8 +841,8 @@ describe('peer mailbox', () => {
 
   test('public admission finishing after disposal releases its session subscription', async () => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const finish = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const finish = defer<void>()
     const unsubscribe = vi.spyOn(inner, 'unsubscribe')
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
@@ -896,8 +897,8 @@ describe('peer mailbox', () => {
 
   test('a disposed mux cancels a fetch without awaiting an abandoned admission', async () => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const finish = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const finish = defer<void>()
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
       subscribe: async (request) => {
@@ -928,10 +929,10 @@ describe('peer mailbox', () => {
 
   test('peer fetch awaits internal admission behind a public asking barrier', async () => {
     const inner = new DurableFakeHub()
-    const publicEntered = Promise.withResolvers<void>()
-    const publicFinish = Promise.withResolvers<void>()
-    const internalEntered = Promise.withResolvers<void>()
-    const internalFinish = Promise.withResolvers<void>()
+    const publicEntered = defer<void>()
+    const publicFinish = defer<void>()
+    const internalEntered = defer<void>()
+    const internalFinish = defer<void>()
     const refusal = new RetentionExceededError('public retention refused')
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
@@ -989,8 +990,8 @@ describe('peer mailbox', () => {
 
   test('resubscribe waits for an in-flight final unsubscribe', async () => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const released = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const released = defer<void>()
     const subscribe = vi.fn(inner.subscribe.bind(inner))
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
@@ -1071,8 +1072,8 @@ describe('peer mailbox', () => {
 
   test('unsubscribe during admission preserves the admission result', async () => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const finish = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const finish = defer<void>()
     const refusal = new RetentionExceededError('admission refused while closing')
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
@@ -1097,8 +1098,8 @@ describe('peer mailbox', () => {
 
   test('a refused concurrent upgrade does not refuse a different retention request', async () => {
     const inner = new DurableFakeHub()
-    const entered = Promise.withResolvers<void>()
-    const finish = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const finish = defer<void>()
     const hub: LogHub = {
       ...hubWithAckOverride(inner, (subscription, id) => subscription.ack?.(id)),
       subscribe: async (params) => {

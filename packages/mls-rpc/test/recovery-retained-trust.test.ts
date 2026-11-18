@@ -10,6 +10,7 @@ import {
 } from '@kumiai/mls'
 import { PeerRemovedError, type SendAdmission } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import {
   createGroupInfoWithExternalPubAndRatchetTree,
@@ -346,8 +347,8 @@ test.each([
     const candidate = pending.serialize()
     const { capturedRecord } = await import('./fixtures/captured-recovery.js')
     const record = capturedRecord(pending, s.request, s.requestKey, s.requestID)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let terminal = false
     const after: Array<string> = []
     const count = (name: string) => {
@@ -508,8 +509,8 @@ test('captured recovery refuses terminal binding authentication in the delayed j
     request: new TextDecoder().decode(held.request),
     captureHead: 'head',
   })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let terminal = false
   const joinGroup = Mls.joinGroupExternal
   const join = vi.spyOn(Mls, 'joinGroupExternal').mockImplementation(async (params) => {
@@ -577,8 +578,8 @@ test.each(['request', 'verdict', 'absence', 'apply', 'decode', 'sign', 'join', '
     if (original === undefined || !('replace' in original))
       throw new Error('Missing unmanaged source access')
     let admission: SendAdmission = { epoch: 0, admissible: true }
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const readSource = async () => {
       if (boundary !== 'join' && boundary !== 'restore') {
         entered.resolve()
@@ -689,8 +690,8 @@ test.each(['manual', 'fork'] as const)(
     if (original === undefined || !('replace' in original))
       throw new Error('Missing unmanaged source access')
     let admission: SendAdmission = { epoch: 0, admissible: true }
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const pause = async () => {
       entered.resolve()
       await release.promise

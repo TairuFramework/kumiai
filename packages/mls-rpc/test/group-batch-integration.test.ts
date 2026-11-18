@@ -21,6 +21,7 @@ import {
   protocolTopic,
   type StrandObservation,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -252,9 +253,9 @@ for (const mode of ['real-mls', 'double'] as const)
     test.each([false, true])(
       'withheld topic fetch cannot block already-ready peer sources (damaged=%s)',
       async (damaged) => {
-        const handlerRelease = Promise.withResolvers<void>()
+        const handlerRelease = defer<void>()
         const s = await setup(mode, async () => handlerRelease.promise, ['A', 'B'])
-        const fetchRelease = Promise.withResolvers<void>()
+        const fetchRelease = defer<void>()
         let withheld = false
         try {
           const anchor = requireValue(await s.ports.anchor.load()).anchor
@@ -329,11 +330,11 @@ for (const mode of ['real-mls', 'double'] as const)
     )
     test('control prerequisites never hold a selected turn across network work', async () => {
       const s = await setup(mode, async () => {}, ['B'])
-      const held = Promise.withResolvers<void>()
-      const network = Promise.withResolvers<void>()
-      const networkEntered = Promise.withResolvers<void>()
-      const bFetchEntered = Promise.withResolvers<void>()
-      const bFetchReleased = Promise.withResolvers<void>()
+      const held = defer<void>()
+      const network = defer<void>()
+      const networkEntered = defer<void>()
+      const bFetchEntered = defer<void>()
+      const bFetchReleased = defer<void>()
       let networkStarted = false
       let bProven = false
       try {
@@ -347,7 +348,7 @@ for (const mode of ['real-mls', 'double'] as const)
           )
           return result
         })
-        const started = Promise.withResolvers<void>()
+        const started = defer<void>()
         const turn = scheduler.schedule({
           source: 'held',
           kind: 'open',
@@ -455,10 +456,10 @@ for (const mode of ['real-mls', 'double'] as const)
               : undefined,
           })
           const s = await setup(mode, async () => {}, ['A', 'B'], group)
-          const release = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
-          const postRelease = Promise.withResolvers<void>()
-          const aProof = Promise.withResolvers<void>()
+          const release = defer<void>()
+          const entered = defer<void>()
+          const postRelease = defer<void>()
+          const aProof = defer<void>()
           let proofReturned = false
           try {
             const binding = controlBatch(s.mls)
@@ -829,9 +830,9 @@ for (const mode of ['real-mls', 'double'] as const)
           ? 'pending control fetch does not hide already-buffered work'
           : 'peer advertises buffered control before prerequisite reads',
         async () => {
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
-          const withheld = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
+          const withheld = defer<void>()
           let fetchEntered = false
           const s = await setup(mode, async () => {}, ['A', 'B'], undefined, undefined, true)
           const binding = appBatch(s.groupCrypto)
@@ -955,8 +956,8 @@ for (const mode of ['real-mls', 'double'] as const)
           intake = createIntake(params)
           return intake
         })
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const s = await setup(mode, async () => {}, ['chat'], undefined, undefined, true)
       try {
         if (intake === undefined) throw new Error('Missing peer intake')
@@ -1028,9 +1029,9 @@ for (const mode of ['real-mls', 'double'] as const)
 
     test('ordinary failed open releases before caller retry', async () => {
       const s = await setup(mode, async () => {})
-      const started = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
-      const outcome = Promise.withResolvers<void>()
+      const started = defer<void>()
+      const release = defer<void>()
+      const outcome = defer<void>()
       try {
         const binding = appBatch(s.groupCrypto)
         if (binding === undefined) throw new Error('Missing app batch')
@@ -1098,8 +1099,8 @@ for (const mode of ['real-mls', 'double'] as const)
           ownershipContext: supplied ? createAsyncLocalOwnershipContext() : undefined,
         })
         let check: () => Promise<void> = async () => {}
-        const inspected = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const inspected = defer<void>()
+        const release = defer<void>()
         let failure: unknown
         const s = await setup(
           mode,
@@ -1294,8 +1295,8 @@ for (const mode of ['real-mls', 'double'] as const)
 
     test('enqueue progresses before burst exhaustion', async () => {
       const s = await setup(mode, async () => {})
-      const started = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const started = defer<void>()
+      const release = defer<void>()
       const binding = appBatch(s.groupCrypto)
       if (binding === undefined) throw new Error('Missing batch binding')
       const dispatches: Array<{ kind: BatchKind; source: string }> = []
@@ -1373,8 +1374,8 @@ for (const mode of ['real-mls', 'double'] as const)
         },
         ['A', 'B'],
       )
-      const started = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const started = defer<void>()
+      const release = defer<void>()
       let stages = 0
       s.group.observeStage(async () => {
         if (++stages === 1) {
@@ -1428,7 +1429,7 @@ for (const mode of ['real-mls', 'double'] as const)
           backgroundMaintenance: 'gated',
           batch: { maxBatchFrames: cap },
         })
-        const release = Promise.withResolvers<void>()
+        const release = defer<void>()
         const s = await setup(mode, async () => release.promise, ['chat'], group)
         try {
           const messages: Array<{ sequenceID: string; payload: Uint8Array }> = []
@@ -1518,9 +1519,9 @@ for (const mode of ['real-mls', 'double'] as const)
       })
 
     test('real peer keeps registry batching and completion through host wrapping', async () => {
-      const release = Promise.withResolvers<void>()
-      const staged = Promise.withResolvers<void>()
-      const stageRelease = Promise.withResolvers<void>()
+      const release = defer<void>()
+      const staged = defer<void>()
+      const stageRelease = defer<void>()
       const handler = vi.fn(async () => release.promise)
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
       const s = await setup(mode, handler)
@@ -1582,8 +1583,8 @@ for (const mode of ['real-mls', 'double'] as const)
     })
 
     test('later completion retains live coverage until the earlier prefix closes', async () => {
-      const release = Promise.withResolvers<void>()
-      const entered = Promise.withResolvers<void>()
+      const release = defer<void>()
+      const entered = defer<void>()
       const handler = vi.fn(async () => {
         entered.resolve()
         await release.promise
@@ -1638,7 +1639,7 @@ for (const mode of ['real-mls', 'double'] as const)
         for (const earlierPending of [false, true]) {
           let time = Date.now()
           const clock = vi.spyOn(Date, 'now').mockImplementation(() => time)
-          const release = Promise.withResolvers<void>()
+          const release = defer<void>()
           const handler = vi.fn(async () => release.promise)
           const effect = vi.fn(async (tx: MemoryTransaction) => {
             await writeSideRow(tx, 'held-suffix-effect', new Uint8Array([2]))
@@ -1709,8 +1710,8 @@ for (const mode of ['real-mls', 'double'] as const)
     )
 
     test('coverage capture cannot deadlock completion behind app mutex', async () => {
-      const release = Promise.withResolvers<void>()
-      const entered = Promise.withResolvers<void>()
+      const release = defer<void>()
+      const entered = defer<void>()
       const s = await setup(mode, async () => {
         entered.resolve()
         await release.promise
@@ -1740,8 +1741,8 @@ for (const mode of ['real-mls', 'double'] as const)
 
     test('one peer discovers both ready protocols before awaiting a source', async () => {
       const s = await setup(mode, async () => {}, ['A', 'B'])
-      const started = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const started = defer<void>()
+      const release = defer<void>()
       try {
         const anchor = (await s.ports.anchor.load())?.anchor
         if (anchor === undefined) throw new Error('Missing anchor')
@@ -1830,7 +1831,7 @@ for (const mode of ['real-mls', 'double'] as const)
     })
 
     test('dead prefix prunes poison in the cursor transaction', async () => {
-      const release = Promise.withResolvers<void>()
+      const release = defer<void>()
       const s = await setup(mode, async () => release.promise)
       try {
         const malformed = await s.group.sender.handle.encrypt({
@@ -1841,7 +1842,7 @@ for (const mode of ['real-mls', 'double'] as const)
         const binding = appBatch(s.groupCrypto)
         if (binding === undefined) throw new Error('Missing binding')
         const open = binding.openReady.bind(binding)
-        const faultReady = Promise.withResolvers<{
+        const faultReady = defer<{
           rejected: Promise<void>
           finish(outcome: 'commit' | 'rollback'): Promise<void>
         }>()
@@ -1901,7 +1902,7 @@ for (const mode of ['real-mls', 'double'] as const)
           if (binding === undefined) throw new Error('Missing binding')
           const open = binding.openReady.bind(binding)
           const scheduled = vi.spyOn(binding.scheduler, 'schedule')
-          const ready = Promise.withResolvers<{
+          const ready = defer<{
             mutationID: Promise<string>
             disarm(): void
           } | null>()

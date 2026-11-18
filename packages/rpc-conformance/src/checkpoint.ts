@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type {
@@ -668,10 +669,7 @@ export function testCheckpointStorageConformance<TTx extends ConformanceGroupTra
       const otherInstalled = await read(fixture, 'group-B')
       const latch = fixture.holdNextSeal()
       const operations: Array<Promise<void>> = []
-      let signalReady = (): void => {}
-      const ready = new Promise<void>((resolve) => {
-        signalReady = resolve
-      })
+      const { promise: ready, resolve: signalReady } = defer<void>()
       try {
         const groups = fixture.ports.device.groups
         const change = await storageChange(groups, groupID, 'checkpoint-drain')

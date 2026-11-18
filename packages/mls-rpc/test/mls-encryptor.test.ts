@@ -1,6 +1,7 @@
 import { decodeFrame, encodeEnvelope, encodeFrame, type MailboxHub } from '@kumiai/hub-tunnel'
 import { FrameEpochError, PeerRemovedError } from '@kumiai/rpc'
 import { createMemorySourceWire, createMemorySourceWireAuthority } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
@@ -245,8 +246,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('clear during an in-flight seal cannot restore outstanding requests', async () => {
       const { fixture, access, local, remote } = await setup('dialer')
       const seal = access.seal
-      const entered = Promise.withResolvers<void>()
-      const blocked = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const blocked = defer<void>()
       vi.spyOn(access, 'seal').mockImplementationOnce(async (plaintext, options) => {
         const sealed = await seal(plaintext, options)
         entered.resolve()

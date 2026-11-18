@@ -186,7 +186,7 @@ test('retry refuses unsettled or committed outcomes', async () => {
 
 test('memory command cancellation revokes continuations and releases without a provider outcome', async () => {
   const { sourceExecutorFixture } = await import('./fixtures/source-executor.js')
-  const { deferred } = await import('../src/runtime.js')
+  const { defer: deferred } = await import('@sozai/async')
   const f = await sourceExecutorFixture()
   await f.control.admit(f.seed.key, 'source')
   const entered = deferred<void>()

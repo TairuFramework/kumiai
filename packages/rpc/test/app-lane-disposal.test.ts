@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { expect, test } from 'vitest'
 
 import {
@@ -67,8 +68,8 @@ test('an in-flight handler completes after disposal without advancing an unbound
       },
     },
   })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const failure = new AbortController()
   const params = testAppLaneParams({
     groupKey: key,

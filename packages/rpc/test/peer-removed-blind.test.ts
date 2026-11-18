@@ -1,5 +1,6 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { defineGroupProtocol } from '../src/protocol.js'
@@ -223,10 +224,10 @@ test.each([false, true])(
   async (certified) => {
     const hub = new FakeHub()
     const secret = new Uint8Array(32).fill(91)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const finalise = Promise.withResolvers<void>()
-    const finalised = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
+    const finalise = defer<void>()
+    const finalised = defer<void>()
     const alice = makeRoomPeer(hub, 'alice', secret, {})
     const bob = makeRoomPeer(hub, 'bob', secret, {
       'room/posted': async () => {

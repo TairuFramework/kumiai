@@ -9,6 +9,7 @@ import {
   type LogHub,
   protocolTopic,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -166,8 +167,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
   test(`opened frame redelivers after restart before completion / ${mode}`, async () => {
     const f = await setup(mode, 'restart-delivery')
-    const firstGate = Promise.withResolvers<void>()
-    const secondGate = Promise.withResolvers<void>()
+    const firstGate = defer<void>()
+    const secondGate = defer<void>()
     const firstHandler = vi.fn<Handler>(async () => {
       await firstGate.promise
       throw new Error('Interrupted before acknowledgement')
@@ -275,8 +276,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       control,
       restoreCandidate: (bytes) => restoreHost(fixture, bytes),
     })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const execute = registrySourceExecutor(fixture.registry).executor.execute
     vi.spyOn(registrySourceExecutor(fixture.registry).executor, 'execute').mockImplementation(
       async (request) => {

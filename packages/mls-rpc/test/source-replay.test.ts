@@ -1,6 +1,7 @@
 import type { GroupOptions } from '@kumiai/mls'
 import * as Mls from '@kumiai/mls'
 import { PeerRemovedError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createLedgerEntrySlot } from '../src/mls.js'
@@ -11,7 +12,6 @@ import * as Codec from '../src/recovery-codec.js'
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { automaticRegistrySwitches } from '../src/registry/switch.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import { loadLifecyclePipelineFixture } from './fixtures/real-group.js'
 import { flushReady } from './fixtures/source-executor.js'
@@ -90,8 +90,8 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
 
   test('resolution refuses removal before candidate decode', async () => {
     const s = await setup()
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const original = s.f.device.groups.resolve
     const resolve = vi.spyOn(s.f.device.groups, 'resolve').mockImplementation(async (...args) => {
       try {
@@ -130,8 +130,8 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
 
   for (const primitive of ['authentication', 'restore'] as const) {
     test(`replay retains ownership through authentication and restore: ${primitive}`, async () => {
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let paused = false
       let enabled = false
       const calls = vi.fn()
@@ -306,8 +306,8 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
         return controller
       },
     })
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let rootFailure: unknown
     let work: Promise<unknown> | undefined
     let probe: Promise<unknown> | undefined

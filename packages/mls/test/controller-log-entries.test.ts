@@ -14,6 +14,7 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { type OwnIdentity, stringifyToken } from '@kokuin/token'
+import { defer } from '@sozai/async'
 import { defaultProposalTypes, encode, joinGroup, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -61,7 +62,7 @@ test.each(['first', 'second'] as const)(
       { registry: denied, stage: 'full', mode: 'admit' },
       { registry: f.group.registry, stage: 'full', mode: 'retain' },
     ]
-    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const gates = [defer<void>(), defer<void>()]
     const scopes = judgements.map((judging, index) =>
       withJudging(context, judging, async (scoped) => {
         await gates[index]?.promise

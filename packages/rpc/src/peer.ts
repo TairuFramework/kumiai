@@ -5259,12 +5259,7 @@ export function createGroupPeerWithControlWalk<
     }
   }
   const commit = async (request: OperationRequest): Promise<{ position: LogPosition }> => {
-    let resolve!: (outcome: Outcome) => void
-    let reject!: (error: unknown) => void
-    const waiting = new Promise<Outcome>((yes, no) => {
-      resolve = yes
-      reject = no
-    })
+    const { promise: waiting, resolve, reject } = defer<Outcome>()
     // Disposal can reject this while enqueue is still in a host call.
     void waiting.catch(() => {})
     const waiter = { resolve, reject }

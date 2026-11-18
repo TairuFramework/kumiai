@@ -17,6 +17,7 @@ import {
 } from '@kumiai/mls'
 import * as serializer from '@kumiai/mls/testing'
 import { reserveApplicationKernel, serializeHandle } from '@kumiai/mls/testing'
+import { defer } from '@sozai/async'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
@@ -60,8 +61,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       handle: group.committer.handle,
       options: { resolveLedgerEntries: group.resolveLedgerEntries },
     })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const holder = serializeHandle(local, async () => {
       entered.resolve()
       await release.promise
@@ -307,8 +308,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       partial.bodies = []
       model.restoreState(new TextEncoder().encode(JSON.stringify(partial)))
     }
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const original = encodeClientState(local.state)
     const holder = local.bootstrapLedger({
       tokens,
@@ -342,8 +343,8 @@ for (const mode of ['real-mls', 'double'] as const) {
   test(`transfer waits for decrypt and captures receive progress / ${mode}`, async () => {
     const { local, peer } = await fixture()
     const frame = await peer.encrypt({ plaintext: new Uint8Array([1]) })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const holder = local.decryptStaged({
       message: frame,
       opts: {},
@@ -367,8 +368,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
   test(`double and real encrypt share the built serializer / ${mode}`, async () => {
     const { local, restore } = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const holder = serializeHandle(local, async () => {
       entered.resolve()
       await release.promise
@@ -394,8 +395,8 @@ for (const mode of ['real-mls', 'double'] as const) {
   if (mode === 'double') {
     test('an admitted double encrypt holds the built serializer until completion', async () => {
       const { local, restore } = await fixture()
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const original = serializer.serializeHandle
       const spy = vi.spyOn(serializer, 'serializeHandle').mockImplementation((handle, fn) =>
         original(handle, async (holding) => {
@@ -458,8 +459,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test(`without holding token transfer waits inside ${callback} persist / ${mode}`, async () => {
       const { local, commit } = await fixture()
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let transfer: Promise<unknown> | undefined
       let settled = false
       const persist = async () => {

@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -25,10 +26,7 @@ import type {
 } from './persistence-fixture.js'
 
 function localDeferred<TValue>(): { promise: Promise<TValue>; resolve(value: TValue): void } {
-  let resolve!: (value: TValue) => void
-  const promise = new Promise<TValue>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<TValue>()
   return { promise, resolve }
 }
 

@@ -2,6 +2,7 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import { defer } from '@sozai/async'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import type { HubStoreErrorEvent } from '../src/handlers.js'
@@ -48,7 +49,7 @@ test.each([
 ])(
   'tick reaps subscriptions after message purge with window $expected',
   async ({ expected, ...options }) => {
-    const gate = Promise.withResolvers<Array<string>>()
+    const gate = defer<Array<string>>()
     const reaper = vi.fn(async () => [])
     const { hub, transports, purge } = setup({ reaper, purge: options })
     purge.mockReturnValue(gate.promise)
@@ -68,7 +69,7 @@ test.each([
 )
 
 test('dispose waits for an in-flight subscription purge', async () => {
-  const gate = Promise.withResolvers<Array<unknown>>()
+  const gate = defer<Array<unknown>>()
   const reaper = vi.fn(() => gate.promise)
   const { hub, transports } = setup({ reaper })
   try {

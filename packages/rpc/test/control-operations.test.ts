@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import {
@@ -179,7 +180,7 @@ test('a saved absolute deadline survives restart with changed timeout configurat
 test('an in-flight handoff may land after deadline without another handoff', async () => {
   const { member, deps, saved } = await liveFixture()
   try {
-    const accepting = Promise.withResolvers<{ sequenceID: string }>()
+    const accepting = defer<{ sequenceID: string }>()
     deps.publish = vi.fn(() => accepting.promise)
     const running = stepLiveBuild(deps)
     await vi.waitFor(() => expect(deps.publish).toHaveBeenCalledOnce())

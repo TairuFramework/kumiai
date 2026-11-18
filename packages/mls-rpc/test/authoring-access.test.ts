@@ -19,6 +19,7 @@ import {
   type Operation,
   type OperationRequest,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import type { authorPrivateCommit } from '../../mls/lib/authoring.js'
@@ -90,7 +91,7 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
               return false
             })
           }
-          const continuation = Promise.withResolvers<unknown>()
+          const continuation = defer<unknown>()
           void continuation.promise.catch(() => {})
           await f.access.mutate(async (handle) => {
             setTimeout(() => {
@@ -534,8 +535,8 @@ test('buildRevokeProofOperation builds on the supplied handle', async () => {
 
 test('proof builder rechecks terminal admission after reading its incarnation', async () => {
   const f = await authoringAccessFixture('simple')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let terminal = false
   const read = f.access.readControl
   const admission = f.access.admission

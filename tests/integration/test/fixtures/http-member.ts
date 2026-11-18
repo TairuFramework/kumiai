@@ -59,6 +59,7 @@ import {
   RETAINED_EPOCHS_DEFAULT,
   type ReceiveLaneEnded,
 } from '@kumiai/rpc'
+import { toPromise } from '@sozai/async'
 
 import { createDeterministicAtRestCodec } from '../../../../packages/mls-rpc/test/fixtures/at-rest.js'
 import type { HttpHub } from './http-hub.js'
@@ -461,7 +462,7 @@ export async function createHttpMember(params: {
     if (shuttingDown) return Promise.reject(new Error('HTTP member is disposed'))
     const existing = peers.get(groupID)
     if (existing != null) return existing
-    const initialization = Promise.resolve().then(() => initialize(groupID))
+    const initialization = toPromise(() => initialize(groupID))
     peers.set(groupID, initialization)
     void initialization.catch(() => {
       if (peers.get(groupID) === initialization) peers.delete(groupID)

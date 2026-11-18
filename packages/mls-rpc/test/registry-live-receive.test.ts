@@ -5,6 +5,7 @@ import {
   encodeAppAAD,
   GroupSafetyHeldError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
@@ -14,7 +15,6 @@ import { ReentrantOwnershipError } from '../src/persistence-errors.js'
 import { registryReceiveSlots, setReceiveBase } from '../src/registry/live-receive.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import {
   dropRegistryOwner,
   gateRegistryMaintenance,
@@ -150,8 +150,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const capability = entryCapability(fixture.fixture().device.groups)
         if (capability === null) throw new Error('Missing capability')
         const read = capability.read.bind(capability)
-        const entered = deferred<void>()
-        const release = deferred<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         let held = false
         vi.spyOn(capability, 'read').mockImplementation((groupID, fn) =>
           read(groupID, async (reads) => {
@@ -282,8 +282,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const capability = entryCapability(fixture.fixture().device.groups)
         if (capability === null) throw new Error('Missing capability')
         const original = capability.run.bind(capability)
-        const entered = deferred<void>()
-        const release = deferred<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         vi.spyOn(capability, 'run').mockImplementationOnce(async (...args) => {
           const result = await original(...args)
           entered.resolve()
@@ -335,8 +335,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       await warm(fixture)
       const handle = slot(fixture).receive
       if (handle === null) throw new Error('Missing receiver')
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const decrypt = handle.decrypt.bind(handle)
       vi.spyOn(handle, 'decrypt').mockImplementationOnce(async (...args) => {
         entered.resolve()
@@ -370,8 +370,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const fixture = await setup(mode)
       const input = await frame(fixture)
       await warm(fixture)
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const capability = entryCapability(fixture.fixture().device.groups)
       if (capability === null) throw new Error('Missing entry')
       const held = capability.command(fixture.key.groupID, async () => {
@@ -561,8 +561,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         if (handle === null) throw new Error('Missing receiver')
         const readSenderData = handle.readSenderData.bind(handle)
         const senderReads = vi.spyOn(handle, 'readSenderData')
-        const entered = deferred<void>()
-        const release = deferred<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         let heldRestore: ReturnType<ReturnType<Fixture['fixture']>['holdRestore']> | undefined
         if (boundary === 'restore') {
           live.receive = null

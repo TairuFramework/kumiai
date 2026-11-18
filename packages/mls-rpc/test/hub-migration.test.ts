@@ -14,6 +14,7 @@ import {
   type MailboxHub,
   protocolTopic,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -1410,8 +1411,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       const access = await fixture.registry.access(key.groupID)
       const runtime = { stateVersion: access.stateVersion(), ledgerComplete: true }
-      const reached = Promise.withResolvers<void>()
-      const gate = Promise.withResolvers<void>()
+      const reached = defer<void>()
+      const gate = defer<void>()
       fixture.onPhase('work', async () => {
         reached.resolve()
         await gate.promise

@@ -34,6 +34,7 @@ import {
 } from '@kumiai/rpc'
 import type { ForkNoticeFixture } from '@kumiai/rpc-conformance'
 import { ed25519 } from '@noble/curves/ed25519.js'
+import { defer } from '@sozai/async'
 
 import { createCheckpointService } from '../../src/checkpoint.js'
 import { decodeControlJournal } from '../../src/control-journal.js'
@@ -96,7 +97,6 @@ import type {
   RegistryHandleAccess,
 } from '../../src/registry/types.js'
 import { type RecoveryEnvironment, registryOptions } from '../../src/registry/validation.js'
-import { deferred } from '../../src/runtime.js'
 import { createGroupSafety, type GroupSafety } from '../../src/safety.js'
 import { gateRegistryMaintenance } from '../../src/testing.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
@@ -242,8 +242,8 @@ type FixtureParams = {
   batch?: GroupBatchOptions
 }
 type Hold = {
-  started: ReturnType<typeof deferred<void>>
-  released: ReturnType<typeof deferred<void>>
+  started: ReturnType<typeof defer<void>>
+  released: ReturnType<typeof defer<void>>
 }
 
 // The restore callback is fixture instrumentation, never a registry implementation.
@@ -643,7 +643,7 @@ async function assemble(
   }
   function hold(map: Map<string, Hold>, id: string) {
     if (map.has(id)) throw new Error('Already held')
-    const value = { started: deferred<void>(), released: deferred<void>() }
+    const value = { started: defer<void>(), released: defer<void>() }
     map.set(id, value)
     return { started: value.started.promise, release: () => value.released.resolve() }
   }

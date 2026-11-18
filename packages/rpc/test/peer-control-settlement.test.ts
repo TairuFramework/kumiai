@@ -1,5 +1,6 @@
 import { HeadMismatchError } from '@kumiai/hub-protocol'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { readmissionChanges } from '../src/control/store.js'
@@ -609,8 +610,8 @@ test('the clock reports once during an unfinished handoff and late acceptance ca
   vi.useFakeTimers()
   const hub = new FakeHub()
   const onOutcome = vi.fn()
-  const accepted = Promise.withResolvers<void>()
-  const publishing = Promise.withResolvers<void>()
+  const accepted = defer<void>()
+  const publishing = defer<void>()
   const publish = hub.publish.bind(hub)
   vi.spyOn(hub, 'publish').mockImplementation(async (request) => {
     if (request.topicID === commitTopic(secret)) {
@@ -647,8 +648,8 @@ test('the clock reports once during an unfinished handoff and late acceptance ca
 test('abandon interrupts a revoke submission drain and keeps earlier submissions tracked', async () => {
   vi.useFakeTimers()
   const hub = new FakeHub()
-  const release = Promise.withResolvers<void>()
-  const submitting = Promise.withResolvers<void>()
+  const release = defer<void>()
+  const submitting = defer<void>()
   const publish = hub.publish.bind(hub)
   vi.spyOn(hub, 'publish').mockImplementation(async (request) => {
     if (request.topicID !== commitTopic(secret)) {
@@ -709,8 +710,8 @@ test('deadline reporting continues during submission drain and expiry prevents t
   vi.useFakeTimers()
   const hub = new FakeHub()
   const onOutcome = vi.fn()
-  const release = Promise.withResolvers<void>()
-  const submitting = Promise.withResolvers<void>()
+  const release = defer<void>()
+  const submitting = defer<void>()
   const publish = hub.publish.bind(hub)
   vi.spyOn(hub, 'publish').mockImplementation(async (request) => {
     if (request.topicID !== commitTopic(secret)) {
@@ -744,8 +745,8 @@ test('deadline reporting continues during submission drain and expiry prevents t
 test('abandon releases an unfinished handoff and a late hub acknowledgement cannot recreate its build', async () => {
   vi.useFakeTimers()
   const hub = new FakeHub()
-  const accepted = Promise.withResolvers<void>()
-  const publishing = Promise.withResolvers<void>()
+  const accepted = defer<void>()
+  const publishing = defer<void>()
   const publish = hub.publish.bind(hub)
   vi.spyOn(hub, 'publish').mockImplementation(async (request) => {
     if (request.topicID === commitTopic(secret)) {
@@ -959,8 +960,8 @@ test('post-apply latch reconstructs committed control bookkeeping', async () => 
   const provisional = (await bob.peer.outcomes())[0]
   if (provisional === undefined) throw new Error('Missing provisional report')
   await bob.peer.ack(provisional.id)
-  const entered = Promise.withResolvers<void>()
-  const released = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const released = defer<void>()
   const adopt = bob.mls.adoptOperation.bind(bob.mls)
   const adopting = vi.spyOn(bob.mls, 'adoptOperation').mockImplementation(async (...args) => {
     const result = await adopt(...args)
@@ -1294,8 +1295,8 @@ test('delayed terminal settlement excludes peer exporter, header and recovery pr
   expect(exporter, 'live peer reaches exporter').toHaveBeenCalled()
   expect(header, 'live peer reaches commit-header primitive').toHaveBeenCalled()
   expect(recovery, 'live peer reaches recovery crypto').toHaveBeenCalled()
-  const entered = Promise.withResolvers<void>()
-  const proof = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const proof = defer<void>()
   const process = mls.processCommit.bind(mls)
   vi.spyOn(mls, 'processCommit').mockImplementation(async (...args) => {
     const result = await process(...args)

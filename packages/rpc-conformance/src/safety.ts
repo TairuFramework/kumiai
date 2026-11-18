@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import type { ConformanceCheckpointRecord } from './checkpoint.js'
@@ -211,10 +212,7 @@ export type ConformanceGroupSafety<Hub = never> = {
 }
 
 function signal() {
-  let release!: () => void
-  const promise = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const { promise, resolve: release } = defer<void>()
   return { promise, release }
 }
 

@@ -1,4 +1,5 @@
 import { EvictionRefused } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import type { SimpleHandleAccessParams } from '../src/access.js'
@@ -6,7 +7,6 @@ import { bindMemoryOwner } from '../src/memory-group-state.js'
 import { createOwnerQueues } from '../src/owner-queue.js'
 import { SubmissionFenceError } from '../src/persistence-errors.js'
 import type { MemoryTransaction, TransactionHookSettlement } from '../src/persistence-types.js'
-import { deferred } from '../src/runtime.js'
 import { createMemoryTransaction, memoryFaults } from '../src/testing.js'
 
 type Hook = Parameters<MemoryTransaction['onSubmit']>[0]
@@ -280,8 +280,8 @@ test('participating transaction registers on root', async () => {
 test('arrival during async preparation is fenced', async () => {
   const db = createMemoryTransaction({ rows: {} })
   const before = db.snapshot()
-  const prepared = deferred<void>()
-  const release = deferred<void>()
+  const prepared = defer<void>()
+  const release = defer<void>()
   let arrivals = 0
   let closed = 0
   const pending = db
@@ -313,8 +313,8 @@ test('portable fence runs after async preparation and reads the clock at submiss
   const { simpleHandleAccess } = await import('../src/access.js')
   const { createRealGroup } = await import('./fixtures/real-group.js')
   const group = await createRealGroup(1, crypto.randomUUID())
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let version = 3
   let written = false
   let closed = false
@@ -367,8 +367,8 @@ test('portable fence runs after async preparation and reads the clock at submiss
 
 test('startWriteVersion captures the committed version after acquiring the scope lock', async () => {
   const db = createMemoryTransaction({ rows: {} })
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const first = db.transact(scope, async (tx) => {
     write(tx)
     entered.resolve()

@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import type {
@@ -143,14 +144,8 @@ function runHandlerCompletionConformance<TTx extends ConformanceGroupTransaction
       test(`transactional completion root ${timing} obeys ownership diagnostics`, async () => {
         const key = { groupID: 'handler-root', incarnation: 1 }
         const f = await params.createFixture(key.groupID)
-        let enter!: () => void
-        const entered = new Promise<void>((resolve) => {
-          enter = resolve
-        })
-        let release!: () => void
-        const released = new Promise<void>((resolve) => {
-          release = resolve
-        })
+        const { promise: entered, resolve: enter } = defer<void>()
+        const { promise: released, resolve: release } = defer<void>()
         let outcome: PromiseSettledResult<unknown> | undefined
         let nested: Promise<void> | undefined
         let completion: Promise<void> | undefined

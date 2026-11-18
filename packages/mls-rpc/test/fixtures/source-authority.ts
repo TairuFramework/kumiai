@@ -42,6 +42,7 @@ import type {
   ConformanceSourceBoundary,
   ConformanceSourceCounts,
 } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
 import { decode, mlsMessageDecoder } from 'ts-mls'
 import { expect, vi } from 'vitest'
@@ -83,7 +84,6 @@ import {
 } from '../../src/registry-peer.js'
 import { quarantineRestoredGroup } from '../../src/restore-quarantine.js'
 import { buildRevokeProofOperation } from '../../src/revoke.js'
-import { deferred } from '../../src/runtime.js'
 import { createGroupSafety } from '../../src/safety.js'
 import { retireToSuccessor } from '../../src/successor.js'
 import {
@@ -157,8 +157,8 @@ function counter(): ConformanceSourceCounts {
   return Object.fromEntries(boundaries.map((key) => [key, 0])) as ConformanceSourceCounts
 }
 function latch() {
-  const entered = deferred<void>()
-  const released = deferred<void>()
+  const entered = defer<void>()
+  const released = defer<void>()
   return {
     entered: entered.promise,
     release: () => released.resolve(),
@@ -3337,7 +3337,7 @@ export async function createSourceAuthorityFixture(
     },
     probeAfterAwaitDeviceRoot() {
       const pause = latch()
-      const result = deferred<unknown>()
+      const result = defer<unknown>()
       releases.add(pause.release)
       postAwaitRoot = async () => {
         void f.device.load().then(result.resolve, result.resolve)
@@ -3347,7 +3347,7 @@ export async function createSourceAuthorityFixture(
       return { entered: pause.entered, release: pause.release, result: result.promise }
     },
     probeDeviceRoot() {
-      const result = deferred<unknown>()
+      const result = defer<unknown>()
       deviceRoot = () => {
         void f.device.load().then(result.resolve, result.resolve)
       }

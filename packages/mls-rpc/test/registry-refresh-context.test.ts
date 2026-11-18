@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import type { OwnershipContextPort } from '../src/persistence-types.js'
@@ -17,8 +18,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         }
         const { createOwnerQueues } = await import('../src/owner-queue.js')
         const queues = createOwnerQueues({ ownershipContext: port })
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         let importingToken: object | undefined
         const load = async () => {
           importingToken = port.get()

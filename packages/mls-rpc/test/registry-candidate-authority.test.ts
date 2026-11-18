@@ -1,4 +1,5 @@
 import * as mls from '@kumiai/mls'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { DisplacedGroupHandleError } from '../src/persistence-errors.js'
@@ -13,8 +14,8 @@ test.each([false, true])(
     const group = await createRegistryCryptoGroup('real-mls', crypto.randomUUID(), 2, {
       backgroundMaintenance: 'gated',
     })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let applying: Promise<unknown> | undefined
     let disposing: Promise<void> | undefined
     try {

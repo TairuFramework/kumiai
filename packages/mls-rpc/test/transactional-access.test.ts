@@ -19,6 +19,7 @@ import {
   type Operation,
   type PendingAppFrame,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -619,8 +620,8 @@ test.each(['simple', 'transactional'] as const)(
             adopt: () => {},
           })
     let scope!: UnmanagedControlReadScope
-    const pending = Promise.withResolvers<ControlSnapshot>()
-    const started = Promise.withResolvers<void>()
+    const pending = defer<ControlSnapshot>()
+    const started = defer<void>()
     const supplied: ControlStore = {
       ...store.control,
       load: () => {

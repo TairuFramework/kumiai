@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -64,8 +65,8 @@ test.each(
   const { hub, member } = await fixture()
   const before = await member.control.load()
   const head = member.controlWalk.head()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const fetch = hub.fetchTopic.bind(hub)
   vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
     const page = await fetch(params)
@@ -106,9 +107,9 @@ test.each(
 test.each(['fork-halted', 'recovery-unavailable'] as const)(
   'an autonomous app fetch continuation obeys the volatile latch (%s)',
   async (reason) => {
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const settled = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
+    const settled = defer<void>()
     let lane: appLaneModule.AppLane | undefined
     let armed = false
     const create = appLaneModule.createAppLane
@@ -192,8 +193,8 @@ test.each(['fork-halted', 'recovery-unavailable'] as const)(
 test.each(['fork-halted', 'recovery-unavailable'] as const)(
   'pre-adoption roster continuation obeys the volatile latch (%s)',
   async (reason) => {
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const { hub, member } = await fixture()
     const roster = member.mls.rosterEntries.bind(member.mls)
     vi.spyOn(member.mls, 'rosterEntries').mockImplementation(async () => {
@@ -247,8 +248,8 @@ test.each([false, true])(
       await member.peer.replay()
     }
     const before = await member.control.load()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     // Observe persistence preparation without provider safety gates or changing the atomic save.
     const process = member.mls.processCommit.bind(member.mls)
     vi.spyOn(member.mls, 'processCommit').mockImplementation(async ({ commit, context }) => {

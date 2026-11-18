@@ -271,10 +271,10 @@ for (const mode of ['real-mls', 'double'] as const) {
             limit: 4,
             admission: () => f.access.admission(),
           })
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
           const record = f.ports.outbox.recordSettlement.bind(f.ports.outbox)
-          const result = Promise.withResolvers<Awaited<ReturnType<typeof record>>>()
+          const result = defer<Awaited<ReturnType<typeof record>>>()
           let certificationLife:
             | Awaited<ReturnType<typeof f.fixture.device.groups.load>>
             | undefined
@@ -444,8 +444,8 @@ for (const mode of ['real-mls', 'double'] as const) {
               })
               expect(await f.fixture.inspectRows()).toEqual(rows)
             } else {
-              const entered = Promise.withResolvers<void>()
-              const released = Promise.withResolvers<void>()
+              const entered = defer<void>()
+              const released = defer<void>()
               f.fixture.onPhase('account', async () => {
                 entered.resolve()
                 await released.promise
@@ -913,8 +913,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       test('retirement during crypto refuses the attempt before work writes', async () => {
         const f = await setup()
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         const seal = f.live.prepareSeal.bind(f.live)
         vi.spyOn(f.live, 'prepareSeal').mockImplementation(async (...args) => {
           const value = await seal(...args)
@@ -1087,8 +1087,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       test('publication accounting finishes before owner acquisition', async () => {
         const f = await setup()
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         const order: Array<string> = []
         const read = f.capability.read.bind(f.capability)
         let first = true
@@ -1137,7 +1137,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
           const record = vi.spyOn(f.ports.outbox, 'recordSettlement')
           let noHead = false
-          const probed = Promise.withResolvers<void>()
+          const probed = defer<void>()
           const delivery = createLogDelivery({
             queue,
             ready: async () => {},
@@ -1237,7 +1237,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             let wrong = false
             let refuseProbe = true
             let probes = 0
-            const observed = Promise.withResolvers<void>()
+            const observed = defer<void>()
             const recordSpy = vi.spyOn(f.ports.outbox, 'recordSettlement')
             queue = createAppOutboxAcceptance({
               outbox: f.ports.outbox,
@@ -1361,7 +1361,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           ).toEqual({ recorded: false, reason: 'identity-changed' })
           expect(await f.fixture.inspectRows()).toEqual(before)
           let wrongExpected = false
-          const refusedExpected = Promise.withResolvers<void>()
+          const refusedExpected = defer<void>()
           const queue = createAppOutboxAcceptance({
             outbox: f.ports.outbox,
             limit: 4,

@@ -10,6 +10,7 @@ import {
 } from '@kumiai/mls'
 import { serializeHandle } from '@kumiai/mls/testing'
 import { encodeAppAAD, frameID } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
@@ -17,7 +18,6 @@ import { createLedgerEntrySlot } from '../src/mls.js'
 import * as reservations from '../src/registry/reserve.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import { applyManagedCommit } from './fixtures/managed-commit.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import {
@@ -83,8 +83,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         options: fixture.environment.options,
       })
       const ciphertext = await sender.encrypt({ plaintext: new Uint8Array([7]) })
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       // Refusing staged persistence rolls the receive back before acceptance captures it.
       const decrypting = input.decryptStaged({
         message: ciphertext,
@@ -240,8 +240,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const fixture = await setup(mode)
       const input = await fixture.makeHandle(0)
       await input.encrypt({ plaintext: new Uint8Array([0]) })
-      const started = deferred<void>()
-      const release = deferred<void>()
+      const started = defer<void>()
+      const release = defer<void>()
       const holding = serializeHandle(input, async () => {
         started.resolve()
         await release.promise
@@ -652,9 +652,9 @@ for (const mode of ['real-mls', 'double'] as const) {
       })
       fixtures.push(fixture)
       const frame = await group.sender.handle.encrypt({ plaintext: new Uint8Array([7]) })
-      const entered = deferred<void>()
-      const released = deferred<void>()
-      const cleanup = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
+      const cleanup = defer<void>()
       let rootReadDone = false
       let rootRead: Promise<unknown> | undefined
       const decrypting = input.decryptStaged({
@@ -822,8 +822,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const group = await createRegistryCryptoGroup(mode, 'open-capture', 1)
       const fixture = group.fixture()
       fixtures.push(fixture)
-      const opened = deferred<GroupHandle>()
-      const returning = deferred<void>()
+      const opened = defer<GroupHandle>()
+      const returning = defer<void>()
       const { restoreGroup } = await import('@kumiai/mls')
       const { restoreMemoryControlHandle } = await import('./fixtures/sealed-memory-mls.js')
       fixture.overrideRestore(async (record) => {
@@ -873,8 +873,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       await expect(input.encryptApplication(new Uint8Array([1]))).rejects.toBeInstanceOf(
         ApplicationSendRefusedError,
       )
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       const holding = serializeHandle(input, async () => {
         entered.resolve()
         await released.promise

@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { asLogPosition } from '../src/cursor.js'
@@ -71,8 +72,8 @@ async function fixture() {
 
 test('a responder applies queued commits before handing off its reply', async () => {
   const f = await fixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const process = f.member.mls.processCommit.bind(f.member.mls)
   vi.spyOn(f.member.mls, 'processCommit').mockImplementation(async (...args) => {
     entered.resolve()
@@ -332,8 +333,8 @@ test.each(['fork-halted', 'recovery-unavailable'] as const)(
   'suspended captured sealing hands off nothing after a local safety latch (%s)',
   async (reason) => {
     const f = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const seal = f.member.mls.sealGroupInfo.bind(f.member.mls)
     vi.spyOn(f.member.mls, 'sealGroupInfo').mockImplementation(async (request, head) => {
       const sealed = head === undefined ? await seal(request) : await seal(request, head)

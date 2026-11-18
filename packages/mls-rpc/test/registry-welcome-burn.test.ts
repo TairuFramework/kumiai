@@ -18,6 +18,7 @@ import {
   encodeAppAAD,
   frameID,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
@@ -31,7 +32,6 @@ import { GroupStateConflictError, ReentrantOwnershipError } from '../src/persist
 import type { PackageUse } from '../src/persistence-types.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance } from '../src/testing.js'
 import { observeKDF } from './fixtures/crypto-primitives.js'
 import { createDevicePackages, provisionDevicePackage } from './fixtures/device-packages.js'
@@ -197,8 +197,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('ordinary consumption records and removes every advertised source copy', async () => {
       const { fixture, candidates, uses, cleanup } = await aliases(mode)
       const advertised = new Set(['A', 'B'])
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       fixture.packages.cleanup = async (row) => {
         entered.resolve()
         await release.promise
@@ -663,8 +663,8 @@ test.each([false, true])(
     probe.observe(() => {
       if (roots.length === 0) roots.push(fixture.device.load().catch((error: unknown) => error))
     })
-    const entered = deferred<void>()
-    const released = deferred<void>()
+    const entered = defer<void>()
+    const released = defer<void>()
     const encrypt = GroupHandle.prototype.encryptApplication
     let armed = true
     vi.spyOn(GroupHandle.prototype, 'encryptApplication').mockImplementation(async function (

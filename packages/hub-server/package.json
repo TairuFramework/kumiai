@@ -49,7 +49,8 @@
     "@enkaku/transport": "catalog:",
     "@kokuin/crypto": "catalog:",
     "@kumiai/hub-conformance": "workspace:^",
-    "@kumiai/hub-wake": "workspace:^"
+    "@kumiai/hub-wake": "workspace:^",
+    "@sozai/async": "catalog:"
   },
   "publishConfig": {
     "access": "public"

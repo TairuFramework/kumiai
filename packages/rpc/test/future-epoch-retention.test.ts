@@ -1,5 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import type { HubFetchTopicParams, HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -183,7 +184,7 @@ async function expectCompletion(operation: Promise<unknown>): Promise<void> {
 
 test('an expiry gap observer can await resync without blocking later serial work', async () => {
   const hub = new DurableFakeHub()
-  const observed = Promise.withResolvers<void>()
+  const observed = defer<void>()
   const notices: Array<string> = []
   const pruned = vi.fn(async () => {
     notices.push('pruned')
@@ -231,8 +232,8 @@ test('an expiry gap observer can await resync without blocking later serial work
 
 test('replacement receives a retained event whose handler never started before disposal', async () => {
   const hub = new DurableFakeHub()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const started: Array<string> = []
   const handler = vi.fn(async ({ data }: { data: { text: string } }) => {
     started.push(data.text)
@@ -285,7 +286,7 @@ test('replacement receives a retained event whose handler never started before d
 
 test('a blocked retained handler serialises saved callbacks across batches and public retries', async () => {
   const hub = new DurableFakeHub()
-  const release = Promise.withResolvers<void>()
+  const release = defer<void>()
   const handler = vi.fn(async () => {
     await release.promise
   })
@@ -358,8 +359,8 @@ test('a peer starts hold age only when a paused commit walk catches up', async (
   })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   const bob = makeMLSPeer(hub, 'bob', secret, { restartOf: first })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const process = bob.mls.processCommit.bind(bob.mls)
   vi.spyOn(bob.mls, 'processCommit').mockImplementationOnce(async (...args) => {
     entered.resolve()
@@ -391,8 +392,8 @@ test('a local commit awaiting its publication acknowledgement suspends app expir
   const bob = durableBob(hub)
   await bob.peer.protocol('chat').to('alice')
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let committing: Promise<unknown> | undefined
   try {
     await hub.publish({
@@ -655,8 +656,8 @@ describe('caught-up future occurrence bounds', () => {
   })
 
   test('reset cancels a queued drain before it can fetch the replacement segment', async () => {
-    const release = Promise.withResolvers<void>()
-    const settled = Promise.withResolvers<void>()
+    const release = defer<void>()
+    const settled = defer<void>()
     const f = await futureLane({
       scheduleDrain: async (drain) => {
         await release.promise
@@ -685,8 +686,8 @@ describe('caught-up future occurrence bounds', () => {
     const f = await futureLane()
     await f.append(3)
     await f.lane.deliver()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     f.fetch.mockImplementationOnce(async () => {
       entered.resolve()
       await release.promise
@@ -703,7 +704,7 @@ describe('caught-up future occurrence bounds', () => {
   test.each(['resolve', 'reject'])(
     'new segment retries coalesce until an old queued drain settles with %s',
     async (outcome) => {
-      const release = Promise.withResolvers<void>()
+      const release = defer<void>()
       let scheduled = 0
       const f = await futureLane({
         scheduleDrain: async (drain) => {
@@ -750,7 +751,7 @@ describe('caught-up future occurrence bounds', () => {
       })
       const message = await f.append(trigger === 'expiry' ? 3 : 4)
       if (trigger === 'expiry') await f.lane.deliver()
-      const release = Promise.withResolvers<void>()
+      const release = defer<void>()
       commit = release.promise.then(() => f.reader.setEpoch(trigger === 'expiry' ? 3 : 4))
       try {
         if (trigger === 'ahead note') {
@@ -779,8 +780,8 @@ describe('caught-up future occurrence bounds', () => {
     async (caught) => {
       const f = await futureLane({ caught })
       await f.append(4)
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const unwrap = f.reader.unwrap.bind(f.reader)
       vi.spyOn(f.reader, 'unwrap').mockImplementationOnce(async (...args) => {
         try {
@@ -872,8 +873,8 @@ describe('caught-up future occurrence bounds', () => {
     const f = await futureLane({ caught: false })
     const message = await f.append(3)
     await f.lane.deliver()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     f.fetch.mockImplementationOnce(async () => {
       entered.resolve()
       await release.promise
@@ -919,8 +920,8 @@ describe('caught-up future occurrence bounds', () => {
   test('duplicate pushes and refetches cannot renew age', async () => {
     const f = await futureLane({ durable: false })
     const message = await f.append(3)
-    const fetched = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const fetched = defer<void>()
+    const release = defer<void>()
     f.fetch.mockImplementationOnce(async () => {
       fetched.resolve()
       await release.promise
@@ -971,7 +972,7 @@ describe('caught-up future occurrence bounds', () => {
 
   test('poison behind an earlier pending record cannot pass its cursor', async () => {
     const f = await futureLane()
-    const release = Promise.withResolvers<void>()
+    const release = defer<void>()
     f.emit.mockImplementationOnce(() => release.promise)
     await f.append(1)
     await f.append(4)

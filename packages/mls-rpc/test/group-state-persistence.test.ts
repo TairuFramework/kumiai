@@ -1,4 +1,5 @@
 import { type ClientState, decodeClientState, encodeClientState } from '@kumiai/mls'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import { createMemoryGroupPersistence } from '../src/memory-group-persistence.js'
@@ -55,8 +56,8 @@ function decoded(record: GroupStateRecord & { deleted: false }): ClientState {
 }
 
 function pausedSeal(): { atRest: AtRestCodec; entered: Promise<void>; release(): void } {
-  const entered = Promise.withResolvers<void>()
-  const resume = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const resume = defer<void>()
   let paused = false
   return {
     entered: entered.promise,

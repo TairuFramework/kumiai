@@ -41,7 +41,7 @@ import {
   removalLifecycle,
   sourceDrainAdmission,
 } from '@kumiai/rpc'
-import { defer, sleep } from '@sozai/async'
+import { defer, sleep, toPromise } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import { createAutoRotationScheduler } from './auto-rotation.js'
@@ -92,7 +92,6 @@ import { createRecoverySwitchFactory, toRegistrySwitchWrite } from './registry/s
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
 import type { RecoveryEnvironment } from './registry/validation.js'
 import { registryPeerAppDrainGiveUp, registryPeerExpectedClosure } from './registry-peer-build.js'
-import { deferred } from './runtime.js'
 import type { RecoveryTarget } from './safety.js'
 import {
   createNotMemberHandler,
@@ -573,9 +572,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         reason: 'error',
         error,
       }
-      void Promise.resolve()
-        .then(() => params.onRecovery?.(event))
-        .catch(() => {})
+      void toPromise(() => params.onRecovery?.(event)).catch(() => {})
     }
   }
   function track<T>(value: Promise<T>): Promise<T> {
@@ -1422,7 +1419,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       return
     const generation = manualGeneration
     const completion = handoff.completion
-    const running = Promise.resolve().then(async () => {
+    const running = toPromise(async () => {
       await completion
       if (generation !== manualGeneration) return
       await ready
@@ -1451,7 +1448,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       preparingManual = false
       throw error
     }
-    const completion = deferred<GroupKey>()
+    const completion = defer<GroupKey>()
     const promise = completion.promise
     manualCompletion = { id: record.id, ...completion }
     void promise.catch(() => {})

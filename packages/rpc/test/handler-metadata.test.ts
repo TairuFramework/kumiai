@@ -4,6 +4,7 @@ import {
   createPendingDrainDouble,
   createVersionedDoubles,
 } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { bindAppBatch } from '../src/app-batch.js'
@@ -301,8 +302,8 @@ test('anycast metadata survives suppression delay', async () => {
   const { createMemoryBus, createBroadcastTransport, createBroadcastResponder, encodeFrame } =
     await import('@kumiai/broadcast')
   const { adaptBusHandlers } = await import('../src/handlers.js')
-  const sleeping = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const sleeping = defer<void>()
+  const release = defer<void>()
   const bus = createMemoryBus()
   const handle = vi.fn(async () => 42)
   const completion = createTestCompletion({ groupID: 'anycast-metadata', incarnation: 3 })

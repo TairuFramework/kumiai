@@ -49,6 +49,7 @@
     "@kokuin/token": "catalog:",
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-server": "workspace:^",
+    "@sozai/async": "catalog:",
     "@testcontainers/postgresql": "catalog:"
   },
   "engines": {

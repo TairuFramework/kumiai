@@ -1,3 +1,5 @@
+import { defer } from '@sozai/async'
+
 import type { MigrationFixture, MigrationResult } from './control-migration.js'
 import type { MigrationPending } from './control-migration-activation.js'
 import { migrateMemoryControl } from './memory-control-migration.js'
@@ -15,10 +17,7 @@ function copy<TValue>(value: TValue): TValue {
 }
 
 function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

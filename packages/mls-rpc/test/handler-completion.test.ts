@@ -8,6 +8,7 @@ import {
   encodeAppAAD,
   type HandlerCompletion,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
@@ -214,8 +215,8 @@ for (const mode of ['real-mls', 'double'] as const)
             f.record('A'),
             { ...f.record('B'), frame: { ...f.record('B').frame, protocol: 'other' } },
           ])
-          const gate = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
+          const gate = defer<void>()
+          const entered = defer<void>()
           const scheduler = groupBatchFor(f.binding, f.key.groupID)
           const open = scheduler.schedule({
             source: 'open',
@@ -593,8 +594,8 @@ for (const mode of ['real-mls', 'double'] as const)
           const coverage = orderedCoverage([f.record('A', '10')])
           bind(f.completion, coverage)
           const scheduler = groupBatchFor(f.binding, f.key.groupID)
-          const gate = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
+          const gate = defer<void>()
+          const entered = defer<void>()
           const open = scheduler.schedule({
             source: 'open',
             kind: 'open',
@@ -631,8 +632,8 @@ for (const mode of ['real-mls', 'double'] as const)
       test('coverage withdrawn during an awaited cursor read preserves the cursor', async () => {
         for (const phase of ['prepare', 'work', 'effects'] as const) {
           const f = await completionFixture(mode, supplied)
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
           try {
             const record = f.record('A', '100')
             await f.plant([record])
@@ -717,8 +718,8 @@ for (const mode of ['real-mls', 'double'] as const)
       test('coverage withdrawn during awaited completion writes rolls back all progress', async () => {
         for (const boundary of ['complete', 'save'] as const) {
           const f = await completionFixture(mode, supplied)
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
           try {
             const record = f.record('A', '100')
             await f.plant([record])
@@ -783,9 +784,9 @@ for (const mode of ['real-mls', 'double'] as const)
       test('ordinary failed batches release before caller retry', async () => {
         for (const kind of ['completion', 'transact', 'enqueue'] as const) {
           const f = await completionFixture(mode, supplied)
-          const started = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
-          const outcome = Promise.withResolvers<void>()
+          const started = defer<void>()
+          const release = defer<void>()
+          const outcome = defer<void>()
           try {
             await f.plant([f.record('ordinary')])
             const before = await f.fixture.inspectRows()
@@ -849,8 +850,8 @@ for (const mode of ['real-mls', 'double'] as const)
       })
       test('collected completion waits for its bounded coverage suffix', async () => {
         const f = await completionFixture(mode, supplied, 1)
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         try {
           const records = [f.record('A'), f.record('B')]
           await f.plant(records.slice(0, 1))
@@ -888,7 +889,7 @@ for (const mode of ['real-mls', 'double'] as const)
       test('coalesced completions advance coverage across batch splits', async () => {
         for (const ids of [['A'], ['A', 'missing']]) {
           const f = await completionFixture(mode, supplied, 1)
-          const release = Promise.withResolvers<void>()
+          const release = defer<void>()
           try {
             const records = [f.record('A'), f.record('B')]
             await f.plant(records.slice(0, 1))
@@ -931,7 +932,7 @@ for (const mode of ['real-mls', 'double'] as const)
       })
       test('collected completion rollback preserves every row and eligible cursor', async () => {
         const f = await completionFixture(mode, supplied, 2)
-        const release = Promise.withResolvers<void>()
+        const release = defer<void>()
         try {
           const records = [f.record('A'), f.record('B')]
           await f.plant(records)
@@ -961,7 +962,7 @@ for (const mode of ['real-mls', 'double'] as const)
       })
       test('compatible completions and settlements share bounded transactions', async () => {
         const f = await completionFixture(mode, supplied, 2)
-        const gate = Promise.withResolvers<void>()
+        const gate = defer<void>()
         try {
           await f.plant([f.record('A'), f.record('B'), f.record('C')])
           const scheduler = groupBatchFor(f.binding, f.key.groupID)
@@ -1235,8 +1236,8 @@ for (const mode of ['real-mls', 'double'] as const)
           await f.plant(records)
           vi.spyOn(Date, 'now').mockReturnValue(1000)
           const order: Array<string> = []
-          const hold = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
+          const hold = defer<void>()
+          const entered = defer<void>()
           f.fixture.onPhase('effects', async () => {
             entered.resolve()
             await hold.promise
@@ -1434,8 +1435,8 @@ for (const mode of ['real-mls', 'double'] as const)
           const records = [f.record('dead', '10')]
           const coverage = orderedCoverage(records, ['dead'])
           const bound = bind(f.completion, coverage)
-          const gate = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
+          const gate = defer<void>()
+          const entered = defer<void>()
           const open = groupBatchFor(f.binding, f.key.groupID).schedule({
             source: 'open',
             kind: 'open',

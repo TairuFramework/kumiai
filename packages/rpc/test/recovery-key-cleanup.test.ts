@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { decodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
@@ -111,8 +112,8 @@ test('durably owned request key survives until settlement proof', async () => {
     const savedOwnedKey = record.requestKey
     expect(savedOwnedKey).toEqual(originalKey)
     expect(ownedKey).toEqual(originalKey)
-    const persisted = Promise.withResolvers<void>()
-    const prove = Promise.withResolvers<void>()
+    const persisted = defer<void>()
+    const prove = defer<void>()
     bob.control.apply = async (changes, id) => {
       await apply(changes, id)
       persisted.resolve()

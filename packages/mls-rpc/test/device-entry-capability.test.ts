@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -65,8 +66,8 @@ for (const context of [false, true])
     test('Combined prepare owns device then group outside provider work', async () => {
       const { db, device, capability, prepare } = await setup(context)
       const transact = vi.spyOn(db, 'transact')
-      const entered = Promise.withResolvers<void>()
-      const released = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       const order: Array<string> = []
       const combined = capability.runCombined(
         request,
@@ -136,8 +137,8 @@ for (const context of [false, true])
 
     test('cancelled Combined withdraws group wait and releases device', async () => {
       const { owners, device, capability, prepare } = await setup(context)
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const holder = owners.run('read', { groupID: request.groupID, ownerDID: null }, async () => {
         entered.resolve()
         await release.promise

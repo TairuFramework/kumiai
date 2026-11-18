@@ -1,5 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor } from '../src/anchor.js'
@@ -46,11 +47,11 @@ describe('durable app lane hygiene', () => {
     })
     const pending = pendingStore()
     const cursor = createMemoryAppCursorStore()
-    const first = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
-    const refused = Promise.withResolvers<void>()
-    const saving = Promise.withResolvers<void>()
-    const saved = Promise.withResolvers<void>()
+    const first = defer<void>()
+    const entered = defer<void>()
+    const refused = defer<void>()
+    const saving = defer<void>()
+    const saved = defer<void>()
     const otherTopic = protocolTopic({
       secret: anchor.secret,
       epoch: anchor.epoch,
@@ -131,7 +132,7 @@ describe('durable app lane hygiene', () => {
   })
 
   test('drained awaits app lane idle after the host boundary drains', async () => {
-    const gate = Promise.withResolvers<void>()
+    const gate = defer<void>()
     const create = appLaneModule.createAppLane
     const factory = vi.spyOn(appLaneModule, 'createAppLane').mockImplementation((params) => {
       const lane = create(params)
@@ -173,8 +174,8 @@ describe('durable app lane hygiene', () => {
     const cursor = createMemoryAppCursorStore()
     const save = vi.spyOn(cursor, 'save').mockRejectedValue(new Error('root cursor unavailable'))
     const pending = pendingStore()
-    const entered = Promise.withResolvers<void>()
-    const gate = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const gate = defer<void>()
     const complete = pending.complete
     pending.complete = async (id) => {
       entered.resolve()
@@ -226,8 +227,8 @@ describe('durable app lane hygiene', () => {
     const hub = new DurableFakeHub()
     const pending = pendingStore()
     const cursor = createMemoryAppCursorStore()
-    const entered = Promise.withResolvers<void>()
-    const gate = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const gate = defer<void>()
     const complete = pending.complete
     pending.complete = async (id) => {
       entered.resolve()
@@ -355,8 +356,8 @@ describe('durable app lane hygiene', () => {
     const pending = pendingStore()
     const stalled = vi.fn()
     const resumed = vi.fn()
-    const entered = Promise.withResolvers<void>()
-    const gate = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const gate = defer<void>()
     const handler = vi.fn(async () => {
       entered.resolve()
       await gate.promise

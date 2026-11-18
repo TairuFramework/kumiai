@@ -1,4 +1,5 @@
 import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -10,7 +11,6 @@ import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { GroupStateUncertainError, SeedAdmissionRefusedError } from '../src/persistence-errors.js'
 import type { GroupLifetime, MemoryTransaction, PackageUse } from '../src/persistence-types.js'
 import { seedAdmission } from '../src/registry/seed.js'
-import { deferred } from '../src/runtime.js'
 import { preparedTransition } from './fixtures/closing.js'
 import {
   createRegistryFixture,
@@ -257,8 +257,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           control: { putOutcomes: [{ id: 'owed', opID: 'old-op', at: 10, kind: 'unknown' }] },
         })
         const access = await owner.access(groupID)
-        const hook = deferred<void>()
-        const release = deferred<void>()
+        const hook = defer<void>()
+        const release = defer<void>()
         access.onRetire(async () => {
           expect(await fixture.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
           hook.resolve()

@@ -38,6 +38,7 @@ import {
   type ConformanceSuccessorTombstone,
   testManualRecoveryConformance,
 } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { expect, expectTypeOf, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -49,7 +50,6 @@ import { recoveryCompletionContexts } from '../src/recovery-completion-context.j
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
-import { deferred } from '../src/runtime.js'
 import { capturedRecord, createForkRecoveryRealFixture } from './fixtures/captured-recovery.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import {
@@ -274,8 +274,8 @@ for (const context of ['supplied', 'absent'] as const) {
     const key = { groupID: 'manual-recovery', incarnation: 1 }
     const hub = refusingHub('Storage must not call hub methods')
     const target = { id: 'selected', commitTopicID: 'commits', hub }
-    const started = deferred<void>()
-    const released = deferred<void>()
+    const started = defer<void>()
+    const released = defer<void>()
     let calls = 0
     const storage = createManualRecoveryStore({
       registry: fixture.registry,
@@ -974,8 +974,8 @@ test('manual confirmation rechecks durable authority after signing', async () =>
   const local = fixture.local()
   const key = fixture.key
   const hub = new FakeHub()
-  const signing = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const signing = defer<void>()
+  const release = defer<void>()
   const owners: Array<api.RegistryPeer> = []
   let signingSpy: { mockRestore(): void } | undefined
   try {
@@ -1250,7 +1250,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
           () => expect(hub.subscriberCount(rendezvous), 'recovery responder subscription').toBe(1),
           { timeout: expiry === 'count' ? 90000 : 12000, interval: 0 },
         )
-        let behind = Promise.withResolvers<void>()
+        let behind = defer<void>()
         const requester = await liveManualPeer(
           local,
           key,
@@ -1293,7 +1293,7 @@ for (const expiry of ['age', 'restart', 'count'] as const) {
         const requestsBefore = requester.events.filter(
           (event) => (event as { phase?: string }).phase === 'started',
         ).length
-        behind = Promise.withResolvers<void>()
+        behind = defer<void>()
         // Wait for the retry's reply before manual recovery retires its source peer.
         await vi.advanceTimersByTimeAsync(1000)
         await behind.promise
@@ -1935,8 +1935,8 @@ test.each(['startup', 'handoff'] as const)(
       setup: 'seeded',
     })
     const key = { groupID: 'manual-recovery', incarnation: 1 }
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let owner: api.RegistryPeer | undefined
     let restore = () => {}
     try {
@@ -2046,8 +2046,8 @@ test.each(['successor only', 'superseded resync'] as const)(
     })
     const key = { groupID: 'manual-recovery', incarnation: 1 }
     let owner: api.RegistryPeer | undefined
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     try {
       const recovery = await fixture.confirmedRecovery(key)
       if (!('format' in recovery.record)) throw new Error('Missing ordinary X')
@@ -2221,8 +2221,8 @@ test('registered manual recovery snapshots its choice before resolving transport
   })
   const key = { groupID: 'manual-recovery', incarnation: 1 }
   const source = { ...key }
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   try {
     const hub = new FakeHub()
     const safety = api.createGroupSafety({

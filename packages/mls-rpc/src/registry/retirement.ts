@@ -1,3 +1,5 @@
+import { defer } from '@sozai/async'
+
 import type { EntryReads } from '../entry-capability.js'
 import {
   DisplacedGroupHandleError,
@@ -221,10 +223,7 @@ export function createRegistryRetirement(params: {
             return Promise.reject(new DisplacedGroupHandleError('Retirement attempt has ended'))
           const drain = async () => {
             const signal = params.failureSignal
-            let fail!: (error: unknown) => void
-            const failed = new Promise<never>((_resolve, reject) => {
-              fail = reject
-            })
+            const { promise: failed, reject: fail } = defer<never>()
             const onFailure = () => fail(signal?.reason)
             signal?.addEventListener('abort', onFailure, { once: true })
             try {

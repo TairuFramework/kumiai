@@ -1,4 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
+import { defer } from '@sozai/async'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { authorPrivateCommit } from '../src/authoring.js'
@@ -440,9 +441,9 @@ test.each(['fulfils', 'rejects'] as const)(
       candidateAuthenticator: new Uint8Array([2]),
     }
     const failure = new Error('callback failed')
-    const started = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const attempted = Promise.withResolvers<string>()
+    const started = defer<void>()
+    const release = defer<void>()
+    const attempted = defer<string>()
     let settled = false
     const scope = withCommitPermit(restoreFromBytes(group), (permitted) => {
       queueMicrotask(() => {
@@ -493,7 +494,7 @@ test.each(['fulfils', 'rejects'] as const)(
 
 test('a permit returns the receipt of an unawaited real MLS builder', async () => {
   const { group } = await pair()
-  const pending = Promise.withResolvers<Awaited<ReturnType<typeof commitKeyRotation>>>()
+  const pending = defer<Awaited<ReturnType<typeof commitKeyRotation>>>()
   const { value, receipt } = await withCommitPermit(restoreFromBytes(group), async (permitted) => {
     pending.resolve(commitKeyRotation(permitted))
     return 'callback complete'
@@ -516,8 +517,8 @@ test.each(['fulfils', 'rejects'] as const)(
   async (callbackOutcome) => {
     const { group } = await pair()
     const failure = new Error('construction failed')
-    const started = Promise.withResolvers<void>()
-    const construction = Promise.withResolvers<{ value: string; receipt: CommitReceipt }>()
+    const started = defer<void>()
+    const construction = defer<{ value: string; receipt: CommitReceipt }>()
     const scope = withCommitPermit(restoreFromBytes(group), async (permitted) => {
       authorPrivateCommit(permitted, () => construction.promise).catch(() => {})
       started.resolve()
@@ -577,7 +578,7 @@ test('the permit is consumed synchronously before overlapping construction', asy
     value: 'second',
     receipt: { ...receipt, commit: new Uint8Array([3]) },
   }))
-  const slow = Promise.withResolvers<void>()
+  const slow = defer<void>()
   const slowConstruct = vi.fn(async () => {
     await slow.promise
     return { value: 'first', receipt }

@@ -3,6 +3,7 @@ import type { CommitOnceEvidence, CommitOnceScenario } from '@kumiai/rpc-conform
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { versionedDoublesFor } from '@kumiai/rpc-conformance/testing'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { expect, vi } from 'vitest'
 
@@ -133,7 +134,7 @@ function expectSafetyLatch(member: TestPeer, reason: NonNullable<SafetyHold>): v
 
 /** The halt write rolls back; disposal releases its storage retry loop. */
 export async function rollBackForkHalt(member: TestPeer): Promise<{ settled: Promise<void> }> {
-  const failed = Promise.withResolvers<void>()
+  const failed = defer<void>()
   const apply = member.control.apply.bind(member.control)
   vi.spyOn(member.control, 'apply').mockImplementation(async (changes, mutationID) => {
     if (changes.forkHalt === undefined) return apply(changes, mutationID)

@@ -1,3 +1,5 @@
+import { defer } from '@sozai/async'
+
 import type { ConformanceCheckpointRecord } from './checkpoint.js'
 import type { ConformanceSubmitContext } from './persistence-fixture.js'
 /**
@@ -2044,14 +2046,8 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             requestKey,
           })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-          let entered!: () => void
-          let release!: () => void
-          const saving = new Promise<void>((resolve) => {
-            entered = resolve
-          })
-          const gate = new Promise<void>((resolve) => {
-            release = resolve
-          })
+          const { promise: saving, resolve: entered } = defer<void>()
+          const { promise: gate, resolve: release } = defer<void>()
           group.pauseNextSave(1, async () => {
             entered()
             await gate
@@ -2087,14 +2083,8 @@ export function testGroupMLSConformance(params: GroupMLSConformanceParams): void
             requestKey,
           })
           if (pending == null || 'renewalRequired' in pending) throw new Error('No candidate')
-          let entered!: () => void
-          let release!: () => void
-          const saving = new Promise<void>((resolve) => {
-            entered = resolve
-          })
-          const gate = new Promise<void>((resolve) => {
-            release = resolve
-          })
+          const { promise: saving, resolve: entered } = defer<void>()
+          const { promise: gate, resolve: release } = defer<void>()
           group.pauseNextSave(1, async () => {
             entered()
             await gate

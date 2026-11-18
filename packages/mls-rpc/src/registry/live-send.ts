@@ -15,6 +15,7 @@ import {
   type SendAdmission,
   SendNotAdmissibleError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 
 import type {
   ClosingPreparation,
@@ -595,10 +596,8 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
       stillCurrent() &&
       version >= observedVersion &&
       version >= committed.classifiedVersion
-    let finish!: () => void
-    const pending = new Promise<void>((resolve) => {
-      finish = resolve
-    })
+    const { promise: pending, resolve: finish }: { promise: Promise<void>; resolve(): void } =
+      defer<void>()
     let started = false
     const check = () => {
       if (started || signal.aborted) return
@@ -1138,14 +1137,8 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
     acceptPending,
     sealOwned,
     armEncryptFault(when: 'throw-before' | 'throw-after' | 'block') {
-      let entered!: () => void
-      let release!: () => void
-      const started = new Promise<void>((resolve) => {
-        entered = resolve
-      })
-      const pending = new Promise<void>((resolve) => {
-        release = resolve
-      })
+      const { promise: started, resolve: entered } = defer<void>()
+      const { promise: pending, resolve: release } = defer<void>()
       encryptFault = { when, entered, release: pending }
       return { started, release }
     },
@@ -1257,14 +1250,8 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
       }
     },
     blockMaintenance() {
-      let started!: () => void
-      let release!: () => void
-      const entered = new Promise<void>((resolve) => {
-        started = resolve
-      })
-      const released = new Promise<void>((resolve) => {
-        release = resolve
-      })
+      const { promise: entered, resolve: started } = defer<void>()
+      const { promise: released, resolve: release } = defer<void>()
       block = { started, release: released }
       return { started: entered, release }
     },

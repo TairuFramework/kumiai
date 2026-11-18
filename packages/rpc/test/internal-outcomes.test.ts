@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { OperationRequest, Outcome } from '../src/control/types.js'
@@ -29,7 +30,7 @@ test('a report queued during drain finalisation is delivered without another flu
   })
   peers.push(member)
   await member.peer.replay()
-  const release = Promise.withResolvers<void>()
+  const release = defer<void>()
   const queue = globalThis.queueMicrotask
   const finish = Promise.prototype.finally
   let inMicrotask = false

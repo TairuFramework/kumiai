@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { digestAppliedCommit } from '../src/classify.js'
@@ -669,7 +670,7 @@ test.each(['build', 'adopt'] as const)(
     peers.push(member)
     await member.peer.replay()
     let failures = 0
-    const release = Promise.withResolvers<void>()
+    const release = defer<void>()
     const failOnce = async (): Promise<void> => {
       if (failures === 0) {
         failures++

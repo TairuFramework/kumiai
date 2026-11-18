@@ -4,6 +4,7 @@ import type {
   ConformanceRegistryFixtureBase,
   ConformanceRegistryHandle,
 } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
@@ -11,7 +12,6 @@ import { createVerdictJudge } from '../src/recovery.js'
 import { decodeCapturedRecoveryCandidate, decodeRecoveryCandidate } from '../src/recovery-codec.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import { validateRegistryHandle } from '../src/registry/validation.js'
-import { deferred } from '../src/runtime.js'
 import {
   createRegistryFixture,
   type RegistryFixtureBase,
@@ -259,8 +259,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           const entry = entryCapability(fixture.device.groups)
           if (entry === null) throw new Error('Missing capability')
           const before = await fixture.device.groups.load(groupID)
-          const work = deferred<void>()
-          const released = deferred<void>()
+          const work = defer<void>()
+          const released = defer<void>()
           const mutationID = 'isolated-work'
           let proofs = 0
           fixture.onPhase('work', async () => {

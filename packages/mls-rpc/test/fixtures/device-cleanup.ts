@@ -6,6 +6,7 @@ import {
   keyPackageRef,
 } from '@kumiai/mls'
 import type { KeyPackageRecord } from '@kumiai/mls-hub'
+import { defer } from '@sozai/async'
 
 import { retirementDomain } from '../../src/closing-preparation.js'
 import { createDeviceCleanup } from '../../src/device-cleanup.js'
@@ -147,8 +148,8 @@ export async function deviceCleanupFixture() {
     }
   }
   function pause() {
-    const entered = Promise.withResolvers<void>()
-    const reply = Promise.withResolvers<CleanupReply>()
+    const entered = defer<void>()
+    const reply = defer<CleanupReply>()
     let returned = false
     adapter = async () => {
       entered.resolve()

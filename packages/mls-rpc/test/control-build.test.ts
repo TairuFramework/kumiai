@@ -25,6 +25,7 @@ import {
   recoveryUnavailableEventID,
   StorageOutcomeUnknownError,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { expect, test, vi } from 'vitest'
 
@@ -355,8 +356,8 @@ test('version-only preparation retry refreshes under owned access', async () => 
 
 test('proposal between build and save moves the build', async () => {
   const host = await setup()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let attempts = 0
   const port = host.make(async (op, slot, expected, id) => {
     attempts++
@@ -1033,7 +1034,7 @@ test('save rollback retries have backoff and a finite attempt bound', async () =
   vi.useFakeTimers()
   try {
     const at: Array<number> = []
-    const first = Promise.withResolvers<void>()
+    const first = defer<void>()
     const failure = new ControlWriteNotCommittedError('rollback')
     const preparing = host
       .make(async () => {

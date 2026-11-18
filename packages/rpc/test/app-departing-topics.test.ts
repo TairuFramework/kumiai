@@ -1,6 +1,7 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { Anchor, AnchorSlot } from '../src/anchor.js'
@@ -527,8 +528,8 @@ describe('departing app topics', () => {
     expect(retained?.has(oldTopic)).toBe(true)
     expect(busyTopics?.has(oldTopic)).toBe(true)
 
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     vi.mocked(f.mux.fetchTopic).mockImplementation(async () => {
       entered.resolve()
       await release.promise
@@ -708,8 +709,8 @@ describe('departing app topics', () => {
       await lane.deliver()
       expect(save).toHaveBeenCalledTimes(count)
     }
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const persist = bob.anchorStore.save.bind(bob.anchorStore)
     save.mockRestore()
     vi.spyOn(bob.anchorStore, 'save').mockImplementation(async (slot) => {
@@ -738,8 +739,8 @@ describe('departing app topics', () => {
   test('rotation during an awaited unwrap keeps the old segment', async () => {
     const f = fixture()
     await f.send(1, 1, 'gated')
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const unwrap = f.reader.unwrap
     vi.spyOn(f.reader, 'unwrap').mockImplementation(async (...args) => {
       entered.resolve()

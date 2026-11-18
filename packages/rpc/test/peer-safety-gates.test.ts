@@ -1,5 +1,6 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 import { BroadcastClient, encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -108,8 +109,8 @@ test.each(['pending', 'failed'] as const)(
   'durable dispatch refuses a %s halt write with only the volatile latch',
   async (state) => {
     const { member } = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const apply = member.control.apply.bind(member.control)
     vi.spyOn(member.control, 'apply').mockImplementation(async (changes, id) => {
       if (changes.forkHalt === undefined) return apply(changes, id)
@@ -145,8 +146,8 @@ test.each(reasons)('durable acceptance waits for initial %s readiness', async (r
   await member.peer.drained()
   await persist(member, reason)
   const load = member.control.load.bind(member.control)
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   vi.spyOn(member.control, 'load').mockImplementationOnce(async () => {
     entered.resolve()
     await release.promise
@@ -193,7 +194,7 @@ test.each([
 ] as const)(
   'prepared frame never hands off under %s (failed halt write=%s)',
   async (reason, failedWrite) => {
-    const finished = Promise.withResolvers<void>()
+    const finished = defer<void>()
     const createDelivery = logDeliveryModule.createLogDelivery
     vi.spyOn(logDeliveryModule, 'createLogDelivery').mockImplementation((params) =>
       createDelivery({
@@ -202,8 +203,8 @@ test.each([
       }),
     )
     const { member, hub } = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const wrap = member.crypto.wrap.bind(member.crypto)
     const wraps = vi.spyOn(member.crypto, 'wrap').mockImplementationOnce(async (...args) => {
       const payload = await wrap(...args)
@@ -217,7 +218,7 @@ test.each([
       await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'queued' } })
       await entered.promise
       if (failedWrite) {
-        const write = Promise.withResolvers<void>()
+        const write = defer<void>()
         const apply = member.control.apply.bind(member.control)
         vi.spyOn(member.control, 'apply').mockImplementation(async (changes, id) => {
           if (changes.forkHalt === undefined) return apply(changes, id)
@@ -257,8 +258,8 @@ test.each(reasons)(
   'held durable seal refusal latches %s and preserves the queue',
   async (reason) => {
     const { member, hub } = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const wrap = vi.spyOn(member.crypto, 'wrap').mockImplementation(async () => {
       entered.resolve()
       await release.promise
@@ -320,7 +321,7 @@ test.each(reasons)('seal entry refusal under %s never consumes an attempt', asyn
 })
 
 test.each(reasons)('final append handoff checks the current %s latch', async (reason) => {
-  const handoff = Promise.withResolvers<void>()
+  const handoff = defer<void>()
   const create = logDeliveryModule.createLogDelivery
   let member: TestPeer
   vi.spyOn(logDeliveryModule, 'createLogDelivery').mockImplementation((params) =>
@@ -350,8 +351,8 @@ test.each(
   reasons.flatMap((reason) => ['seal', 'put'].map((boundary) => [reason, boundary] as const)),
 )('halt between %s and handoff under %s prevents append', async (reason, boundary) => {
   const { member, hub } = await fixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   if (boundary === 'seal') {
     const wrap = member.crypto.wrap.bind(member.crypto)
     vi.spyOn(member.crypto, 'wrap').mockImplementation(async (...args) => {
@@ -415,8 +416,8 @@ test.each(reasons)('resync builds no listeners after %s during teardown', async 
   })
   const { member, hub } = await fixture()
   if (mux == null) throw new Error('Epoch mux was not captured')
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const dispose = BroadcastClient.prototype.dispose
   vi.spyOn(BroadcastClient.prototype, 'dispose').mockImplementationOnce(function (
     this: BroadcastClient,
@@ -510,8 +511,8 @@ test.each(
       recoverySecret: secret,
       epoch: 1,
     })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const open = reader.unwrap.bind(reader)
   const unwrap = vi.spyOn(reader, 'unwrap').mockImplementation(async (...args) => {
     const result = await open(...args)

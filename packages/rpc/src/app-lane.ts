@@ -3,6 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type { Anchor } from './anchor.js'
@@ -2308,7 +2309,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         finishingRecords.size === 0
       )
         return
-      await new Promise<void>((resolve, reject) => openedWaiters.add({ resolve, reject }))
+      const { promise, resolve, reject } = defer<void>()
+      openedWaiters.add({ resolve, reject })
+      await promise
     },
     idle: async () => {
       await Promise.allSettled([...pageDrains])

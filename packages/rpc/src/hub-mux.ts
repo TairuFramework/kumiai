@@ -12,6 +12,7 @@ import type {
   MailboxHub,
   MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 import { getReporter } from '@sozai/log'
 
@@ -528,7 +529,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (!networkAllowed()) {
       if (refuseRequest != null) {
         // Keep this request and its refusal policy across the pause.
-        await new Promise<void>((resolve) => resumeWaiters.add(resolve))
+        const { promise, resolve } = defer<void>()
+        resumeWaiters.add(resolve)
+        await promise
         await attemptSubscribe(topicID, options, attempt, demand, refuseRequest, admittedBy)
         return
       }
@@ -772,10 +775,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     const unsubscribe = hub.unsubscribe
     if (unsubscribe == null) return
     // Block new admission until the old unsubscribe settles, including asynchronous hubs.
-    let settle: () => void = () => {}
-    const closing = new Promise<void>((resolve) => {
-      settle = resolve
-    })
+    const { promise: closing, resolve: settle } = defer<void>()
     subscriptions.set(topicID, { kind: 'asking', admittedBy: 'public', ready: closing })
     heldAdmission.delete(topicID)
     try {
@@ -813,7 +813,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
         }
         if (state?.kind === 'deferred') {
           // Only the peer's resume may restart its deferred internal request.
-          await new Promise<void>((resolve) => resumeWaiters.add(resolve))
+          const { promise, resolve } = defer<void>()
+          resumeWaiters.add(resolve)
+          await promise
           continue
         }
         if (state == null) {
@@ -987,9 +989,9 @@ export function createHubMux(params: HubMuxParams): HubMux {
     if (!disposed && (!networkAllowed() || !budget.available())) {
       pauseObservation()
       while (!disposed && (!networkAllowed() || !budget.available())) {
-        await new Promise<void>((resolve) => {
-          intakeWaiters.add(resolve)
-        })
+        const { promise, resolve } = defer<void>()
+        intakeWaiters.add(resolve)
+        await promise
       }
       observationPaused = false
     }

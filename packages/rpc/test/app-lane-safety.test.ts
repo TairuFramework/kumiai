@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -101,8 +102,8 @@ async function fixture() {
 
 test.each(reasons)('two-frame drain stops at next open under %s', async (reason) => {
   const f = await fixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const open = f.reader.unwrap.bind(f.reader)
   const unwrap = vi.spyOn(f.reader, 'unwrap').mockImplementation(async (...args) => {
     const result = await open(...args)
@@ -189,9 +190,9 @@ test('terminal plaintext completion ignores sealed predecessors without fetching
 test('terminal completion awaits an already committed open whose result is still pending', async () => {
   vi.useFakeTimers()
   const f = await fixture()
-  const opened = Promise.withResolvers<void>()
-  const returning = Promise.withResolvers<void>()
-  const handler = Promise.withResolvers<void>()
+  const opened = defer<void>()
+  const returning = defer<void>()
+  const handler = defer<void>()
   const unwrap = f.reader.unwrap.bind(f.reader)
   vi.spyOn(f.reader, 'unwrap').mockImplementation(async (...args) => {
     const result = await unwrap(...args)
@@ -268,8 +269,8 @@ test.each(reasons.flatMap((reason) => [false, true].map((delayed) => [reason, de
   'safety unwrap refusal stays retryable under %s (access await=%s)',
   async (reason, delayed) => {
     const f = await fixture()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const unwrap = vi.spyOn(f.reader, 'unwrap').mockImplementation(async () => {
       entered.resolve()
       if (delayed) await release.promise
@@ -300,8 +301,8 @@ test.each(
   reasons.flatMap((reason) => ['load', 'fetch'].map((boundary) => [reason, boundary] as const)),
 )('halt after %s during %s prevents retain and open', async (reason, boundary) => {
   const f = await fixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   if (boundary === 'load') {
     vi.spyOn(f.cursor, 'load').mockImplementation(async () => {
       entered.resolve()
@@ -347,8 +348,8 @@ test.each(reasons)(
   async (reason) => {
     const f = await fixture()
     f.messages.splice(1)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     f.emit.mockImplementationOnce(async () => {
       entered.resolve()
       await release.promise

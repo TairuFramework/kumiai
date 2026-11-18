@@ -1,6 +1,7 @@
 import { nobleCrypto } from '@kokuin/crypto'
 import * as Mls from '@kumiai/mls'
 import { forkEventID, PeerRemovedError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
@@ -13,7 +14,6 @@ import * as Recovery from '../src/recovery.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import type { RecoveryCommands } from '../src/registry/source-recovery-commands.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import {
   capturedRecord,
   createCapturedFormerMember,
@@ -132,8 +132,8 @@ async function fixture(ownership: 'supplied' | 'absent' | OwnershipContextPort =
 for (const pause of ['suite', 'extract'] as const) {
   test(`recovery derivation owns nested HKDF continuations (${pause})`, async () => {
     const s = await fixture()
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let work: Promise<unknown> | undefined
     let removal: Promise<void> | undefined
     const expand = vi.fn()
@@ -191,8 +191,8 @@ for (const pause of ['suite', 'extract'] as const) {
 
 test('recovery derivation revokes before the next HKDF continuation', async () => {
   const s = await fixture()
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const expand = vi.fn()
   let work: Promise<unknown> | undefined
   s.f.environment.options.cryptoProvider = {
@@ -366,8 +366,8 @@ test("matching renewal completes and the callback saw the run's own request", as
 
 test('binding renewal releases ownership and requires fresh admission', async () => {
   const s = await fixture()
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let work: Promise<unknown> | undefined
   let callbackOutside = false
   try {
@@ -818,8 +818,8 @@ test.each(['queued', 'private-await'] as const)(
   async (phase) => {
     const { createForkRecoveryRealFixture } = await import('./fixtures/captured-recovery.js')
     const f = await createForkRecoveryRealFixture(true)
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let work: Promise<unknown> | undefined
     try {
       const reply = await f.reply()

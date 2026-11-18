@@ -79,8 +79,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       async function setup(coldDelivery = true) {
         const context = createAsyncLocalOwnershipContext()
         const groupID = crypto.randomUUID()
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         const delivered: Array<string> = []
         const fixture = await createRegistryFixture({
           mode,
@@ -314,9 +314,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         'transactional handoff commits once before retirement clears (%s)',
         async (kind) => {
           const env = await setup(false)
-          const release = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
-          const faultReady = Promise.withResolvers<PendingFault>()
+          const release = defer<void>()
+          const entered = defer<void>()
+          const faultReady = defer<PendingFault>()
           const run = env.capability.run.bind(env.capability)
           const completion = createHandlerCompletion({
             persistence: env.fixture.device.groups,
@@ -525,8 +525,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           const local = group.members[0]
           if (local === undefined) throw new Error('Missing receiver')
           const key = { groupID, incarnation: 1 }
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
           let failing = true
           let calls = 0
           const dispatcher = vi.fn()
@@ -578,8 +578,8 @@ for (const mode of ['real-mls', 'double'] as const) {
                 },
           })
           const completions = [0, 1].map(() => ({
-            entered: Promise.withResolvers<void>(),
-            release: Promise.withResolvers<void>(),
+            entered: defer<void>(),
+            release: defer<void>(),
           }))
           let completionIndex = 0
           const holdCompletion = async () => {
@@ -590,14 +590,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           }
           let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
           let restoreCompletion: (() => void) | undefined
-          const releaseControl = Promise.withResolvers<void>()
+          const releaseControl = defer<void>()
           const releaseTerminalDelivery = defer<void>()
-          const startupEntered = Promise.withResolvers<void>()
-          const releaseFetch = Promise.withResolvers<void>()
-          const releaseLedger = Promise.withResolvers<void>()
-          const builderEntered = Promise.withResolvers<void>()
-          const releaseBuilder = Promise.withResolvers<void>()
-          const builderFinished = Promise.withResolvers<void>()
+          const startupEntered = defer<void>()
+          const releaseFetch = defer<void>()
+          const releaseLedger = defer<void>()
+          const builderEntered = defer<void>()
+          const releaseBuilder = defer<void>()
+          const builderFinished = defer<void>()
           let builderError: unknown
           let queuedCrypto: Promise<unknown> | undefined
           const senderReads = vi.fn()
@@ -1086,7 +1086,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                 const binding = controlBatch(running.mls())
                 if (binding === undefined) throw new Error('Missing control binding')
                 const run = binding.run.bind(binding)
-                const queued = Promise.withResolvers<void>()
+                const queued = defer<void>()
                 vi.spyOn(binding, 'run').mockImplementation(async (work) => {
                   queued.resolve()
                   await releaseControl.promise
@@ -1124,7 +1124,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   interruption === 'ledger-continuation' ||
                   interruption === 'ledger-seal-continuation'
                 ) {
-                  const checked = Promise.withResolvers<void>()
+                  const checked = defer<void>()
                   const liveMLS = peerParams?.mls
                   if (liveMLS === undefined) throw new Error('Missing live MLS')
                   if (interruption === 'ledger-seal-continuation') {
@@ -1317,7 +1317,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                 const network = vi.spyOn(running.hub, 'fetchTopic')
                 restoreNetwork = () => network.mockRestore()
                 let first = true
-                const fetching = Promise.withResolvers<void>()
+                const fetching = defer<void>()
                 network.mockImplementation(async (request) => {
                   if (request.topicID !== topicID) return await fetch(request)
                   if (first) {
@@ -1940,10 +1940,10 @@ for (const mode of ['real-mls', 'double'] as const) {
 
       test('fixture recovery installation excludes checkpoint writes after its revision read', async () => {
         const env = await setup(false)
-        const blocked = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
-        const admitted = Promise.withResolvers<void>()
-        const finished = Promise.withResolvers<void>()
+        const blocked = defer<void>()
+        const release = defer<void>()
+        const admitted = defer<void>()
+        const finished = defer<void>()
         const groups = env.fixture.device.groups
         const revisions = new Map<string, number>()
         const initialLifetime = await groups.load(env.key.groupID)
@@ -2068,7 +2068,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         { timeout: 180_000 },
         async (kind) => {
           const env = await setup(false)
-          const release = Promise.withResolvers<void>()
+          const release = defer<void>()
           const calls: Array<unknown> = []
           let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
           let work: Promise<unknown> | undefined
@@ -2410,8 +2410,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
       async function liveRetirement(advance: boolean) {
         const env = await setup()
-        const release = Promise.withResolvers<void>()
-        const entered = Promise.withResolvers<void>()
+        const release = defer<void>()
+        const entered = defer<void>()
         let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
         let work: Promise<unknown> | undefined
         try {
@@ -2447,7 +2447,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (advance) vi.useFakeTimers()
           const retirement = registryRetirement(env.fixture.registry)
           const begin = retirement.beginRetirement
-          const fenced = Promise.withResolvers<void>()
+          const fenced = defer<void>()
           vi.spyOn(retirement, 'beginRetirement').mockImplementation((key) => {
             const attempt = begin(key)
             fenced.resolve()

@@ -1,6 +1,7 @@
 import type { GatherOptions } from '@kumiai/broadcast'
 import { BroadcastClient } from '@kumiai/broadcast'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
@@ -57,7 +58,7 @@ describe('peer host drain', { concurrent: false }, () => {
     'disposal retains submitted settlement completion / %s',
     async (phase) => {
       const pause = gate()
-      const entered = Promise.withResolvers<void>()
+      const entered = defer<void>()
       const hub = new FakeHub()
       const member = makeMLSPeer(hub, 'alice', new Uint8Array(32).fill(0x33))
       await member.peer.replay()

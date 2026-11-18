@@ -1,4 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
+import { defer } from '@sozai/async'
 import { vi } from 'vitest'
 
 import { coordinatorBinding, entryCapability } from '../../src/entry-capability.js'
@@ -15,7 +16,6 @@ import {
   sourceCryptoAdapter,
 } from '../../src/registry/source-crypto-commands.js'
 import { admitOwnedSource, createSourceExecutor } from '../../src/registry/source-executor.js'
-import { deferred } from '../../src/runtime.js'
 import { createDeterministicAtRestCodec } from './at-rest.js'
 import type { RegistryFixtureBase } from './registry.js'
 import { createStorageFixture } from './storage-persistence.js'
@@ -138,8 +138,8 @@ export async function sourceExecutorFixture(
       missingMetadata = true
     },
     pauseBarrier() {
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const original = db.completionBarrier.bind(db)
       const spy = vi.spyOn(db, 'completionBarrier').mockImplementation(async (scope) => {
         if (scope.groupID === null) return await original(scope)

@@ -1,5 +1,6 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
 import type { HubFetchTopicParams } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -59,8 +60,8 @@ test.each(['fetch', 'open'] as const)(
   'ingress joins a retained %s already owned by another drain',
   async (hold) => {
     const { lane, crypto, fetch } = await fixture(1)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const unwrap = crypto.unwrap.bind(crypto)
     const fetchTopic = fetch.getMockImplementation()
     if (fetchTopic === undefined) throw new Error('Missing fetch implementation')

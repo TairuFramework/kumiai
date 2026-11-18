@@ -17,6 +17,7 @@ import {
   type PendingAppFrame as RpcPendingAppFrame,
 } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { createAppLane as CreateAppLane } from '../../rpc/lib/app-lane.js'
@@ -341,7 +342,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         env.record('B', 'other'),
         env.record('A4Z', 'chat', 4, 'Z'),
       ])
-      const release = Promise.withResolvers<void>()
+      const release = defer<void>()
       const seen: Array<string> = []
       const drain = env.drain(async (record) => {
         seen.push(record.frame.id)
@@ -556,8 +557,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         const env = await setup(mode, supplied)
         await env.plant([env.record('reentry')])
         let result: unknown
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         const drain = env.drain(async () => {
           await Promise.resolve()
           const nested =
@@ -646,8 +647,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       async (outcome) => {
         const env = await setup(mode, supplied)
         await env.plant([env.record('proof')])
-        const proofEntered = Promise.withResolvers<void>()
-        const proofRelease = Promise.withResolvers<void>()
+        const proofEntered = defer<void>()
+        const proofRelease = defer<void>()
         env.fixture.onPhase('proof', async () => {
           proofEntered.resolve()
           await proofRelease.promise
@@ -719,10 +720,10 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
     ] as const)('live handler refuses its own %s after an await', async (entry) => {
       const env = await setup(mode, supplied)
       await env.plant([env.record('live-reentry')])
-      const entered = Promise.withResolvers<void>()
-      const invoke = Promise.withResolvers<void>()
-      const checked = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const invoke = defer<void>()
+      const checked = defer<void>()
+      const release = defer<void>()
       const beginnings = vi.spyOn(registryRetirement(env.fixture.registry), 'beginRetirement')
       let result: unknown
       const running = await startLeaseRotationPeer({
@@ -846,9 +847,9 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           contextBinding === 'registry' ? env.context : undefined,
         )
         await env.plant([env.record('overlapping-recovery')])
-        const entered = Promise.withResolvers<void>()
-        const invoke = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const invoke = defer<void>()
+        const release = defer<void>()
         let result: unknown
         let recoverAgain: (() => Promise<unknown>) | undefined
         const running = await startLeaseRotationPeer({
@@ -874,7 +875,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         await entered.promise
         const peer = running.owner.peer()
         if (peer === null) throw new Error('Missing source peer')
-        const stopping = Promise.withResolvers<void>()
+        const stopping = defer<void>()
         const drained = peer.drained.bind(peer)
         const stop = vi.spyOn(peer, 'drained').mockImplementation(async () => {
           stopping.resolve()
@@ -929,8 +930,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       await env.plant([env.record('external-disposal')])
       const access = await env.fixture.registry.access(env.key.groupID)
       const liveCompletion = vi.spyOn(access.pending, 'complete')
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const running = await startLeaseRotationPeer({
         mode,
         fixture: env.fixture,
@@ -961,8 +962,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
     test('disposal does not release an opened drain waiter', async () => {
       const env = await setup(mode, supplied)
       await env.plant([env.record('disposal')])
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const running = await startLeaseRotationPeer({
         mode,
         fixture: env.fixture,
@@ -984,8 +985,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       await peer.dispose()
       await new Promise((resolve) => setTimeout(resolve, 10))
       expect(settled).toBe(false)
-      const proofEntered = Promise.withResolvers<void>()
-      const proofRelease = Promise.withResolvers<void>()
+      const proofEntered = defer<void>()
+      const proofRelease = defer<void>()
       env.fixture.onPhase('proof', async () => {
         proofEntered.resolve()
         await proofRelease.promise
@@ -1011,9 +1012,9 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       async (policy) => {
         const env = await setup(mode, supplied)
         const records = [env.record('first'), env.record('second', 'chat', 5)]
-        const entered = Promise.withResolvers<void>()
-        const first = Promise.withResolvers<void>()
-        const second = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const first = defer<void>()
+        const second = defer<void>()
         let liveCalls = 0
         const running = await startLeaseRotationPeer({
           mode,
@@ -1076,8 +1077,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         const env = await setup(mode, supplied, 'peer factory')
         const records = [env.record('first'), env.record('second', 'chat', 5)]
         await env.plant(records)
-        const entered = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         const oldCalls: Array<unknown> = []
         const replacementCalls: Array<unknown> = []
         const running = await startLeaseRotationPeer({
@@ -1161,8 +1162,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       const env = await setup(mode, supplied)
       const records = [env.record('A4'), env.record('A5', 'chat', 5), env.record('B', 'other')]
       await env.plant(records)
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let liveCalls = 0
       const running = await startLeaseRotationPeer({
         mode,
@@ -1248,12 +1249,12 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           localDID,
           onReceiveEnded() {},
         })
-        const entered = Promise.withResolvers<void>()
-        const releaseHandler = Promise.withResolvers<void>()
-        const reading = Promise.withResolvers<void>()
-        const releaseRead = Promise.withResolvers<void>()
-        const completing = Promise.withResolvers<void>()
-        const releaseCompletion = Promise.withResolvers<void>()
+        const entered = defer<void>()
+        const releaseHandler = defer<void>()
+        const reading = defer<void>()
+        const releaseRead = defer<void>()
+        const completing = defer<void>()
+        const releaseCompletion = defer<void>()
         const receiver = createFakeCrypto({
           epoch: 1,
           localDID,
@@ -1428,8 +1429,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       const env = await setup(mode, supplied)
       const records = [env.record('A4'), env.record('A5', 'chat', 5), env.record('B', 'other')]
       await env.plant(records)
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let refuse = true
       const running = await startLeaseRotationPeer({
         mode,
@@ -1443,7 +1444,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         },
       })
       await entered.promise
-      const coldRelease = Promise.withResolvers<void>()
+      const coldRelease = defer<void>()
       const seen: Array<string> = []
       const drain = env.drain(async (record) => {
         seen.push(record.frame.id)
@@ -1475,8 +1476,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
     test('already running live delivery and cold drain never overlap a callback', async () => {
       const env = await setup(mode, supplied)
       await env.plant([env.record('live')])
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let live = 0
       const running = await startLeaseRotationPeer({
         mode,
@@ -1540,8 +1541,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           key: env.key,
         })
         const original = completion.complete.bind(completion)
-        const completing = Promise.withResolvers<void>()
-        const release = Promise.withResolvers<void>()
+        const completing = defer<void>()
+        const release = defer<void>()
         const complete = vi.spyOn(completion, 'complete').mockImplementation(async (ids) => {
           await original(ids)
           completing.resolve()
@@ -1580,8 +1581,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           })
           const complete = vi.spyOn(completion, 'complete')
           const transact = vi.spyOn(completion, 'transact')
-          const entered = Promise.withResolvers<void>()
-          const release = Promise.withResolvers<void>()
+          const entered = defer<void>()
+          const release = defer<void>()
           const effects: Array<unknown> = []
           const running = await startLeaseRotationPeer({
             mode,
@@ -1735,8 +1736,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           const context = createAsyncLocalOwnershipContext()
           const groupID = crypto.randomUUID()
           const key = { groupID, incarnation: 1 }
-          const release = Promise.withResolvers<void>()
-          const entered = Promise.withResolvers<void>()
+          const release = defer<void>()
+          const entered = defer<void>()
           let diagnostic: unknown
           let nested: Promise<void> | undefined
           const invoke = vi.fn(async () => {

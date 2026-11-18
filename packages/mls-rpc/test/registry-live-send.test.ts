@@ -8,6 +8,7 @@ import {
   ownApplicationGeneration,
 } from '@kumiai/mls'
 import { encodeAppAAD, GroupSafetyHeldError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
@@ -16,7 +17,6 @@ import { StorageOutcomeUnknownError } from '../src/persistence-errors.js'
 import { registryLiveSend } from '../src/registry/live-send.js'
 import * as reservations from '../src/registry/reserve.js'
 import { registryRetirement } from '../src/registry/retirement.js'
-import { deferred } from '../src/runtime.js'
 import {
   gateRegistryMaintenance,
   hasRegistryPendingHandoff,
@@ -78,8 +78,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         requireValue(coordinatorBinding(persistence)),
         fixture.key.groupID,
       )
-      const release = deferred<void>()
-      const started = deferred<void>()
+      const release = defer<void>()
+      const started = defer<void>()
       const held = scheduler.schedule({
         source: 'held',
         kind: 'open',
@@ -110,8 +110,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const capability = requireValue(entryCapability(persistence))
       const live = requireValue(registryLiveSend.get(fixture.access()))
       await live.accounting()
-      const release = deferred<void>()
-      const entered = deferred<void>()
+      const release = defer<void>()
+      const entered = defer<void>()
       const read = capability.read.bind(capability)
       vi.spyOn(capability, 'read').mockImplementationOnce(async (...args) => {
         entered.resolve()
@@ -159,7 +159,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           groupID: id,
           backgroundMaintenance: 'gated',
         })
-        const release = deferred<void>()
+        const release = defer<void>()
         try {
           const key = await base.registry.seed(await base.makeHandle(0), { packageUse: null })
           const capability = requireValue(entryCapability(base.device.groups))
@@ -169,7 +169,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             kind: 'accounting',
             run: async () => {},
           })
-          const entered = deferred<void>()
+          const entered = defer<void>()
           const held = scheduler.schedule({
             source: 'held-without-owner',
             kind: 'open',
@@ -213,8 +213,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         throw new Error('Missing registry binding')
       await live.accounting()
       const scheduler = groupBatchFor(binding, fixture.key.groupID)
-      const gate = deferred<void>()
-      const entered = deferred<void>()
+      const gate = defer<void>()
+      const entered = defer<void>()
       const a = scheduler.schedule({
         source: 'A',
         kind: 'open',
@@ -383,7 +383,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const capability = entryCapability(fixture.fixture().device.groups)
       if (live === undefined || capability === null) throw new Error('Missing capability')
       const version = (await fixture.record()).version + 1
-      const blocked = deferred<void>()
+      const blocked = defer<void>()
       const read = capability.read.bind(capability)
       vi.spyOn(capability, 'read').mockImplementationOnce(async (...args) => {
         await blocked.promise
@@ -409,7 +409,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const storedGeneration = await fixture.storedGeneration()
       const transactions = fixture.transactions()
       const gate = gateRegistryMaintenance(fixture.fixture().registry)
-      const blocked = deferred<void>()
+      const blocked = defer<void>()
       const read = capability.read.bind(capability)
       vi.spyOn(capability, 'read').mockImplementationOnce(async (...args) => {
         await blocked.promise
@@ -439,8 +439,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const fixture = await setup(mode)
         const capability = entryCapability(fixture.fixture().device.groups)
         if (capability === null) throw new Error('Missing capability')
-        const started = deferred<void>()
-        const blocked = deferred<void>()
+        const started = defer<void>()
+        const blocked = defer<void>()
         const read = capability.read.bind(capability)
         vi.spyOn(capability, 'read').mockImplementationOnce(async (...args) => {
           started.resolve()
@@ -516,7 +516,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       if (capability === null || live === undefined) throw new Error('Missing capability')
       const version = (await fixture.record()).version + 1
       const read = capability.read.bind(capability)
-      const blocked = deferred<void>()
+      const blocked = defer<void>()
       vi.spyOn(capability, 'read').mockImplementationOnce(async (...args) => {
         await blocked.promise
         return read(...args)
@@ -954,8 +954,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const live = registryLiveSend.get(fixture.access())
       const source = await fixture.fixture().restoreHostSender()
       let count = 0
-      const reached = deferred<void>()
-      const released = deferred<void>()
+      const reached = defer<void>()
+      const released = defer<void>()
       fixture.fixture().overrideRestore(async () => {
         count++
         if (count === 2) {

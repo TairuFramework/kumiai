@@ -1,3 +1,5 @@
+import { toPromise } from '@sozai/async'
+
 import { deviceEntryCapability } from './device-entry-capability.js'
 import { coordinatorBinding } from './entry-capability.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
@@ -203,7 +205,7 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
     deviceSlot.requesters.add(requester)
     deviceSlot.pending.add(requester)
     if (deviceSlot.active !== null) return deviceSlot.active
-    const active = Promise.resolve().then(async () => {
+    const active = toPromise(async () => {
       let selected: CleanupRequester | null = null
       try {
         while (deviceSlot.pending.size !== 0) {

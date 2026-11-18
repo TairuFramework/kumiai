@@ -1,4 +1,5 @@
 import type { GroupHandle } from '@kumiai/mls'
+import { defer } from '@sozai/async'
 
 import { receiveInstrumentation, registryReceiveSlots } from './registry/live-receive.js'
 import {
@@ -61,14 +62,8 @@ const maintenanceGates = new WeakMap<GroupHandleRegistry, MaintenanceGate>()
 export function gateRegistryMaintenance(registry: GroupHandleRegistry) {
   const existing = maintenanceGates.get(registry)
   if (existing !== undefined) return existing
-  let entered!: () => void
-  let release!: () => void
-  const started = new Promise<void>((resolve) => {
-    entered = resolve
-  })
-  const released = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const { promise: started, resolve: entered } = defer<void>()
+  const { promise: released, resolve: release } = defer<void>()
   registryMaintenanceGates.set(registry, async (signal) => {
     entered()
     if (signal.aborted) return

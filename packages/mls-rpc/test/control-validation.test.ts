@@ -56,6 +56,7 @@ import {
 } from '@kumiai/rpc'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import {
   bytesToBase64,
@@ -1078,8 +1079,8 @@ test.each([
   async ({ workflow, pause, target }) => {
     const f = await fixture({}, 0, 0, false, workflow === 'own-ledger')
     const ledger = await publicLedger(f)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let terminal = false
     const after: Array<string> = []
     const hold = async (name: string) => {

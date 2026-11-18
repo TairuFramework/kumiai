@@ -1,5 +1,6 @@
 import { encodeClientState } from '@kumiai/mls'
 import { forkEventID, type GroupForkEvidence, recoveryUnavailableEventID } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { currentCheckpointFact, prepareCheckpointInstallation } from '../src/checkpoint-capture.js'
@@ -25,7 +26,6 @@ import type { GroupKey } from '../src/persistence-types.js'
 import { registryConsumers } from '../src/registry/consumers.js'
 import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
-import { deferred } from '../src/runtime.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
 import { createRetainingOwnershipContext } from './fixtures/ownership-context.js'
 import {
@@ -72,8 +72,8 @@ function overrideReads(fixture: RegistryFixture, fn: (reads: EntryReads) => Entr
   })
 }
 async function queued(fixture: RegistryFixture, groupID: string) {
-  const started = deferred<void>()
-  const release = deferred<void>()
+  const started = defer<void>()
+  const release = defer<void>()
   const pending = entry(fixture).read(groupID, async () => {
     started.resolve()
     await release.promise
@@ -358,8 +358,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('validated report latches in prepare and completion waits for proof', async () => {
       const fixture = await create()
-      const held = deferred<void>()
-      const release = deferred<void>()
+      const held = defer<void>()
+      const release = defer<void>()
       try {
         const access = await fixture.registry.access(groupID)
         const api = await safety(fixture)

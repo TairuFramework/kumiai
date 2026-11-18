@@ -19,6 +19,7 @@ import {
 } from '@kumiai/rpc'
 import { createAppOutboxAcceptance, createLogDelivery } from '@kumiai/rpc/testing'
 import type { RegistryLeaseConformanceFixture } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { expect, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../../src/app-publication.js'
@@ -544,8 +545,8 @@ export async function createRegistryLeaseFixture(
     },
     async blockedCallerSend() {
       const caller = await fixture.makeHandle(0, `${id}-caller`)
-      const entered = Promise.withResolvers<void>()
-      const released = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       const holder = serializeHandle(caller, async () => {
         entered.resolve()
         await released.promise
@@ -665,7 +666,7 @@ export async function createRegistryLeaseFixture(
       const store = () => fixture.device.groups.ports(key).outbox
       const outbox = store()
       const queue = createAppOutboxAcceptance({ outbox, limit: 4, admission: result.admission })
-      const entered = Promise.withResolvers<void>()
+      const entered = defer<void>()
       const publish = vi.fn(async () => ({ sequenceID: crypto.randomUUID() }))
       const delivery = createLogDelivery({
         queue,

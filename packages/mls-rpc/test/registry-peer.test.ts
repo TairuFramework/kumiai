@@ -25,6 +25,7 @@ import {
   PeerRemovedError,
   runOpenedDelivery,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -49,7 +50,6 @@ import { registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import * as verdictAPI from '../src/registry/verdict.js'
 import { registryPeerExpectedClosure } from '../src/registry-peer-build.js'
-import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance } from '../src/testing.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
@@ -306,8 +306,8 @@ describe('registry peer receive lane', () => {
   })
 
   test('the projection does not show switch-blocked over receive-ended', async () => {
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const s = await setup(false, async () => {
       entered.resolve()
       await release.promise
@@ -375,7 +375,7 @@ describe('registry peer receive lane', () => {
     ['source-revoked', 'failed'],
   ] as const)('the first terminal holds: %s before %s', async (first, second) => {
     const s = await setup(false)
-    const completion = deferred<void>()
+    const completion = defer<void>()
     const events: Array<RecoveryEvent> = []
     const owner = await s.start({
       onRecovery: (event) => {
@@ -443,7 +443,7 @@ describe('registry peer receive lane', () => {
 
   test('a source revocation echo after dispose is not a coordinator failure', async () => {
     const s = await setup(false)
-    const completion = deferred<void>()
+    const completion = defer<void>()
     const owner = await s.start()
     const error = new Error('source closed before disposal')
     try {
@@ -467,7 +467,7 @@ describe('registry peer receive lane', () => {
 
   test('a coordinator failure after dispose is rethrown by drained', async () => {
     const s = await setup(false)
-    const completion = deferred<void>()
+    const completion = defer<void>()
     const owner = await s.start()
     const error = new Error('coordinator failed after disposal')
     try {
@@ -628,8 +628,8 @@ describe('registry peer receive lane', () => {
 
   test.each([false, true])('own dispose is silent: creating=%s', async (creating) => {
     const s = await setup(false)
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const notices: Array<ReceiveLaneEnded> = []
     const owner = await s.start({
       onReceiveEnded: (ended) => {
@@ -746,9 +746,9 @@ describe('registry peer receive lane', () => {
     'a superseded %s failure cannot latch the selected manual recovery as failed',
     async (phase) => {
       const f = await createRegistryFixture({ mode: 'real-mls', groupID, setup: 'seeded' })
-      const entered = deferred<void>()
-      const release = deferred<void>()
-      const selecting = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
+      const selecting = defer<void>()
       const created: Array<api.RegistryPeerOptions> = []
       let owner: api.RegistryPeer | undefined
       const spies: Array<{ mockRestore(): void }> = []
@@ -872,7 +872,7 @@ test('an ordinary registry peer receives a private rotation producer that stops 
 describe('registry peer recovery coordination', () => {
   test('publication settlement blocks switching with its durable obligation count', async () => {
     const s = await setup(true, undefined, true)
-    const release = deferred<void>()
+    const release = defer<void>()
     const capability = registrySafety(s.f.registry)?.entry
     if (capability === undefined) throw new Error('Missing capability')
     const finalise = capability.finaliseCertifiedAppBatch
@@ -952,8 +952,8 @@ describe('registry peer recovery coordination', () => {
   test('automatic retirement consumes authenticated advancing-state authority before fencing a live build', async () => {
     const s = await setup(false, undefined, true)
     let owner: api.RegistryPeer | undefined
-    const release = deferred<void>()
-    const settled = deferred<'refused' | 'committed'>()
+    const release = defer<void>()
+    const settled = defer<'refused' | 'committed'>()
     const originalSwitch = s.f.registry.switchIncarnation.bind(s.f.registry)
     vi.spyOn(s.f.registry, 'switchIncarnation').mockImplementation(async (...args) => {
       try {
@@ -1000,7 +1000,7 @@ describe('registry peer recovery coordination', () => {
   })
 
   test('cold opened work blocks switching through the suspended source peer', async () => {
-    const release = deferred<void>()
+    const release = defer<void>()
     const delivered: Array<PendingAppFrame> = []
     const s = await setup(true, async (record) => {
       delivered.push(record)
@@ -1067,8 +1067,8 @@ describe('registry peer recovery coordination', () => {
   })
 
   test('pending recovery events preserve a durable switching block during suspended drainage', async () => {
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const delivered: Array<PendingAppFrame> = []
     const s = await setup(false, async (record) => {
       delivered.push(record)
@@ -1558,8 +1558,8 @@ describe('registry peer recovery coordination', () => {
 
   test('waits for callback completion then installs while source cleanup is pending', async () => {
     const s = await setup(false)
-    const completion = deferred<void>()
-    const drain = deferred<void>()
+    const completion = defer<void>()
+    const drain = defer<void>()
     let owner: api.RegistryPeer | undefined
     try {
       owner = await s.start({
@@ -2388,8 +2388,8 @@ describe('registry peer recovery coordination', () => {
     'a %s factory completion after %s cannot install a stale peer',
     async (stage, invalidation) => {
       const s = await setup(false)
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let owner: api.RegistryPeer | undefined
       let releasedMLS = false
       let releasedPeer = false
@@ -2444,7 +2444,7 @@ describe('registry peer recovery coordination', () => {
           | undefined
         if (invalidation === 'dispose') owner.dispose()
         else {
-          const hook = deferred<void>()
+          const hook = defer<void>()
           registrySafety(s.f.registry)?.onRetire(source, async () => {
             hook.resolve()
           })
@@ -2474,7 +2474,7 @@ describe('registry peer recovery coordination', () => {
     'ignores a %s handoff without switching',
     async (kind) => {
       const s = await setup(false)
-      const completion = deferred<void>()
+      const completion = defer<void>()
       let owner: api.RegistryPeer | undefined
       try {
         owner = await s.start()
@@ -2508,8 +2508,8 @@ describe('registry peer recovery coordination', () => {
     'a hanging source %s cleanup allows destination installation',
     async (phase) => {
       const s = await setup(false)
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let sourceOwner: api.RegistryPeer | undefined
       let switchOwner: api.RegistryPeer | undefined
       try {
@@ -2947,8 +2947,8 @@ describe('registry peer recovery coordination', () => {
 
   test('cleanup retry isolation keeps destination callbacks current while source teardown is held', async () => {
     const s = await setup(false)
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const sourcePeer = peerDouble(async () => {
       entered.resolve()
       await release.promise
@@ -3100,8 +3100,8 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
       const s = await setup(true, undefined, true, mode)
       const coordinator = registryRecoveryCoordinator(s.f.registry)
       const original = coordinator.readRecoveryRecord
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       let calls = 0
       const read = vi
         .spyOn(coordinator, 'readRecoveryRecord')
@@ -3257,7 +3257,7 @@ describe('registry peer drain status and expected closure', () => {
     'onRecovery reports pending before source selection: %s',
     async (pendingReason) => {
       const s = await setup(false)
-      const completion = deferred<void>()
+      const completion = defer<void>()
       const owner = await s.start()
       try {
         await owner.ready
@@ -3376,7 +3376,7 @@ describe('registry peer drain status and expected closure', () => {
 
   test('a held coordinator failure keeps appDrain detail after its peer stops', async () => {
     const s = await setup(false)
-    const completion = deferred<void>()
+    const completion = defer<void>()
     const owner = await s.start({
       createPeer: async (key, options) => {
         s.created.push({ key, options })
@@ -3556,8 +3556,8 @@ test('RegistryPeer skip delegates to installed peer', async () => {
 
 test('RegistryPeer notices use group persistence while no peer is installed and after retirement', async () => {
   const s = await setup(false)
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
   const row = {
     id: 'owed-drain-notice',
@@ -3611,7 +3611,7 @@ test('RegistryPeer notices use group persistence while no peer is installed and 
 
 test('manual recovery fences a parked automatic worker without awaiting it', async () => {
   const s = await setup(false)
-  const completion = deferred<void>()
+  const completion = defer<void>()
   const giveUp = vi.spyOn(rpcAPI, 'giveUpAppDrain')
   let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
   const inner = peerDouble()

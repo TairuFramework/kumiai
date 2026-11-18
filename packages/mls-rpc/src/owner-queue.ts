@@ -1,4 +1,5 @@
 import type { SubmitHook } from '@kumiai/rpc'
+import { defer, toPromise } from '@sozai/async'
 
 import {
   GroupStateConflictError,
@@ -6,7 +7,7 @@ import {
   ReentrantOwnershipError,
 } from './persistence-errors.js'
 import type { OwnershipContextPort } from './persistence-types.js'
-import { anySignal, deferred } from './runtime.js'
+import { anySignal } from './runtime.js'
 
 export type { OwnershipContextPort } from './persistence-types.js'
 
@@ -126,7 +127,7 @@ export function createOwnerQueues(options?: {
   const releasedHooks: Array<() => void> = []
   function dispatchRelease(): void {
     queues.detached(() => {
-      void Promise.resolve().then(() => {
+      void toPromise(() => {
         const hooks = releasedHooks.splice(0)
         for (const hook of hooks) {
           try {
@@ -280,10 +281,7 @@ export function createOwnerQueues(options?: {
         throw new ReentrantOwnershipError('Root persistence call inside an owner entry')
       }
       // Keep cancellation per entry so the factory cannot retain completed callers through a promise.
-      let rejectFailure!: (error: GroupStateConflictError) => void
-      const failed = new Promise<never>((_resolve, reject) => {
-        rejectFailure = reject
-      })
+      const { promise: failed, reject: rejectFailure } = defer<never>()
       const scopes = Object.freeze({ ...requestedScopes })
       const binding = anySignal(
         options?.signal === undefined ? [stopped.signal] : [stopped.signal, options.signal],
@@ -310,7 +308,7 @@ export function createOwnerQueues(options?: {
 
       function newAttempt() {
         const controller = new AbortController()
-        const cancelled = deferred<never>()
+        const cancelled = defer<never>()
         void cancelled.promise.catch(() => undefined)
         const attempt: OwnerAttempt = Object.freeze({
           id: ++attemptID,

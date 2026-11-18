@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -39,8 +40,8 @@ test('overlapping drains keep later arrivals behind the owned topic suffix', asy
       }),
     })
   }
-  const started = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const started = defer<void>()
+  const release = defer<void>()
   const opened: Array<string> = []
   const fetch = vi.fn(async ({ after }: { after?: string }) => ({
     messages: messages.filter((frame) => after == null || frame.sequenceID > after),

@@ -1,5 +1,6 @@
 import type { Outcome } from '@kumiai/rpc'
 import { assertPartialLossSpentRefused } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import { createMemoryDevicePersistence } from '../src/memory-device-persistence.js'
@@ -74,8 +75,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('a suspended operation holds outcome, hooks, caller and queued reads', async () => {
       const { db, groups } = await setup()
       const owners = ownerQueues(db)
-      const reached = Promise.withResolvers<void>()
-      const resume = Promise.withResolvers<void>()
+      const reached = defer<void>()
+      const resume = defer<void>()
       let sealingHeld = false
       const outcome: Outcome = { id: 'operation-1', opID: 'operation-1', at: 1000, kind: 'unknown' }
       const guarded = createMemoryGroupPersistence({
@@ -237,7 +238,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('a hook scheduled root read succeeds after release while transaction capabilities stay expired', async () => {
       const { db, groups } = await setup()
       const owners = ownerQueues(db)
-      const background = Promise.withResolvers<GroupLifetime | null>()
+      const background = defer<GroupLifetime | null>()
       let supplied!: GroupStores<MemoryTransaction>
       let context: ReturnType<OwnerQueues['current']>
       let captured!: NonNullable<ReturnType<OwnerQueues['current']>>
@@ -513,8 +514,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('F4 root and facade reads wait for delayed completion proof and commit hooks', async () => {
       const { db: backend, seed } = await setup()
-      const waiting = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const waiting = defer<void>()
+      const release = defer<void>()
       let resolving = false
       let claimedProof = false
       const db: MemoryDatabase = {

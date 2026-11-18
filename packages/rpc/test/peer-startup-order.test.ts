@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { PendingAppFrame } from '../src/crypto.js'
@@ -358,8 +359,8 @@ test('terminal clearing requires pending restoration when safety latches just af
     1,
   )
   const records = new Map([[record.frame.id, record]])
-  const restore = Promise.withResolvers<void>()
-  const handler = Promise.withResolvers<void>()
+  const restore = defer<void>()
+  const handler = defer<void>()
   const list = vi.fn(async () => {
     await restore.promise
     return [...records.values()]

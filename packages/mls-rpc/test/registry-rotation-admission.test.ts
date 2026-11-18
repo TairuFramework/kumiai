@@ -14,6 +14,7 @@ import {
   type GroupPeer,
   type LogHub,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { AppOutboxAcceptance, AppOutboxAcceptanceParams } from '../../rpc/lib/app-outbox.js'
@@ -31,7 +32,6 @@ import { assertCryptoBinding, registrySourceExecutor } from '../src/registry/sou
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistryHandleAccess } from '../src/registry/types.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import { dropRegistryOwner, gateRegistryMaintenance } from '../src/testing.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createRegistryFixture } from './fixtures/registry.js'
@@ -195,8 +195,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const next = { ...original, version: original.version + 1, terminal: true }
         // The delayed probe differs; the committed source stays active.
         const observed = { ...next, terminal: false }
-        const entered = deferred<void>()
-        const released = deferred<void>()
+        const entered = defer<void>()
+        const released = defer<void>()
         let first = true
         base.overrideRestore(async (record) => {
           if (first) {
@@ -498,8 +498,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const live = registryLiveSend.get(fixture.access())
       if (live === undefined) throw new Error('Missing sender')
       live.invalidate()
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       let first = true
       let committed = false
       base.onPhase('account', () => {
@@ -608,8 +608,8 @@ for (const mode of ['real-mls', 'double'] as const) {
         const base = fixture.fixture()
         const rotations = vi.fn()
         fixture.access().onRotationRequired(rotations)
-        const entered = deferred<void>()
-        const released = deferred<void>()
+        const entered = defer<void>()
+        const released = defer<void>()
         let committed = false
         base.onPhase('account', () => {
           committed = true
@@ -704,8 +704,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       const base = fixture.fixture()
       const live = registryLiveSend.get(fixture.access())
       if (live === undefined) throw new Error('Missing sender')
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       const oldEpoch = fixture.access().epoch()
       let committed = false
       let lapse = false

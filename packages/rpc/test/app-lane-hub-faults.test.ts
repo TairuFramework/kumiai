@@ -2,6 +2,7 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -331,8 +332,8 @@ describe('app pulls against a faulty hub', () => {
     hub.detach('bob')
     const observed = collections()
     let calls = 0
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const fetch = hub.fetchTopic.bind(hub)
     vi.spyOn(hub, 'fetchTopic').mockImplementation(async (params) => {
       if (params.topicID !== appTopic) return fetch(params)
@@ -392,7 +393,7 @@ describe('app pulls against a faulty hub', () => {
 
   test('a busy mux rejects distinctly and retries after underlying fetches settle', async () => {
     const f = fixture()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     const fetch = vi.spyOn(f.hub, 'fetchTopic').mockReturnValue(withheld.promise)
     const controller = new AbortController()
     const request = { topicID, signal: controller.signal, limit: 100 }
@@ -422,7 +423,7 @@ describe('app pulls against a faulty hub', () => {
           topics.map(async (topic) => [topic, await f.sealed(topic, 1, topic)] as const),
         ),
       )
-      const withheld = Promise.withResolvers<HubFetchTopicResult>()
+      const withheld = defer<HubFetchTopicResult>()
       const subscriptions = vi.spyOn(f.mux, 'onAppFetchAvailable')
       const fetch = vi
         .spyOn(f.hub, 'fetchTopic')
@@ -455,7 +456,7 @@ describe('app pulls against a faulty hub', () => {
 
   test('busy retry observes capacity released before its rejection is handled', async () => {
     const f = fixture()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     const fetch = vi
       .spyOn(f.hub, 'fetchTopic')
       .mockReturnValueOnce(withheld.promise)
@@ -487,8 +488,8 @@ describe('app pulls against a faulty hub', () => {
   test('busy recovery visits every topic after one of four abandoned requests settles', async () => {
     vi.useFakeTimers()
     const f = fixture({ protocols: { chat, other: chat, third: chat, fourth: chat } })
-    const first = Promise.withResolvers<HubFetchTopicResult>()
-    const second = Promise.withResolvers<HubFetchTopicResult>()
+    const first = defer<HubFetchTopicResult>()
+    const second = defer<HubFetchTopicResult>()
     let calls = 0
     const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async () => {
       calls++
@@ -524,7 +525,7 @@ describe('app pulls against a faulty hub', () => {
     '%s cancels the coalesced busy retry before capacity returns',
     async (action) => {
       const f = fixture()
-      const withheld = Promise.withResolvers<HubFetchTopicResult>()
+      const withheld = defer<HubFetchTopicResult>()
       const fetch = vi.spyOn(f.hub, 'fetchTopic').mockReturnValue(withheld.promise)
       const controller = new AbortController()
       const request = { topicID, signal: controller.signal, limit: 100 }
@@ -664,7 +665,7 @@ describe('app pulls against a faulty hub', () => {
 
   test('overlapping pulls discard a page when its fetched cursor moved', async () => {
     const f = fixture()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     vi.spyOn(f.hub, 'fetchTopic')
       .mockReturnValueOnce(withheld.promise)
       .mockResolvedValue(page([entry('1', await f.sealed('fresh'))]))
@@ -691,7 +692,7 @@ describe('app pulls against a faulty hub', () => {
   test('withheld fetch is aborted at the deadline', async () => {
     vi.useFakeTimers()
     const f = fixture()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     const fetch = vi.spyOn(f.hub, 'fetchTopic').mockReturnValue(withheld.promise)
     const requests = vi.spyOn(f.mux, 'fetchTopic')
     let settled = false
@@ -715,8 +716,8 @@ describe('app pulls against a faulty hub', () => {
   test('the fetch deadline starts after the snapshot reservation finishes', async () => {
     vi.useFakeTimers()
     const f = fixture()
-    const loaded = Promise.withResolvers<string | null>()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const loaded = defer<string | null>()
+    const withheld = defer<HubFetchTopicResult>()
     vi.spyOn(f.cursor, 'load').mockReturnValueOnce(loaded.promise)
     const fetch = vi.spyOn(f.hub, 'fetchTopic').mockReturnValue(withheld.promise)
     let settled = false
@@ -742,8 +743,8 @@ describe('app pulls against a faulty hub', () => {
   })
 
   test('resets coalesce ahead-hint retries behind a hanging handler across generations', async () => {
-    const release = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const release = defer<void>()
+    const entered = defer<void>()
     const f = fixture({
       handler: () => {
         entered.resolve()
@@ -802,7 +803,7 @@ describe('app pulls against a faulty hub', () => {
   test('repeated deadlines keep outstanding fetches bounded', async () => {
     vi.useFakeTimers()
     const f = fixture()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     const fetch = vi.spyOn(f.hub, 'fetchTopic').mockReturnValue(withheld.promise)
     try {
       for (let i = 0; i < 50; i++) {
@@ -826,8 +827,8 @@ describe('app pulls against a faulty hub', () => {
   })
 
   test('hub-driven collections stay bounded', async () => {
-    const release = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const release = defer<void>()
+    const entered = defer<void>()
     const f = fixture({
       handler: () => {
         entered.resolve()
@@ -877,7 +878,7 @@ describe('app pulls against a faulty hub', () => {
     await vi.waitFor(() => expect(f.drains.pending).toBe(0))
     expect(f.drains.starts).toBeGreaterThan(1)
     vi.useFakeTimers()
-    const withheld = Promise.withResolvers<void>()
+    const withheld = defer<void>()
     const concurrentFetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async () => {
       outstanding++
       peak = Math.max(peak, outstanding)
@@ -918,8 +919,8 @@ describe('app pulls against a faulty hub', () => {
   })
 
   test('completion never waits on a fetch', async () => {
-    const release = Promise.withResolvers<void>()
-    const entered = Promise.withResolvers<void>()
+    const release = defer<void>()
+    const entered = defer<void>()
     const f = fixture({
       durable: true,
       handler: () => {
@@ -928,7 +929,7 @@ describe('app pulls against a faulty hub', () => {
       },
     })
     const bytes = await f.sealed('complete')
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     vi.spyOn(f.hub, 'fetchTopic')
       .mockResolvedValueOnce(page([entry('1', bytes)]))
       .mockReturnValue(withheld.promise)
@@ -1023,7 +1024,7 @@ describe('app pulls against a faulty hub', () => {
 
   test('reset aborts an in-flight pull and drops its result', async () => {
     const f = fixture()
-    const withheld = Promise.withResolvers<HubFetchTopicResult>()
+    const withheld = defer<HubFetchTopicResult>()
     vi.spyOn(f.hub, 'fetchTopic').mockReturnValue(withheld.promise)
     const requests = vi.spyOn(f.mux, 'fetchTopic')
     const task = f.lane.deliver()
@@ -1107,7 +1108,7 @@ test('one kick continues after a byte budget', async () => {
 test('one kick continues after a fetch deadline when the hub heals', async () => {
   vi.useFakeTimers()
   const f = fixture()
-  const withheld = Promise.withResolvers<HubFetchTopicResult>()
+  const withheld = defer<HubFetchTopicResult>()
   vi.spyOn(f.hub, 'fetchTopic')
     .mockReturnValueOnce(withheld.promise)
     .mockResolvedValueOnce(page([entry('1', await f.sealed('healed'))]))
@@ -1125,7 +1126,7 @@ test('one kick continues after a fetch deadline when the hub heals', async () =>
 
 test('two aborted hung fetches leave capacity to deliver after the hub heals', async () => {
   const f = fixture()
-  const withheld = Promise.withResolvers<HubFetchTopicResult>()
+  const withheld = defer<HubFetchTopicResult>()
   const fetch = vi
     .spyOn(f.hub, 'fetchTopic')
     .mockReturnValueOnce(withheld.promise)
@@ -1156,7 +1157,7 @@ test('mux propagates abort to cancellable requests and bounds uncancellable requ
   let peak = 0
   const abort = vi.fn()
   const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementation(() => {
-    const pending = Promise.withResolvers<HubFetchTopicResult>()
+    const pending = defer<HubFetchTopicResult>()
     outstanding++
     peak = Math.max(peak, outstanding)
     return Object.assign(
@@ -1179,7 +1180,7 @@ test('mux propagates abort to cancellable requests and bounds uncancellable requ
   }
   expect(abort).toHaveBeenCalledTimes(20)
   expect(peak).toBeLessThanOrEqual(2)
-  const withheld = Promise.withResolvers<HubFetchTopicResult>()
+  const withheld = defer<HubFetchTopicResult>()
   fetch.mockReturnValue(withheld.promise)
   const before = fetch.mock.calls.length
   try {

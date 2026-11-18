@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer'
 import { stdout } from 'node:process'
 import { createSigningIdentity } from '@kokuin/token'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, expectTypeOf, test, vi } from 'vitest'
 
 import { checkpointServiceHostMembers } from '../src/checkpoint.js'
@@ -774,7 +775,7 @@ test('manual authority cannot construct an ordinary peer', async () => {
 
 test('application preparation participates in host drain and disposal fencing', async () => {
   const boundary = createHostBoundary()
-  const pause = Promise.withResolvers<never>()
+  const pause = defer<never>()
   const host = wrapPeerHost(boundary, {
     appPublication: {
       assertRoot: () => {},
@@ -832,8 +833,8 @@ test.each(['Uint8Array', 'Buffer'] as const)(
 test('completion classification preserves key access and drains complete and transact', async () => {
   for (const method of ['complete', 'transact'] as const) {
     const boundary = createHostBoundary()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const key = { groupID: 'classified-completion', incarnation: 3 }
     const work = async () => {
       entered.resolve()

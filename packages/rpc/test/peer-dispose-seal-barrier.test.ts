@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
@@ -7,7 +8,7 @@ import { FakeHub } from './fixtures/fake-hub.js'
 import { buildLedgerCommit, makeMLSPeer, type Protocols } from './fixtures/peer.js'
 
 function gate() {
-  const { promise, resolve } = Promise.withResolvers<void>()
+  const { promise, resolve } = defer<void>()
   return { promise, release: () => resolve() }
 }
 

@@ -1,6 +1,7 @@
 import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
 import type { AdoptionExpected, AdoptionWrite, ControlSlot, OwnOccurrence } from '@kumiai/rpc'
 import { asLogPosition } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import { restoreMemoryControlHandle } from './sealed-memory-mls.js'
@@ -369,8 +370,7 @@ export function testControlCrashBoundaries(mode: 'real-mls' | 'double'): void {
             let before = await h.fixture.inspectRows()
             const controlBefore = await h.control.load()
             const baseline = h.publications.length
-            const started =
-              Promise.withResolvers<ReturnType<typeof h.fixture.rejectCommitPending>>()
+            const started = defer<ReturnType<typeof h.fixture.rejectCommitPending>>()
             const hooks: Array<string> = []
             const rollbackDeath = new Error('process died before rolled-back build retry')
             const acceptedDeath = new Error('process died after acknowledgement proof')

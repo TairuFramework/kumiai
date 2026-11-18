@@ -1,5 +1,6 @@
 import * as broadcast from '@kumiai/broadcast'
 import { encodeEventFrame, encodeFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { decodeAppEntry } from '../src/app-entry.js'
@@ -216,8 +217,8 @@ test.each(['conformance', 'host-db'] as const)(
         attemptID: 'queued',
       }),
     ).toEqual({ recorded: true })
-    const entered = Promise.withResolvers<void>()
-    const released = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const released = defer<void>()
     if (mode === 'host-db')
       database.seam('before-apply', async () => {
         entered.resolve()

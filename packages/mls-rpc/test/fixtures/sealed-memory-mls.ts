@@ -60,6 +60,7 @@ import {
 } from '@kumiai/rpc'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { fromB64U, toB64U } from '@sozai/codec'
 import {
   contentTypes,
@@ -575,8 +576,8 @@ export function seedMemoryControlState(
 
 const encryptBarriers = new WeakMap<GroupHandle, { entered(): void; released: Promise<void> }>()
 export function blockMemoryEncrypt(handle: GroupHandle) {
-  const entered = Promise.withResolvers<void>()
-  const released = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const released = defer<void>()
   encryptBarriers.set(handle, { entered: entered.resolve, released: released.promise })
   return { started: entered.promise, release: () => released.resolve() }
 }

@@ -11,6 +11,7 @@ import {
   type ProtocolSurface,
   recoveryUnavailableEventID,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { finaliseAppSettlements } from '../src/app-settlement.js'
@@ -226,8 +227,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('queued live finalisation leaves terminal obligations for drained clearing', async () => {
       const fixture = await createStorageFixture({ id: 'queued-terminal', mode })
       const key = { groupID: 'queued-terminal', incarnation: 1 }
-      const held = Promise.withResolvers<void>()
-      const started = Promise.withResolvers<void>()
+      const held = defer<void>()
+      const started = defer<void>()
       try {
         const groups = fixture.ports.device.groups
         await certify(fixture, key)
@@ -889,7 +890,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       groupID: 'A',
       backgroundMaintenance: 'gated',
     })
-    const release = Promise.withResolvers<void>()
+    const release = defer<void>()
     let entered = false
     try {
       for (const groupID of ['A', 'B']) {
@@ -1035,9 +1036,9 @@ for (const mode of ['real-mls', 'double'] as const) {
         backgroundMaintenance: 'gated',
       })
       let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
-      const hookEntered = Promise.withResolvers<void>()
-      const hookRelease = Promise.withResolvers<void>()
-      const rejected = Promise.withResolvers<PendingFault>()
+      const hookEntered = defer<void>()
+      const hookRelease = defer<void>()
+      const rejected = defer<PendingFault>()
       let armed = false
       try {
         const key = await fixture.registry.seed(await fixture.makeHandle(0), { packageUse: null })
@@ -1188,8 +1189,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     const fixture = await createStorageFixture({ id: 'retry-finalisation', mode })
     const key = { groupID: 'retry-finalisation', incarnation: 1 }
     let retried = false
-    const retryEntered = Promise.withResolvers<void>()
-    const retryRelease = Promise.withResolvers<void>()
+    const retryEntered = defer<void>()
+    const retryRelease = defer<void>()
     try {
       await certify(fixture, key)
       fixture.onPhase('retry', async () => {
@@ -1263,8 +1264,8 @@ for (const namespace of ['lifetime', 'outbox', 'meta'] as const) {
 test('certified finalisation refuses factory fail-stop after conflicting proof', async () => {
   const fixture = await createStorageFixture({ id: 'fail-stop', mode: 'double' })
   const key = { groupID: 'fail-stop', incarnation: 1 }
-  const proofEntered = Promise.withResolvers<void>()
-  const proofRelease = Promise.withResolvers<void>()
+  const proofEntered = defer<void>()
+  const proofRelease = defer<void>()
   try {
     await certify(fixture, key)
     fixture.onPhase('proof', async () => {
@@ -1324,8 +1325,8 @@ test('certified finalisation refuses another record AAD', async () => {
 test('certified removal captures its occurrence before queuing', async () => {
   const fixture = await createStorageFixture({ id: 'captured-occurrence', mode: 'double' })
   const key = { groupID: 'captured-occurrence', incarnation: 1 }
-  const entered = Promise.withResolvers<void>()
-  const released = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const released = defer<void>()
   try {
     await certify(fixture, key)
     const occurrence = {
@@ -1435,9 +1436,9 @@ for (const phase of ['certification', 'finalisation'] as const) {
       backgroundMaintenance: 'gated',
     })
     let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
-    const proofEntered = Promise.withResolvers<void>()
-    const proofRelease = Promise.withResolvers<void>()
-    const rejected = Promise.withResolvers<PendingFault>()
+    const proofEntered = defer<void>()
+    const proofRelease = defer<void>()
+    const rejected = defer<PendingFault>()
     let armed = false
     try {
       const key = await fixture.registry.seed(await fixture.makeHandle(0), { packageUse: null })
@@ -1564,7 +1565,7 @@ for (const mode of ['real-mls', 'double'] as const) {
       const coordinator = entryCapability(fixture.device.groups)
       const registry = fixture.registry
       if (coordinator === null) throw new Error('Missing coordinator')
-      const completions = Array.from({ length: 3 }, () => Promise.withResolvers<void>())
+      const completions = Array.from({ length: 3 }, () => defer<void>())
       let completed = 0
       const finalise = coordinator.finaliseCertifiedAppBatch.bind(coordinator)
       vi.spyOn(coordinator, 'finaliseCertifiedAppBatch').mockImplementation(async (...args) => {

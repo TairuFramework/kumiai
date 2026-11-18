@@ -1,6 +1,7 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult, HubReceiveSubscription, LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { type LogRecord, reset, setup } from '@sozai/log'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -44,12 +45,12 @@ function page(messages: Array<StoredMessage>): HubFetchTopicResult {
   }
 }
 function fixture(options: Partial<HubMuxParams> = {}) {
-  let next = Promise.withResolvers<IteratorResult<StoredMessage>>()
+  let next = defer<IteratorResult<StoredMessage>>()
   const subscription: HubReceiveSubscription = {
     [Symbol.asyncIterator]: () => ({
       next: () => {
         const current = next
-        next = Promise.withResolvers<IteratorResult<StoredMessage>>()
+        next = defer<IteratorResult<StoredMessage>>()
         return current.promise
       },
       // Keep the outstanding next controllable after dispose, like an uncancellable wire read.
@@ -160,8 +161,8 @@ test.each(['opened', 'rejected'] as const)(
   async (outcome) => {
     const held = createOpenOnceInventory()
     const f = fixture()
-    const gate = Promise.withResolvers<void>()
-    const received = Promise.withResolvers<void>()
+    const gate = defer<void>()
+    const received = defer<void>()
     const seen: Array<Uint8Array> = []
     const params = {
       mux: f.mux,
@@ -193,8 +194,8 @@ test.each(['opened', 'rejected'] as const)(
 )
 
 test('fetch fulfilment is observed even after the caller aborts', async () => {
-  const response = Promise.withResolvers<HubFetchTopicResult>()
-  const started = Promise.withResolvers<void>()
+  const response = defer<HubFetchTopicResult>()
+  const started = defer<void>()
   const base = fixture()
   const f = fixture({
     hub: {
@@ -258,8 +259,8 @@ test.each(['cancelled', 'oversized'] as const)(
   'observer throw on a %s fetch retains raw bytes before discard',
   async (kind) => {
     const holder = createRetainedIngress()
-    const response = Promise.withResolvers<HubFetchTopicResult>()
-    const started = Promise.withResolvers<void>()
+    const response = defer<HubFetchTopicResult>()
+    const started = defer<void>()
     const base = fixture()
     const params = {
       hub: {
@@ -425,8 +426,8 @@ test('held frames snapshots sealed hot-buffer bytes and their segment', async ()
 })
 
 test('fetch observation finishes before app capacity is released', async () => {
-  const response = Promise.withResolvers<HubFetchTopicResult>()
-  const started = Promise.withResolvers<void>()
+  const response = defer<HubFetchTopicResult>()
+  const started = defer<void>()
   const base = fixture()
   const f = fixture({
     hub: {

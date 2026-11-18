@@ -6,6 +6,7 @@ import {
   nobleCryptoProvider,
 } from '@kumiai/mls'
 import { bindDurableClock, digestAppliedCommit, durableClockOf } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import * as checkpointModule from '../../../packages/mls-rpc/src/checkpoint.js'
@@ -38,9 +39,8 @@ async function published(f: Awaited<ReturnType<typeof setup>>) {
 }
 
 test('checkpoint fixture retains registry admission after signing settles', async () => {
-  const entered =
-    Promise.withResolvers<Parameters<typeof checkpointModule.createCheckpointService>[0]>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<Parameters<typeof checkpointModule.createCheckpointService>[0]>()
+  const release = defer<void>()
   const starts: Array<Promise<void>> = []
   const createWorker = checkpointWorkerModule.createCheckpointWorker
   vi.spyOn(checkpointWorkerModule, 'createCheckpointWorker').mockImplementation((params) => {

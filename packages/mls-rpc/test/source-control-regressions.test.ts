@@ -12,6 +12,7 @@ import {
   OperationRejectedError,
   type ReadyControlScope,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { type OperationDeps, stepOperation } from '../../rpc/lib/control/operations.js'
@@ -29,7 +30,6 @@ import {
 } from '../src/registry/control-batch.js'
 import { controlCommands } from '../src/registry/source-control-commands.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
-import { deferred } from '../src/runtime.js'
 import { rotationIntent } from './fixtures/authoring-access.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import type { registryFixtureRestore } from './fixtures/registry.js'
@@ -543,10 +543,10 @@ test.each(modes)(
   'failed queued build cannot discard another preparation ($mode, context=$context)',
   async ({ mode, context }) => {
     const { group, f, access, control } = await fixture(mode, context)
-    const entered = deferred<void>()
-    const release = deferred<void>()
-    const framing = deferred<void>()
-    const save = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
+    const framing = defer<void>()
+    const save = defer<void>()
     const restore = providerRestore(f, mode)
     let first: Promise<unknown> | undefined
     let second: Promise<unknown> | undefined
@@ -831,8 +831,8 @@ test.each(
 )(
   'batch continuation rechecks release after $pause await ($mode, context=$context, exit=$exit)',
   async ({ mode, context, pause, exit }) => {
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let armed = false
     let controlLoads = 0
     let anchorLoads = 0

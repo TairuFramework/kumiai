@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { fromUTF } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import { createRuntime } from '@sozai/runtime'
@@ -340,8 +341,8 @@ describe('createBroadcastResponder', () => {
 
 test('anycast metadata survives suppression delay', async () => {
   const bus = createMemoryBus()
-  const sleeping = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const sleeping = defer<void>()
+  const release = defer<void>()
   let epoch = 7
   const handler = vi.fn(() => 'ok')
   const responder = createBroadcastResponder({

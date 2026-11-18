@@ -1,4 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { fromUTF } from '@sozai/codec'
 import { afterEach, describe, expect, onTestFinished, test, vi } from 'vitest'
 
@@ -109,12 +110,12 @@ describe('durable delivery queue', () => {
   test.each([false, true])(
     'opened drain recovers a failed reload without ciphertext and waits through disposal=%s',
     async (dispose) => {
-      const handler = Promise.withResolvers<void>()
-      const completion = Promise.withResolvers<void>()
-      const entered = Promise.withResolvers<void>()
-      const completing = Promise.withResolvers<void>()
-      const reloading = Promise.withResolvers<void>()
-      const reload = Promise.withResolvers<void>()
+      const handler = defer<void>()
+      const completion = defer<void>()
+      const entered = defer<void>()
+      const completing = defer<void>()
+      const reloading = defer<void>()
+      const reload = defer<void>()
       const seen = vi.fn(async () => {
         entered.resolve()
         await handler.promise
@@ -168,8 +169,8 @@ describe('durable delivery queue', () => {
   )
 
   test('disposal during a saved-record reload preserves the opened drain for storage completion', async () => {
-    const reload = Promise.withResolvers<void>()
-    const reloading = Promise.withResolvers<void>()
+    const reload = defer<void>()
+    const reloading = defer<void>()
     const seen = vi.fn()
     const { lane, records, append, pending, messages } = fixture(seen)
     onTestFinished(() => {
@@ -237,10 +238,10 @@ describe('durable delivery queue', () => {
   test('terminal removal waits for an unreloaded open before clearing accepted sends', async () => {
     const hub = new DurableFakeHub()
     const records = new Map<string, PendingAppFrame>()
-    const entered = Promise.withResolvers<void>()
-    const handler = Promise.withResolvers<void>()
-    const completing = Promise.withResolvers<void>()
-    const completion = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const handler = defer<void>()
+    const completing = defer<void>()
+    const completion = defer<void>()
     let failReload = false
     let failedReads = 0
     const pending = {

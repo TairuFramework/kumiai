@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { deviceEntryCapability } from '../src/device-entry-capability.js'
@@ -36,7 +37,7 @@ test('proven Welcome installation kicks cleanup without another startup call', a
 
 test('cleanup adapter releases device ownership and disposal drains it outside owners', async () => {
   const f = await createWelcomeRestoreFixture({ groupID: 'cleanup-disposal', mode: 'double' })
-  const release = Promise.withResolvers<void>()
+  const release = defer<void>()
   let entered = false
   const cleanup = vi.fn(async () => {
     // Host callbacks may use independent device roots while the adapter is suspended.

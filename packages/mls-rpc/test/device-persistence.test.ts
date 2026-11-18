@@ -6,6 +6,7 @@ import {
   keyPackageRef,
 } from '@kumiai/mls'
 import type { KeyPackageRecord, LastResortRecord } from '@kumiai/mls-hub'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { entryCapability } from '../src/entry-capability.js'
@@ -92,8 +93,8 @@ test('device groups reuse the ownership queue already bound to the database', as
     providerID,
     ownerDID: 'did:example:owner',
   })
-  const held = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
+  const held = defer<void>()
+  const entered = defer<void>()
   const owner = owners.run('read', { groupID, ownerDID: null }, async () => {
     entered.resolve()
     await held.promise
@@ -988,8 +989,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('holds device ownership after backend completion until the combined proof settles both hook queues', async () => {
       const { db: backend, packageStores, ownerDID, ordinary, cleanup, seed } = await setup()
       await packageStores.ordinary.put({ ownerDID, record: ordinary })
-      const proofWaiting = Promise.withResolvers<void>()
-      const allowProof = Promise.withResolvers<void>()
+      const proofWaiting = defer<void>()
+      const allowProof = defer<void>()
       let resolving = false
       let earlyRead = false
       const hooks: Array<string> = []

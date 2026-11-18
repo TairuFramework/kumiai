@@ -1,6 +1,7 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription, MailboxHub } from '@kumiai/hub-tunnel'
 import { BackpressureError, decodeEnvelope } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { fromB64 } from '@sozai/codec'
 
 import type { PeerScopedHubViewParams } from './peer-scoped-hub-view.js'
@@ -283,12 +284,10 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
                 if (current.error != null) throw current.error
                 break
               }
-              let wake: (() => void) | undefined
-              await new Promise<void>((resolve) => {
-                wake = resolve
-                if (ownsReader()) reader.wake = resolve
-                else resolve()
-              })
+              const { promise, resolve: wake } = defer<void>()
+              if (ownsReader()) reader.wake = wake
+              else wake()
+              await promise
               if (ownsReader() && reader.wake === wake) reader.wake = undefined
             }
             close()

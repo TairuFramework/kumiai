@@ -3,6 +3,7 @@ import type { ProtocolDefinition } from '@enkaku/protocol'
 import type { ProcedureHandlers } from '@enkaku/server'
 import { encodeFrame } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { createRuntime } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -576,8 +577,8 @@ test('directed invocation metadata is per frame across a surviving session', asy
     incarnation: number
     message: { payload: { iss?: string } }
   }> = []
-  const release = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
+  const release = defer<void>()
+  const entered = defer<void>()
   const metadataProtocol = {
     changed: { type: 'event', data: { type: 'object' } },
     ping: { type: 'request', param: { type: 'object' }, result: { type: 'number' } },

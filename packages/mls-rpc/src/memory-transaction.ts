@@ -1,4 +1,5 @@
 import type { SubmitHook, TransactionWriteOutcome } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 
 import { registerMemoryFaults } from './memory-faults.js'
 import {
@@ -25,7 +26,6 @@ import type {
   MemoryTransaction,
   TransactionHookSettlement,
 } from './persistence-types.js'
-import { deferred } from './runtime.js'
 import { runSubmitHooks } from './submit-hooks.js'
 
 type Owner = { active: boolean }
@@ -36,7 +36,7 @@ function queue() {
   let tail = Promise.resolve()
   return async (): Promise<() => void> => {
     const previous = tail
-    const next = deferred<void>()
+    const next = defer<void>()
     tail = next.promise
     await previous
     return next.resolve
@@ -447,8 +447,8 @@ export function createMemoryTransaction(params: { rows: MemoryStoreRows }): Memo
       let released = false
       let failureSignal: AbortSignal | undefined
       let backendOwner: { scope: Scope; waiting(): void } | undefined
-      const failed = deferred<never>()
-      const completed = deferred<void>()
+      const failed = defer<never>()
+      const completed = defer<void>()
       function releaseBackend(): void {
         failureSignal?.removeEventListener('abort', dispose)
         if (released) return

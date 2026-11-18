@@ -30,6 +30,7 @@
     "@kumiai/mls-rpc": "workspace:^",
     "@kumiai/rpc": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@sozai/async": "catalog:",
     "@sozai/codec": "catalog:",
     "@testcontainers/postgresql": "catalog:",
     "vitest": "catalog:"

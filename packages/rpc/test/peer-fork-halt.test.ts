@@ -1,4 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js'
+import { defer } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -161,8 +162,8 @@ test('fork halt latches immediately, persists only safety, and notifies once aft
 
 test('two detectors before delayed proof keep one defensive body and emit nothing pending', async () => {
   const { member, onSafetyEvent } = await fixture()
-  const written = Promise.withResolvers<void>()
-  const proof = Promise.withResolvers<string | null>()
+  const written = defer<void>()
+  const proof = defer<string | null>()
   const apply = member.control.apply.bind(member.control)
   let mutationID: string | null = null
   const attempts = vi.spyOn(member.control, 'apply').mockImplementation(async (changes, id) => {
@@ -321,8 +322,8 @@ test.each(['fork-halted', 'recovery-unavailable'] as const)(
 
 test('an unsupported version fetched after a host halt preserves the safety latch', async () => {
   const { member, hub } = await fixture()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const position = asLogPosition('000001')
   const payload = encodeHandshakeFrame({ kind: HANDSHAKE_KIND.commit, payload: new Uint8Array() })
   payload[HANDSHAKE_MAGIC.length] = HANDSHAKE_VERSION + 1
@@ -363,8 +364,8 @@ test.each(['handshake', 'commit-frame', 'sealed-entries'] as const)(
     const member = makeMLSPeer(hub, 'alice', secret, { onStrand })
     peers.push(member)
     await member.peer.replay()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const apply = member.control.apply.bind(member.control)
     let suspended = false
     vi.spyOn(member.control, 'apply').mockImplementation(async (changes, id) => {
@@ -478,8 +479,8 @@ test.each(['fork-halted', 'recovery-unavailable'] as const)(
 
 test('control publication rechecks safety after suspended source evidence', async () => {
   const hub = new FakeHub()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   let suspend = false
   const member = makeMLSPeer(hub, 'alice', secret, {
     readEvidence: async () => {

@@ -1,4 +1,5 @@
 import { BroadcastClient, encodeEventFrame } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
@@ -243,8 +244,8 @@ describe('work resumed after disposal', () => {
       protocol: 'chat',
     })
     const rows = new Map<string, PendingAppFrame>()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const cursor = createMemoryAppCursorStore()
     const load = cursor.load.bind(cursor)
     const loadSpy = vi.spyOn(cursor, 'load').mockImplementation(async (topic) => {

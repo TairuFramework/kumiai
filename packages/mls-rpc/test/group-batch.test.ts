@@ -1,5 +1,6 @@
 import type { AppBatchBinding, BatchBudget, BatchKind, GroupCrypto } from '@kumiai/rpc'
 import { appBatch, bindAppBatch } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
@@ -7,7 +8,6 @@ import { createGroupBatchScheduler } from '../src/group-batch.js'
 import { bindGroupBatchOptions, groupBatchFor } from '../src/group-batch-binding.js'
 import { createMemoryDevicePersistence } from '../src/memory-device-persistence.js'
 import { createMemoryTransaction } from '../src/memory-transaction.js'
-import { deferred } from '../src/runtime.js'
 import { createDevicePackages } from './fixtures/device-packages.js'
 import { createFixtureRegistry } from './fixtures/registry-restoration.js'
 
@@ -31,7 +31,7 @@ describe('group batch arbitration', () => {
   test('active arrivals coalesce without waiting beyond two milliseconds', async () => {
     vi.useFakeTimers()
     const scheduler = createGroupBatchScheduler({})
-    const release = deferred<void>()
+    const release = defer<void>()
     const active = scheduler.schedule({ source: 'A', kind: 'open', run: () => release.promise })
     const frames = [1]
     const collected: Array<Array<number>> = []
@@ -69,7 +69,7 @@ describe('group batch arbitration', () => {
   test('count and staging work stop at the next operation boundary', async () => {
     let time = 0
     const scheduler = createGroupBatchScheduler({ now: () => time })
-    const release = deferred<void>()
+    const release = defer<void>()
     const active = scheduler.schedule({ source: 'A', kind: 'open', run: () => release.promise })
     const result = scheduler.schedule({
       source: 'B',
@@ -190,7 +190,7 @@ describe('group batch arbitration', () => {
     vi.useFakeTimers()
     const scheduler = createGroupBatchScheduler({})
     const entered: Array<string> = []
-    const release = deferred<void>()
+    const release = defer<void>()
     const runs: Array<Promise<unknown>> = []
     const offerA = () =>
       scheduler.schedule({
@@ -231,7 +231,7 @@ describe('group batch arbitration', () => {
   test('idle ends prior control service before a new burst', async () => {
     const scheduler = createGroupBatchScheduler({})
     await scheduler.schedule({ source: 'control', kind: 'control', async run() {} })
-    const release = deferred<void>()
+    const release = defer<void>()
     const entered: Array<string> = []
     const active = scheduler.schedule({
       source: 'A',
@@ -258,7 +258,7 @@ describe('group batch arbitration', () => {
 
   test('each ready source gets one turn per round', async () => {
     const scheduler = createGroupBatchScheduler({})
-    const release = deferred<void>()
+    const release = defer<void>()
     const entered: Array<string> = []
     const runs: Array<Promise<unknown>> = []
     const offer = (source: string, kind: BatchKind) =>
@@ -297,8 +297,8 @@ describe('group batch arbitration', () => {
 
   test('later arrivals join the next round behind already-ready members', async () => {
     const scheduler = createGroupBatchScheduler({})
-    const firstRelease = deferred<void>()
-    const roundRelease = deferred<void>()
+    const firstRelease = defer<void>()
+    const roundRelease = defer<void>()
     const entered: Array<string> = []
     const offer = (source: string, kind: BatchKind, wait?: Promise<void>) =>
       scheduler.schedule({
@@ -324,8 +324,8 @@ describe('group batch arbitration', () => {
 
   test('already-waiting source runs within one round despite fresh sources', async () => {
     const scheduler = createGroupBatchScheduler({})
-    const firstRelease = deferred<void>()
-    const roundRelease = deferred<void>()
+    const firstRelease = defer<void>()
+    const roundRelease = defer<void>()
     const entered: Array<string> = []
     const runs: Array<Promise<unknown>> = []
     const offerFresh = (index: number): Promise<unknown> =>
@@ -370,7 +370,7 @@ describe('group batch arbitration', () => {
 
   test('post-release accounting cannot overtake buffered control and B', async () => {
     const scheduler = createGroupBatchScheduler({})
-    const release = deferred<void>()
+    const release = defer<void>()
     const entered: Array<string> = []
     const reads = vi.fn()
     const runs: Array<Promise<unknown>> = []
@@ -406,7 +406,7 @@ describe('group batch arbitration', () => {
     expect(groupBatchFor(binding, 'A')).toBe(a)
     expect(b).not.toBe(a)
     expect(otherBinding).not.toBe(a)
-    const release = deferred<void>()
+    const release = defer<void>()
     const active = a.schedule({ source: 'proof', kind: 'completion', run: () => release.promise })
     const done = vi.fn(async () => 'done')
     const work = b.schedule({ source: 'read', kind: 'accounting', run: done })
@@ -454,7 +454,7 @@ describe('group batch arbitration', () => {
     const options = { maxBatchFrames: 100, maxBatchDelayMs: 0, maxBatchWorkMs: 0.25 }
     bindGroupBatchOptions(binding, options)
     const scheduler = groupBatchFor(binding, 'A')
-    const release = deferred<void>()
+    const release = defer<void>()
     let activeBudget: BatchBudget | undefined
     const active = scheduler.schedule({
       source: 'completion',
@@ -499,7 +499,7 @@ describe('group batch arbitration', () => {
 
   test('closing a source cannot reroute queued work to a new incarnation', async () => {
     const scheduler = groupBatchFor({}, 'group')
-    const release = deferred<void>()
+    const release = defer<void>()
     const entered: Array<string> = []
     const active = scheduler.schedule({
       source: 'active',
@@ -555,7 +555,7 @@ describe('group batch arbitration', () => {
 
   test('close rejects queued and future work while retaining active proof ownership', async () => {
     const scheduler = createGroupBatchScheduler({})
-    const release = deferred<string>()
+    const release = defer<string>()
     const active = scheduler.schedule({
       source: 'proof',
       kind: 'completion',
@@ -577,7 +577,7 @@ describe('group batch arbitration', () => {
 
   test('each callback keeps its transaction and its own result after failure or withdrawal', async () => {
     const scheduler = createGroupBatchScheduler({})
-    const release = deferred<void>()
+    const release = defer<void>()
     const cancellation = new AbortController()
     const active = scheduler.schedule({
       source: 'active',
@@ -658,7 +658,7 @@ describe('group batch arbitration', () => {
     })
     expect(read).not.toHaveBeenCalled()
     expect(unexpected).not.toHaveBeenCalled()
-    const release = deferred<void>()
+    const release = defer<void>()
     const active = scheduler.schedule({
       source: 'proof',
       kind: 'completion',
@@ -706,7 +706,7 @@ describe('group batch arbitration', () => {
 
 test('memory commands leave ready control and completion ahead of the next burst', async () => {
   const scheduler = createGroupBatchScheduler({})
-  const release = deferred<void>()
+  const release = defer<void>()
   const order: Array<string> = []
   const active = scheduler.schedule({ source: 'burst', kind: 'open', run: () => release.promise })
   const offer = (source: string, kind: BatchKind) =>

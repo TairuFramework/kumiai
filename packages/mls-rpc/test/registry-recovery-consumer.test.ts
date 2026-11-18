@@ -5,6 +5,7 @@ import {
   recoveryUnavailableEventID,
   rendezvousTopic,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import * as api from '../src/index.js'
@@ -327,7 +328,7 @@ test.each(['epoch', 'stranded', 'strand'] as const)(
 test('captured sealing retains ownership through signing and retains the captured snapshot', async () => {
   const groupID = 'consumer-capture-release'
   const f = await createRegistryFixture({ mode: 'real-mls', setup: 'seeded', groupID })
-  const release = Promise.withResolvers<void>()
+  const release = defer<void>()
   let signing: Promise<Uint8Array> | undefined
   try {
     const key = { groupID, incarnation: 1 }
@@ -346,7 +347,7 @@ test('captured sealing retains ownership through signing and retains the capture
     })
     const access = await f.registry.access(groupID)
     const authenticator = (await f.registry.recoverySource(groupID)).trust.installed.authenticator
-    const entered = Promise.withResolvers<void>()
+    const entered = defer<void>()
     const sign = f.identity.signToken.bind(f.identity)
     const spy = vi.spyOn(f.identity, 'signToken').mockImplementationOnce(async (...args) => {
       entered.resolve()

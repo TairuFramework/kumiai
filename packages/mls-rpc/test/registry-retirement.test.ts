@@ -1,4 +1,5 @@
 import { createGroup, encodeClientState } from '@kumiai/mls'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import {
@@ -14,7 +15,6 @@ import {
 } from '../src/persistence-errors.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RetirementAttempt } from '../src/registry/types.js'
-import { deferred } from '../src/runtime.js'
 import { gateRegistryMaintenance } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
 import {
@@ -45,8 +45,8 @@ function registry(fixture: RegistryFixtureBase) {
 
 test('activity counts queued Combined admission and cancelled completion', async () => {
   const owners = createOwnerQueues()
-  const entered = deferred<void>()
-  const release = deferred<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const blocking = owners.run('read', { ownerDID: 'device', groupID: null }, async () => {
     entered.resolve()
     await release.promise
@@ -114,12 +114,12 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('never settling hook holds no owner slot and preserves diagnostic snapshot', async () => {
       const fixture = await create()
-      const release = deferred<void>()
+      const release = defer<void>()
       try {
         const owner = registry(fixture)
         const access = await owner.access(groupID)
         const snapshot = access.runtime.snapshot()
-        const entered = deferred<void>()
+        const entered = defer<void>()
         access.onRetire(async () => {
           entered.resolve()
           await release.promise
@@ -317,11 +317,11 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('queued-before-fence entries finish in FIFO order while new calls reject', async () => {
       const fixture = await create()
-      const release = deferred<void>()
+      const release = defer<void>()
       try {
         const owner = registry(fixture)
         const access = await owner.access(groupID)
-        const entered = deferred<void>()
+        const entered = defer<void>()
         const calls: Array<string> = []
         const first = capability(fixture).read(groupID, async () => {
           entered.resolve()
@@ -510,12 +510,12 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('fail-stop rejects a suspended hook drain and releases only its temporary hold', async () => {
       const fixture = await create()
-      const release = deferred<void>()
+      const release = defer<void>()
       try {
         const owner = registry(fixture)
         const access = await owner.access(groupID)
         const snapshot = access.runtime.snapshot()
-        const entered = deferred<void>()
+        const entered = defer<void>()
         access.onRetire(async () => {
           entered.resolve()
           await release.promise
@@ -616,7 +616,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     for (const kind of ['Transition', 'Combined'] as const) {
       test(`activity exclusion preserves a queued same-ID ${kind} admission`, async () => {
         const fixture = await create()
-        const release = deferred<void>()
+        const release = defer<void>()
         const writes: Array<Promise<unknown>> = []
         try {
           const entry = capability(fixture)
@@ -624,7 +624,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const lifetime = await fixture.device.groups.load(groupID)
           const baseline = entry.activity(groupID)
           const mutationID = 'shared-replacement'
-          const entered = deferred<void>()
+          const entered = defer<void>()
           const rollback = new Error('Replacement rolled back after recheck')
           writes.push(
             expect(
@@ -675,14 +675,14 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('activity covers admission and completion for raw, registry and Combined writes', async () => {
       const fixture = await create()
-      const release = deferred<void>()
+      const release = defer<void>()
       try {
         const entry = capability(fixture)
         const baseline = entry.activity(groupID)
         await fixture.device.groups.load(groupID)
         await entry.read(groupID, (reads) => reads.lifetime())
         expect(entry.activity(groupID)).toEqual(baseline)
-        const entered = deferred<void>()
+        const entered = defer<void>()
         const writing = entry.run(
           { groupID, mutationID: 'activity-replacement' },
           async (reads) => ({ expected: await reads.lifetime(), value: null }),

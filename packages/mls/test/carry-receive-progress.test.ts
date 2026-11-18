@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import { encodeClientState } from '../src/codec.js'
@@ -83,8 +84,8 @@ describe('GroupHandle.carryReceiveProgress', () => {
     const { aliceGroup, bobGroup, candidate } = await fixture('carry-interleaved')
     const frame1 = await bobGroup.encrypt({ plaintext: utf8.encode('one') })
     const frame2 = await bobGroup.encrypt({ plaintext: utf8.encode('two') })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const opening = aliceGroup.decryptStaged({
       message: frame1,
       opts: {},

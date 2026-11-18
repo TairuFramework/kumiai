@@ -1,4 +1,5 @@
 import { PeerRemovedError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { coordinatorBinding } from '../src/entry-capability.js'
@@ -10,7 +11,6 @@ import {
 } from '../src/persistence-errors.js'
 import { createGroupHandleRegistry } from '../src/registry/registry.js'
 import { createSourceExecutor, registrySourceExecutor } from '../src/registry/source-executor.js'
-import { deferred } from '../src/runtime.js'
 import { createDevicePackages } from './fixtures/device-packages.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 import { sourceExecutorFixture } from './fixtures/source-executor.js'
@@ -88,8 +88,8 @@ describe('owned source commands', () => {
         context ? { ownershipContext: createAsyncLocalOwnershipContext() } : {},
       )
       await inspect(f)
-      const entered = deferred<void>()
-      const release = deferred<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const command = f.entry.command(f.seed.key.groupID, async () => {
         const roots = [
           f.persistence.load(),
@@ -292,7 +292,7 @@ describe('owned source commands', () => {
     const coordinator = coordinatorBinding(f.persistence.groups)
     if (coordinator === null) throw new Error('Missing coordinator')
     const scheduler = groupBatchFor(coordinator, f.seed.key.groupID)
-    const release = deferred<void>()
+    const release = defer<void>()
     const order: Array<string> = []
     const active = scheduler.schedule({ source: 'burst', kind: 'open', run: () => release.promise })
     const command = f.executor

@@ -2,6 +2,7 @@ import type * as Mls from '@kumiai/mls'
 import type * as Hub from '@kumiai/mls-hub'
 import type * as Rpc from '@kumiai/rpc'
 import type * as Mirror from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { expect, test } from 'vitest'
 
 import type { EntryReads } from '../src/entry-capability.js'
@@ -676,8 +677,8 @@ test('codec faults and probes fire once', async () => {
 
 test('a suspended codec probe keeps the hold and failure on the first concurrent call', async () => {
   const fixture = await createStorageFixture({ id: 'group-A', mode: 'double' })
-  const probeStarted = Promise.withResolvers<void>()
-  const probeReleased = Promise.withResolvers<void>()
+  const probeStarted = defer<void>()
+  const probeReleased = defer<void>()
   const latch = fixture.holdNextOpen()
   const calls: Array<Promise<unknown>> = []
   try {

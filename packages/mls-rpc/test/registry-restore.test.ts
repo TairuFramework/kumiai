@@ -1,6 +1,7 @@
 import { nobleCrypto } from '@kokuin/crypto'
 import { createNobleCryptoProvider } from '@kumiai/mls'
 import type { LogHub, SourceWireGate } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createCheckpointPort, createCheckpointService } from '../src/checkpoint.js'
@@ -17,7 +18,6 @@ import { registrySafety } from '../src/registry/safety.js'
 import { executeWelcomeInstall, registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryPeer } from '../src/registry-peer.js'
-import { deferred } from '../src/runtime.js'
 import { memoryFaults } from '../src/testing.js'
 import { createDevicePackages, provisionDevicePackage } from './fixtures/device-packages.js'
 import { createGatedRegistryFixture } from './fixtures/registry.js'
@@ -62,8 +62,8 @@ describe('registry backup restore', () => {
     })
     const candidate = await cold()
     const handle = await candidate.makeHandle(0)
-    const pause = deferred<void>()
-    const entered = deferred<void>()
+    const pause = defer<void>()
+    const entered = defer<void>()
     const load = f.persistence.load.bind(f.persistence)
     const spy = vi.spyOn(f.persistence, 'load').mockImplementationOnce(async () => {
       entered.resolve()
@@ -135,7 +135,7 @@ describe('registry backup restore', () => {
       const f = await restoreFixture(false, undefined, false)
       const { registry, cleanup, rotate } = restoredRegistry(f)
       expect(registry.declareRestoredFromBackup).toBeTypeOf('function')
-      const armed = deferred<PendingCommitFault>()
+      const armed = defer<PendingCommitFault>()
       let backend: PendingCommitFault | undefined
       const lives = await f.device.groups.list()
       const duplicate = lives[0]
@@ -201,8 +201,8 @@ describe('registry backup restore', () => {
     const { registry } = restoredRegistry(f)
     const storage = registrySafety(registry)
     if (storage === null) throw new Error('Missing storage authority')
-    const captured = deferred<void>()
-    const release = deferred<void>()
+    const captured = defer<void>()
+    const release = defer<void>()
     const load = f.device.load.bind(f.device)
     const spy = vi.spyOn(f.device, 'load').mockImplementationOnce(async () => {
       const record = await load()
@@ -258,8 +258,8 @@ describe('registry backup restore', () => {
     const f = await restoreFixture(false, undefined, false)
     const { registry } = restoredRegistry(f)
     const key = keys[1]
-    const captured = deferred<void>()
-    const releaseList = deferred<void>()
+    const captured = defer<void>()
+    const releaseList = defer<void>()
     const list = f.device.groups.list.bind(f.device.groups)
     vi.spyOn(f.device.groups, 'list').mockImplementationOnce(async () => {
       const lifetimes = await list()
@@ -270,8 +270,8 @@ describe('registry backup restore', () => {
     const declaring = registry.declareRestoredFromBackup()
     await captured.promise
     const entry = f.capability()
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const blocker = entry.read(key.groupID, async () => {
       entered.resolve()
       await release.promise
@@ -302,8 +302,8 @@ describe('registry backup restore', () => {
   })
 
   test('declaration during finaliser effects rolls back before submission', async () => {
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const hooks: Array<string> = []
     const f = await restoreFixture(
       false,
@@ -360,8 +360,8 @@ describe('registry backup restore', () => {
     const { registry } = restoredRegistry(f)
     const owners = memoryGroupOwnerQueues(f.db)
     if (owners === undefined) throw new Error('Missing owners')
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const run = owners.run
     owners.run = (kind, scopes, body, options) =>
       run(
@@ -417,9 +417,9 @@ describe('registry backup restore', () => {
   test('startup waiting for declaration cannot outlive disposal', async () => {
     const f = await restoreFixture(false, undefined, false)
     const { registry } = restoredRegistry(f)
-    const captured = deferred<void>()
-    const releaseDeclaration = deferred<void>()
-    const releaseQuarantine = deferred<void>()
+    const captured = defer<void>()
+    const releaseDeclaration = defer<void>()
+    const releaseQuarantine = defer<void>()
     const load = f.device.load.bind(f.device)
     vi.spyOn(f.device, 'load').mockImplementationOnce(async () => {
       const record = await load()
@@ -552,8 +552,8 @@ describe('registry backup restore', () => {
   test.each([1, 2])('disposal revalidates startup after device read %s', async (pauseAt) => {
     const f = await restoreFixture(false)
     const { registry } = restoredRegistry(f)
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const load = f.device.load.bind(f.device)
     let reads = 0
     vi.spyOn(f.device, 'load').mockImplementation(async () => {
@@ -599,8 +599,8 @@ describe('registry backup restore', () => {
     const entry = deviceEntryCapability(f.device)
     if (entry === null) throw new Error('Missing device capability')
     const quarantine = entry.quarantineRestoredGroup.bind(entry)
-    const entered = deferred<void>()
-    const release = deferred<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const worker = vi
       .spyOn(entry, 'quarantineRestoredGroup')
       .mockImplementation(async (request) => {
@@ -803,8 +803,8 @@ describe('registry backup restore', () => {
       const deviceEntry = deviceEntryCapability(f.device)
       if (deviceEntry === null) throw new Error('Missing device entry')
       const quarantine = deviceEntry.quarantineRestoredGroup.bind(deviceEntry)
-      const between = deferred<void>()
-      const release = deferred<void>()
+      const between = defer<void>()
+      const release = defer<void>()
       const pause = vi
         .spyOn(deviceEntry, 'quarantineRestoredGroup')
         .mockImplementation(async (input) => {

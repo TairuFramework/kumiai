@@ -1,4 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createMlsContext } from '../src/group-context.js'
@@ -200,8 +201,8 @@ describe('owned application reservation', () => {
 describe('exclusive send transfer', () => {
   test('waits for an admitted encrypt blocked mid-sign and captures its advanced state', async () => {
     const handle = await fresh()
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     const sign = handle.context.cipherSuite.signature.sign
     vi.spyOn(handle.context.cipherSuite.signature, 'sign').mockImplementation(async (...args) => {
       entered.resolve()
@@ -426,8 +427,8 @@ test('an unconsumed persist token for another handle waits without consuming aut
   const input = await fresh()
   const other = await restore(input, encodeClientState(input.state))
   const before = { state: encodeClientState(input.state) }
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const holder = serializeHandle(other, async () => {
     entered.resolve()
     await release.promise
@@ -476,8 +477,8 @@ test('an expired unconsumed persist token waits for the current holder', async (
       context = ctx
     },
   })
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const entered = defer<void>()
+  const release = defer<void>()
   const holder = serializeHandle(input, async () => {
     entered.resolve()
     await release.promise
@@ -504,8 +505,8 @@ test.each(['commit', 'rollback'] as const)(
   async (outcome) => {
     const input = await fresh()
     const before = { state: encodeClientState(input.state) }
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let borrowed!: Promise<Awaited<ReturnType<typeof relinquishSend>>>
     let captured = false
     const holder = input.bootstrapLedger({
@@ -556,8 +557,8 @@ test.each(['commit', 'rollback'] as const)(
     })
     const epoch = Number(input.epoch)
     const { commitMessage } = await mls.commitKeyRotation(author)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     let captured = false
     let borrowed: Promise<Awaited<ReturnType<typeof relinquishSend>>> | undefined
     const holder = input

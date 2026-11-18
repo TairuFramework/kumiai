@@ -8,6 +8,7 @@ import {
   type EncryptedHubTunnelTransportParams,
   type MailboxHub,
 } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { createBufferedEpochInspection } from '../../../packages/mls-rpc/src/index.js'
@@ -298,8 +299,8 @@ for (const mode of ['real-mls', 'double'] as const) {
     expect(await tunnel.client.request('echo', { param: 'before cleanup' })).toBe('before cleanup')
 
     function holdDisposal(side: typeof tunnel.lifecycle.local | typeof tunnel.lifecycle.peer) {
-      const entered = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
+      const entered = defer<void>()
+      const release = defer<void>()
       const dispose = side.transport.dispose.bind(side.transport)
       vi.spyOn(side.transport, 'dispose').mockImplementationOnce(async (reason) => {
         side.disposal.push('transport.dispose started')
@@ -379,8 +380,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
   test(`peer removal closes the tunnel once / ${mode}`, async () => {
     const tunnel = await setup(mode)
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const entered = defer<void>()
+    const release = defer<void>()
     tunnel.handle.mockImplementationOnce(async ({ param }) => {
       entered.resolve()
       await release.promise

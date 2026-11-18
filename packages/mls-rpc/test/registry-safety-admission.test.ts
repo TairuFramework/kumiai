@@ -5,6 +5,7 @@ import {
   recoveryUnavailableEventID,
   type SafetyHold,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
@@ -20,7 +21,6 @@ import { GroupStateConflictError, GroupUnavailableError } from '../src/persisten
 import type { GroupKey } from '../src/persistence-types.js'
 import { RetainedTrustUnavailableError, registrySafety } from '../src/registry/safety.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
-import { deferred } from '../src/runtime.js'
 import { registryLeaseSnapshot } from '../src/testing.js'
 import { copyEntryReads } from './fixtures/entry-reads.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
@@ -268,8 +268,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           try {
             const access = await fixture.registry.access(groupID)
             const accepted = await fixture.acceptedOrdinary(access)
-            const gate = deferred<void>()
-            const started = deferred<void>()
+            const gate = defer<void>()
+            const started = defer<void>()
             const blocking = entry(fixture).read(groupID, async () => {
               started.resolve()
               await gate.promise

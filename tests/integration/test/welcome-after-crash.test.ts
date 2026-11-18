@@ -9,6 +9,7 @@ import {
   removeMember,
 } from '@kumiai/mls'
 import { forkEventID, type WelcomeObligation } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import { judgeWelcomeAdmission } from '../../../packages/mls-hub/src/admission.js'
@@ -458,8 +459,8 @@ test.each(['ordinary', 'last-resort'] as const)(
   'accepted Welcome delivery repeats after sender reconstruction without receiver reinstall (%s)',
   async (kind) => {
     const ctx = await setup(kind)
-    const accepted = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
+    const accepted = defer<void>()
+    const release = defer<void>()
     let receiver = ctx.device
     let sender: ReturnType<typeof makeMember> | undefined
     let committing: Promise<unknown> | undefined

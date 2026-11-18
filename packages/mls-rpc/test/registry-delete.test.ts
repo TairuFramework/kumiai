@@ -6,6 +6,7 @@ import {
   GroupControlUnsettledError,
   type WelcomeObligation,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -27,7 +28,6 @@ import {
 } from '../src/registry/retired.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import type { GroupHandleRegistry } from '../src/registry/types.js'
-import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { manageRecoveryCandidate } from './fixtures/managed-recovery.js'
@@ -477,12 +477,12 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('delete drains handler root reads and completion outside the slot', async () => {
       const fixture = await create()
-      const release = deferred<void>()
+      const release = defer<void>()
       try {
         await fixture.installRows({ key, control: { putOutcomes: [outcome] } })
         const owner = registry(fixture)
         const access = await owner.access(groupID)
-        const entered = deferred<void>()
+        const entered = defer<void>()
         access.onRetire(async () => {
           expect(await fixture.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
           entered.resolve()
@@ -583,8 +583,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('queued raw admission after drain forces a new round before any deletion write', async () => {
       const fixture = await create()
-      const queued = deferred<void>()
-      const proceed = deferred<void>()
+      const queued = defer<void>()
+      const proceed = defer<void>()
       const writes: Array<Promise<unknown>> = []
       try {
         const original = capability(fixture)
@@ -957,7 +957,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('dispose closes admission synchronously, waits hooks and pending proof, then unregisters and releases binding', async () => {
       const fixture = await create()
-      const release = deferred<void>()
+      const release = defer<void>()
       try {
         const other = await installOtherGroup(fixture)
         const original = capability(fixture)
@@ -975,7 +975,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         })
         const owner = registry(fixture)
         const access = await owner.access(groupID)
-        const entered = deferred<void>()
+        const entered = defer<void>()
         access.onRetire(async () => {
           expect(await fixture.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
           entered.resolve()
@@ -1051,8 +1051,8 @@ for (const mode of ['real-mls', 'double'] as const) {
       'dispose waits for issued %s suspended between read and mutation phases',
       async (kind) => {
         const fixture = await create()
-        const entered = deferred<void>()
-        const release = deferred<void>()
+        const entered = defer<void>()
+        const release = defer<void>()
         let issued: Promise<unknown> | undefined
         let disposing: Promise<void> | undefined
         try {
@@ -1151,7 +1151,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('dispose waits completion work submitted by a rejecting hook before releasing the binding', async () => {
       const fixture = await create()
-      const entered = deferred<void>()
+      const entered = defer<void>()
       const proof = fixture.holdProof('rejected-hook-completion')
       const fault = fixture.armWorkFault('rejected-hook-completion', 'pending')
       let writing: Promise<unknown> | undefined

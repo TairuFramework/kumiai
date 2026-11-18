@@ -35,7 +35,6 @@ import { SourceCleanup } from '../src/registry/source-cleanup.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
 import type { RegistrySwitchWrite } from '../src/registry/types.js'
-import { deferred } from '../src/runtime.js'
 import { drainRegistryMaintenance, gateRegistryMaintenance } from '../src/testing.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
@@ -937,7 +936,7 @@ for (const mode of ['real-mls', 'double'] as const) {
     test('switch runtime notification runs after ownership release', async () => {
       const s = await setup()
       try {
-        const read = deferred<unknown>()
+        const read = defer<unknown>()
         s.access.runtime.onEpochChanged(() => {
           try {
             void s.fixture.device.groups.load(groupID).then(read.resolve, read.resolve)
@@ -1369,8 +1368,8 @@ for (const mode of ['real-mls', 'double'] as const) {
 
     test('competing switches cannot undo winner preparation fence', async () => {
       const s = await setup()
-      const entered = deferred<void>()
-      const released = deferred<void>()
+      const entered = defer<void>()
+      const released = defer<void>()
       try {
         registryFixtureRetirement(s.owner).onPrepared(key, async () => {
           entered.resolve()

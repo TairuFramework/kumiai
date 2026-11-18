@@ -12,6 +12,7 @@ import {
   type ControlStore,
   digestAppliedCommit,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { defaultKeyRetentionConfig } from 'ts-mls'
 
 import type { ControlRead, PersistContext, UnmanagedHandleAccess } from '../../src/access.js'
@@ -77,7 +78,7 @@ export async function createSealedControlAccess(
   let fault: AdoptionFault = {}
   const serial = async <T>(work: () => Promise<T>): Promise<T> => {
     const previous = tail
-    const latch = Promise.withResolvers<void>()
+    const latch = defer<void>()
     tail = latch.promise
     await previous
     try {

@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { createMemoryControlStore } from '../../rpc-conformance/src/memory-control-store.js'
@@ -631,7 +632,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       members: ['alice', 'bob'],
       recovery: { getDelayMs: () => 0 },
     })
-    const gate = Promise.withResolvers<void>()
+    const gate = defer<void>()
     try {
       await alice.peer.replay()
       const bob = createMemoryGroupMLS({
@@ -688,7 +689,7 @@ describe('recovery ordering', { concurrent: false }, () => {
       await vi.advanceTimersByTimeAsync(10)
       expect(fetch.mock.calls.length).toBe(calls)
       expect(validate.mock.calls.length).toBeLessThanOrEqual(8)
-      const secondGate = Promise.withResolvers<void>()
+      const secondGate = defer<void>()
       const before = validate.mock.calls.length
       validate.mockImplementation(async () => {
         await secondGate.promise
@@ -772,7 +773,7 @@ describe('recovery ordering', { concurrent: false }, () => {
     const secret = new Uint8Array(32).fill(0x6d)
     const members = ['alice', 'bob']
     const alice = makeMLSPeer(hub, 'alice', secret, { members })
-    const gate = Promise.withResolvers<void>()
+    const gate = defer<void>()
     try {
       await alice.peer.replay()
       const bob = createMemoryGroupMLS({
