@@ -33,6 +33,7 @@ export async function startLeaseRotationPeer(params: {
   freezeHub?: boolean
   unobligated?: boolean
   withoutPending?: boolean
+  onAppDrainAbandoned?: GroupPeerParams<Record<string, never>>['onAppDrainAbandoned']
 }) {
   const { mode, fixture, key } = params
   const { FakeHub } = (await import(
@@ -118,6 +119,7 @@ export async function startLeaseRotationPeer(params: {
         ...options,
         openedDeliveryContext: options.openedDeliveryContext ?? params.openedDeliveryContext,
         hub: wire,
+        onAppDrainAbandoned: params.onAppDrainAbandoned,
         recovery: params.recovery,
         crypto: params.withoutPending ? { ...groupCrypto, pending: undefined } : groupCrypto,
         control: ports.control,

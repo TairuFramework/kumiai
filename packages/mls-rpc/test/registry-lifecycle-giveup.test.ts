@@ -1,5 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
-import { encodeAppAAD, protocolTopic } from '@kumiai/rpc'
+import { type AppDrainNotice, encodeAppAAD, protocolTopic } from '@kumiai/rpc'
 import { describe, expect, test, vi } from 'vitest'
 
 import type * as MuxModule from '../../rpc/lib/hub-mux.js'
@@ -88,6 +88,8 @@ for (const mode of ['real-mls', 'double'] as const) {
           peer,
           mutate,
           notices,
+          readmit: () =>
+            fixture.registry.seed(history.newer, { packageUse: history.packageUses.newer }),
           assertNotice,
           fixture: () => fixture,
           restart: async () => {
@@ -269,6 +271,48 @@ for (const mode of ['real-mls', 'double'] as const) {
           await f.mutate()
           await f.assertNotice()
         } finally {
+          await f.close()
+        }
+      })
+      test('the lifetime notice replays to the next peer for the group', async () => {
+        const f = await setup()
+        let next: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
+        try {
+          await f.mutate()
+          const notices = await f.assertNotice()
+          const notice = notices[0]
+          if (notice === undefined) throw new Error('Missing lifecycle notice')
+          const transition = (await f.fixture().device.groups.load(f.key.groupID))?.mutationID
+          await f.restart()
+          const key = cause === 'delete' ? await f.readmit() : { ...f.key, incarnation: 2 }
+          const replayed = vi.fn<(notice: AppDrainNotice) => void>()
+          next = await startLeaseRotationPeer({
+            mode,
+            fixture: f.fixture(),
+            key,
+            outbox: f.fixture().device.groups.ports(key).outbox,
+            onAppDrainAbandoned: replayed,
+          })
+          await next.owner.ready
+          await expect
+            .poll(() => replayed.mock.calls)
+            .toContainEqual([
+              {
+                id: notice.id,
+                exemption: {
+                  id: notice.id,
+                  key: f.key,
+                  transition,
+                  cause,
+                  scope: { kind: 'source', key: f.key },
+                  at: notice.exemption.at,
+                },
+              },
+            ])
+          expect(await f.notices()).toEqual(notices)
+        } finally {
+          next?.owner.dispose()
+          await next?.owner.drained()
           await f.close()
         }
       })
