@@ -134,14 +134,16 @@ Locally retained bytes still require settlement even when the hub reports a gap.
 Unknown extent or lost observation requires `skipAppDrain({ unknownExtent: true })`.
 A finite decision covers only its recorded interval. Later relevant arrivals require another decision.
 `abandon()`, manual recovery and successor retirement explicitly give up their source backlog.
-Seed replacement and deletion also record unknown-extent give-up atomically with their lifecycle change.
+Seed replacement and deletion record unknown-extent give-up atomically when source obligations exist or their extent is unknown.
 Every give-up creates a durable notice, never a delivery claim. Already staged plaintext remains deliverable.
 Notices survive incarnation retirement and replay until acknowledged; acknowledgement removes only the notice.
 
 Confirmed live and cold switches drain the source before retirement.
-Cold startup can resolve `RegistryPeer.ready` while `peer()` is still null; hosts wait for switch completion or peer creation.
-Unreadable sources remain pending, with `AppDrainSourceUnreadableError` identifying an unreadable extent without a topic.
-Explicit unknown-extent skip is the give-up remedy. A suspended source refuses `dropAppFrame`; use `skipAppDrain` instead.
+Cold startup can resolve `RegistryPeer.ready` while `peer()` is still null.
+Hosts poll `status().kind === 'running'` and `peer() !== null`, also checking `installedKey()` for a specific destination.
+Unreadable sources remain pending. `appDrain()?.lastError instanceof AppDrainSourceUnreadableError` identifies an unreadable extent without topics.
+Import the error from `@kumiai/rpc`; it is drain detail, not a rejected operation.
+Explicit unknown-extent skip is the give-up remedy. A suspended source rejects `dropAppFrame` with `GroupQuiescedError`; use `skipAppDrain` instead.
 Restore quarantine instead fails with `GroupUnavailableError` reason `restore-pending`, and unknown-extent skip rejects.
 Complete the D2 resync boundary, then create a new `RegistryPeer`; the failed coordinator is terminal.
 

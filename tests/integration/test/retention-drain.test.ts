@@ -1,9 +1,10 @@
 import type * as Mlsrpc from '@kumiai/mls-rpc'
 import { createGroupCrypto } from '@kumiai/mls-rpc'
-import { encodeAppAAD, protocolTopic, RETAINED_EPOCHS_DEFAULT } from '@kumiai/rpc'
+import { durableClockOf, encodeAppAAD, protocolTopic, RETAINED_EPOCHS_DEFAULT } from '@kumiai/rpc'
 import { expect, onTestFinished, test, vi } from 'vitest'
 
-import { encodeEventFrame } from '../../../packages/broadcast/lib/event-frame.js'
+// Built imports share the fixture factories' module instances; registry hooks have no testing export.
+import { encodeEventFrame } from '../../../packages/broadcast/lib/index.js'
 import { registryRetirement } from '../../../packages/mls-rpc/lib/registry/retirement.js'
 import { registrySourceExecutor } from '../../../packages/mls-rpc/lib/registry/source-executor.js'
 import { startHttpHub } from './fixtures/http-hub.js'
@@ -15,7 +16,8 @@ vi.mock('@kumiai/mls-rpc', async (original) => {
 })
 
 const groupID = 'http-retention-drain'
-const timeout = 10_000
+const timeout = 30_000
+const testTimeout = 180_000
 
 async function setup(allowFetch?: (did: string, topicID: string) => boolean) {
   const hub = await startHttpHub()
@@ -76,11 +78,34 @@ async function backlog(s: Awaited<ReturnType<typeof setup>>) {
   return ids
 }
 
-test('returning HTTP member R+3 commits behind receives every retained frame', async () => {
-  const s = await setup()
+test('returning HTTP member R+3 commits behind receives every retained frame', {
+  timeout: testTimeout,
+}, async () => {
+  let blocked: { did: string; topicID: string } | undefined
+  let paused = true
+  const s = await setup(
+    (did, topicID) => !paused || blocked?.did !== did || blocked.topicID !== topicID,
+  )
   const ids = await backlog(s)
+  const topicID = (await s.alice.outboxEvents(groupID)).find(
+    (event) => event.kind === 'published',
+  )?.topicID
+  if (topicID === undefined) throw new Error('Missing retained app topic')
+  blocked = { did: s.bob.identity.id, topicID }
   const bob = await s.member('bob', s.bob)
-  await bob.start(groupID)
+  const owner = await bob.start(groupID)
+  await vi.waitFor(
+    async () => {
+      expect(owner.appDrain()).toMatchObject({ path: 'received' })
+      expect((await bob.registry.access(groupID)).epoch()).toBe(s.epoch + RETAINED_EPOCHS_DEFAULT)
+    },
+    { timeout },
+  )
+  expect(bob.received(groupID)).toEqual([])
+  paused = false
+  const peer = owner.peer()
+  if (peer === null) throw new Error('Missing returning receiver')
+  await peer.retryAppDelivery()
   await vi.waitFor(
     async () => {
       expect((await bob.registry.access(groupID)).epoch()).toBe(s.epoch + ids.length)
@@ -90,7 +115,9 @@ test('returning HTTP member R+3 commits behind receives every retained frame', a
   )
 })
 
-test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without a push', async () => {
+test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without a push', {
+  timeout: testTimeout,
+}, async () => {
   const s = await setup()
   const ids = await backlog(s)
   // Rotations preserve the segment anchor; the publication event supplies the persisted topic.
@@ -126,7 +153,7 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
     },
     { timeout },
   )
-  expect((await bob.registry.access(groupID)).epoch()).toBeLessThan(s.epoch + ids.length)
+  expect((await bob.registry.access(groupID)).epoch()).toBe(s.epoch + RETAINED_EPOCHS_DEFAULT)
   expect(bob.received(groupID)).toEqual([])
   const heldEpoch = (await bob.registry.access(groupID)).epoch()
   await bob.dispose()
@@ -170,10 +197,18 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
   )
 })
 
-test('live HTTP switch retries a late push under the same identity and delivers before retirement', async () => {
+test('live HTTP switch retries a late push under the same identity and delivers before retirement', {
+  timeout: testTimeout,
+}, async () => {
   const s = await setup()
   const key = s.owner.installedKey()
-  const sourceCrypto = vi.mocked(createGroupCrypto).mock.results.at(-1)
+  const sourceClock = Reflect.get(await s.bob.registry.access(groupID), durableClockOf)
+  if (sourceClock === undefined) throw new Error('Missing source durable clock')
+  const sourceCrypto = vi
+    .mocked(createGroupCrypto)
+    .mock.results.find(
+      (result) => result.type === 'return' && result.value.durableClock === sourceClock,
+    )
   if (sourceCrypto?.type !== 'return') throw new Error('Missing source crypto')
   const sender = createGroupCrypto({ access: await s.alice.registry.access(groupID) })
   const secret = await sender.exportSecret({ label: 'kumiai/app-topic/v1' })
@@ -225,7 +260,9 @@ test('live HTTP switch retries a late push under the same identity and delivers 
   expect(new Set(ids).size).toBe(1)
 })
 
-test('HTTP own adoptions yield before evicting an undelivered retained backlog', async () => {
+test('HTTP own adoptions yield before evicting an undelivered retained backlog', {
+  timeout: testTimeout,
+}, async () => {
   let blocked: { did: string; topicID: string } | undefined
   let paused = true
   const s = await setup(

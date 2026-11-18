@@ -7,13 +7,14 @@ import { encodeAppAAD } from '../src/app-aad.js'
 import type { CheckpointRecord, CheckpointService } from '../src/checkpoint-types.js'
 import type { OperationRequest } from '../src/control/types.js'
 import { asLogPosition } from '../src/cursor.js'
+import { GroupQuiescedError } from '../src/errors.js'
 import { encodeHandshakeFrame, HANDSHAKE_KIND } from '../src/handshake.js'
 import { createHostBoundary, peerHostFields, wrapPeerHost } from '../src/host-boundary.js'
 import { encodeLedgerRequest, encodeRecoveryRequest } from '../src/recovery.js'
 import type { CapturedRejoinRecord } from '../src/recovery-types.js'
 import { checkpointTopic, commitTopic, protocolTopic, rendezvousTopic } from '../src/topic.js'
 import { encodeSignedRecoveryConfirmation, publishCommit } from './fixtures/commits.js'
-import { createFakeCrypto } from './fixtures/fake-crypto.js'
+import { createDurableTestCrypto, createFakeCrypto } from './fixtures/fake-crypto.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
 import {
@@ -63,6 +64,45 @@ test('new control enqueue is refused before writing an intent', async () => {
   expect((await s.control.load()).operations).toHaveLength(0)
   expect(apply).toHaveBeenCalledTimes(0)
   expect(result).toMatchObject({ name: 'GroupQuiescedError' })
+})
+
+test('suspended source refuses dropping a saved frame without changing pending rows or cursor', async () => {
+  const topicID = 'suspended-source-topic'
+  const position = '000000000002'
+  const crypto = createDurableTestCrypto({ localDID: 'alice', epoch: 1 })
+  const aad = encodeAppAAD({ topicID, intent: 'log' })
+  const bytes = await createFakeCrypto({ localDID: 'bob', epoch: 1 }).wrap({
+    bytes: encodeEventFrame({ prc: 'chat/posted', data: { text: 'keep saved plaintext' } }),
+    aad,
+  })
+  await crypto.unwrap({
+    bytes,
+    expectedAAD: aad,
+    frame: {
+      groupID: 'memory-group',
+      incarnation: 1,
+      id: 'saved-suspended-frame',
+      topicID,
+      protocol: 'chat',
+      segment: 1,
+      position,
+    },
+  })
+  const s = member(new FakeHub(), { crypto, suspendControl: true })
+  await s.appCursorStore.save({ topicID, position: '000000000001' })
+  await s.peer.outcomes()
+  const before = structuredClone(await s.crypto.pending?.list())
+  expect(before).toHaveLength(1)
+  const cursor = await s.appCursorStore.load(topicID)
+  expect(cursor).toBe('000000000001')
+  const result = await s.peer.dropAppFrame({ topicID, position }).then(
+    () => 'dropped',
+    (error: unknown) => error,
+  )
+  expect(result).toBeInstanceOf(GroupQuiescedError)
+  expect(result).toMatchObject({ message: 'Source control is suspended' })
+  expect(await s.crypto.pending?.list()).toEqual(before)
+  expect(await s.appCursorStore.load(topicID)).toBe(cursor)
 })
 
 test.each(['intent', 'built', 'accepted'] as const)(

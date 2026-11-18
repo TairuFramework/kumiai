@@ -923,6 +923,8 @@ const registryPeer = await createRegistryPeer({
 await registryPeer.ready
 ```
 
+On resumed switches, `ready` may resolve with `peer()` null. Poll `status().kind === 'running'` and `peer() !== null` before use.
+
 `registryPeer.status()` reports:
 
 | Kind | Meaning |
@@ -962,7 +964,8 @@ Retries have no count or elapsed-time bound. Their backoff caps at 15 seconds, a
 The host's `createPeerForIncarnation(key, options)` supplies the actual incarnation's control, crypto, anchor, cursor, outbox and `appPublication` ports.
 It spreads `options` into `createGroupPeer`, preferring `options.hub` and `options.control` over its own.
 That forwards `sourceWire`, `onSourceRevoked`, `onReceiveEnded`, `completion`, `openedDeliveryContext`, `internalOperations`, `mls`, `checkpoints`, `manualRecovery`, `recoveryTarget`, `onNotMember`, `recoveryOnly`, `onConfirmedRecovery`, `settleAcceptedRecovery`,
-both reconciliation callbacks, `continuation` and `recoveryCompletion`.
+both reconciliation callbacks, `continuation`, `recoveryCompletion`, `coldSource` and `suspendControl`.
+Forward `coldSource` and `suspendControl` unchanged to preserve source control suspension.
 Forward `internalOperations` unchanged so the registry can bind its private rotation enqueue and consume internal outcomes.
 `options.onReceiveEnded` is always set. Forward it unchanged on every build, including recovery-only builds.
 `onConfirmedRecovery` requires `settleAcceptedRecovery`. Direct construction without the settlement callback throws `TypeError`.
@@ -1135,7 +1138,7 @@ Their synchronous clock must also advance for external host writes. Reads and ro
 ### Registry app-drain give-up
 
 `RegistryPeer.skipAppDrain({ topics?, unknownExtent? })` delegates to the installed `GroupPeer`.
-Without an installed peer, it delegates to the switch coordinator. Omit `topics` to cover every open obligation.
+Without an installed peer, or while the coordinator drains the source, it delegates to the switch coordinator. Omit `topics` to cover every open obligation.
 Unknown extent or lost observation requires `unknownExtent: true`.
 Finite skips cover their recorded interval. A later relevant frame creates another obligation.
 
@@ -1173,14 +1176,16 @@ not acquire quiesce admission.
 Live and cold confirmed switches settle retained source app frames before retirement.
 Cold startup uses the ordinary host factory with `suspendControl` and `coldSource`.
 The source keeps app subscriptions, staging and opened-record dispatch while refusing new control and app publication.
-Owed/certified settlement remains available. `dropAppFrame` refuses on a suspended source; `skipAppDrain` is the durable give-up.
+Owed/certified settlement remains available. `dropAppFrame` rejects with `GroupQuiescedError` on a suspended source; `skipAppDrain` is the durable give-up.
 
 After restart resumes a confirmed switch, `RegistryPeer.ready` can resolve while `peer()` remains null.
-Readiness signals initialisation only. Wait for switch completion or peer creation before using the destination.
+Readiness signals initialisation only. Poll `status().kind === 'running'` and `peer() !== null` before use.
+For a specific destination, also check `installedKey()` matches its key.
 `pending-app-drain` and `appDrain()` expose source-drain progress and fence retries independently of readiness.
 
 An unreadable source waits for ordinary readability or explicit `skipAppDrain({ unknownExtent: true })`.
-`AppDrainSourceUnreadableError` is the typed signal for an unreadable extent with no topic inventory.
+`appDrain()?.lastError instanceof AppDrainSourceUnreadableError` identifies an unreadable extent with no topic inventory.
+Import `AppDrainSourceUnreadableError` from `@kumiai/rpc`; it is drain detail, not a rejected operation.
 Restore quarantine instead fails with `GroupUnavailableError` reason `restore-pending`; unknown-extent skip also rejects.
 The remedy is D2 resync followed by construction of a new `RegistryPeer`. The failed coordinator is terminal.
 

@@ -736,4 +736,4 @@ Portable write dependencies must share one branded `DurableClock`, including cap
 
 Only explicit host give-up waives frame coverage. Unknown extent or lost observation requires `skipAppDrain({ unknownExtent: true })`.
 Finite decisions cover only their recorded interval. Durable abandonment notices replay until acknowledged, independently of exemption lifetime.
-A suspended source refuses `dropAppFrame`; use `skipAppDrain` for durable give-up.
+A suspended source rejects `dropAppFrame` with `GroupQuiescedError`; use `skipAppDrain` for durable give-up.
