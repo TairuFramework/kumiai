@@ -349,7 +349,7 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
         }
       },
       async exemptions(key) {
-        // Reversible switch preparation refreshes decisions while the source binding is live.
+        // Read-only decisions remain accessible while their source binding is live.
         params.assertCurrent()
         params.assertSourceBinding(owner.sourceBinding)
         if (!sameKey(key, owner.key))

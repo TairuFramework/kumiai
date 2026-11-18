@@ -29,6 +29,8 @@ import type {
   MemoryTransaction,
 } from './persistence-types.js'
 
+export const CLOSING_DISCARD_SUPERSEDED = 'Closing discard attempt superseded'
+
 type Frozen = {
   entry: OwnerEntry
   attempt: OwnerAttempt
@@ -145,7 +147,7 @@ export function createClosingPreparation(params: {
           current !== issued.expectation &&
           current !== inheritedExpectation
         )
-          return conflict('Closing discard attempt superseded')
+          return conflict(CLOSING_DISCARD_SUPERSEDED)
         // A refused retry cannot erase an earlier attempt's submitted expectations.
         if (inheritedExpectation === undefined) originals?.delete(key)
         else originals?.set(key, inheritedExpectation)

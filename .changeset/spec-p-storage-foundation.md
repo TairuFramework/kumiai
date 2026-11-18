@@ -223,3 +223,5 @@ Drain retained source applications before confirmed live switches, expose pendin
 Route skips without an installed peer through the switch coordinator, requiring explicit unknown-extent authority for unreadable sources.
 
 Resolve registry readiness while an unreadable source awaits explicit give-up. Manual recovery carries its source-scope give-up authority through held source crypto.
+
+Unreadable sources stay `pending-app-drain` with reason `source-unreadable` until the host calls `skipAppDrain({ unknownExtent: true })`.

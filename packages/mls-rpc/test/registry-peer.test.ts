@@ -3553,7 +3553,10 @@ test('RegistryPeer notices use group persistence while no peer is installed and 
   try {
     await entered.promise
     expect(owner.peer()).toBeNull()
-    await expect(owner.skipAppDrain({ unknownExtent: true })).resolves.toBeUndefined()
+    await expect(owner.skipAppDrain({ unknownExtent: true })).rejects.toMatchObject({
+      name: 'GroupStateConflictError',
+      message: 'No app drain pending',
+    })
     expect(await owner.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
     release.resolve()
     await owner.ready

@@ -65,6 +65,7 @@ export type ConformanceRecoveryPendingReason =
 export type ConformanceRegistryPeerStatus =
   | {
       kind: 'pending-app-drain'
+      reason?: 'source-unreadable' | 'fence-retry'
       key: ConformanceGroupKey
       transition: string
       path: 'received' | 'own' | 'replacement'

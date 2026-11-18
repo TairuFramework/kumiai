@@ -21,6 +21,7 @@ import type { OpenOnceInventory } from './open-once.js'
 
 export type PendingAppDrain = {
   kind: 'pending-app-drain'
+  reason?: 'source-unreadable' | 'fence-retry'
   key: EvictionReport['key']
   transition: string
   path: EvictionReport['path']

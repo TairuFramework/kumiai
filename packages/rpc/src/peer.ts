@@ -950,6 +950,9 @@ export function createGroupPeerWithControlWalk<
   })
   let sourceDrainGeneration = 0
   const sourceDrainWaiters = new Set<() => void>()
+  const wakeSourceDrains = () => {
+    for (const wake of sourceDrainWaiters) wake()
+  }
   const evictionAdmission = drainCoordinator.context()
   const removal = bindRemovalLifecycle(evictionAdmission, {
     prepare: (token, work) =>
@@ -964,6 +967,7 @@ export function createGroupPeerWithControlWalk<
       ),
     close: () => {
       removalSubmitted = true
+      wakeSourceDrains()
       stopSourceWork()
     },
     settled: (committed) => {
@@ -1537,6 +1541,7 @@ export function createGroupPeerWithControlWalk<
   const unwatchSource = sourceWire.onRevoked((error) => {
     if (sourceRevocation !== undefined) return
     sourceRevocation = error
+    wakeSourceDrains()
     stopSourceWork()
     // Phase-2 markers finish synchronously before abandoned preparations are released.
     queueMicrotask(() => removal.abandon())

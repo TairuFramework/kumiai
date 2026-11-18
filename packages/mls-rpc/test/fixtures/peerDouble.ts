@@ -4,6 +4,7 @@ import { expect } from 'vitest'
 type Peer = GroupPeer<Record<string, GroupProtocolDefinition>>
 export function createPeerDouble(onDrain: () => Promise<void> = async () => {}): Peer {
   let disposed = false
+  let fenced = false
   const unavailable = () => {
     throw new Error('No application work expected')
   }
@@ -21,16 +22,20 @@ export function createPeerDouble(onDrain: () => Promise<void> = async () => {}):
       return mailbox
     },
     status: () => ({ kind: disposed ? 'disposed' : 'running' }),
-    drainSource: async (report) => ({
-      kind: 'proven',
-      token: {
-        ...report,
-        basis: 'coverage',
-        version: 0,
-        observationHealth: 0,
-        durable: { writeVersion: 0, retainedIngress: 0 },
-      },
-    }),
+    drainSource: async (report) => {
+      if (disposed) return { kind: 'aborted', reason: 'disposed' }
+      if (fenced) return { kind: 'aborted', reason: 'fenced' }
+      return {
+        kind: 'proven',
+        token: {
+          ...report,
+          basis: 'coverage',
+          version: 0,
+          observationHealth: 0,
+          durable: { writeVersion: 0, retainedIngress: 0 },
+        },
+      }
+    },
     appDrain: () => null,
     skipAppDrain: async () => {},
     listAppDrainNotices: async () => [],
@@ -57,6 +62,8 @@ export function createPeerDouble(onDrain: () => Promise<void> = async () => {}):
       await onDrain()
     },
   }
-  bindAppDrainGiveUp(peer, async () => {}, [])
+  bindAppDrainGiveUp(peer, async () => {
+    fenced = true
+  }, [])
   return peer
 }

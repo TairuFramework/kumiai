@@ -18,6 +18,7 @@ import { branchAbandonmentPreparer, writeBranchAbandonment } from '../branch-his
 import { currentCheckpointFact, prepareCheckpointInstallation } from '../checkpoint-capture.js'
 import {
   afterClosingRelease,
+  CLOSING_DISCARD_SUPERSEDED,
   observeSourceClosure,
   onClosingSubmit,
   persistenceDigest,
@@ -431,9 +432,23 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
         })
         // Release the read entry before awaiting delivery or completion roots.
         await execution.drainSource(report, unreadable)
-        request.source = await capability.read(report.key.groupID, (reads) =>
+        const refreshed = await capability.read(report.key.groupID, (reads) =>
           readRecoverySource(reads, report.key.groupID),
         )
+        try {
+          matchSource(refreshed, {
+            ...request.source,
+            stateVersion: refreshed.stateVersion,
+            lifetimeRevision: refreshed.lifetimeRevision,
+            identity: refreshed.identity,
+          })
+        } catch (cause) {
+          if (!(cause instanceof GroupStateConflictError)) throw cause
+          throw new RegistrySourceMovedError('Source key or trust changed during drainage', {
+            cause,
+          })
+        }
+        request.source = refreshed
       }
       const executionRequest = {
         binding,
@@ -513,6 +528,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
     binding: SourceBinding,
     signal: AbortSignal,
     execution: AdmissionExecution,
+    unadmittedVersion?: number,
   ): Promise<{
     result: { key: GroupKey; reservation: Reservation | null }
     closing: ClosingMutation
@@ -992,6 +1008,15 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
                 if (stores.tx.writeOutcome(groupID).kind === 'ambiguous') execution.lease?.release()
               })
               if (execution.submit !== undefined) stores.tx.onSubmit(execution.submit)
+              if (unadmittedVersion !== undefined)
+                stores.tx.onSubmit({
+                  validate(context) {
+                    if (context.startVersion(groupID) !== unadmittedVersion)
+                      throw new RegistrySourceMovedError(
+                        'Unadmitted switch source changed before submission',
+                      )
+                  },
+                })
               assertChoice(await stores.checkpoints.list())
               assertSafety(await stores.incarnation(source.key.incarnation).control.load())
               const lifetime = await stores.lifetime.load()
@@ -1100,7 +1125,7 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
         } catch (conflict) {
           discarded =
             conflict instanceof GroupStateConflictError &&
-            conflict.message === 'Closing discard attempt superseded'
+            conflict.message === CLOSING_DISCARD_SUPERSEDED
           try {
             if (error instanceof Error && error.cause === undefined) error.cause = conflict
           } catch {
@@ -1130,6 +1155,10 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
         executor,
         async (origin, _command, args, signal, execution) => {
           const [candidate, input] = args as RecoveryCommands['recovery.switch.prepare']['input']
+          const unadmittedVersion =
+            execution.drainSource !== undefined && execution.submit === undefined
+              ? capability.writeVersion(origin.key.groupID)
+              : undefined
           const lease = await executor.quiesce(origin.key, input.write.mutationID, {
             owner: execution,
           })
@@ -1139,15 +1168,27 @@ export function createRegistrySwitch<TTx extends GroupTransaction>(environment: 
               const current = await capability.read(origin.key.groupID, (reads) =>
                 readRecoverySource(reads, origin.key.groupID),
               )
-              // Foreign progress remains guarded by the admitted token at submission phase 1.
-              matchSource(current, {
-                ...input.source,
-                stateVersion: current.stateVersion,
-                lifetimeRevision: current.lifetimeRevision,
-              })
+              // Admitted submit tokens fence refreshed progress; unadmitted restarts remain strict.
+              matchSource(
+                current,
+                execution.submit === undefined
+                  ? input.source
+                  : {
+                      ...input.source,
+                      stateVersion: current.stateVersion,
+                      lifetimeRevision: current.lifetimeRevision,
+                    },
+              )
               input.source = current
             }
-            const prepared = await switchOwned(candidate, input, origin, signal, execution)
+            const prepared = await switchOwned(
+              candidate,
+              input,
+              origin,
+              signal,
+              execution,
+              unadmittedVersion,
+            )
             switchResults.set(prepared.closing, prepared.result)
             lease.release()
             return prepared.closing as never

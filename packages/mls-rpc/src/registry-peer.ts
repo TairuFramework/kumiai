@@ -916,9 +916,25 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   }
   const sourceDrainInitialised = defer<void>()
   let switchDrain: PendingAppDrain | null = null
+  let switchRetryTransition: string | undefined
+  let switchRetries = 0
   let switchReport: EvictionReport | null = null
   let coordinatorDraining = false
   const switchDrainWaiters = new Set<() => void>()
+  function retrySwitchDrain(report: EvictionReport, error: unknown): void {
+    if (switchReport !== report) return
+    switchRetries++
+    switchDrain = {
+      kind: 'pending-app-drain',
+      ...report,
+      reason: 'fence-retry',
+      topics: [],
+      attempts: switchRetries,
+      nextRetryAt: null,
+      lastError: error,
+    }
+    status = statusAfterWrite(status, switchDrain)
+  }
   async function accept(
     record: CapturedRejoinRecord,
     source: RegistryRecoverySource,
@@ -966,6 +982,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     ).value
     const staged = recoveryCandidateStaged(executor.executor, candidate)
     if (record.trigger === 'automatic') automaticRegistrySwitches.add(candidate)
+    let activeReport: EvictionReport | undefined
     try {
       const request = {
         source,
@@ -977,13 +994,20 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       execution.drainSource = async (report, unreadable) => {
         const peer = current
         switchReport = report
+        activeReport = report
+        if (switchRetryTransition !== report.transition) {
+          switchRetryTransition = report.transition
+          switchRetries = 0
+        }
         coordinatorDraining = false
+        // Task 25 owns readable cold-source drainage before this restart path can admit coverage.
         if (peer === null && !unreadable && record.authorisationID == null) return
         switchDrain = {
           kind: 'pending-app-drain',
           ...report,
+          ...(unreadable ? { reason: 'source-unreadable' as const } : {}),
           topics: [],
-          attempts: 0,
+          attempts: switchRetries,
           nextRetryAt: null,
         }
         status = statusAfterWrite(status, switchDrain)
@@ -1018,21 +1042,14 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
                 break
               }
               sourceDrainInitialised.resolve()
+              // TODO Task 25: wake this wait when the source becomes readable again.
               await changed.promise
             } finally {
               switchDrainWaiters.delete(changed.resolve)
             }
           }
           execution.retrySource = (error) => {
-            switchDrain = {
-              kind: 'pending-app-drain',
-              ...report,
-              topics: [],
-              attempts: 1,
-              nextRetryAt: Date.now() + 100,
-              lastError: error,
-            }
-            status = statusAfterWrite(status, switchDrain)
+            retrySwitchDrain(report, error)
           }
           switchDrain = null
           coordinatorDraining = false
@@ -1080,15 +1097,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         execution.prepareSource = (work) => lifecycle?.prepare(token, work) ?? work()
         execution.settleSource = () => selected.settled?.(token)
         execution.retrySource = (error) => {
-          switchDrain = {
-            kind: 'pending-app-drain',
-            ...report,
-            topics: [],
-            attempts: 1,
-            nextRetryAt: Date.now() + 100,
-            lastError: error,
-          }
-          status = statusAfterWrite(status, switchDrain)
+          retrySwitchDrain(report, error)
           lifecycle?.retry(report, error)
         }
         execution.submit = {
@@ -1103,15 +1112,28 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       await registry.switchIncarnation(candidate, request)
     } finally {
       automaticRegistrySwitches.delete(candidate)
+      if (switchReport === activeReport) switchReport = null
     }
   }
 
   async function pause(delay: number): Promise<void> {
     if (disposed) return
+    const detail =
+      switchDrain?.lastError === undefined
+        ? null
+        : { ...switchDrain, nextRetryAt: Date.now() + delay }
+    if (detail !== null) {
+      switchDrain = detail
+      status = statusAfterWrite(status, detail)
+    }
     await new Promise<void>((resolve) => {
       wake = resolve
       timer = setTimeout(resolve, delay)
     })
+    if (detail !== null && switchDrain === detail) {
+      switchDrain = { ...detail, nextRetryAt: null }
+      status = statusAfterWrite(status, switchDrain)
+    }
     timer = undefined
     wake = undefined
   }
@@ -1375,18 +1397,20 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     })
     return await promise
   }
-  const appDrain = () => {
-    if (current !== null) return current.appDrain() ?? switchDrain
-    if (switchDrain !== null) return copyStoredValue(switchDrain)
-    return stoppedAppDrain === null
+  const copyDrain = (drain: PendingAppDrain | null): PendingAppDrain | null =>
+    drain === null
       ? null
       : {
-          ...stoppedAppDrain,
-          key: { ...stoppedAppDrain.key },
-          evicted: [...stoppedAppDrain.evicted],
-          topics: stoppedAppDrain.topics.map((topic) => ({ ...topic })),
+          ...drain,
+          key: { ...drain.key },
+          evicted: [...drain.evicted],
+          topics: drain.topics.map((topic) => ({ ...topic })),
         }
-  }
+  const appDrain = () =>
+    current !== null
+      ? copyDrain(current.appDrain() ?? switchDrain)
+      : copyDrain(switchDrain ?? stoppedAppDrain)
+
   function cancelRecovery(): void {
     manualGeneration++
     worker = null

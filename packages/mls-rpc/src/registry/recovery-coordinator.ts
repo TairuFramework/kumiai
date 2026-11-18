@@ -185,10 +185,7 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
     async skipSourceDrain(report, options, authorisationID) {
       const selected = options ?? {}
       entry.assertRoot()
-      if (report === null) {
-        if (selected.topics?.length) throw new TypeError('Unknown or stale app drain topic')
-        return
-      }
+      if (report === null) throw new GroupStateConflictError('No app drain pending')
       if (selected.topics?.length) throw new TypeError('Unknown or stale app drain topic')
       if (!selected.unknownExtent) throw new AppDrainUnknownExtentError()
       await entry.run(

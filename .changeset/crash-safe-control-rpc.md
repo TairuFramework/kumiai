@@ -96,3 +96,5 @@ Add `replace` and `delete` app-drain exemption causes and expose attached-source
 Expose `GroupPeer.drainSource(report)` and `DrainOutcome` for reversible source drainage before switching. Keep ingress and application completion live while waiting.
 
 Custom peer implementations register source-drain validation with `bindSourceDrainAdmission`. Standard peers register it automatically.
+
+Expose explicit source-unreadable and fence-retry detail reasons, and wake parked source drains directly when source work stops.
