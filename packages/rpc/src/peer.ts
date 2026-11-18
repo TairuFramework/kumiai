@@ -1414,6 +1414,7 @@ export function createGroupPeerWithControlWalk<
     appOutboxAcceptance == null || mls == null
       ? undefined
       : createLogDelivery({
+          suspendControl,
           failureSignal: params.appOutbox.failureSignal,
           queue: appOutboxAcceptance,
           ready: async () => {

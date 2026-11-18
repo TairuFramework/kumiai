@@ -4,6 +4,7 @@ import type {
   AppOutbox,
   AppOutboxAcceptance,
   AppOutboxEntry,
+  AppPublicationOutcome,
   AppSettlementObligation,
 } from './app-outbox.js'
 import type {
@@ -62,6 +63,7 @@ function copyPrepared(value: PreparedAppPublication): PreparedAppPublication {
 }
 
 export type LogDeliveryParams = {
+  suspendControl?: boolean
   failureSignal?: AbortSignal
   queue: AppOutboxAcceptance
   ready: () => Promise<void>
@@ -88,6 +90,11 @@ export type LogDeliveryParams = {
 
 /** Prepared bytes and acknowledgements prove nothing until settlement commits. */
 export function createLogDelivery(params: LogDeliveryParams) {
+  return createLogDeliveryWithInventory(params).delivery
+}
+
+/** Internal construction seam for publication bookkeeping. */
+export function createLogDeliveryWithInventory(params: LogDeliveryParams) {
   const handoffHeld = params.handoffHeld ?? params.held
   const safetyHeld = () => params.safetyHold?.() != null
   const prepared = new Map<number, PreparedAppPublication>()
@@ -184,24 +191,28 @@ export function createLogDelivery(params: LogDeliveryParams) {
     pruneDelivered()
   }
 
+  const completeRemoval = async (seq: number, outcome: AppPublicationOutcome): Promise<void> => {
+    settlementSubmitted = true
+    await params.remove(seq, outcome)
+    keepDelivered(seq)
+    params.queue.remove(seq)
+    publications.delete(seq)
+    prepared.delete(seq)
+    proven.delete(seq)
+  }
+
   const removeProven = async (): Promise<boolean> => {
     for (const seq of proven) {
       if (removed) return !closed
       const publication = publications.get(seq)
       const attempt = publication?.frame.entry.lastAttempt
       if (publication === undefined || attempt == null) continue
-      settlementSubmitted = true
-      await params.remove(seq, {
+      await completeRemoval(seq, {
         incarnation: attempt.incarnation,
         segment: attempt.segment,
         topicID: attempt.topicID,
         position: publication.sequenceID,
       })
-      keepDelivered(seq)
-      params.queue.remove(seq)
-      publications.delete(seq)
-      prepared.delete(seq)
-      proven.delete(seq)
     }
     return !closed
   }
@@ -437,7 +448,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
         immediate = removed && params.queue.lowestUnresolvedSeq() == null
         return
       }
-      const owed = await params.loadSettlement(entry.seq)
+      const owed = params.suspendControl ? await params.loadSettlement(entry.seq) : null
       const attempt = entry.lastAttempt
       if (
         owed !== null &&
@@ -446,14 +457,12 @@ export function createLogDelivery(params: LogDeliveryParams) {
         owed.topicID === attempt.topicID
       ) {
         // A durable certificate survives a crash before removal, including a frozen source.
-        settlementSubmitted = true
-        await params.remove(entry.seq, {
+        await completeRemoval(entry.seq, {
           incarnation: attempt.incarnation,
           segment: attempt.segment,
           topicID: owed.topicID,
           position: owed.sequenceID,
         })
-        params.queue.remove(entry.seq)
         continue
       }
       if (handoffHeld()) return
@@ -555,7 +564,7 @@ export function createLogDelivery(params: LogDeliveryParams) {
     }, delay)
   }
 
-  return {
+  const delivery = {
     trigger: (): void => {
       needed = true
       if (!active && !retrying && timer != null) {
@@ -606,5 +615,14 @@ export function createLogDelivery(params: LogDeliveryParams) {
       completion = finishSubmitted()
       void completion.catch(() => {})
     },
+  }
+  return {
+    delivery,
+    inventory: () => ({
+      prepared: [...prepared.keys()],
+      publications: [...publications.keys()],
+      proven: [...proven.keys()],
+      delivered: delivered.length,
+    }),
   }
 }
