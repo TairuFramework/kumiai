@@ -1,3 +1,5 @@
+import { defer } from '@sozai/async'
+
 import { decodeAppEntry } from './app-entry.js'
 import type { EpochIdentity, GroupKey } from './control/types.js'
 import type { SendAdmission } from './crypto.js'
@@ -117,10 +119,7 @@ export function createAppOutboxAcceptance(params: AppOutboxAcceptanceParams): Ap
   let closed = false
   let stopped = false
   let retry: ReturnType<typeof setTimeout> | undefined
-  let resolveReady: () => void = () => {}
-  const ready = new Promise<void>((resolve) => {
-    resolveReady = resolve
-  })
+  const { promise: ready, resolve: resolveReady } = defer<void>()
 
   const load = async (): Promise<void> => {
     try {

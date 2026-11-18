@@ -1,5 +1,6 @@
 import type { LogHub, SourceWireGate } from '@kumiai/rpc'
 import { PeerRemovedError } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import { retirementDomain } from '../src/closing-preparation.js'
@@ -11,10 +12,7 @@ import { createControlCrashHarness } from './fixtures/storage-persistence.js'
 import { makeStorageSeed, writeInstallationCheckpoint } from './fixtures/storage-seed.js'
 
 function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((r) => {
-    resolve = r
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

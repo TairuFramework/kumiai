@@ -13,6 +13,7 @@ import {
   keyPackageDigest,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
+import { defer, onAbort } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 import { getLogger, getReporter } from '@sozai/log'
 
@@ -667,10 +668,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
       const writer = ctx.writable.getWriter()
       const reader = ctx.readable.getReader()
 
-      let endEvicted: (() => void) | undefined
-      const evictedHere = new Promise<void>((resolve) => {
-        endEvicted = resolve
-      })
+      const { promise: evictedHere, resolve: endEvicted } = defer<void>()
       let receiveToken: symbol | undefined
 
       // Delivery state machine (H1) + bounded write queue (H3).
@@ -717,7 +715,8 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           'receive window full for {recipientDID}: paused with {frames} frames ({bytes} bytes) unacked',
           { recipientDID: clientDID, frames: inFlight.size, bytes: inFlightBytes },
         )
-        return new Promise<void>((resolve) => {
+        const { promise, resolve, reject } = defer<void>()
+        try {
           let timer: ReturnType<typeof setTimeout> | undefined
           const arm = (): void => {
             clearTimeout(timer)
@@ -745,7 +744,10 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
             }
           }
           arm()
-        })
+        } catch (error) {
+          reject(error)
+        }
+        return promise
       }
       function notifyWindow(): void {
         onWindowChange?.()
@@ -766,10 +768,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
         notifyWindow()
       }
 
-      let resolveDone: () => void = () => {}
-      const done = new Promise<void>((resolve) => {
-        resolveDone = resolve
-      })
+      const { promise: done, resolve: resolveDone } = defer<void>()
 
       function logUnackedFrames(): void {
         if (inFlight.size === 0) return
@@ -896,7 +895,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
           finish()
         } else {
           void evictedHere.then(finish)
-          ctx.signal.addEventListener('abort', finish, { once: true })
+          onAbort(ctx.signal, finish)
         }
 
         // Drain the backlog. Await each page so lastServed is exact before the flush.

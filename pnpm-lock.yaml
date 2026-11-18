@@ -375,6 +375,9 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@sozai/async':
+        specifier: 'catalog:'
+        version: 0.4.3
     devDependencies:
       vitest:
         specifier: 'catalog:'
@@ -471,6 +474,9 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
+      '@sozai/async':
+        specifier: 'catalog:'
+        version: 0.4.3
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4
@@ -496,9 +502,6 @@ importers:
       '@kumiai/hub-wake':
         specifier: workspace:^
         version: link:../hub-wake
-      '@sozai/async':
-        specifier: 'catalog:'
-        version: 0.4.3
 
   packages/hub-store:
     dependencies:

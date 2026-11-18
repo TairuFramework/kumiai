@@ -1,5 +1,6 @@
 import type { TransportType } from '@enkaku/transport'
 import type { StoredMessage } from '@kumiai/hub-protocol'
+import { defer, onAbort } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 
 import type { Encryptor } from './encryptor.js'
@@ -144,10 +145,10 @@ function wrapHub({
             }
             // Registered before the decryptor runs: a decryptor that synchronously triggers teardown
             // must still find its own work in the drain.
-            let markSettled = () => {}
-            const settled = new Promise<void>((resolve) => {
-              markSettled = resolve
-            })
+            const {
+              promise: settled,
+              resolve: markSettled,
+            }: { promise: Promise<void>; resolve: () => void } = defer<void>()
             inFlightDecrypts.add(settled)
             const decryptWork = (async () => {
               const plaintext = await encryptor.decrypt(fromB64(envelope.ciphertext))
@@ -278,19 +279,9 @@ export function createEncryptedHubTunnelTransport<R, W>(
   const drains = new Set<Promise<void>>()
 
   const internalController = new AbortController()
-  if (externalSignal != null) {
-    if (externalSignal.aborted) {
-      internalController.abort(externalSignal.reason)
-    } else {
-      externalSignal.addEventListener(
-        'abort',
-        () => {
-          internalController.abort(externalSignal.reason)
-        },
-        { once: true },
-      )
-    }
-  }
+  onAbort(externalSignal, () => {
+    internalController.abort(externalSignal?.reason)
+  })
 
   const wrappedHub = wrapHub({
     hub,

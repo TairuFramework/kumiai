@@ -1,4 +1,5 @@
 import { RetentionExceededError, type StoredMessage } from '@kumiai/hub-protocol'
+import { defer } from '@sozai/async'
 import { EventEmitter } from '@sozai/event'
 
 import type {
@@ -183,9 +184,13 @@ export class FakeHub {
         if (closed) {
           return Promise.resolve({ value: undefined as unknown as FakeHubMessage, done: true })
         }
-        return new Promise((resolve) => {
+        const { promise, resolve, reject } = defer<IteratorResult<FakeHubMessage>>()
+        try {
           waiters.push(resolve)
-        })
+        } catch (error) {
+          reject(error)
+        }
+        return promise
       },
       return() {
         subscriber.close()

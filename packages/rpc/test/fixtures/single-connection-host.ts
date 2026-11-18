@@ -1,10 +1,9 @@
+import { defer } from '@sozai/async'
+
 import type { PendingAppFrame } from '../../src/crypto.js'
 
 export function deferred<T>() {
-  let resolve!: (value: T | PromiseLike<T>) => void
-  const promise = new Promise<T>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<T>()
   return { promise, resolve }
 }
 

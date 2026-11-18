@@ -1,6 +1,6 @@
 import { Transport, type TransportType } from '@enkaku/transport'
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import { AbortInterruption, TimeoutInterruption } from '@sozai/async'
+import { AbortInterruption, onAbort, TimeoutInterruption } from '@sozai/async'
 import type { EventEmitter } from '@sozai/event'
 
 import {
@@ -241,7 +241,7 @@ export function createHubTunnelTransport<R, W>(
   const subscription = hub.receive({ subscriberDID: localDID, topicID: receiveTopicID })
   const iterator = subscription[Symbol.asyncIterator]()
 
-  let abortHandler: (() => void) | undefined
+  let unsubscribeAbort: (() => void) | undefined
   let torndown = false
   let readableController: ReadableStreamDefaultController<R> | undefined
   let lastActivity = Date.now()
@@ -299,9 +299,9 @@ export function createHubTunnelTransport<R, W>(
       }
       unsubscribeEvents = undefined
     }
-    if (abortHandler != null && signal != null) {
-      signal.removeEventListener('abort', abortHandler)
-      abortHandler = undefined
+    if (unsubscribeAbort != null) {
+      unsubscribeAbort()
+      unsubscribeAbort = undefined
     }
     // Ordered after `subscribed`: unsubscribing before an in-flight subscribe lands would have
     // the subscribe's later mutation resurrect a subscription this transport no longer wants.
@@ -514,10 +514,9 @@ export function createHubTunnelTransport<R, W>(
   const transport = new Transport<R, W>({ stream: { readable, writable } })
 
   if (signal != null && signal.aborted !== true) {
-    abortHandler = (): void => {
+    unsubscribeAbort = onAbort(signal, () => {
       teardown(new AbortInterruption({ cause: signal.reason }))
-    }
-    signal.addEventListener('abort', abortHandler, { once: true })
+    })
   }
 
   transport.events.on('disposed', () => {

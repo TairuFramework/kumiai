@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type {
@@ -38,13 +39,7 @@ const phases: Array<EntryPhase> = [
 ]
 
 function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (error: unknown) => void
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done
-    reject = fail
-  })
-  return { promise, resolve, reject }
+  return defer<T>()
 }
 
 async function flush() {

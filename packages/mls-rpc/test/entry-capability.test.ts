@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { coordinatorBinding, type EntryReads, entryCapability } from '../src/entry-capability.js'
@@ -14,10 +15,7 @@ import { createGatedRegistryFixture as createRegistryFixture } from './fixtures/
 import { installSeed, makeStorageSeed } from './fixtures/storage-seed.js'
 
 function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

@@ -2,6 +2,7 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import { decodeClientState, encodeClientState, restoreGroup } from '@kumiai/mls'
 import type { PendingAppFrame } from '@kumiai/rpc'
 import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 import { createGroupCrypto } from '../src/crypto.js'
@@ -10,10 +11,7 @@ import { createRealGroup, testHandleAccess } from './fixtures/real-group.js'
 const utf8 = new TextEncoder()
 
 function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

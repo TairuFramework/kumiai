@@ -48,10 +48,7 @@ const utf8 = new TextEncoder()
 const aad = utf8.encode('topic')
 
 function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

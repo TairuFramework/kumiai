@@ -1,5 +1,5 @@
 import type { TransportType } from '@enkaku/transport'
-import { Disposer } from '@sozai/async'
+import { Disposer, onAbort as listenAbort } from '@sozai/async'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 
 import { buildEventMessage } from './event-frame.js'
@@ -171,12 +171,13 @@ export class BroadcastClient extends Disposer {
       const replies: Array<GatheredReply> = []
       const seen = new Set<string>()
       let settled = false
+      let unsubscribeAbort = () => {}
       const settle = (outcome: { ok: true } | { ok: false; error: unknown }) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
         this.#pending.delete(rid)
-        signal?.removeEventListener('abort', onAbort)
+        unsubscribeAbort()
         if (outcome.ok) resolve(replies)
         else reject(outcome.error)
       }
@@ -206,7 +207,7 @@ export class BroadcastClient extends Disposer {
         // Resolve with partial replies on dispose rather than wait for the timeout.
         onDispose: onAbort,
       })
-      signal?.addEventListener('abort', onAbort, { once: true })
+      unsubscribeAbort = listenAbort(signal, onAbort)
       if (signal?.aborted) {
         settle({ ok: true })
         return

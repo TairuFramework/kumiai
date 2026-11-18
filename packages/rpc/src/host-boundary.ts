@@ -1,4 +1,5 @@
 import type { GatherOptions } from '@kumiai/broadcast'
+import { defer } from '@sozai/async'
 
 import type { AnchorStore } from './anchor.js'
 import type { AppPublicationPort } from './app-publication.js'
@@ -394,10 +395,15 @@ export function createHostBoundary(): HostBoundary {
     drained: async (teardown) => {
       if (!closed) throw new Error('Host boundary must be closed before draining')
       await teardown.catch(() => {})
-      if (active !== 0)
-        await new Promise<void>((resolve) => {
+      if (active !== 0) {
+        const { promise, resolve, reject } = defer<void>()
+        try {
           idle.add(resolve)
-        })
+        } catch (error) {
+          reject(error)
+        }
+        await promise
+      }
     },
   }
 }

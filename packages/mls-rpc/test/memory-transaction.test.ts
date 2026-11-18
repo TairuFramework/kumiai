@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { createOwnerQueues } from '../src/owner-queue.js'
@@ -10,10 +11,7 @@ import { createMemoryTransaction, memoryFaults } from '../src/testing.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 
 function deferred(): { promise: Promise<void>; resolve(): void } {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

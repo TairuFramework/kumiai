@@ -604,10 +604,7 @@ export function createHubMux(params: HubMuxParams): HubMux {
     policy: SubscribePolicy = {},
   ): Extract<TopicSubscription, { kind: 'asking' }> => {
     // Not `Promise.withResolvers`: this runs on Hermes too. `attemptSubscribe` never rejects.
-    let settle: () => void = () => {}
-    const ready = new Promise<void>((resolve) => {
-      settle = resolve
-    })
+    const { promise: ready, resolve: settle } = defer<void>()
     const previous = subscriptions.get(topicID)
     const asking: Extract<TopicSubscription, { kind: 'asking' }> = {
       kind: 'asking',

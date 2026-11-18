@@ -15,6 +15,7 @@
  */
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { HeadMismatchError, NotSubscribedError, RetentionExceededError } from '@kumiai/hub-protocol'
+import { toPromise } from '@sozai/async'
 import { describe, expect, test } from 'vitest'
 
 export type ConformanceReceiveSubscription = AsyncIterable<StoredMessage> & {
@@ -124,7 +125,7 @@ function subscribing(
   topicID: string,
   options?: { retention?: number },
 ): Promise<void> {
-  return Promise.resolve().then(() => hub.subscribe({ subscriberDID, topicID, ...options }))
+  return toPromise(() => hub.subscribe({ subscriberDID, topicID, ...options }))
 }
 
 /**

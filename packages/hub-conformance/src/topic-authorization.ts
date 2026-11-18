@@ -1,3 +1,4 @@
+import { toPromise } from '@sozai/async'
 import { expect, test } from 'vitest'
 
 import type { ConformanceLogHub } from './log-hub.js'
@@ -31,7 +32,7 @@ export function testTopicAuthorizationConformance(
       for (const topicID of [commitTopicID, checkpointTopicID]) {
         await allowed.subscribe({ subscriberDID, topicID, retention: 604_800 })
         await expect(
-          Promise.resolve().then(() => denied.subscribe({ subscriberDID, topicID })),
+          toPromise(() => denied.subscribe({ subscriberDID, topicID })),
         ).rejects.toThrow()
         await expect(denied.fetchTopic({ subscriberDID, topicID })).rejects.toThrow()
         await expect(

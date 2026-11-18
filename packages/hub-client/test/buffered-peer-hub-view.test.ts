@@ -1,6 +1,7 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { MailboxHub, MailboxHubEvent } from '@kumiai/hub-tunnel'
 import { BackpressureError, encodeEnvelope } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -26,10 +27,7 @@ async function until(name: string, predicate: () => boolean) {
 }
 
 function deferred() {
-  let resolve!: () => void
-  const promise = new Promise<void>((done) => {
-    resolve = done
-  })
+  const { promise, resolve } = defer<void>()
   return { promise, resolve }
 }
 

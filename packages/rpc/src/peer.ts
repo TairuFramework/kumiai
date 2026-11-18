@@ -1517,10 +1517,7 @@ export function createGroupPeerWithControlWalk<
           publish: (frame) => {
             // No await between the hold check, registration and transport handoff.
             if (removalCommitted() || safetyHold() !== null || logSendsHeld()) return null
-            let settle = (): void => {}
-            const completion = new Promise<void>((resolve) => {
-              settle = resolve
-            })
+            const { promise: completion, resolve: settle } = defer<void>()
             logSubmissions.add(completion)
             const finish = (): void => {
               logSubmissions.delete(completion)
@@ -2552,10 +2549,11 @@ export function createGroupPeerWithControlWalk<
     assertLive()
     assertSafetyOpen()
     anchorPending = record
-    if (sealBarrier == null)
-      sealBarrier = new Promise<void>((resolve) => {
-        releaseSealBarrier = resolve
-      })
+    if (sealBarrier == null) {
+      const deferred = defer<void>()
+      sealBarrier = deferred.promise
+      releaseSealBarrier = deferred.resolve
+    }
     const observe = async (): Promise<boolean> => {
       await refreshControl()
       if (safetyHold() !== null) return false
@@ -6711,10 +6709,7 @@ export function createGroupPeerWithControlWalk<
   }
 
   let pendingRestoreTimer: ReturnType<typeof setTimeout> | undefined
-  let abortPendingRestore: (() => void) | undefined
-  const pendingRestoreAborted = new Promise<void>((resolve) => {
-    abortPendingRestore = resolve
-  })
+  const { promise: pendingRestoreAborted, resolve: abortPendingRestore } = defer<void>()
   const restorePending = async (): Promise<void> => {
     if (crypto.pending == null) return
     let backoff = 1000
@@ -7073,15 +7068,14 @@ export function createGroupPeerWithControlWalk<
     }
     if (signal.aborted) return 'aborted'
     const live = ready.then(() => epochSettled())
-    let onAbort: (() => void) | undefined
+    let unsubscribeAbort: (() => void) | undefined
     const aborted = new Promise<'aborted'>((resolve) => {
-      onAbort = () => resolve('aborted')
-      signal.addEventListener('abort', onAbort, { once: true })
+      unsubscribeAbort = onAbort(signal, () => resolve('aborted'))
     })
     try {
       return await Promise.race([live.then(() => 'ready' as const), aborted])
     } finally {
-      if (onAbort != null) signal.removeEventListener('abort', onAbort)
+      unsubscribeAbort?.()
     }
   }
 
