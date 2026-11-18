@@ -90,3 +90,5 @@ Prepare eligible opened records reversibly, preserving delivery-walk ordering, i
 Close removal sources after all submission validations, coordinate reversible opened preparation outside registry ownership, and release staged plaintext after commit or rollback proof. Preserve durable fencing for portable peers and visible preparation retries.
 
 Release unsubmitted removal resources when adoption, replacement or revocation abandons the transition. Document that handlers must not await removal or switch of their own group.
+
+Add `replace` and `delete` app-drain exemption causes and expose attached-source obligation enumeration.

@@ -25,6 +25,7 @@ import type {
   SourceWireGate,
 } from '@kumiai/rpc'
 import {
+  appDrainObligatedProtocols,
   applyResolved,
   assertOpenedDeliveryEntry,
   bindDurableClock,
@@ -658,14 +659,19 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   }
   function retire(requested: GroupKey, token: BuildToken, source: Promise<Peer | null>): void {
     unregister()
-    const captured = source.then((peer) => ({
-      dispose: async () => {
-        if (peer !== null) await stopPeer(peer)
-      },
-    }))
+    let attached: Peer | null = null
+    const captured = source.then((peer) => {
+      attached = peer
+      return {
+        dispose: async () => {
+          if (peer !== null) await stopPeer(peer)
+        },
+      }
+    })
     void captured.catch(() => {})
     unregister = registryRetirement(registry).capture(requested, {
       buildToken: token,
+      obligatedProtocols: () => (attached === null ? null : appDrainObligatedProtocols(attached)),
       stopOpening: () => {
         if (token.retired !== true) {
           token.retired = true

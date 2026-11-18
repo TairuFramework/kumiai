@@ -22,9 +22,11 @@ export type RetirementSlot = {
   retirement: { key: GroupKey; attempt: RetirementAttempt } | null
 }
 type RetirementSource = Pick<TeardownCapture, 'buildToken' | 'peer' | 'stopOpening'> & {
+  obligatedProtocols?(): Array<string> | null
   close?(transition: string): void
 }
 export type RegistryRetirement = {
+  obligatedProtocols(key: GroupKey): Array<string> | null
   beginRetirement(key: GroupKey, options?: { reversible: true }): RetirementAttempt
   finish(attempt: RetirementAttempt): Promise<void>
   capture(key: GroupKey, source: RetirementSource): () => void
@@ -73,6 +75,7 @@ export function createRegistryRetirement(params: {
     if (hold !== null) throw new RegistryRetiringError({ key: hold.key })
   }
   return {
+    obligatedProtocols: (key) => sources.get(id(key))?.obligatedProtocols?.() ?? null,
     finish: (attempt) => ledgersByAttempt.get(attempt)?.finish() ?? Promise.resolve(),
     capture(key, source) {
       sources.set(id(key), source)

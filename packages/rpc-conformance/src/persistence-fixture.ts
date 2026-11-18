@@ -309,6 +309,7 @@ export type ConformanceIncarnationStores<Position extends string = string> = {
     save(slot: ConformanceAnchorSlot | null): Promise<void>
   }
   pending: Omit<ConformancePendingDrain, 'complete' | 'abandon'> & {
+    recordGiveUp(notice: ConformanceAppDrainNotice): Promise<void>
     abandon(input: Parameters<ConformancePendingDrain['abandon']>[0]): Promise<boolean>
     done(frame: {
       id: string

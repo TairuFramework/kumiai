@@ -334,7 +334,22 @@ for (const mode of ['real-mls', 'double'] as const) {
         const row = exemption(group.key)
         await pending.abandon({ exemption: row })
         await group.fixture().registry.delete(group.key)
-        expect(await pending.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
+        const notices = await pending.listAppDrainNotices()
+        const lifetime = await group.fixture().device.groups.load(group.key.groupID)
+        expect(notices).toEqual([
+          { id: row.id, exemption: row },
+          {
+            id: expect.any(String),
+            exemption: {
+              id: expect.any(String),
+              key: group.key,
+              transition: lifetime?.mutationID,
+              scope: { kind: 'source', key: group.key },
+              cause: 'delete',
+              at: expect.any(Number),
+            },
+          },
+        ])
         const restarted = await group.fixture().reopen()
         try {
           const groups = restarted.device.groups
@@ -347,8 +362,10 @@ for (const mode of ['real-mls', 'double'] as const) {
             groupID: string,
             id: string,
           ) => Promise<void>
-          expect(await read(group.key.groupID)).toEqual([{ id: row.id, exemption: row }])
+          expect(await read(group.key.groupID)).toEqual(notices)
           await ack(group.key.groupID, row.id)
+          expect(await read(group.key.groupID)).toEqual(notices.slice(1))
+          for (const notice of notices.slice(1)) await ack(group.key.groupID, notice.id)
           expect(await read(group.key.groupID)).toEqual([])
         } finally {
           await restarted.close()

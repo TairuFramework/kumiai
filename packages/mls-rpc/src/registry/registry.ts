@@ -1094,7 +1094,23 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
           domain: await retirementDomain(reads, lifetime),
         })
       },
-      (stores, prepared) => deleteIncarnations(stores, key, prepared.lifetime),
+      async (stores, prepared, obligated) => {
+        if (obligated) {
+          const id = crypto.randomUUID()
+          await stores.incarnation(key.incarnation).pending.recordGiveUp({
+            id,
+            exemption: {
+              id,
+              key,
+              transition: prepared.lifetime.mutationID,
+              scope: { kind: 'source', key },
+              cause: 'delete',
+              at: Date.now(),
+            },
+          })
+        }
+        await deleteIncarnations(stores, key, prepared.lifetime)
+      },
     )
   }
   /** Drains source hooks and work, then runs one retiring transaction on a quiet source. */
@@ -1102,7 +1118,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     requestedKey: GroupKey,
     inactive: string,
     prepare: (reads: EntryReads, closing: ClosingPreparation) => Promise<Prepared<P>>,
-    work: (stores: GroupStores<TTx>, prepared: P) => Promise<TResult>,
+    work: (stores: GroupStores<TTx>, prepared: P, obligated: boolean) => Promise<TResult>,
     afterDrain?: () => Promise<void>,
   ): Promise<TResult> {
     assertOpen()
@@ -1111,6 +1127,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     retirement.assertAvailable(key.groupID)
     await start()
     const slot = groupSlot(key.groupID)
+    const obligated = retirement.obligatedProtocols(key)?.length !== 0
     let attempt = retirement.beginRetirement(key)
     let unknown = false
     let stopObservation = () => {}
@@ -1158,7 +1175,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
               )
                 throw drainChanged
               stores.tx.onRollback(() => settle('rolled-back'))
-              return await work(stores, prepared)
+              return await work(stores, prepared, obligated)
             },
           )
         } catch (error) {

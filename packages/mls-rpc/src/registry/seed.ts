@@ -380,6 +380,10 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
         if (packages !== undefined) await packageRecord(packages)
       })
       if (decision === 'alreadyJoined') return { key, reservation: null }
+      const obligated =
+        activeIncarnation !== null &&
+        source !== null &&
+        params.retirement.obligatedProtocols(source)?.length !== 0
       let attempt: RetirementAttempt | null = null
       let stopObservation = () => {}
       let hooked = false
@@ -547,6 +551,20 @@ export function createRegistrySeed<TTx extends GroupTransaction>(params: {
                 }
                 stores.tx.onRollback(() => settle('rolled-back'))
                 hooked = true
+                if (source !== null && obligated) {
+                  const id = crypto.randomUUID()
+                  await stores.incarnation(source.incarnation).pending.recordGiveUp({
+                    id,
+                    exemption: {
+                      id,
+                      key: source,
+                      transition: mutationID,
+                      scope: { kind: 'source', key: source },
+                      cause: 'replace',
+                      at: Date.now(),
+                    },
+                  })
+                }
                 if (decision === 'readmit' && prepared.retirement !== null)
                   await retireIncarnation(stores, prepared.retirement)
                 await stores.lifetime.save(prepared.lifetime)

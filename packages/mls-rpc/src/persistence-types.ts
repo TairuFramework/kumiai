@@ -118,6 +118,8 @@ export type IncarnationStores = {
   }
   anchor: { load(): Promise<AnchorSlot | null>; save(slot: AnchorSlot | null): Promise<void> }
   pending: Omit<PendingAppFramesPort, 'complete' | 'abandon'> & {
+    /** Lifetime notice only: the source is tombstoned by the same transaction. */
+    recordGiveUp(notice: AppDrainNotice): Promise<void>
     /** False means the decision was consumed. Abort the surrounding write without committing. */
     abandon(input: Parameters<PendingAppFramesPort['abandon']>[0]): Promise<boolean>
     done(frame: {

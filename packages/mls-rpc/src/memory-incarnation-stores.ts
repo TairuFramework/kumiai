@@ -520,6 +520,24 @@ export function createUnlockedIncarnationStores(params: {
       },
     },
     pending: {
+      async recordGiveUp(notice) {
+        const owned = copyStoredValue(notice)
+        const exemption = owned.exemption
+        await active()
+        if (
+          owned.id !== exemption.id ||
+          !sameStoredValue(exemption.key, key) ||
+          exemption.scope.kind !== 'source' ||
+          !sameStoredValue(exemption.scope.key, key) ||
+          (exemption.cause !== 'replace' && exemption.cause !== 'delete') ||
+          !exemption.transition
+        )
+          throw new GroupStateConflictError('Invalid lifecycle give-up notice')
+        const previous = await notices.load(owned.id)
+        if (previous !== null && !sameStoredValue(previous, owned))
+          throw new GroupStateConflictError('Conflicting lifecycle give-up notice')
+        if (previous === null) await notices.save(owned.id, owned)
+      },
       async abandon(input) {
         const owned = copyStoredValue(input)
         const { drop } = owned
@@ -833,6 +851,7 @@ export function createIncarnationStores(
       save: memoryOperation(tx, stores.anchor.save, 'side'),
     },
     pending: {
+      recordGiveUp: memoryOperation(tx, stores.pending.recordGiveUp, 'side'),
       abandon: memoryOperation(tx, stores.pending.abandon, 'side'),
       exemptions: memoryOperation(tx, stores.pending.exemptions),
       listAppDrainNotices: memoryOperation(tx, stores.pending.listAppDrainNotices),

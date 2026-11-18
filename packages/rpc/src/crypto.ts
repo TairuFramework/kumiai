@@ -314,7 +314,7 @@ export type AppDrainExemption = {
   key: GroupKey
   transition: string
   scope: ExemptionScope
-  cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame'
+  cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame' | 'replace' | 'delete'
   at: number
 }
 

@@ -10,9 +10,16 @@ export class AppDrainUnknownExtentError extends Error {
 
 type GiveUp = (cause: AppDrainExemption['cause']) => Promise<void>
 const giveUps = new WeakMap<object, GiveUp>()
+const obligations = new WeakMap<object, Array<string>>()
+/** Null means an attached custom peer has not supplied an obligation inventory. */
+export function appDrainObligatedProtocols(peer: object): Array<string> | null {
+  const protocols = obligations.get(peer)
+  return protocols === undefined ? null : [...protocols]
+}
 /** Package bridge for registry-owned explicit recovery, without widening skip authority. */
-export function bindAppDrainGiveUp(peer: object, giveUp: GiveUp): void {
+export function bindAppDrainGiveUp(peer: object, giveUp: GiveUp, protocols?: Array<string>): void {
   giveUps.set(peer, giveUp)
+  if (protocols !== undefined) obligations.set(peer, [...protocols])
 }
 export async function giveUpAppDrain(
   peer: object,

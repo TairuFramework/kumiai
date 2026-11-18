@@ -31,6 +31,8 @@ export async function startLeaseRotationPeer(params: {
   openedDeliveryContext?: OpenedDeliveryContext
   recovery?: GroupPeerParams<Record<string, never>>['recovery']
   freezeHub?: boolean
+  unobligated?: boolean
+  withoutPending?: boolean
 }) {
   const { mode, fixture, key } = params
   const { FakeHub } = (await import(
@@ -112,12 +114,12 @@ export async function startLeaseRotationPeer(params: {
         now: Date.now,
         newID: () => crypto.randomUUID(),
       })
-      return createGroupPeer({
+      const peerParams = {
         ...options,
         openedDeliveryContext: options.openedDeliveryContext ?? params.openedDeliveryContext,
         hub: wire,
         recovery: params.recovery,
-        crypto: groupCrypto,
+        crypto: params.withoutPending ? { ...groupCrypto, pending: undefined } : groupCrypto,
         control: ports.control,
         anchorStore: ports.anchor,
         appCursorStore: ports.cursor,
@@ -125,7 +127,9 @@ export async function startLeaseRotationPeer(params: {
         appPublication: api.createRegistryAppPublication(rawAccess),
         appOutboxLimit: 4,
         localDID: fixture.identity.id,
-        protocols: { chat: { posted: { type: 'event', retain: 'log', data: { type: 'object' } } } },
+        protocols: {
+          chat: { posted: { type: 'event', retain: 'log', data: { type: 'object' } } },
+        } as const,
         handlers: { chat: { posted: params.handler ?? (async () => {}) } },
         prepareBuild: build.prepareBuild,
         validation: api.createControlValidationPort({
@@ -141,11 +145,15 @@ export async function startLeaseRotationPeer(params: {
           restoreCandidate: restore,
         }).adopt,
         deliverWelcome: async () => {},
-      })
+      }
+      return params.unobligated
+        ? createGroupPeer({ ...peerParams, protocols: {}, handlers: {} })
+        : createGroupPeer(peerParams)
     },
   })
   return {
     owner,
+    crypto: groupCrypto,
     hub,
     mls: () => {
       if (mls === undefined) throw new Error('Missing peer MLS')

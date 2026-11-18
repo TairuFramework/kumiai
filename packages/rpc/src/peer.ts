@@ -7346,7 +7346,9 @@ export function createGroupPeerWithControlWalk<
       return disposePromise
     },
   }
-  bindAppDrainGiveUp(peer, (cause) => drainCoordinator.giveUp(cause, { unknownExtent: true }))
+  bindAppDrainGiveUp(peer, (cause) => drainCoordinator.giveUp(cause, { unknownExtent: true }), [
+    ...relevantProtocols,
+  ])
   return {
     peer,
     durableClock,

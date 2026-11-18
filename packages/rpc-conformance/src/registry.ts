@@ -562,6 +562,9 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
               packageUse: history.packageUses.newer,
             }),
           ).toEqual({ groupID, incarnation: 2 })
+          expect(await fixture.device.groups.listAppDrainNotices(groupID)).toMatchObject([
+            { exemption: { cause: 'replace', key, scope: { kind: 'source', key } } },
+          ])
           const rows = await fixture.inspectRows()
           expect(
             await owner.seed(history.unusedOlder, { packageUse: history.packageUses.unusedOlder }),
@@ -593,6 +596,53 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
       },
     )
 
+    for (const cause of ['replace', 'delete'] as const) {
+      test(`${cause} atomically records a durable source give-up for an unattached source`, async () => {
+        let fixture = await create('empty')
+        try {
+          const history = await fixture.welcomeHistory('ordinary')
+          await fixture.registry.seed(history.exact, { packageUse: history.packageUses.exact })
+          const mutate = () =>
+            cause === 'delete'
+              ? fixture.registry.delete(key)
+              : fixture.registry.seed(history.newer, {
+                  replace: true,
+                  packageUse: history.packageUses.newer,
+                })
+          const before = await fixture.device.groups.load(groupID)
+          const state = await fixture.device.groups.loadState(key)
+          fixture.armNextWorkFault('after-first-write')
+          await expect(mutate()).rejects.toThrow()
+          expect(await fixture.device.groups.load(groupID)).toEqual(before)
+          expect(await fixture.device.groups.loadState(key)).toEqual(state)
+          expect(await fixture.device.groups.listAppDrainNotices(groupID)).toEqual([])
+          await mutate()
+          const lifetime = await fixture.device.groups.load(groupID)
+          const notices = await fixture.device.groups.listAppDrainNotices(groupID)
+          expect(notices).toHaveLength(1)
+          expect(notices[0]).toEqual({
+            id: expect.any(String),
+            exemption: {
+              id: notices[0]?.id,
+              key,
+              transition: lifetime?.mutationID,
+              cause,
+              scope: { kind: 'source', key },
+              at: expect.any(Number),
+            },
+          })
+          fixture = await fixture.reopen()
+          expect(await fixture.device.groups.listAppDrainNotices(groupID)).toEqual(notices)
+          const notice = notices[0]
+          if (notice === undefined) throw new Error('Missing give-up notice')
+          await fixture.device.groups.ackAppDrainNotice(groupID, notice.id)
+          expect(await fixture.device.groups.listAppDrainNotices(groupID)).toEqual([])
+        } finally {
+          await fixture.close()
+        }
+      })
+    }
+
     test('retirement hook refusal restores source and a competing loser cannot lift the winning hold', async () => {
       const fixture = await create('empty')
       const release = signal()
@@ -616,6 +666,7 @@ export function testRegistryConformance<THandle extends ConformanceRegistryHandl
         await expect(access.read()).rejects.toMatchObject({ name: 'RegistryRetiringError' })
         release.release()
         expect(await attempt).toMatchObject({ error: { name: 'RegistryRetireHookError' } })
+        expect(await fixture.device.groups.listAppDrainNotices(groupID)).toEqual([])
         remove()
         expect((await access.read()).epoch).toBe(Number(history.exact.epoch))
         expect(

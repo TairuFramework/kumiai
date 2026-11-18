@@ -290,6 +290,16 @@ export function registryFixtureSourceDiagnostics(fixture: RegistryFixtureBase) {
   if (diagnostics === undefined) throw new Error('Missing source diagnostics')
   return diagnostics
 }
+const codecObservers = new WeakMap<RegistryFixtureBase, RegistryStorageFixture['observeCodec']>()
+export function registryFixtureObserveCodec(
+  fixture: RegistryFixtureBase,
+  observe: Parameters<RegistryStorageFixture['observeCodec']>[0],
+): void {
+  const register = codecObservers.get(fixture)
+  if (register === undefined) throw new Error('Missing codec observer')
+  register(observe)
+}
+
 const sealFaults = new WeakMap<RegistryFixtureBase, (error?: Error) => void>()
 export function failRegistrySeal(fixture: RegistryFixtureBase, error: Error): void {
   const fail = sealFaults.get(fixture)
@@ -1051,6 +1061,7 @@ async function assemble(
   })
   fixtureRegistries.set(fixture, () => fixture.registry)
   restorers.set(fixture, restore)
+  codecObservers.set(fixture, storage.observeCodec)
   sealFaults.set(fixture, storage.failNextSeal)
   trustReadCounters.set(fixture, () => trustReads)
   capturedStates.set(fixture, captured)

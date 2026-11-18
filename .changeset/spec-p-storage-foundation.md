@@ -213,3 +213,5 @@ Orchestrate registry removal through quiesce, opened preparation and fresh submi
 Retry rejected removal quiesce through a new admission and quiet preparation. Scope fence failures to each attempt, release abandoned leases, and hold staged plaintext throughout unknown storage outcomes.
 
 Teardown hooks no longer veto a committed switch: switch preparation is reversible, and source cleanup runs after the proven commit and owner release, with failures reported and retried. Seed-replace and delete keep their terminal drain and hook veto.
+
+Seed-replace and delete atomically record an app-drain give-up notice when the source has retained obligations or its obligations are unknown.

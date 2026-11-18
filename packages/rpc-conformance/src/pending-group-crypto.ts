@@ -27,7 +27,7 @@ export type ConformanceAppDrainExemption = {
   key: { groupID: string; incarnation: number }
   transition: string
   scope: ConformanceExemptionScope
-  cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame'
+  cause: 'skip' | 'abandon' | 'manual-recovery' | 'successor' | 'drop-frame' | 'replace' | 'delete'
   at: number
 }
 export type ConformanceAppDrainNotice = {

@@ -17,6 +17,7 @@ export {
 export {
   type AppDrainSkipParams,
   AppDrainUnknownExtentError,
+  appDrainObligatedProtocols,
   giveUpAppDrain,
 } from './app-drain-giveup.js'
 export {
