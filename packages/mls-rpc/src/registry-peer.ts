@@ -1110,6 +1110,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
             )
               throw error
             reconcileConfirmedRecovery = record.id
+            if (current !== null) await stopPeer(current)
             await start(key)
             return
           }

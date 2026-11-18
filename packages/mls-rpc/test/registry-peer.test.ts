@@ -1895,15 +1895,155 @@ describe('registry peer recovery coordination', () => {
     },
   )
 
+  test.each([false, true])(
+    'rolled-back switch with phase 2=%s stops the source before refused-acceptance rebuild',
+    async (submitted) => {
+      const s = await setup(false)
+      const peers: Array<ReturnType<typeof peerDouble>> = []
+      const stops: Array<ReturnType<typeof vi.fn>> = []
+      let owner: api.RegistryPeer | undefined
+      let phase2Observed = false
+      const switching = s.f.registry.switchIncarnation.bind(s.f.registry)
+      const calls = vi
+        .spyOn(s.f.registry, 'switchIncarnation')
+        .mockImplementation(async (...args) => {
+          if (calls.mock.calls.length !== 1)
+            throw new api.RegistryResyncRefusedError({ reason: 'candidate' })
+          const mutationID = args[1].write.mutationID
+          if (!submitted) {
+            s.f.armWorkFault(mutationID, 'before-commit')
+            return switching(...args).catch((error: unknown) => {
+              phase2Observed = Boolean(
+                registryPeerExpectedClosure.get(s.created[0]?.options ?? {})?.(),
+              )
+              throw error
+            })
+          }
+          const fault = s.f.armWorkFault(mutationID, 'pending')
+          const operation = switching(...args).catch((error: unknown) => error)
+          await fault.rejected
+          phase2Observed = Boolean(registryPeerExpectedClosure.get(s.created[0]?.options ?? {})?.())
+          await fault.finish('rollback')
+          throw await operation
+        })
+      try {
+        owner = await s.start({
+          createPeer: async (key, options) => {
+            s.created.push({ key, options })
+            const peer = peerDouble()
+            peers.push(peer)
+            stops.push(vi.spyOn(peer, 'dispose'))
+            return peer
+          },
+        })
+        await owner.ready
+        await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+        s.created[0]?.options.onConfirmedRecovery({
+          record: s.recovery.record,
+          completion: Promise.resolve(),
+        })
+        await expect.poll(() => peers.length).toBe(2)
+        expect(phase2Observed).toBe(submitted)
+        expect(stops[0]).toHaveBeenCalledTimes(1)
+        expect(peers.filter((peer) => peer.status().kind !== 'disposed')).toHaveLength(1)
+        expect(s.created.map(({ key }) => key)).toEqual([source, source])
+        expect(owner.peer()).toBe(peers[1])
+      } finally {
+        owner?.dispose()
+        await owner?.drained().catch(() => {})
+        calls.mockRestore()
+        await s.f.close()
+      }
+      expect(stops[0]).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  test('the switch worker reports real remaining work and prepares once per attempt', async () => {
+    const s = await setup(false)
+    const owner = await s.start()
+    const entry = registrySafety(s.f.registry)?.entry
+    if (entry === undefined) throw new Error('Missing entry')
+    await owner.ready
+    const retirement = registryRetirement(s.f.registry)
+    const begin = retirement.beginRetirement.bind(retirement)
+    const preparations: Array<ReturnType<typeof vi.fn>> = []
+    const beginnings = vi.spyOn(retirement, 'beginRetirement').mockImplementation((...args) => {
+      const attempt = begin(...args)
+      preparations.push(vi.spyOn(attempt, 'prepare'))
+      return attempt
+    })
+    const submissions = vi.fn()
+    const run = entry.run.bind(entry)
+    const writes = vi.spyOn(entry, 'run').mockImplementation((...args) => {
+      if (args[0].mutationID === s.recovery.record.switchMutationID) submissions()
+      return run(...args)
+    })
+    try {
+      await entry.run(
+        { groupID, mutationID: crypto.randomUUID() },
+        async (reads) => ({ expected: await reads.lifetime(), value: null }),
+        async (stores) => {
+          await stores.incarnation(1).pending.put([
+            {
+              frame: {
+                ...source,
+                id: 'blocked-worker',
+                protocol: 'chat',
+                procedure: 'posted',
+                topicID: 'old-topic',
+                segment: 1,
+                position: '1',
+              },
+              payload: new Uint8Array([1]),
+              senderDID: randomIdentity().id,
+              epoch: 1,
+              idempotencyKey: 'blocked-worker',
+            },
+          ])
+        },
+      )
+      await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+      s.created[0]?.options.onConfirmedRecovery({
+        record: s.recovery.record,
+        completion: Promise.resolve(),
+      })
+      await expect.poll(() => preparations.length).toBeGreaterThanOrEqual(2)
+      expect(owner.status()).toEqual({
+        kind: 'switch-blocked',
+        key: source,
+        reason: 'opened-records',
+        pending: 1,
+      })
+      expect(preparations.every((prepare) => prepare.mock.calls.length === 1)).toBe(true)
+      expect(submissions).not.toHaveBeenCalled()
+      expect(await s.f.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
+    } finally {
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      beginnings.mockRestore()
+      writes.mockRestore()
+      await entry.run(
+        { groupID, mutationID: crypto.randomUUID() },
+        async (reads) => ({ expected: await reads.lifetime(), value: null }),
+        async (stores) => {
+          await stores.incarnation(1).pending.complete(['blocked-worker'])
+        },
+      )
+      await s.f.close()
+    }
+  })
+
   test('rejected retirement hooks retry after acceptance while the destination stays running', async () => {
     const s = await setup()
     let owner: api.RegistryPeer | undefined
     try {
-      registrySafety(s.f.registry)?.onRetire(source, async () => {
+      const hook = vi.fn(async () => {
         throw new Error('Host drain rejected')
       })
+      registrySafety(s.f.registry)?.onRetire(source, hook)
       owner = await s.start()
       await owner.ready
+      await expect.poll(() => hook.mock.calls.length).toBeGreaterThanOrEqual(2)
       expect(owner.installedKey()).toEqual(destination)
       expect(owner.status()).toMatchObject({ kind: 'running' })
       expect((await s.f.device.groups.ports(source).control.load()).rejoin?.stage).toBe('adopted')

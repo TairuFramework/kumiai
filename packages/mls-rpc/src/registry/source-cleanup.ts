@@ -15,7 +15,7 @@ export type TeardownCapture = {
 }
 export type TeardownLedger = {
   run(step: Step): Promise<void>
-  finish(): Promise<void>
+  finish(options?: { hooks?: boolean }): Promise<void>
   done(): boolean
 }
 const report = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
@@ -57,7 +57,9 @@ export function createTeardownLedger(capture: TeardownCapture): TeardownLedger {
   return {
     run,
     done: () => all.every((step) => steps.get(step) === 'done'),
-    async finish() {
+    async finish(options) {
+      if (options?.hooks === false)
+        for (const hook of hooks) if (!steps.has(hook)) steps.set(hook, 'done')
       const results = await Promise.allSettled([run(opening), run(handoff)])
       results.push(...(await Promise.allSettled(hooks.map(run))))
       results.push(...(await Promise.allSettled([run(stopPeer)])))

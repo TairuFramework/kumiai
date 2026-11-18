@@ -15,6 +15,7 @@ import {
   type CapturedRejoinRecord,
   type ControlChanges,
 } from '@kumiai/rpc'
+import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
 import type * as AppLaneModule from '../../rpc/lib/app-lane.js'
@@ -29,6 +30,7 @@ import {
 import { recoveryTrustDigest } from '../src/recovery-trust-digest.js'
 import { setAdmissionExecution } from '../src/registry/admission-configuration.js'
 import { createRecoveryContinuationPort } from '../src/registry/continuation.js'
+import { registrySafety } from '../src/registry/safety.js'
 import { SourceCleanup } from '../src/registry/source-cleanup.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
@@ -190,23 +192,113 @@ for (const mode of ['real-mls', 'double'] as const) {
       const s = await setup()
       const entry = entryCapability(s.fixture.device.groups)
       if (entry === null) throw new Error('Missing entry')
+      await entry.run(
+        { groupID, mutationID: crypto.randomUUID() },
+        async (reads) => ({ expected: await reads.lifetime(), value: null }),
+        async (stores) => {
+          await stores.incarnation(1).pending.put([
+            {
+              frame: {
+                ...key,
+                id: 'blocked',
+                protocol: 'chat',
+                procedure: 'posted',
+                topicID: 'held-topic',
+                segment: 0,
+                position: '1',
+              },
+              payload: new Uint8Array([1]),
+              senderDID: randomIdentity().id,
+              epoch: 0,
+              idempotencyKey: 'blocked',
+            },
+          ])
+        },
+      )
       const retirement = registryFixtureRetirement(s.owner)
-      const attemptBegin = retirement.beginRetirement.bind(retirement)
-      const pending = vi.spyOn(retirement, 'beginRetirement').mockImplementation((...args) => {
-        const attempt = attemptBegin(...args)
-        return { ...attempt, prepare: async () => ({ remaining: 1 }) }
+      const begin = retirement.beginRetirement.bind(retirement)
+      const preparations: Array<ReturnType<typeof vi.fn>> = []
+      const beginnings = vi.spyOn(retirement, 'beginRetirement').mockImplementation((...args) => {
+        const attempt = begin(...args)
+        preparations.push(vi.spyOn(attempt, 'prepare'))
+        return attempt
       })
+      const blocks = vi.fn()
+      const stop = registrySafety(s.owner)?.onSwitchBlocked(key, blocks)
       const writes = vi.spyOn(entry, 'run')
       try {
-        await expect(run(s)).rejects.toThrow('Opened preparation has remaining work')
+        for (let workerAttempt = 0; workerAttempt < 2; workerAttempt++)
+          await expect(run(s)).rejects.toThrow('Opened preparation has remaining work')
+        expect(preparations.map((prepare) => prepare.mock.calls.length)).toEqual([1, 1])
+        expect(blocks).toHaveBeenCalledWith({ key, reason: 'opened-records', pending: 1 })
+        expect(await registrySafety(s.owner)?.switchBlocked(key)).toEqual({
+          key,
+          reason: 'opened-records',
+          pending: 1,
+        })
         expect(
           writes.mock.calls.some(([request]) => request.mutationID === s.params.write.mutationID),
         ).toBe(false)
         expect(s.hooks()).toBe(0)
         expect(await s.fixture.device.groups.load(groupID)).toMatchObject({ activeIncarnation: 1 })
       } finally {
-        pending.mockRestore()
+        stop?.()
+        beginnings.mockRestore()
         writes.mockRestore()
+        await entry.run(
+          { groupID, mutationID: crypto.randomUUID() },
+          async (reads) => ({ expected: await reads.lifetime(), value: null }),
+          async (stores) => {
+            await stores.incarnation(1).pending.complete(['blocked'])
+          },
+        )
+        await s.owner.dispose()
+        await s.fixture.close()
+      }
+    })
+
+    test('registry disposal joins an in-flight cleanup retry without repeating successful steps', async () => {
+      const s = await setup()
+      const entered = defer<void>()
+      const release = defer<void>()
+      const a = vi.fn(async () => {})
+      const b = vi.fn(async () => {
+        if (b.mock.calls.length === 1) throw new Error('Retry B')
+        entered.resolve()
+        await release.promise
+      })
+      const peerStop = vi.fn(async () => {})
+      registryFixtureRetirement(s.owner).capture(key, {
+        buildToken: {},
+        stopOpening: () => {},
+        peer: { dispose: peerStop },
+      })
+      s.access.onRetire(a)
+      s.access.onRetire(b)
+      let disposal: Promise<void> | undefined
+      let disposed = false
+      try {
+        expect(await run(s)).toEqual(destination)
+        await entered.promise
+        disposal = s.owner.dispose().then(() => {
+          disposed = true
+        })
+        const entry = entryCapability(s.fixture.device.groups)
+        if (entry === null) throw new Error('Missing entry')
+        await expect(s.owner.access(groupID)).rejects.toThrow('disposed')
+        await entry.read(groupID, async () => {})
+        expect(disposed).toBe(false)
+        expect(a).toHaveBeenCalledTimes(1)
+        expect(b).toHaveBeenCalledTimes(2)
+        expect(peerStop).toHaveBeenCalledTimes(1)
+        release.resolve()
+        await disposal
+        expect(a).toHaveBeenCalledTimes(1)
+        expect(b).toHaveBeenCalledTimes(2)
+        expect(peerStop).toHaveBeenCalledTimes(1)
+      } finally {
+        release.resolve()
+        await disposal
         await s.owner.dispose()
         await s.fixture.close()
       }

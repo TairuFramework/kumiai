@@ -124,3 +124,25 @@ test('rejecting in-flight cleanup cannot schedule retries after stop', async () 
   expect(hook).toHaveBeenCalledTimes(1)
   expect(reports).toHaveBeenCalledTimes(1)
 })
+
+test('skipping idle hooks preserves the promise of an already-running hook', async () => {
+  const entered = defer<void>()
+  const release = defer<void>()
+  const hook = vi.fn(async () => {
+    entered.resolve()
+    await release.promise
+  })
+  const f = setup([hook])
+  const running = f.ledger.run(hook)
+  await entered.promise
+  const finishing = f.ledger.finish({ hooks: false })
+  try {
+    expect(f.ledger.run(hook)).toBe(running)
+    expect(f.ledger.done()).toBe(false)
+  } finally {
+    release.resolve()
+    await Promise.all([running, finishing])
+  }
+  expect(hook).toHaveBeenCalledTimes(1)
+  expect(f.ledger.done()).toBe(true)
+})

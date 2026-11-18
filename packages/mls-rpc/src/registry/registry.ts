@@ -1121,6 +1121,7 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
     try {
       for (let round = 0; round < 3; round++) {
         if (round !== 0) {
+          // Re-beginning preserves terminal hooks once per drain round.
           attempt.settle('rolled-back')
           attempt = retirement.beginRetirement(key)
         }

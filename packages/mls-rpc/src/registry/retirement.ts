@@ -113,21 +113,29 @@ export function createRegistryRetirement(params: {
         await params.handoff(key)
         if (options?.reversible) await params.drainOpened(key)
       }
+      const stopOpening = source?.stopOpening ?? (() => {})
       const ledger = createTeardownLedger({
         key,
         buildToken: source?.buildToken ?? {},
         peer: source?.peer ?? null,
-        stopOpening: source?.stopOpening ?? (() => {}),
+        stopOpening,
         handoff: asyncHandoff,
         hooks: [...hooks],
       })
-      const finish = async () => {
-        await ledger.finish()
-        if (ledger.done()) {
+      let committed = false
+      let released = false
+      function completed(): void {
+        if (!ledger.done()) return
+        params.ledgers.delete(cleanupLedger)
+        if (sources.get(id(key)) === source) sources.delete(id(key))
+        if (committed && !released) {
+          released = true
           params.finished(key)
-          params.ledgers.delete(cleanupLedger)
-          if (sources.get(id(key)) === source) sources.delete(id(key))
         }
+      }
+      const finish: TeardownLedger['finish'] = async (options) => {
+        await ledger.finish(options)
+        completed()
       }
       const cleanupLedger: TeardownLedger = { run: ledger.run, done: ledger.done, finish }
       params.ledgers.add(cleanupLedger)
@@ -140,8 +148,10 @@ export function createRegistryRetirement(params: {
         if (slot.retirement?.attempt !== attempt) return
         params.failureSignal?.removeEventListener('abort', onFailStop)
         if (outcome === 'committed') {
+          committed = true
           if (slot.hooks?.key.incarnation === key.incarnation) slot.hooks = null
           params.displace(slot, key)
+          completed()
         } else {
           params.ledgers.delete(cleanupLedger)
           if (slot.owner !== null) slot.owner.cacheValid = false
@@ -183,13 +193,11 @@ export function createRegistryRetirement(params: {
               if (signal?.aborted) throw signal.reason
               if (slot.retirement?.attempt !== attempt)
                 throw new DisplacedGroupHandleError('Retirement attempt has ended')
-              if (options?.hooks !== false) {
-                try {
-                  await Promise.race([cleanupLedger.finish(), failed])
-                } catch (cause) {
-                  if (signal?.aborted) throw signal.reason
-                  throw new RegistryRetireHookError('Registry retirement hook rejected', { cause })
-                }
+              try {
+                await Promise.race([cleanupLedger.finish({ hooks: options?.hooks }), failed])
+              } catch (cause) {
+                if (signal?.aborted) throw signal.reason
+                throw new RegistryRetireHookError('Registry retirement hook rejected', { cause })
               }
             } catch (error) {
               settle('rolled-back')
@@ -207,7 +215,7 @@ export function createRegistryRetirement(params: {
       ledgersByAttempt.set(attempt, cleanupLedger)
       slot.retirement = { key, attempt }
       // Freeze callback/open admission before any retirement waiter can join live work.
-      if (!options?.reversible) void ledger.run(source?.stopOpening ?? (() => {})).catch(() => {})
+      if (!options?.reversible) void ledger.run(stopOpening).catch(() => {})
       const handoff = options?.reversible ? Promise.resolve() : ledger.run(asyncHandoff)
       void handoff.catch(() => {})
       params.failureSignal?.addEventListener('abort', onFailStop, { once: true })
