@@ -1,4 +1,5 @@
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
+import { getRetryDelay } from '@sozai/async'
 
 import type {
   AppOutbox,
@@ -157,7 +158,13 @@ export function createLogDeliveryWithInventory(params: LogDeliveryParams) {
       } catch {
         assertRunning()
         await waitForRetry(delay)
-        delay = Math.min(delay * 2, 15000)
+        delay = getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: delay, multiplier: 2, maxMs: 15000, jitter: false },
+          },
+          2,
+        )
       }
     }
   }
@@ -555,7 +562,14 @@ export function createLogDeliveryWithInventory(params: LogDeliveryParams) {
                 (removed && needed)
               ) {
                 schedule(!failed && immediate ? 0 : backoff)
-                if (failed) backoff = Math.min(backoff * 2, 60_000)
+                if (failed)
+                  backoff = getRetryDelay(
+                    {
+                      maxAttempts: 1,
+                      backoff: { initialMs: backoff, multiplier: 2, maxMs: 60_000, jitter: false },
+                    },
+                    2,
+                  )
               } else if (needed) schedule(0)
             }
           }

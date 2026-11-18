@@ -6,6 +6,7 @@ import {
   controlSafetyHeld,
   PeerRemovedError,
 } from '@kumiai/rpc'
+import { getRetryDelay } from '@sozai/async'
 import { fromB64U } from '@sozai/codec'
 
 import { collectCertifiedApps, finaliseCertifiedAppInTransaction } from './app-settlement.js'
@@ -1724,7 +1725,13 @@ export function createMemoryGroupCoordinator(params: {
                 signal.addEventListener('abort', abort, { once: true })
                 if (signal.aborted) abort()
               })
-              milliseconds = Math.min(milliseconds * 2, 15000)
+              milliseconds = getRetryDelay(
+                {
+                  maxAttempts: 1,
+                  backoff: { initialMs: milliseconds, multiplier: 2, maxMs: 15000, jitter: false },
+                },
+                2,
+              )
             }
           }
         },
@@ -1877,7 +1884,13 @@ export function createMemoryGroupCoordinator(params: {
                 signal.addEventListener('abort', abort, { once: true })
                 if (signal.aborted) abort()
               })
-              milliseconds = Math.min(milliseconds * 2, 15000)
+              milliseconds = getRetryDelay(
+                {
+                  maxAttempts: 1,
+                  backoff: { initialMs: milliseconds, multiplier: 2, maxMs: 15000, jitter: false },
+                },
+                2,
+              )
             }
           }
         },

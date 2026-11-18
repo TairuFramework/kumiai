@@ -1,5 +1,5 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
-import { onAbort, ScheduledTimeout } from '@sozai/async'
+import { getRetryDelay, onAbort, ScheduledTimeout } from '@sozai/async'
 
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
 import {
@@ -715,7 +715,14 @@ export function createDrainCoordinator(params: {
         const delay = rerun || budgetProgress ? 0 : backoff
         rerun = false
         schedule(delay)
-        if (delay !== 0) backoff = Math.min(backoff * 2, 15_000)
+        if (delay !== 0)
+          backoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
       }
     }
   }
@@ -1069,7 +1076,13 @@ export function createDrainCoordinator(params: {
       validationRefused = false
       lastError = error
       schedule(backoff)
-      backoff = Math.min(backoff * 2, 15_000)
+      backoff = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+        },
+        2,
+      )
     },
     cancelRetry,
     retryNow: () => {

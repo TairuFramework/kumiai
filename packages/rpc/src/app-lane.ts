@@ -3,7 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { defer } from '@sozai/async'
+import { defer, getRetryDelay } from '@sozai/async'
 import { fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type { Anchor } from './anchor.js'
@@ -411,7 +411,18 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     if (continuationTimer != null) return
     const delay = progress ? 0 : continuationBackoff
     if (!progress) {
-      continuationBackoff = Math.min(continuationBackoff * 2, APP_CONTINUATION_BACKOFF_MAX_MS)
+      continuationBackoff = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: {
+            initialMs: continuationBackoff,
+            multiplier: 2,
+            maxMs: APP_CONTINUATION_BACKOFF_MAX_MS,
+            jitter: false,
+          },
+        },
+        2,
+      )
     }
     // Every autonomous continuation yields, even when hub promises settle synchronously.
     continuationTimer = setTimeout(() => {
@@ -1250,7 +1261,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
             }, delay)
             signal?.addEventListener('abort', abort, { once: true })
           })
-          delay = Math.min(delay * 2, 15000)
+          delay = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: delay, multiplier: 2, maxMs: 15000, jitter: false },
+            },
+            2,
+          )
         } finally {
           finishingRecords.delete(finishing)
         }
@@ -1331,7 +1348,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       worker.timer = undefined
     }
     const retry = worker.backoff
-    worker.backoff = Math.min(worker.backoff * 2, 60_000)
+    worker.backoff = getRetryDelay(
+      {
+        maxAttempts: 1,
+        backoff: { initialMs: worker.backoff, multiplier: 2, maxMs: 60_000, jitter: false },
+      },
+      2,
+    )
     scheduleWorker(name, retry)
   }
 
@@ -1429,7 +1452,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
             retryTimer = undefined
             retryDelivery()
           }, retryBackoff)
-          retryBackoff = Math.min(retryBackoff * 2, 60_000)
+          retryBackoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: retryBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+            },
+            2,
+          )
         },
       )
     }
@@ -1948,7 +1977,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
             retryTimer = undefined
             kick()
           }, retryBackoff)
-          retryBackoff = Math.min(retryBackoff * 2, 60_000)
+          retryBackoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: retryBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+            },
+            2,
+          )
         },
       )
   }
@@ -2297,7 +2332,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           }
           // Saved plaintext must survive reload faults and disposal without another open or pull.
           await new Promise((resolve) => setTimeout(resolve, delay))
-          delay = Math.min(delay * 2, 15_000)
+          delay = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
         }
       }
       retryDelivery()

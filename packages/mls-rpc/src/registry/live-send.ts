@@ -15,7 +15,7 @@ import {
   type SendAdmission,
   SendNotAdmissibleError,
 } from '@kumiai/rpc'
-import { defer } from '@sozai/async'
+import { defer, getRetryDelay } from '@sozai/async'
 
 import type {
   ClosingPreparation,
@@ -696,7 +696,13 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
             schedule()
             return
           }
-          backoff = Math.min(backoff * 2, 15_000)
+          backoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
         }
       }
     })()
@@ -878,7 +884,13 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
           await params.executeMaintain()
           if (sendCopy() === null && needsMaintenance()) {
             await delay(backoff, abort.signal)
-            backoff = Math.min(backoff * 2, 15_000)
+            backoff = getRetryDelay(
+              {
+                maxAttempts: 1,
+                backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+              },
+              2,
+            )
             continue
           }
           return
@@ -891,7 +903,13 @@ export function createLiveSend<TTx extends GroupTransaction>(params: {
             return
           await params.diagnoseFailure(error)
           await delay(backoff, abort.signal)
-          backoff = Math.min(backoff * 2, 15_000)
+          backoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
         } finally {
           if (maintaining === attempt) maintaining = null
           params.publish()

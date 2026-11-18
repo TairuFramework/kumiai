@@ -1,4 +1,4 @@
-import { toPromise } from '@sozai/async'
+import { getRetryDelay, toPromise } from '@sozai/async'
 
 import { deviceEntryCapability } from './device-entry-capability.js'
 import { coordinatorBinding } from './entry-capability.js'
@@ -103,7 +103,10 @@ export function createDeviceCleanup<TTx extends GroupTransaction>(params: {
   function retry(row: HubCleanupRow, kind: Retry['kind'], unsupported = false): void {
     const previous = deviceSlot.retries.get(row.id)
     const attempts = previous?.kind === kind ? previous.attempts + 1 : 1
-    const delay = Math.min(1000 * 2 ** (attempts - 1), 60_000)
+    const delay = getRetryDelay(
+      { maxAttempts: 1, backoff: { initialMs: 500, multiplier: 2, maxMs: 60_000, jitter: false } },
+      attempts + 1,
+    )
     deviceSlot.retries.set(row.id, {
       row,
       attempts,

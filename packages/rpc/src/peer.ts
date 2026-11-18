@@ -2,7 +2,7 @@ import { normalizeDID } from '@kokuin/token'
 import { defaultJitter, encodeEventFrame } from '@kumiai/broadcast'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { defer, onAbort, raceSignal, ScheduledTimeout } from '@sozai/async'
+import { defer, getRetryDelay, onAbort, raceSignal, ScheduledTimeout } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
@@ -1225,7 +1225,13 @@ export function createGroupPeerWithControlWalk<
           ) {
             appPullNeeded = true
             retryDelay = appPullBackoff
-            appPullBackoff = Math.min(appPullBackoff * 2, 60_000)
+            appPullBackoff = getRetryDelay(
+              {
+                maxAttempts: 1,
+                backoff: { initialMs: appPullBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+              },
+              2,
+            )
           } else {
             if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
             // App opening stays outside the commit queue and never waits for durable handlers.
@@ -1239,7 +1245,13 @@ export function createGroupPeerWithControlWalk<
         } catch {
           appPullNeeded = true
           retryDelay = appPullBackoff
-          appPullBackoff = Math.min(appPullBackoff * 2, 60_000)
+          appPullBackoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: appPullBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+            },
+            2,
+          )
         } finally {
           appPullActive = false
           if (appPullNeeded && !disposed && !removalCommitted()) {
@@ -1292,7 +1304,13 @@ export function createGroupPeerWithControlWalk<
         // heal here: the gather that failed is the repair, and the backoff re-runs it.
         .then(() => (ledgerReady ? healIfRequested() : undefined))
     }, ledgerRetryBackoff)
-    ledgerRetryBackoff = Math.min(ledgerRetryBackoff * 2, 60_000)
+    ledgerRetryBackoff = getRetryDelay(
+      {
+        maxAttempts: 1,
+        backoff: { initialMs: ledgerRetryBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+      },
+      2,
+    )
   }
   const retryAppPull = (): void => {
     if (sourceStopped() || removalCommitted() || safetyHold() !== null) return
@@ -1781,9 +1799,17 @@ export function createGroupPeerWithControlWalk<
       healRequested = !recoveryLaneHeld()
       void healIfRequested()
     }, recoveryBackoff)
-    recoveryBackoff = Math.min(
-      recoveryBackoff * 2,
-      mls?.capturedRecovery === undefined ? 60_000 : 15_000,
+    recoveryBackoff = getRetryDelay(
+      {
+        maxAttempts: 1,
+        backoff: {
+          initialMs: recoveryBackoff,
+          multiplier: 2,
+          maxMs: mls?.capturedRecovery === undefined ? 60_000 : 15_000,
+          jitter: false,
+        },
+      },
+      2,
     )
   }
   let recoveryGeneration = 0
@@ -2727,7 +2753,15 @@ export function createGroupPeerWithControlWalk<
         position,
         publishID,
         attempts,
-        nextAt: Date.now() + Math.min(100 * 2 ** (attempts - 1), 1000),
+        nextAt:
+          Date.now() +
+          getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: 50, multiplier: 2, maxMs: 1000, jitter: false },
+            },
+            attempts + 1,
+          ),
       }
       return advancedEpoch
     }
@@ -3347,7 +3381,13 @@ export function createGroupPeerWithControlWalk<
       if (crypto.pending != null && !appPullActive) {
         appPullNeeded = true
         armAppPull(appPullBackoff)
-        appPullBackoff = Math.min(appPullBackoff * 2, 60_000)
+        appPullBackoff = getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: appPullBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+          },
+          2,
+        )
       }
       throw error
     }
@@ -3481,7 +3521,13 @@ export function createGroupPeerWithControlWalk<
       controlPrepareTimer = undefined
       advertiseBufferedControl()
     }, controlPrepareBackoff)
-    controlPrepareBackoff = Math.min(controlPrepareBackoff * 2, 60_000)
+    controlPrepareBackoff = getRetryDelay(
+      {
+        maxAttempts: 1,
+        backoff: { initialMs: controlPrepareBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+      },
+      2,
+    )
   }
   const bufferedControl = createBufferedControlIntake({
     key: completion.key,
@@ -3557,7 +3603,13 @@ export function createGroupPeerWithControlWalk<
           if (!appPullActive) {
             appPullNeeded = true
             armAppPull(appPullBackoff)
-            appPullBackoff = Math.min(appPullBackoff * 2, 60_000)
+            appPullBackoff = getRetryDelay(
+              {
+                maxAttempts: 1,
+                backoff: { initialMs: appPullBackoff, multiplier: 2, maxMs: 60_000, jitter: false },
+              },
+              2,
+            )
           }
         }
         if (value.diagnostic !== undefined && commitTopicID !== undefined) {
@@ -3760,7 +3812,18 @@ export function createGroupPeerWithControlWalk<
             if (!disposed && !removalCommitted() && generation === controlGeneration)
               requestBufferedControl()
           }, controlFetchBackoff)
-          controlFetchBackoff = Math.min(controlFetchBackoff * 2, 60_000)
+          controlFetchBackoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: {
+                initialMs: controlFetchBackoff,
+                multiplier: 2,
+                maxMs: 60_000,
+                jitter: false,
+              },
+            },
+            2,
+          )
         }
         throw error
       })
@@ -3977,7 +4040,18 @@ export function createGroupPeerWithControlWalk<
             internalRetry = undefined
             drainInternalOutcomes()
           }, internalRetryDelay)
-          internalRetryDelay = Math.min(internalRetryDelay * 2, 15_000)
+          internalRetryDelay = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: {
+                initialMs: internalRetryDelay,
+                multiplier: 2,
+                maxMs: 15_000,
+                jitter: false,
+              },
+            },
+            2,
+          )
         }
       })
       .finally(() => {
@@ -4441,7 +4515,13 @@ export function createGroupPeerWithControlWalk<
         welcomeTimer = undefined
         void runSerial(deliverPendingWelcomes).catch(() => {})
       }, welcomeBackoff)
-      welcomeBackoff = Math.min(welcomeBackoff * 2, 15_000)
+      welcomeBackoff = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: { initialMs: welcomeBackoff, multiplier: 2, maxMs: 15_000, jitter: false },
+        },
+        2,
+      )
     }
   }
 
@@ -4536,7 +4616,13 @@ export function createGroupPeerWithControlWalk<
         controlAbort.signal.addEventListener('abort', finish, { once: true })
         if (controlAbort.signal.aborted) finish()
       })
-      delay = Math.min(delay * 2, 15_000)
+      delay = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+        },
+        2,
+      )
     }
   }
 
@@ -4793,7 +4879,19 @@ export function createGroupPeerWithControlWalk<
               controlSlotWake = false
               scheduleControlSlotRetry(0)
             } else {
-              if (delay !== 0) controlSlotBackoff = Math.min(controlSlotBackoff * 2, 15_000)
+              if (delay !== 0)
+                controlSlotBackoff = getRetryDelay(
+                  {
+                    maxAttempts: 1,
+                    backoff: {
+                      initialMs: controlSlotBackoff,
+                      multiplier: 2,
+                      maxMs: 15_000,
+                      jitter: false,
+                    },
+                  },
+                  2,
+                )
               scheduleControlSlotRetry()
             }
           }
@@ -4945,7 +5043,19 @@ export function createGroupPeerWithControlWalk<
           operationRunning = false
           if (!disposed && (hasOperations || storageServicePending)) {
             scheduleOperations(retry ? operationBackoff : 0)
-            if (retry) operationBackoff = Math.min(operationBackoff * 2, 15_000)
+            if (retry)
+              operationBackoff = getRetryDelay(
+                {
+                  maxAttempts: 1,
+                  backoff: {
+                    initialMs: operationBackoff,
+                    multiplier: 2,
+                    maxMs: 15_000,
+                    jitter: false,
+                  },
+                },
+                2,
+              )
           }
           scheduleControlSlotRetry()
           void healIfRequested()
@@ -6731,7 +6841,13 @@ export function createGroupPeerWithControlWalk<
           pendingRestoreAborted,
         ])
         pendingRestoreTimer = undefined
-        backoff = Math.min(backoff * 2, 60_000)
+        backoff = getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: backoff, multiplier: 2, maxMs: 60_000, jitter: false },
+          },
+          2,
+        )
       }
     }
   }
@@ -6863,7 +6979,13 @@ export function createGroupPeerWithControlWalk<
             pendingRestoreAborted,
           ])
           pendingRestoreTimer = undefined
-          evidenceBackoff = Math.min(evidenceBackoff * 2, 15_000)
+          evidenceBackoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: evidenceBackoff, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
         }
       }
       if (stopped()) return
@@ -6889,7 +7011,13 @@ export function createGroupPeerWithControlWalk<
             pendingRestoreAborted,
           ])
           pendingRestoreTimer = undefined
-          anchorBackoff = Math.min(anchorBackoff * 2, 15_000)
+          anchorBackoff = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: anchorBackoff, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
         }
       }
       if (stopped()) return

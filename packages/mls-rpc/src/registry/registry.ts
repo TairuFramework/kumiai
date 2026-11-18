@@ -8,6 +8,7 @@ import {
   PeerRemovedError,
   requireOpenedDeliveryContext,
 } from '@kumiai/rpc'
+import { getRetryDelay } from '@sozai/async'
 
 import { finaliseAppSettlementsResult } from '../app-settlement.js'
 import { bindRegistryCheckpoint } from '../checkpoint.js'
@@ -430,7 +431,13 @@ export function createGroupHandleRegistry<TTx extends GroupTransaction>(
           }
           signal.addEventListener('abort', abort, { once: true })
         })
-        delay = Math.min(delay * 2, 15000)
+        delay = getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: delay, multiplier: 2, maxMs: 15000, jitter: false },
+          },
+          2,
+        )
       }
     }
   }

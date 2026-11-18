@@ -41,7 +41,7 @@ import {
   removalLifecycle,
   sourceDrainAdmission,
 } from '@kumiai/rpc'
-import { defer, sleep, toPromise } from '@sozai/async'
+import { defer, getRetryDelay, sleep, toPromise } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import { createAutoRotationScheduler } from './auto-rotation.js'
@@ -646,7 +646,13 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         scheduler.bind(binding)
       } catch {
         schedule(retry)
-        retry = Math.min(retry * 2, 15_000)
+        retry = getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: retry, multiplier: 2, maxMs: 15_000, jitter: false },
+          },
+          2,
+        )
       } finally {
         opening = false
       }
@@ -1120,7 +1126,18 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
                 polling.abort()
               }
               if (disposed || generation !== manualGeneration) throw new EvictionRefused(report)
-              readabilityBackoff = Math.min(readabilityBackoff * 2, 15_000)
+              readabilityBackoff = getRetryDelay(
+                {
+                  maxAttempts: 1,
+                  backoff: {
+                    initialMs: readabilityBackoff,
+                    multiplier: 2,
+                    maxMs: 15_000,
+                    jitter: false,
+                  },
+                },
+                2,
+              )
               if (record.authorisationID == null) {
                 const extent = await readDrainSource(capability.entry, report.key)
                 if (!extent.unreadable) throw new EvictionRefused(report)
@@ -1404,7 +1421,13 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         // Retry provider failures through saved-ID resolution, never through a new candidate.
       }
       await pause(backoff)
-      backoff = Math.min(backoff * 2, 15_000)
+      backoff = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+        },
+        2,
+      )
     }
   }
   function onConfirmedRecovery(handoff: ConfirmedRecoveryHandoff): void {

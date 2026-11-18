@@ -1,3 +1,5 @@
+import { getRetryDelay } from '@sozai/async'
+
 import { getAbortReason, throwIfAborted } from '../abort.js'
 import type { LogPosition } from '../cursor.js'
 import {
@@ -751,7 +753,13 @@ export async function resolveControlMutation(
       } finally {
         if (timer != null) clearTimeout(timer)
       }
-      delay = Math.min(delay * 2, 15_000)
+      delay = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+        },
+        2,
+      )
       continue
     }
     if (last !== mutationID) throw new ControlWriteNotCommittedError()

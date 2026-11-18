@@ -22,6 +22,7 @@ import {
   retainForkEvidence,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { getRetryDelay } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 
 import { projectBranchHistory } from './branch-history.js'
@@ -500,7 +501,13 @@ export function createCheckpointService(params: CheckpointServiceParams): Checkp
           }
           if (timer !== undefined) return
           schedule(retryDelay)
-          retryDelay = Math.min(retryDelay * 2, 600000)
+          retryDelay = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: retryDelay, multiplier: 2, maxMs: 600000, jitter: false },
+            },
+            2,
+          )
         })
       },
       Math.min(2147483647, Math.max(0, delay)),

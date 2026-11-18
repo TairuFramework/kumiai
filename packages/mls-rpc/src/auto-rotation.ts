@@ -17,6 +17,7 @@ import {
   type SendAdmission,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { getRetryDelay } from '@sozai/async'
 
 import { sameStoredValue } from './memory-incarnation-stores.js'
 import { decodeStoredValue, encodeStoredValue } from './persistence-codec.js'
@@ -145,7 +146,13 @@ export function createAutoRotationScheduler(params: {
   }
   const failed = (): void => {
     notBefore = Date.now() + backoff
-    backoff = Math.min(backoff * 2, 15_000)
+    backoff = getRetryDelay(
+      {
+        maxAttempts: 1,
+        backoff: { initialMs: backoff, multiplier: 2, maxMs: 15_000, jitter: false },
+      },
+      2,
+    )
   }
   const step = async (): Promise<void> => {
     if (stopped || enqueue === undefined) return

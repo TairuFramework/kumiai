@@ -28,6 +28,7 @@ import {
   StorageOutcomeUnknownError,
 } from '@kumiai/rpc'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { getRetryDelay } from '@sozai/async'
 import { toB64U } from '@sozai/codec'
 import type { Runtime } from '@sozai/runtime'
 import { ciphersuites } from 'ts-mls'
@@ -221,7 +222,13 @@ export function createPersistenceBuildSaver<TTx extends GroupTransaction>(params
           )
             throw failure
           await new Promise<void>((resolve) => setTimeout(resolve, delay))
-          delay = Math.min(delay * 2, 15_000)
+          delay = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
           continue
         }
         if (resolution === 'committed') return 'saved'
@@ -499,7 +506,13 @@ export function createStandaloneControlBuildPort(
             throw error
           if (attempts >= 8) throw error
           await new Promise<void>((resolve) => setTimeout(resolve, delay))
-          delay = Math.min(delay * 2, 15_000)
+          delay = getRetryDelay(
+            {
+              maxAttempts: 1,
+              backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+            },
+            2,
+          )
           continue
         }
         if (result === 'saved')
@@ -533,7 +546,13 @@ export function createStandaloneControlBuildPort(
         if (attempts >= 8) return { kind: 'moved', operation: saved }
         expected = fresh.source
         await new Promise<void>((resolve) => setTimeout(resolve, delay))
-        delay = Math.min(delay * 2, 15_000)
+        delay = getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+          },
+          2,
+        )
       }
     },
   }
