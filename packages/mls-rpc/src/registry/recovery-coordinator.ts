@@ -53,6 +53,7 @@ import { encodeStoredValue, isStoredOpenFailure } from '../persistence-codec.js'
 import {
   GroupStateConflictError,
   GroupStateUncertainError,
+  GroupUnavailableError,
   RegistryResyncRefusedError,
 } from '../persistence-errors.js'
 import type { GroupPersistence, GroupTransaction } from '../persistence-types.js'
@@ -194,6 +195,8 @@ export function bindRegistryRecoveryCoordinator<TTx extends GroupTransaction>(pa
           const lifetime = await reads.lifetime()
           if (lifetime?.activeIncarnation !== report.key.incarnation)
             throw new GroupStateConflictError('App drain source moved')
+          if (lifetime.restorePending)
+            throw new GroupUnavailableError({ reason: 'restore-pending' })
           const manual =
             authorisationID === undefined
               ? null

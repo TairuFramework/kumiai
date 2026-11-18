@@ -20,6 +20,7 @@ import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createLedgerEntrySlot, createRegistryGroupMLS } from '../src/index.js'
 import { admissionExecutionOf } from '../src/registry/admission-configuration.js'
 import * as drainSourceModule from '../src/registry/drain-source.js'
+import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { recoveryTrustFor } from '../src/registry/trust.js'
@@ -1000,12 +1001,67 @@ test('ordinary startup readiness waits for peer creation', async () => {
     expect(ready).toBe(false)
     release.resolve()
     await owner.ready
-    expect(owner.peer()).toBeDefined()
+    expect(owner.peer()).not.toBeNull()
     expect(owner.installedKey()).toEqual(source)
   } finally {
     release.resolve()
     owner.dispose()
     await owner.drained()
+    await s.f.close()
+  }
+})
+
+test('source give-up rejects quarantine declared after the outer check', async () => {
+  const s = await setupLiveSwitch()
+  await s.f.corruptState(source, 'client-state')
+  const coordinator = registryRecoveryCoordinator(s.f.registry)
+  const original = coordinator.skipSourceDrain.bind(coordinator)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const held = vi.spyOn(coordinator, 'skipSourceDrain').mockImplementation(async (...args) => {
+    entered.resolve()
+    await release.promise
+    return await original(...args)
+  })
+  const owner = await s.start()
+  try {
+    await owner.ready
+    expect(owner.status().kind).toBe('pending-app-drain')
+    const skipping = owner.skipAppDrain({ unknownExtent: true }).then(
+      () => ({ kind: 'fulfilled' as const }),
+      (error: unknown) => ({ kind: 'rejected' as const, error }),
+    )
+    // Entering this method proves that skipAppDrain's outer lifetime check passed.
+    await entered.promise
+    const lifetime = await s.f.device.groups.load(source.groupID)
+    if (lifetime === null) throw new Error('Missing source lifetime')
+    expect(lifetime.restorePending).toBe(false)
+    const mutationID = crypto.randomUUID()
+    await s.f.device.groups.transition(
+      { groupID: source.groupID, mutationID, expected: lifetime },
+      async (stores) => {
+        await stores.lifetime.save({
+          ...lifetime,
+          revision: lifetime.revision + 1,
+          mutationID,
+          restorePending: true,
+        })
+      },
+    )
+    release.resolve()
+    expect(await skipping).toMatchObject({
+      kind: 'rejected',
+      error: { name: 'GroupUnavailableError', reason: 'restore-pending' },
+    })
+    const entry = entryCapability(s.f.device.groups)
+    if (entry === null) throw new Error('Missing entry')
+    expect(await entry.read(source.groupID, (reads) => reads.appDrainExemptions(1))).toEqual([])
+    expect(await owner.listAppDrainNotices()).toEqual([])
+  } finally {
+    release.resolve()
+    held.mockRestore()
+    owner.dispose()
+    await owner.drained().catch(() => {})
     await s.f.close()
   }
 })
