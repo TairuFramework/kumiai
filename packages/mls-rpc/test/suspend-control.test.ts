@@ -304,9 +304,20 @@ test.each(['remote', 'self-hint'] as const)(
       await vi.waitFor(() =>
         expect(
           outcome !== undefined ||
-            peer.appDrain()?.topics.some((topic) => topic.reason === 'storage-failed'),
+            peer
+              .appDrain()
+              ?.topics.some(
+                (topic) =>
+                  topic.reason === 'storage-failed' || topic.reason === 'source-unreadable',
+              ),
         ).toBe(true),
       )
+      expect(peer.appDrain()?.topics).toContainEqual(
+        expect.objectContaining({ reason: 'source-unreadable' }),
+      )
+      await expect(peer.skipAppDrain()).rejects.toMatchObject({
+        name: 'AppDrainUnknownExtentError',
+      })
       expect(outcome, 'unreadable frozen-epoch suffix is never proven').toBeUndefined()
       expect(delivered).toEqual([{ order: 1 }])
       expect(await running.mls().readEpoch()).toBe(1)

@@ -66,7 +66,7 @@ export function createRegistryRetirement(params: {
   failureSignal?: AbortSignal
 }): RegistryRetirement {
   const ledgersByAttempt = new WeakMap<RetirementAttempt, TeardownLedger>()
-  const sources = new Map<string, RetirementSource>()
+  const sources = new Map<string, Set<RetirementSource>>()
   const prepared = new Map<string, Set<() => Promise<void>>>()
   const id = (key: GroupKey) => JSON.stringify([key.groupID, key.incarnation])
   function assertAvailable(groupID: string): void {
@@ -75,12 +75,22 @@ export function createRegistryRetirement(params: {
     if (hold !== null) throw new RegistryRetiringError({ key: hold.key })
   }
   return {
-    obligatedProtocols: (key) => sources.get(id(key))?.obligatedProtocols?.() ?? null,
+    obligatedProtocols: (key) => {
+      const protocols = [...(sources.get(id(key)) ?? [])].map(
+        (source) => source.obligatedProtocols?.() ?? null,
+      )
+      return protocols.length === 0 || protocols.includes(null)
+        ? null
+        : [...new Set(protocols.flatMap((value) => value ?? []))]
+    },
     finish: (attempt) => ledgersByAttempt.get(attempt)?.finish() ?? Promise.resolve(),
     capture(key, source) {
-      sources.set(id(key), source)
+      const captures = sources.get(id(key)) ?? new Set<RetirementSource>()
+      sources.set(id(key), captures)
+      captures.add(source)
       return () => {
-        if (sources.get(id(key)) === source) sources.delete(id(key))
+        captures.delete(source)
+        if (captures.size === 0 && sources.get(id(key)) === captures) sources.delete(id(key))
       }
     },
     onPrepared(key, fn) {
@@ -111,16 +121,41 @@ export function createRegistryRetirement(params: {
         slot.hooks?.key.incarnation === key.incarnation
           ? slot.hooks.callbacks
           : new Set<() => Promise<void>>()
-      const source = sources.get(id(key))
+      const captures = [...(sources.get(id(key)) ?? [])]
+      // A second coordinator's cold build must not orphan another source build's cleanup.
+      const sourceLedgers = captures.map((source) => ({
+        source,
+        ledger: createTeardownLedger({
+          key,
+          buildToken: source.buildToken,
+          peer: source.peer,
+          stopOpening: source.stopOpening,
+          handoff: async () => {},
+          hooks: [],
+        }),
+      }))
       const asyncHandoff = async () => {
         await params.handoff(key)
         if (options?.reversible) await params.drainOpened(key)
       }
-      const stopOpening = source?.stopOpening ?? (() => {})
+      const stopOpening = () => {
+        for (const { source, ledger } of sourceLedgers)
+          void ledger.run(source.stopOpening).catch(() => {})
+      }
       const ledger = createTeardownLedger({
         key,
-        buildToken: source?.buildToken ?? {},
-        peer: source?.peer ?? null,
+        buildToken: captures[0]?.buildToken ?? {},
+        peer: {
+          async dispose() {
+            const results = await Promise.allSettled(
+              sourceLedgers.map(({ ledger }) => ledger.finish()),
+            )
+            const errors = results.flatMap((result) =>
+              result.status === 'rejected' ? [result.reason] : [],
+            )
+            if (errors.length > 0) throw new AggregateError(errors, 'Source builds failed to stop')
+          },
+        },
         stopOpening,
         handoff: asyncHandoff,
         hooks: [...hooks],
@@ -130,7 +165,9 @@ export function createRegistryRetirement(params: {
       function completed(): void {
         if (!ledger.done()) return
         params.ledgers.delete(cleanupLedger)
-        if (sources.get(id(key)) === source) sources.delete(id(key))
+        const registered = sources.get(id(key))
+        for (const source of captures) registered?.delete(source)
+        if (registered?.size === 0) sources.delete(id(key))
         if (committed && !released) {
           released = true
           params.finished(key)
@@ -166,7 +203,9 @@ export function createRegistryRetirement(params: {
       const attempt: RetirementAttempt = {
         generation,
         settle,
-        close: (transition) => source?.close?.(transition),
+        close: (transition) => {
+          for (const source of captures) source.close?.(transition)
+        },
         async prepare() {
           await params.drain(key.groupID)
           const result = await params.prepare(key)

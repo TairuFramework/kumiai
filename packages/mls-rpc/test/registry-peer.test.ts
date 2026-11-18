@@ -929,10 +929,10 @@ describe('registry peer recovery coordination', () => {
         }),
       )
       expect(owner.installedKey()).toEqual(source)
-      expect(s.created).toEqual([])
+      expect(s.created.map(({ key }) => key)).toEqual([source])
       release.resolve()
       await owner.ready
-      expect(owner.installedKey()).toEqual(destination)
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), { timeout: 10000 })
       const events = await capability.read(groupID, (reads) => reads.events(1))
       expect(events).toContainEqual(
         expect.objectContaining({
@@ -968,7 +968,7 @@ describe('registry peer recovery coordination', () => {
       const retirement = vi.spyOn(registryRetirement(s.f.registry), 'beginRetirement')
       owner = await s.start()
       await owner.ready
-      expect(inspection).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(inspection).toHaveBeenCalledTimes(1))
       expect(confirmation).not.toHaveBeenCalled()
       expect(retirement).not.toHaveBeenCalled()
       expect(await s.f.inspectRows()).toEqual(before)
@@ -982,7 +982,7 @@ describe('registry peer recovery coordination', () => {
     }
   })
 
-  test('cold opened work blocks switching without starting an old peer', async () => {
+  test('cold opened work blocks switching through the suspended source peer', async () => {
     const release = deferred<void>()
     const delivered: Array<PendingAppFrame> = []
     const s = await setup(true, async (record) => {
@@ -1029,16 +1029,17 @@ describe('registry peer recovery coordination', () => {
           pending: 2,
         }),
       )
-      expect(owner.peer()).toBeNull()
-      expect(s.created).toEqual([])
+      expect(owner.peer()).not.toBeNull()
+      expect(s.created.map(({ key }) => key)).toEqual([source])
       expect(access).not.toHaveBeenCalled()
-      expect(ready).toBe(false)
+      await owner.ready
+      expect(ready).toBe(true)
       expect(owner.installedKey()).toEqual(source)
       release.resolve()
       await owner.ready
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), { timeout: 10000 })
       expect(delivered).toEqual(records)
-      expect(owner.installedKey()).toEqual(destination)
-      expect(s.created.map(({ key }) => key)).toEqual([destination])
+      expect(s.created.map(({ key }) => key)).toEqual([source, destination])
       expect(owner.status()).toEqual({ kind: 'running' })
     } finally {
       release.resolve()
@@ -1374,7 +1375,9 @@ describe('registry peer recovery coordination', () => {
             ).rejects.toThrow('held')
         } else {
           await owner.ready
-          expect(owner.installedKey()).toEqual(destination)
+          await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), {
+            timeout: 10000,
+          })
           const old = await s.f.device.groups.ports(source).control.load()
           expect(old.rejoin?.stage).toBe('adopted')
           expect(old.controlHold).toBeNull()
@@ -1463,16 +1466,16 @@ describe('registry peer recovery coordination', () => {
     },
   )
 
-  test('resumes a saved confirmed switch before source peer work', async () => {
+  test('resumes a saved confirmed switch through a suspended source peer', async () => {
     const s = await setup()
     let owner: api.RegistryPeer | undefined
     try {
       expect(api.createRegistryPeer).toBeTypeOf('function')
       owner = await s.start()
       await owner.ready
-      expect(owner.installedKey()).toEqual(destination)
-      expect(s.created.map(({ key }) => key)).toEqual([destination])
-      expect(s.created[0]?.options).toMatchObject({
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), { timeout: 10000 })
+      expect(s.created.map(({ key }) => key)).toEqual([source, destination])
+      expect(s.created[1]?.options).toMatchObject({
         recoveryOnly: false,
         continuation: { source, destination },
         recoveryCompletion: expect.any(Function),
@@ -1498,6 +1501,7 @@ describe('registry peer recovery coordination', () => {
       })
       owner = await s.start()
       await owner.ready
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination))
       const record = (await s.f.device.groups.ports(source).control.load()).rejoin
       expect(record).toMatchObject({ stage: 'adopted', switchMutationID: expect.any(String) })
       expect(owner.installedKey()).toEqual(destination)
@@ -1715,6 +1719,7 @@ describe('registry peer recovery coordination', () => {
       const calls = vi.spyOn(s.f.registry, 'switchIncarnation')
       owner = await s.start()
       await owner.ready
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination))
       expect(calls).toHaveBeenCalledTimes(2)
       expect(calls.mock.calls.map(([, input]) => input.write.mutationID)).toEqual([
         s.recovery.record.switchMutationID,
@@ -1751,8 +1756,10 @@ describe('registry peer recovery coordination', () => {
         })
         owner = await s.start()
         await owner.ready
-        expect(owner.installedKey()).toEqual(destination)
-        expect(s.created.map(({ key }) => key)).toEqual([destination])
+        await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), {
+          timeout: 10000,
+        })
+        expect(s.created.map(({ key }) => key)).toEqual([source, destination])
         expect((await s.f.device.groups.ports(source).control.load()).rejoin).toMatchObject({
           stage: 'adopted',
           switchMutationID: s.recovery.record.switchMutationID,
@@ -1771,6 +1778,7 @@ describe('registry peer recovery coordination', () => {
     try {
       owner = await s.start()
       await owner.ready
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination))
       owner.dispose()
       await owner.drained()
       owner = undefined
@@ -1879,12 +1887,13 @@ describe('registry peer recovery coordination', () => {
         owner = await s.start()
         await fault.rejected
         await proof.started
-        expect(s.created).toEqual([])
+        expect(s.created.map(({ key }) => key)).toEqual([source])
         expect(owner.installedKey()).toEqual(source)
         await fault.finish(outcome)
         proof.release()
         await owner.ready
-        expect(s.created.map(({ key }) => key)).toEqual([destination])
+        await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination))
+        expect(s.created.map(({ key }) => key)).toEqual([source, destination])
       } finally {
         await fault.finish(outcome)
         proof.release()
@@ -2234,6 +2243,7 @@ describe('registry peer recovery coordination', () => {
         if (adopted) {
           const owner = await s.start()
           await owner.ready
+          await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination))
           owner.dispose()
           await owner.drained()
         }
@@ -2510,6 +2520,7 @@ describe('registry peer recovery coordination', () => {
         await entered.promise
         await vi.advanceTimersByTimeAsync(5_000)
         await switchOwner.ready
+        await vi.waitFor(() => expect(switchOwner?.installedKey()).toEqual(destination))
         expect((await s.f.registry.access(groupID)).key).toEqual(destination)
         expect(switchOwner.status()).toMatchObject({ kind: 'running' })
         expect(calls).toHaveBeenCalledTimes(1)
@@ -2645,7 +2656,7 @@ describe('registry peer recovery coordination', () => {
         .mockRejectedValueOnce(new TypeError('Temporary provider failure'))
       owner = await s.start()
       await owner.ready
-      expect(owner.installedKey()).toEqual(destination)
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), { timeout: 10000 })
       expect(resolve.mock.calls.every(([, id]) => id === s.recovery.record.switchMutationID)).toBe(
         true,
       )
@@ -2900,7 +2911,9 @@ describe('registry peer recovery coordination', () => {
         const resolve = vi.spyOn(registryRecoveryCoordinator(s.f.registry), 'resolveRecoverySwitch')
         owner = await s.start()
         await owner.ready
-        expect(owner.installedKey()).toEqual(destination)
+        await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), {
+          timeout: 10000,
+        })
         expect(resolve.mock.calls.length).toBeGreaterThanOrEqual(2)
         expect((await s.f.device.groups.ports(source).control.load()).rejoin).toMatchObject({
           stage: 'adopted',
@@ -3041,9 +3054,10 @@ test('registry peer forwards the canonical completion for its requested key', as
   const owner = await s.start()
   try {
     await owner.ready
-    const requested = s.created[0]?.key
+    await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination))
+    const requested = s.created.at(-1)?.key
     if (requested === undefined) throw new Error('Missing peer creation')
-    const options = s.created[0]?.options
+    const options = s.created.at(-1)?.options
     const completion = api.createHandlerCompletion({
       persistence: s.f.device.groups,
       key: requested,
@@ -3132,8 +3146,10 @@ describe.each(sourceReplayModes)('$mode / $context ownership context', (mode) =>
           expect(decode, 'live replay decodes its real candidate').toHaveBeenCalled()
           expect(auth, 'live replay authenticates its real candidate').toHaveBeenCalled()
           expect(restore, 'live replay restores its real candidate').toHaveBeenCalled()
-          expect(owner.installedKey()).toEqual(destination)
-          expect(s.created.map(({ key }) => key)).toEqual([destination])
+          await vi.waitFor(() => expect(owner?.installedKey()).toEqual(destination), {
+            timeout: 10000,
+          })
+          expect(s.created.map(({ key }) => key)).toEqual([source, destination])
         }
       } finally {
         release.resolve()

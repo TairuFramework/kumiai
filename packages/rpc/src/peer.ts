@@ -938,9 +938,11 @@ export function createGroupPeerWithControlWalk<
       .catch((error: unknown) => reportDrainNoticeFailure('App drain notice replay failed', error))
   }
   const checkpointHolds = createCheckpointHolds()
+  let sourceOwedUncertified = false
   let sourceDrainTransition: string | undefined
   const drainCoordinator = createDrainCoordinator({
     frozenEpoch: suspendControl ? () => appliedEpoch : undefined,
+    unreadableSource: () => sourceOwedUncertified,
     mux,
     key: completion.key,
     durableClock,
@@ -7166,6 +7168,18 @@ export function createGroupPeerWithControlWalk<
         const stopAuthority = drainCoordinator.onAuthorityChanged(() => changed.resolve())
         sourceDrainWaiters.add(changed.resolve)
         try {
+          if (suspendControl && params.appOutbox !== undefined) {
+            sourceOwedUncertified = false
+            for (const entry of await params.appOutbox.list()) {
+              if (
+                entry.lastAttempt !== null &&
+                (await params.appOutbox.loadSettlement(entry.seq)) === null
+              ) {
+                sourceOwedUncertified = true
+                break
+              }
+            }
+          }
           const token = evictionAdmission.admit(report)
           if (token !== null) {
             if (token.basis === 'exemption') {

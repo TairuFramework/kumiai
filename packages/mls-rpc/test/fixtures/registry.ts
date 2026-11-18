@@ -340,6 +340,19 @@ export function registryFixtureMutateAppCursor(
   return mutate(...args)
 }
 
+const stateRepairers = new WeakMap<
+  RegistryFixtureBase,
+  (key: GroupKey, record: GroupStateRecord) => Promise<void>
+>()
+export async function registryFixtureRepairState(
+  fixture: RegistryFixtureBase,
+  key: GroupKey,
+  record: GroupStateRecord,
+): Promise<void> {
+  const repair = stateRepairers.get(fixture)
+  if (repair === undefined) throw new Error('Missing fixture state repair')
+  await repair(key, record)
+}
 const stateVersionBumpers = new WeakMap<RegistryFixtureBase, (key: GroupKey) => Promise<void>>()
 export function registryFixtureBumpStateVersion(
   fixture: RegistryFixtureBase,
@@ -1068,6 +1081,12 @@ async function assemble(
   sourceDiagnostics.set(fixture, storage)
   markerWriters.set(fixture, storage.forceOwnerMarker)
   rowRemovers.set(fixture, storage.deleteCommittedRow)
+  stateRepairers.set(fixture, async (target, record) => {
+    const location = { ...target, namespace: 'state', recordID: 'current' }
+    const codec = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(98) })
+    const bytes = await sealRecord(codec, location, record)
+    await storage.mutateStoredRecord('state', physicalRecordKey(location), () => bytes)
+  })
   stateVersionBumpers.set(fixture, async (key) => {
     const location = { ...key, namespace: 'state', recordID: 'current' }
     const codec = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(98) })

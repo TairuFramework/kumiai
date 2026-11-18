@@ -40,7 +40,7 @@ import {
   removalLifecycle,
   sourceDrainAdmission,
 } from '@kumiai/rpc'
-import { defer } from '@sozai/async'
+import { defer, sleep } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import { createAutoRotationScheduler } from './auto-rotation.js'
@@ -84,7 +84,7 @@ import {
   readRetainedTrust,
   registrySafety,
 } from './registry/safety.js'
-import { registrySourceExecutor } from './registry/source-executor.js'
+import { captureSourceBinding, registrySourceExecutor } from './registry/source-executor.js'
 import { automaticRegistrySwitches, recoveryCandidateStaged } from './registry/switch.js'
 import { createRecoverySwitchFactory, toRegistrySwitchWrite } from './registry/switch-write.js'
 import type { GroupHandleRegistry, RegistryRecoverySource } from './registry/types.js'
@@ -524,7 +524,10 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     key.groupID,
     () => {},
     () => {
-      if (!disposed) void track(refreshCondition()).catch(() => {})
+      if (!disposed) {
+        for (const wake of switchDrainWaiters) wake()
+        void track(refreshCondition()).catch(() => {})
+      }
     },
   )
   let recoveryAttempt: Pick<CapturedRejoinRecord, 'id' | 'trigger'> | undefined
@@ -739,7 +742,17 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       const continuation = await params.continuation.loadRecoveryContinuation(requested)
       if (disposed || generation !== retirementGeneration) return
       const admission = mls.sendAdmission()
-      // TODO Task 25: validate coldSource.confirmed against the stored control.rejoin.
+      if (coldSource !== undefined) {
+        const saved = await capability.entry.read(requested.groupID, (reads) =>
+          reads.control(requested.incarnation),
+        )
+        if (
+          coldSource.confirmed.stage !== 'confirmed' ||
+          !sameStoredValue(coldSource.confirmed.source.key, requested) ||
+          !sameStoredValue(saved.rejoin, coldSource.confirmed)
+        )
+          throw new GroupStateConflictError('Cold source confirmation moved')
+      }
       const recoveryOnly =
         coldSource === undefined &&
         (manualSource ||
@@ -909,16 +922,22 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     key = { ...requested }
     current = peer
     stoppedAppDrain = null
-    switchDrain = null
-    switchReport = null
-    coordinatorDraining = false
+    if (coldSource === undefined) {
+      switchDrain = null
+      switchReport = null
+      coordinatorDraining = false
+    }
     token.expectedClosure = null
     // Explicit manual installation consumes the previous run's coordinator failure.
     if (manualInstallation) failure = null
     // Only installation releases the previous lane's status, including synchronous factory notices.
     status = statusAfterWrite(
       status,
-      token.ended === undefined ? { kind: 'running' } : { kind: 'receive-ended', ...token.ended },
+      token.ended === undefined
+        ? coldSource !== undefined && switchDrain !== null
+          ? switchDrain
+          : { kind: 'running' }
+        : { kind: 'receive-ended', ...token.ended },
       true,
       manualInstallation,
     )
@@ -937,8 +956,10 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     switchDrain = {
       kind: 'pending-app-drain',
       ...report,
-      reason: 'fence-retry',
-      topics: [],
+      topics: (current?.appDrain()?.topics ?? []).map((topic) => ({
+        ...topic,
+        reason: 'fence-retry',
+      })),
       attempts: switchRetries,
       nextRetryAt: null,
       lastError: error,
@@ -1002,7 +1023,7 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
       }
       const execution: AdmissionExecution = {}
       execution.drainSource = async (report, unreadable) => {
-        const peer = current
+        const generation = manualGeneration
         switchReport = report
         activeReport = report
         if (switchRetryTransition !== report.transition) {
@@ -1010,18 +1031,34 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           switchRetries = 0
         }
         coordinatorDraining = false
-        // Task 25 owns readable cold-source drainage before this restart path can admit coverage.
-        if (peer === null && !unreadable && record.authorisationID == null) return
         switchDrain = {
           kind: 'pending-app-drain',
           ...report,
-          ...(unreadable ? { reason: 'source-unreadable' as const } : {}),
+          ...(unreadable ? { lastError: new Error('source-unreadable') } : {}),
           topics: [],
           attempts: switchRetries,
           nextRetryAt: null,
         }
         status = statusAfterWrite(status, switchDrain)
-        const generation = manualGeneration
+        sourceDrainInitialised.resolve()
+        if (current === null && !unreadable && record.authorisationID == null) {
+          const pendingDrain = switchDrain
+          coordinatorDraining = true
+          await ready
+          if (disposed || preparingManual || generation !== manualGeneration)
+            throw new EvictionRefused(report)
+          await start(report.key, false, { confirmed: record })
+          if (disposed || preparingManual || generation !== manualGeneration)
+            throw new EvictionRefused(report)
+          switchReport = report
+          switchDrain = pendingDrain
+          status = statusAfterWrite(status, pendingDrain)
+          await (current as Peer | null)?.replay()
+          if (disposed || preparingManual || generation !== manualGeneration)
+            throw new EvictionRefused(report)
+          coordinatorDraining = false
+        }
+        const peer = current
         if (peer === null || unreadable || record.authorisationID != null) {
           coordinatorDraining = true
           if (record.authorisationID != null)
@@ -1030,6 +1067,8 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
               { unknownExtent: true },
               record.authorisationID,
             )
+          let readabilityBackoff = 100
+          let readabilityAttempts = 0
           for (;;) {
             const changed = defer<void>()
             switchDrainWaiters.add(changed.resolve)
@@ -1052,8 +1091,28 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
                 break
               }
               sourceDrainInitialised.resolve()
-              // TODO Task 25: wake this wait when the source becomes readable again.
-              await changed.promise
+              if (switchDrain !== null) {
+                switchDrain = {
+                  ...switchDrain,
+                  attempts: ++readabilityAttempts,
+                  nextRetryAt: Date.now() + readabilityBackoff,
+                }
+                status = statusAfterWrite(status, switchDrain)
+              }
+              const polling = new AbortController()
+              try {
+                await Promise.race([changed.promise, sleep(readabilityBackoff, polling.signal)])
+              } finally {
+                polling.abort()
+              }
+              readabilityBackoff = Math.min(readabilityBackoff * 2, 15_000)
+              if (record.authorisationID == null) {
+                const readable = await registry.access(report.key.groupID).then(
+                  () => true,
+                  () => false,
+                )
+                if (readable) throw new EvictionRefused(report)
+              }
             } finally {
               switchDrainWaiters.delete(changed.resolve)
             }
@@ -1247,13 +1306,53 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
         if (!('format' in record) || (record.stage !== 'confirmed' && record.stage !== 'adopted'))
           throw new GroupStateConflictError('Recovery record is not resumable')
         if (record.stage === 'confirmed' && record.switchMutationID === null) {
-          const source = await registry.recoverySource(key.groupID)
-          if (!sameStoredValue(source.key, key))
+          const lifetime = await capability.entry.read(key.groupID, (reads) => reads.lifetime())
+          if (lifetime?.activeIncarnation !== key.incarnation)
             throw new GroupStateConflictError('Recovery source moved')
           await coordinator.assignSwitchID(record)
           continue
         }
         switchBlock = await capability.switchBlocked(key)
+        const changed = defer<void>()
+        switchDrainWaiters.add(changed.resolve)
+        try {
+          const lifetime = await capability.entry.read(key.groupID, (reads) => reads.lifetime())
+          if (lifetime?.restorePending) {
+            const trust = await capability.entry.read(key.groupID, (reads) =>
+              readRetainedTrust(reads, key),
+            )
+            // Give-up waives app coverage, never the independent restore quarantine.
+            const report: EvictionReport = {
+              key: { ...key },
+              lifecycleGeneration: captureSourceBinding(
+                registrySourceExecutor(registry).executor,
+                key,
+              ).generation,
+              transition: record.switchMutationID ?? record.id,
+              path: 'replacement',
+              fromEpoch: trust.installed.epoch,
+              toEpoch: record.epochAfter,
+              evicted: [trust.installed.epoch],
+              removal: false,
+            }
+            switchReport = report
+            coordinatorDraining = true
+            switchDrain = {
+              kind: 'pending-app-drain',
+              ...report,
+              topics: [],
+              attempts: 0,
+              nextRetryAt: null,
+              lastError: new Error('source-unreadable'),
+            }
+            status = statusAfterWrite(status, switchDrain)
+            sourceDrainInitialised.resolve()
+            await changed.promise
+            continue
+          }
+        } finally {
+          switchDrainWaiters.delete(changed.resolve)
+        }
         const resolved = await coordinator.resolveRecoverySwitch(record)
         if (disposed || generation !== manualGeneration) return
         if (resolved.kind === 'committed') {
@@ -1456,7 +1555,18 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
   }
   giveUps.set(key.groupID, giveUpSuccessor)
   const unbindManual = bindRegistryManualRunner(registry, key.groupID, activateManual)
-  const initialResume = track(registry.start().then(resume))
+  const initialResume = track(
+    registry
+      .start()
+      .catch(async (error: unknown) => {
+        if (!(error instanceof GroupUnavailableError) || error.reason !== 'restore-pending')
+          throw error
+        const saved = await coordinator.readRecoveryRecord(key).catch(() => null)
+        if (saved?.stage !== 'confirmed') throw error
+        // Read-only drain status remains available while device quarantine forbids source work.
+      })
+      .then(resume),
+  )
   const ready = track(Promise.race([initialResume, sourceDrainInitialised.promise]))
   void ready.catch(() => {})
   void initialResume.catch((error: unknown) => {

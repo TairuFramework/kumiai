@@ -102,3 +102,5 @@ Expose explicit source-unreadable and fence-retry detail reasons, and wake parke
 Allow ordinary source peers to start with control suspended, preserving confirmed recovery records, app subscriptions and staged delivery. Refuse new control and app work while retaining the shared checkpoint and settlement wire allowlist.
 
 Export `quiesceAllowsWire` so registry quiesce and suspended peers share the wire allowlist. Suspended peers refuse `dropAppFrame`; use durable `skipAppDrain` give-up for blocked source drainage. Frozen app pulls preserve unreadable future frames and let certified outbox work settle without new publication.
+
+Keep drain reasons on topic details. Suspended source drains report unreadable extent for frozen future epochs and uncertified owed publications, requiring explicit unknown-extent give-up.

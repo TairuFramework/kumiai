@@ -190,6 +190,18 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
                 }
                 let opened: Awaited<ReturnType<GroupHandle['decryptStaged']>>
                 try {
+                  // Sender data is authenticated by applied MLS keys, unlike the hub's sender hint.
+                  const sender = await scope.call(() => handle.readSenderData(ciphertext))
+                  scope.assertLive()
+                  const ownLeaf = Number(handle.state.privatePath.leafIndex)
+                  const receiver =
+                    epoch === handleEpoch
+                      ? handle.state
+                      : handle.state.historicalReceiverData.get(messageEpoch)
+                  const ownGeneration =
+                    receiver?.secretTree.leafNodes[ownLeaf * 2]?.application.generation ?? 0
+                  if (sender?.leaf === ownLeaf && sender.generation < ownGeneration)
+                    return refuse('duplicate')
                   opened = await scope.call(() =>
                     handle.decryptStaged({
                       message: ciphertext,

@@ -361,7 +361,10 @@ test('unreadable source waits for unknownExtent skip without an installed peer',
     await vi.waitFor(() =>
       expect(owner.appDrain() !== null || owner.status().kind === 'failed').toBe(true),
     )
-    expect(owner.status()).toMatchObject({ kind: 'pending-app-drain', reason: 'source-unreadable' })
+    expect(owner.status()).toMatchObject({
+      kind: 'pending-app-drain',
+      lastError: { message: 'source-unreadable' },
+    })
     let initialised = false
     void owner.ready.then(() => {
       initialised = true
@@ -713,18 +716,25 @@ test.each(['metadata', 'durable'] as const)(
       await vi.waitFor(() =>
         expect(failures.length > 0 || owner.installedKey().incarnation === 2).toBe(true),
       )
-      expect(owner.peer() === null, 'no destination peer before the refused attempt').toBe(true)
+      expect(
+        s.created.filter(({ key }) => key.incarnation === 2),
+        'no destination peer before the refused attempt',
+      ).toEqual([])
+      expect(s.created[0]?.options).toMatchObject({
+        coldSource: { confirmed: s.recovery.record },
+        suspendControl: true,
+      })
       expect(owner.installedKey(), 'a readable restart cannot absorb a foreign write').toEqual(
         source,
       )
       expect(failures[0]).toMatchObject({
-        phase1: route === 'durable',
-        preparations: route === 'metadata' ? 0 : 1,
+        phase1: true,
+        preparations: 1,
         id: s.recovery.record.switchMutationID,
       })
       retry.resolve()
       await owner.ready
-      expect(owner.installedKey()).toEqual(destination)
+      await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination))
     } finally {
       retry.resolve()
       quiesce.mockRestore()
@@ -864,7 +874,13 @@ test('coordinator retry detail follows the actual attempt count and resume backo
     .spyOn(globalThis, 'setTimeout')
     .mockImplementation((callback, delay, ...args) => {
       const detail = owner.appDrain()
-      if ((delay === 100 || delay === 200) && detail?.lastError !== undefined) {
+      if (
+        (delay === 100 || delay === 200) &&
+        detail?.lastError instanceof Error &&
+        detail.lastError.name === 'EvictionRefused' &&
+        detail.attempts > 0 &&
+        detail.nextRetryAt === now + delay
+      ) {
         snapshots.push({ delay, detail })
         if (snapshots.length === 2)
           return schedule(() => {

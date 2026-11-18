@@ -47,3 +47,5 @@ Require exact root write-version increments and transaction-scoped outcomes acro
 Registry fixture `onRetirePrepared` observes switch preparation after the publication drain and before submission.
 
 Require seed-replace and delete to co-write durable source give-up notices, preserve hook vetoes, and roll back on storage failure.
+
+Match the public drain status to per-topic reasons, without a separate top-level reason field.

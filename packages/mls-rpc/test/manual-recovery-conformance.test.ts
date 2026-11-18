@@ -1403,7 +1403,7 @@ test('manual switch proof fences destination peers and resolves the saved switch
     expect(owner.installedKey()).toEqual(key)
     await fault.finish('commit')
     await owner.ready
-    expect(owner.installedKey()).toEqual({ ...key, incarnation: 2 })
+    await vi.waitFor(() => expect(owner?.installedKey()).toEqual({ ...key, incarnation: 2 }))
     expect(started.created).toHaveLength(1)
     expect(await fixture.device.groups.ports(key).control.load()).toMatchObject({
       rejoin: sourceBefore.rejoin,
@@ -2089,7 +2089,7 @@ test.each(['successor only', 'superseded resync'] as const)(
       owner = started.owner
       await owner.ready
       expect(owner.status().kind).not.toBe('failed')
-      expect(owner.installedKey()).toEqual({ ...key, incarnation: 2 })
+      await vi.waitFor(() => expect(owner?.installedKey()).toEqual({ ...key, incarnation: 2 }))
       const outcomes = await api.listRetiredOutcomes({ persistence: fixture.device.groups, key })
       expect(outcomes).toEqual(
         abandonedID === undefined

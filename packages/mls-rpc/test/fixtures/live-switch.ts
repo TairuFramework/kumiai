@@ -159,6 +159,7 @@ export async function setupLiveSwitch(
     recovery,
     responder,
     responderIdentity,
+    own,
     created,
     start,
     continuation,

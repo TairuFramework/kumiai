@@ -44,7 +44,7 @@ import type {
 } from '@kumiai/rpc-conformance'
 import { toB64 } from '@sozai/codec'
 import { decode, mlsMessageDecoder } from 'ts-mls'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../../src/access.js'
 import { createRegistryAppPublication } from '../../src/app-publication.js'
@@ -2226,6 +2226,18 @@ export async function createSourceAuthorityFixture(
         case 'peerStart':
         case 'peerReplay': {
           const owner = await startPeer()
+          if (alias === 'peerReplay') {
+            const source = preparedRecovery?.record.source.key
+            if (source === undefined) throw new Error('Missing confirmed replay source')
+            await vi.waitFor(
+              () =>
+                expect(owner.installedKey()).toEqual({
+                  ...source,
+                  incarnation: source.incarnation + 1,
+                }),
+              { timeout: 10000 },
+            )
+          }
           lastResult = owner.status()
           await flushReady()
           break

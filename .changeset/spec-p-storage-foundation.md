@@ -224,6 +224,12 @@ Route skips without an installed peer through the switch coordinator, requiring 
 
 Resolve registry readiness while an unreadable source awaits explicit give-up. Manual recovery carries its source-scope give-up authority through held source crypto.
 
-Unreadable sources stay `pending-app-drain` with reason `source-unreadable` until the host calls `skipAppDrain({ unknownExtent: true })`.
+Unreadable sources stay `pending-app-drain` until ordinary readability returns or the host calls `skipAppDrain({ unknownExtent: true })`. Known topics report `source-unreadable`. Without known topics, `lastError` identifies the unreadable source.
 
 Add cold-source peer options that preserve confirmed recovery records and start the source with control suspended and recovery-only mode disabled. Keep automatic rotation stopped during suspended source startup.
+
+Drain readable cold sources through factory-created suspended peers before retirement. Validate the exact stored confirmation, authenticate retained self frames from MLS sender data, and resolve readiness before switch completion. Unreadable sources retry ordinary readability checks. Restore quarantine remains an independent guard.
+
+Classify only consumed own application generations as authenticated duplicates. Preserve staging of unconsumed own generations and pending drainage throughout cold initialisation.
+
+Keep coordinator-owned give-up decisions available while a cold source is still initialising.

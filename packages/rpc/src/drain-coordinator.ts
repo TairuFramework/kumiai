@@ -21,7 +21,6 @@ import type { OpenOnceInventory } from './open-once.js'
 
 export type PendingAppDrain = {
   kind: 'pending-app-drain'
-  reason?: 'source-unreadable' | 'fence-retry'
   key: EvictionReport['key']
   transition: string
   path: EvictionReport['path']
@@ -75,6 +74,7 @@ type Progress = {
 }
 export function createDrainCoordinator(params: {
   frozenEpoch?: () => number
+  unreadableSource?: () => boolean
   mux: HubMux
   key?: EvictionReport['key']
   lane: Pick<AppLane, 'retentionDrain' | 'heldFrames'>
@@ -441,6 +441,16 @@ export function createDrainCoordinator(params: {
       }
     }
   }
+  const unreadableExtent = (obligation: ReturnType<typeof set.open>[number]) => {
+    const frozen = params.frozenEpoch?.()
+    return (
+      frozen !== undefined &&
+      [...obligation.occurrences.values()].some((occurrence) => {
+        const epoch = crypto.frameEpoch(occurrence.bytes)
+        return epoch !== null && epoch > frozen
+      })
+    )
+  }
   const covered = () => [...progress.values()].every((item) => item.complete)
   const settleExemptions = () => {
     applyExemptions()
@@ -602,7 +612,8 @@ export function createDrainCoordinator(params: {
           item.frontier = result.frontier
           madeProgress ||= result.frontier !== frontier
         }
-        if (view.authority() === 'unreadable') item.reason = 'source-unreadable'
+        if (view.authority() === 'unreadable' || unreadableExtent(obligation))
+          item.reason = 'source-unreadable'
         else if (result.kind === 'settled') {
           item.complete = true
           reservation.releaseObligation(obligation)
@@ -613,6 +624,10 @@ export function createDrainCoordinator(params: {
         } else item.reason = result.reason === 'busy' ? 'fetch-capacity' : result.reason
       }
       if (view.authority() === 'unreadable' && set.open().length > 0) {
+        reason('source-unreadable')
+        return
+      }
+      if (params.unreadableSource?.()) {
         reason('source-unreadable')
         return
       }
@@ -653,7 +668,11 @@ export function createDrainCoordinator(params: {
         reason('observation-lost')
         return null
       }
-      if (!exemption && view.authority() === 'unreadable' && set.open().length > 0) {
+      if (
+        !exemption &&
+        (params.unreadableSource?.() ||
+          (view.authority() === 'unreadable' && set.open().length > 0))
+      ) {
         reason('source-unreadable')
         return null
       }
@@ -855,7 +874,10 @@ export function createDrainCoordinator(params: {
         applyExemptions()
         const open = set
           .open()
-          .filter((obligation) => !progress.get(obligationKey(obligation))?.complete)
+          .filter(
+            (obligation) =>
+              params.unreadableSource?.() || !progress.get(obligationKey(obligation))?.complete,
+          )
         if (
           options.topics?.some(
             (topic) =>
@@ -874,12 +896,22 @@ export function createDrainCoordinator(params: {
           (obligation) =>
             options.topics === undefined || options.topics.includes(obligation.topicID),
         )
-        if (targeted.length === 0) return
+        if (targeted.length === 0) {
+          if (params.unreadableSource?.() && options.topics === undefined) {
+            if (!options.unknownExtent) throw new AppDrainUnknownExtentError()
+            await writeExemption({ kind: 'source', key: { ...current.key } }, cause)
+            settleExemptions()
+          }
+          return
+        }
         if (
           !options.unknownExtent &&
           (!observing() ||
+            params.unreadableSource?.() ||
             targeted.some(
-              (obligation) => progress.get(obligationKey(obligation))?.targetHead == null,
+              (obligation) =>
+                unreadableExtent(obligation) ||
+                progress.get(obligationKey(obligation))?.targetHead == null,
             ))
         )
           throw new AppDrainUnknownExtentError()
