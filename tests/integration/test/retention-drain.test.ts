@@ -176,6 +176,9 @@ test('HTTP app-fetch pause holds eviction visibly, then resumes delivery without
     },
     { timeout },
   )
+  // Handler observation precedes the completion write that prevents replay after reconstruction.
+  const pending = (await bob.registry.access(groupID)).pending
+  await vi.waitFor(async () => expect(await pending.list()).toEqual([]), { timeout })
   const deliveredBeforeRestart = bob.received(groupID).map(({ id }) => id)
   await bob.dispose()
   bob = await s.member('bob', bob)

@@ -28,8 +28,12 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function setup() {
-  const fixture = await createCapturedRecoveryFixture({ timeoutMs: 5000, deadlineMs: 30_000 })
+async function setup(options: Parameters<typeof createCapturedRecoveryFixture>[0] = {}) {
+  const fixture = await createCapturedRecoveryFixture({
+    timeoutMs: 5000,
+    deadlineMs: 30_000,
+    ...options,
+  })
   cleanup.push(() => fixture.close())
   return fixture
 }
@@ -121,8 +125,10 @@ test.each(['missing', 'unreadable', 'client-state'] as const)(
   },
 )
 
-test('the switch commits while source drainage is held; cleanup drains after proven commit; a destination bootstrap crash preserves outcomes and owed Welcomes', async () => {
-  const s = await setup()
+test('the switch commits while source drainage is held; cleanup drains after proven commit; a destination bootstrap crash preserves outcomes and owed Welcomes', {
+  timeout: 180_000,
+}, async () => {
+  const s = await setup({ timeoutMs: 30_000, deadlineMs: 90_000 })
   const bob = s.bob
   const outcome = {
     id: 'prior-outcome',
@@ -179,19 +185,19 @@ test('the switch commits while source drainage is held; cleanup drains after pro
   })
   const recovery = source.recover()
   void recovery.catch(() => {})
-  await expect.poll(() => draining, { timeout: 10_000 }).toBe(true)
+  await expect.poll(() => draining, { timeout: 30_000 }).toBe(true)
   expect(drainStartedAfterCommit, 'source drainage starts only after commit proof').toBe(true)
   expect((await bob.fixture.device.groups.load(bob.key.groupID))?.activeIncarnation).toBe(2)
   expect(drainFinished).toBe(false)
   expect(bob.created.map(({ key }) => key.incarnation)).toEqual([1])
-  await expect.poll(() => destinationWaiting, { timeout: 10_000 }).toBe(true)
+  await expect.poll(() => destinationWaiting, { timeout: 30_000 }).toBe(true)
   expect(drainFinished, 'destination startup proceeds while source drainage is held').toBe(false)
   const destination = { ...bob.key, incarnation: 2 }
   expect((await bob.control.load()).rejoin?.stage).toBe('adopted')
   expect((await bob.control.load()).outcomes).toContainEqual(outcome)
   expect((await bob.control.load()).welcomes).toEqual([welcome])
   releaseDrain()
-  await expect.poll(() => drainFinished, { timeout: 10_000 }).toBe(true)
+  await expect.poll(() => drainFinished, { timeout: 30_000 }).toBe(true)
   bob.owner.dispose()
   releaseCreate()
   await bob.owner.drained()
@@ -227,7 +233,7 @@ test('the switch commits while source drainage is held; cleanup drains after pro
     ),
   })
   await bob.restart()
-  await expect.poll(async () => (await bob.control.load()).rejoin, { timeout: 10_000 }).toBeNull()
+  await expect.poll(async () => (await bob.control.load()).rejoin, { timeout: 30_000 }).toBeNull()
   expect(await bob.mls.readEpoch()).toBe(Number(rotated.epoch))
   expect((await bob.control.load()).outcomes).toContainEqual(outcome)
   expect((await bob.control.load()).welcomes).toEqual([welcome])

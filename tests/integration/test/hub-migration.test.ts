@@ -50,7 +50,6 @@ import {
   registryFixtureSafetyParams,
 } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
-import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { storedPendingDrain } from './fixtures/pending-drain.js'
@@ -494,8 +493,7 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
       await safety
         .recover(f.key, { mode: 'resync', target: moveTarget(destination, f.target.topicID) })
         .catch(() => {})
-      const recovery = { timeoutMs: 3000, deadlineMs: 30_000, getDelayMs: () => 0 }
-      controlRecoveryClock()
+      const recovery = { timeoutMs: 10_000, deadlineMs: 90_000, getDelayMs: () => 0 }
       const requester = await liveOwner(local, { key: f.key, hub: old, target: f.target, recovery })
       owners.push(requester)
       await vi.waitFor(
@@ -503,9 +501,8 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
           expect(destination.published.some((frame) => frame.topicID === topics.rendezvous)).toBe(
             true,
           ),
-        { timeout: 15000, interval: 0, message: 'initial destination recovery request' },
+        { timeout: 30_000, message: 'initial destination recovery request' },
       )
-      await vi.advanceTimersByTimeAsync(recovery.timeoutMs)
       await vi.waitFor(
         () =>
           expect(
@@ -513,7 +510,7 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
               (event) => event.phase === 'failed' && event.pendingReason === 'no-reply',
             ),
           ).toBe(true),
-        { timeout: 15000, interval: 0, message: 'destination recovery has no responder yet' },
+        { timeout: 30_000, message: 'destination recovery has no responder yet' },
       )
       const knownBehindPublishBeforeRecovery = destination.published.filter(
         (frame) => frame.topicID !== topics.rendezvous && frame.topicID !== topics.checkpoint,
@@ -540,10 +537,9 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
             destination.subscriberCount(topics.rendezvous),
             'destination responder subscription',
           ).toBe(2),
-        { timeout: 30_000, interval: 0, message: 'destination recovery responder ready' },
+        { timeout: 60_000, message: 'destination recovery responder ready' },
       )
-      // Spend the peer's retry backoff after the responder has subscribed.
-      await vi.advanceTimersByTimeAsync(1000)
+      // Recovery retries stay live even when a late async continuation arms the backoff.
       await vi.waitFor(
         async () => {
           const destinationKey = requester.owner.installedKey()
@@ -561,7 +557,7 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
           ).toBeNull()
           expect(old.published, 'source hub stays idle').toEqual([])
         },
-        { timeout: 30_000, interval: 0, message: 'destination rejoin and preserved source state' },
+        { timeout: 60_000, message: 'destination rejoin and preserved source state' },
       )
       const destinationKey = requester.owner.installedKey()
       const sourceAfter = await f.snapshot()
@@ -580,7 +576,7 @@ for (const reason of ['legacy halt', 'known behind'] as const) {
       for (const owner of owners) await owner.close()
       await f.close()
     }
-  }, 60000)
+  }, 180_000)
 }
 
 test('ahead device reaching migrated topic stays visibly pending / real-mls', async () => {

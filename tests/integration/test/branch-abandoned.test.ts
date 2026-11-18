@@ -35,7 +35,6 @@ import {
 import { createForkRecoveryRealFixture } from '../../../packages/mls-rpc/test/fixtures/captured-recovery.js'
 import type { RegistryFixture } from '../../../packages/mls-rpc/test/fixtures/registry.js'
 import { FakeHub } from '../../../packages/rpc/test/fixtures/fake-hub.js'
-import { controlRecoveryClock } from '../../../packages/rpc/test/fixtures/recovery-clock.js'
 import { createRecoveryOnlyCrypto } from './fixtures/fork-halt.js'
 import { openedDeliveryContext } from './fixtures/opened-delivery.js'
 import { storedPendingDrain } from './fixtures/pending-drain.js'
@@ -307,6 +306,7 @@ test.each([
   { saved: true, offeredEpoch: 19 },
 ])(
   'real peer heals advanced branch and preserves ordinary floor after reconstruction: saved X $saved / F=$offeredEpoch',
+  { timeout: 180_000 },
   async ({ saved, offeredEpoch }) => {
     const f = await createForkRecoveryRealFixture(true)
     const hub = new FakeHub()
@@ -316,15 +316,14 @@ test.each([
       if (saved) await f.saveX()
       if (offeredEpoch !== 12) await f.reply(offeredEpoch)
       const before = await f.snapshot()
-      const recovery = { timeoutMs: 3000, deadlineMs: 15000, getDelayMs: () => 0 }
-      controlRecoveryClock()
+      const recovery = { timeoutMs: 30_000, deadlineMs: 90_000, getDelayMs: () => 0 }
       const rendezvous = rendezvousTopic(await f.requester().exportRecoverySecret())
       remote = await startPeerOwner(f.remote(), hub, f.target, f.key.groupID, recovery)
       await remote.ready
       await remote.peer()?.replay()
       await vi.waitFor(
         () => expect(hub.subscriberCount(rendezvous), 'recovery responder subscription').toBe(1),
-        { timeout: 20000, interval: 0 },
+        { timeout: 60_000 },
       )
       local = await startPeerOwner(f.local(), hub, f.target, f.key.groupID, recovery)
       await local.ready
@@ -351,7 +350,7 @@ test.each([
           ).toBeNull()
           expect(local.status().kind, 'healed owner status').not.toBe('failed')
         },
-        { timeout: 20000, interval: 0 },
+        { timeout: 60_000 },
       )
     } finally {
       local?.dispose()

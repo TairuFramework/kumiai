@@ -115,7 +115,7 @@ export function observeCommitPreparation(mls: GroupMLS) {
 }
 
 export async function createCapturedRecoveryFixture(
-  params: { timeoutMs?: number; deadlineMs?: number } = {},
+  params: { timeoutMs?: number; deadlineMs?: number; operationTimeoutMs?: number } = {},
 ) {
   const real = await createRealGroup(2, `captured-recovery-${crypto.randomUUID()}`)
   const admin = real.members[0]
@@ -333,7 +333,7 @@ export async function createCapturedRecoveryFixture(
             appOutbox: ports.outbox,
             appPublication: createRegistryAppPublication(access),
             appOutboxLimit: 128,
-            operationTimeoutMs: 10_000,
+            operationTimeoutMs: params.operationTimeoutMs ?? 10_000,
             deliverWelcome: async () => {
               throw new Error('Unexpected Welcome delivery')
             },

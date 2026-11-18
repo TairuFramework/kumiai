@@ -901,8 +901,9 @@ test.each([
   },
 )
 
-test('roster reply flood shares bounded group admission', async () => {
+test('roster reply flood shares bounded group admission', { timeout: 180_000 }, async () => {
   const { f, hub } = await setup()
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now())
   let release!: () => void
   const pause = new Promise<void>((resolve) => {
     release = resolve
@@ -910,7 +911,7 @@ test('roster reply flood shares bounded group admission', async () => {
   let active = 0
   let maximum = 0
   let calls = 0
-  await start(f.remote, hub, [], (options) => {
+  const { owner } = await start(f.remote, hub, [], (options) => {
     const original = options.mls.sealGroupInfo
     options.mls.sealGroupInfo = async (request: Uint8Array, head?: LogPosition | null) => {
       calls++
@@ -925,6 +926,21 @@ test('roster reply flood shares bounded group admission', async () => {
     }
   })
   const topicID = rendezvousTopic(await f.mls().exportRecoverySecret())
+  const peer = owner.peer()
+  if (peer === null) throw new Error('Missing roster responder')
+  const incoming = peer.mailbox.receive({ subscriberDID: f.remote.identity.id, topicID })
+  let received = 0
+  const reading = (async () => {
+    for await (const frame of incoming) {
+      if (decodeHandshakeFrame(frame.payload)?.kind === HANDSHAKE_KIND.recoveryRequest) received++
+      await incoming.ack?.(frame.sequenceID)
+    }
+  })()
+  void reading.catch(() => {})
+  cleanup.push(async () => {
+    await incoming.return?.()
+    await reading
+  })
   const requests = await Promise.all(
     Array.from({ length: 24 }, async (_, index) => {
       const requestID = crypto.randomUUID()
@@ -947,15 +963,21 @@ test('roster reply flood shares bounded group admission', async () => {
   try {
     await Promise.all(requests.map((request) => hub.publish(request)))
     // Prefix reconciliation is serial and can outlast the default poll budget.
-    await expect.poll(() => active, { timeout: 15_000 }).toBe(8)
+    await vi.waitFor(
+      () => {
+        expect(received).toBe(24)
+        expect(active).toBe(8)
+      },
+      { timeout: 30_000 },
+    )
     expect(maximum).toBe(8)
     expect(calls).toBe(8)
   } finally {
     release()
   }
-  await expect.poll(() => active).toBe(0)
+  await expect.poll(() => active, { timeout: 30_000 }).toBe(0)
   await Promise.all(requests.slice(0, 8).map((request) => hub.publish(request)))
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await expect.poll(() => received, { timeout: 30_000 }).toBe(32)
   expect(calls).toBe(8)
 })
 

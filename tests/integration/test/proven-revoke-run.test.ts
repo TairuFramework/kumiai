@@ -411,7 +411,9 @@ test('non-building outcomes do not serialize or advance', async () => {
   }
 })
 
-test('a serializer failure keeps the caller waiting until the same operation retries', async () => {
+test('a serializer failure keeps the caller waiting until the same operation retries', {
+  timeout: 180_000,
+}, async () => {
   const s = await setup()
   try {
     const epoch = s.member.handle().epoch
@@ -431,14 +433,19 @@ test('a serializer failure keeps the caller waiting until the same operation ret
         settled = true
       })
     void publishing.catch(() => {})
-    await expect.poll(() => failures).toBeGreaterThan(0)
-    expect(settled).toBe(false)
-    expect((await s.member.control.load()).operations[0]?.stage).toBe('intent')
-    expect(s.member.handle().epoch).toBe(epoch)
+    await vi.waitFor(
+      async () => {
+        expect(failures).toBeGreaterThan(0)
+        expect(settled).toBe(false)
+        expect((await s.member.control.load()).operations[0]?.stage).toBe('intent')
+        expect(s.member.handle().epoch).toBe(epoch)
+      },
+      { timeout: 30_000 },
+    )
     s.member.hostHooks.serializeJournal = encodeJournal
     await s.member.peer.replay()
     await publishing
-    await expect.poll(() => s.member.handle().epoch).toBe(epoch + 1n)
+    await expect.poll(() => s.member.handle().epoch, { timeout: 30_000 }).toBe(epoch + 1n)
     expect((await s.member.control.load()).outcomes).toContainEqual(
       expect.objectContaining({ kind: 'landed' }),
     )

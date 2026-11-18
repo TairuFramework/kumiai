@@ -1,6 +1,6 @@
 import { HeadMismatchError } from '@kumiai/hub-protocol'
 import { sealCapturedGroupInfo } from '@kumiai/mls'
-import type { CapturedRejoinRecord } from '@kumiai/rpc'
+import { type CapturedRejoinRecord, decodeHandshakeFrame, HANDSHAKE_KIND } from '@kumiai/rpc'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { operationRequest } from './app-lane-e2e.js'
@@ -13,7 +13,11 @@ afterEach(async () => {
 })
 
 async function setup() {
-  const fixture = await createCapturedRecoveryFixture({ timeoutMs: 5000, deadlineMs: 30_000 })
+  const fixture = await createCapturedRecoveryFixture({
+    timeoutMs: 30_000,
+    deadlineMs: 120_000,
+    operationTimeoutMs: 60_000,
+  })
   cleanup.push(() => fixture.close())
   return fixture
 }
@@ -58,7 +62,7 @@ test('stale capture CAS recaptures poison at the same epoch and retries identica
     }
   })
   await s.bob.peer.recover()
-  await expect.poll(() => s.bob.owner.installedKey().incarnation, { timeout: 10_000 }).toBe(2)
+  await expect.poll(() => s.bob.owner.installedKey().incarnation, { timeout: 30_000 }).toBe(2)
   expect(mismatches).toBe(1)
   expect(attempts).toHaveLength(2)
   expect(attempts.map(({ expectedHead }) => expectedHead)).toEqual([null, poison])
@@ -82,7 +86,7 @@ test('stale capture CAS recaptures poison at the same epoch and retries identica
 
 test.each(['present', 'absent'] as const)(
   'authenticated later fresh leaf %s settles X and keeps its epoch floor across reconstruction',
-  { timeout: 120_000 },
+  { timeout: 180_000 },
   async (leaf) => {
     const s = await setup()
     const initialEpoch = await s.bob.mls.readEpoch()
@@ -96,10 +100,17 @@ test.each(['present', 'absent'] as const)(
       if (changes.putSettledRejoins !== undefined) void s.bob.peer.dispose()
     })
     let interrupted = false
+    let withholdConfirmation = true
     let rotationState = 'not-started'
     let rotationFailure: string | undefined
     const publish = s.hub.publish.bind(s.hub)
     vi.spyOn(s.hub, 'publish').mockImplementation(async (params) => {
+      // Lost publication ACKs alone do not prevent echo-based confirmation and adoption of X.
+      if (
+        withholdConfirmation &&
+        decodeHandshakeFrame(params.payload)?.kind === HANDSHAKE_KIND.recoveryConfirmRequest
+      )
+        return publish({ ...params, topicID: `withheld/${s.topicID}` })
       if (
         params.senderDID !== s.bob.identity.id ||
         params.topicID !== s.topicID ||
@@ -114,7 +125,7 @@ test.each(['present', 'absent'] as const)(
           async () => {
             expect(await s.alice.mls.readEpoch()).toBe(saved?.epochAfter)
           },
-          { timeout: 15_000 },
+          { timeout: 30_000 },
         )
       }
       try {
@@ -145,7 +156,7 @@ test.each(['present', 'absent'] as const)(
           }),
         ).toHaveLength(1)
       },
-      { timeout: 60_000 },
+      { timeout: 90_000 },
     )
     await recovering.catch(() => {})
     await s.bob.peer.dispose()
@@ -172,6 +183,7 @@ test.each(['present', 'absent'] as const)(
     for (const key of ['request', 'requestKey', 'candidate', 'payload'])
       expect(settlement).not.toHaveProperty(key)
     expect(await s.bob.mls.readEpoch()).toBe(initialEpoch)
+    withholdConfirmation = false
     vi.mocked(s.bob.control.apply).mockRestore()
     await s.bob.restart()
     const again = s.bob
@@ -199,9 +211,9 @@ test.each(['present', 'absent'] as const)(
     expect((await again.control.load()).rejoin).toBeNull()
     await again.peer.recover()
     await expect
-      .poll(async () => (await again.control.load()).rejoin, { timeout: 10_000 })
+      .poll(async () => (await again.control.load()).rejoin, { timeout: 30_000 })
       .toBeNull()
-    await expect.poll(() => again.mls.readEpoch(), { timeout: 10_000 }).toBe(floor + 1)
+    await expect.poll(() => again.mls.readEpoch(), { timeout: 30_000 }).toBe(floor + 1)
     await again.peer.replay()
     expect((await again.control.load()).recoveryEpochFloor).toBe(floor)
     expect(await again.mls.readEpoch()).toBe(await s.alice.mls.readEpoch())

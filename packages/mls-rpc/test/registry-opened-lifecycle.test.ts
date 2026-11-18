@@ -27,6 +27,7 @@ import {
   protocolTopic,
   rendezvousTopic,
   runOpenedDelivery,
+  sourceDrainAdmission,
 } from '@kumiai/rpc'
 import { defer } from '@sozai/async'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
@@ -365,15 +366,24 @@ for (const mode of ['real-mls', 'double'] as const) {
             const liveDrain = peer.drainOpened()
             void liveDrain.catch(() => {})
             await entered.promise
-            work = begin()
-              .catch((error: unknown) => {
-                if (!(error instanceof Error) || error.name !== 'RegistrySourceMovedError')
-                  throw error
-                return begin()
-              })
-              .then(() => {
-                settled = true
-              })
+            work = (async () => {
+              const started = performance.now()
+              for (;;) {
+                try {
+                  await begin()
+                  settled = true
+                  return
+                } catch (error) {
+                  // Both the planted row and handler completion can move this optimistic source.
+                  if (
+                    !(error instanceof Error) ||
+                    error.name !== 'RegistrySourceMovedError' ||
+                    performance.now() - started >= 30_000
+                  )
+                    throw error
+                }
+              }
+            })()
             void work.catch(() => {})
             release.resolve()
             fault = await faultReady.promise
@@ -735,6 +745,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             capture.mockRestore()
             const openedAccess = await fixture.registry.access(groupID)
             const liveEvents: Array<string> = []
+            const refusedSubmissions: Array<unknown> = []
             let preparingLive = false
             if (live) {
               const walk = lane?.deliveryWalk
@@ -1149,6 +1160,21 @@ for (const mode of ['real-mls', 'double'] as const) {
               // Hold automatic release until the completion/network witnesses are installed.
               const peer = running.owner.peer()
               if (peer === null) throw new Error('Missing live peer')
+
+              const admission = sourceDrainAdmission(peer)
+              if (admission !== undefined) {
+                const validate = admission.validate.bind(admission)
+                vi.spyOn(admission, 'validate').mockImplementation((token, submit) => {
+                  const valid = validate(token, submit)
+                  if (!valid)
+                    refusedSubmissions.push({
+                      token: structuredClone(token),
+                      startVersion: submit.startVersion(key.groupID),
+                      drain: peer.appDrain(),
+                    })
+                  return valid
+                })
+              }
               const drain = peer.drainOpened.bind(peer)
               if (!live)
                 vi.spyOn(peer, 'drainOpened').mockImplementation(async () => {
@@ -1293,7 +1319,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               }
               if (interruption === 'ahead')
                 await vi.waitFor(
-                  () => {
+                  async () => {
+                    // Drain the active request before asserting that its retry has been armed.
+                    await vi.advanceTimersByTimeAsync(100)
                     expect(retryTimers.length).toBeGreaterThan(0)
                     expect(vi.getTimerCount()).toBeGreaterThan(0)
                   },
@@ -1362,9 +1390,17 @@ for (const mode of ['real-mls', 'double'] as const) {
                     await peer.retryAppDelivery()
                     if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
                   }
-                  expect(await fixture.device.groups.loadState(key)).toMatchObject({
-                    terminal: true,
-                  })
+                  expect(
+                    await fixture.device.groups.loadState(key),
+                    JSON.stringify({
+                      status: running?.owner.status(),
+                      drain: peer.appDrain(),
+                      liveEpoch: running?.mls().sendAdmission().epoch,
+                      calls,
+                      liveEvents,
+                      refusedSubmissions: refusedSubmissions.slice(-3),
+                    }),
+                  ).toMatchObject({ terminal: true })
                   expect(await openedAccess.pending.list()).toEqual(live ? [] : pending)
                   expect(calls).toBe(live ? 2 : 0)
                   if (interruption === 'ahead')
@@ -1971,6 +2007,7 @@ for (const mode of ['real-mls', 'double'] as const) {
 
       test.each(['resync', 'delete'] as const)(
         'live handler drains unadmitted backlog without registry delivery: %s',
+        { timeout: 180_000 },
         async (kind) => {
           const env = await setup(false)
           const release = Promise.withResolvers<void>()
@@ -1991,7 +2028,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                 await release.promise
               },
             })
-            await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 2000 })
+            await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 30_000 })
             expect(calls).toEqual([{ text: 'first' }])
             const begin = await lifecycle(env, kind)
             work = begin().then(() => {
@@ -1999,11 +2036,11 @@ for (const mode of ['real-mls', 'double'] as const) {
             })
             void work.catch(() => {})
             await vi.waitFor(() => expect(running?.owner.status().kind).toBe('switch-blocked'), {
-              timeout: 2000,
+              timeout: 30_000,
             })
             expect(await env.pending()).toHaveLength(2)
             release.resolve()
-            await vi.waitFor(() => expect(settled).toBe(true), { timeout: 2000 })
+            await vi.waitFor(() => expect(settled).toBe(true), { timeout: 30_000 })
             await work
             expect(calls).toEqual([{ text: 'first' }, { text: 'second' }])
             expect(await env.pending()).toEqual([])

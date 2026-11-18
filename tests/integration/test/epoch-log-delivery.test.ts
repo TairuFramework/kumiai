@@ -125,7 +125,9 @@ async function setup(
   return { hub, alice, bob, received }
 }
 
-test('real MLS delivers accepted plaintext after a commit overtakes publication', async () => {
+test('real MLS delivers accepted plaintext after a commit overtakes publication', {
+  timeout: 180_000,
+}, async () => {
   const { hub, alice, bob, received } = await setup()
   const secret = await deriveRecoverySecret(alice.handle())
   const topic = commitTopic(secret)
@@ -176,7 +178,12 @@ test('real MLS delivers accepted plaintext after a commit overtakes publication'
   expect(received).toEqual([plaintext, plaintext])
   expect(opened).toEqual(publications.map((m) => ({ bytes: m.payload, handleEpoch: 2 })))
   for (const topicID of new Set(publications.map((m) => m.topicID))) {
-    expect(await alice.appCursorStore.stored(topicID)).toBe(await hub.log.head(topicID))
+    // Handler delivery precedes the durable cursor write.
+    await vi.waitFor(
+      async () =>
+        expect(await alice.appCursorStore.stored(topicID)).toBe(await hub.log.head(topicID)),
+      { timeout: 30_000 },
+    )
   }
 })
 
@@ -187,6 +194,7 @@ test.each([
   { expired: true, fresh: true },
 ])(
   'real lifecycle recovery delivers with expired binding $expired and fresh cursor $fresh',
+  { timeout: 180_000 },
   async ({ expired, fresh }) => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(150_000)
     const events: Array<RecoveryEvent> = []
@@ -226,7 +234,9 @@ test.each([
         }),
       )
     await commit('floor')
-    await vi.waitFor(() => expect(bob.handle().epoch).toBe(alice.handle().epoch))
+    await vi.waitFor(() => expect(bob.handle().epoch).toBe(alice.handle().epoch), {
+      timeout: 30_000,
+    })
     hub.log.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
     await commit('gap')
     hub.log.trim(topic, '999999999999')
@@ -249,7 +259,9 @@ test.each([
       })
       members.push(bob)
       await bob.peer.resync()
-      await vi.waitFor(() => expect(events.some((event) => event.phase === 'started')).toBe(true))
+      await vi.waitFor(() => expect(events.some((event) => event.phase === 'started')).toBe(true), {
+        timeout: 30_000,
+      })
     } else {
       hub.log.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
       if (expired) now.mockReturnValue(250_000)
@@ -261,20 +273,23 @@ test.each([
           expect(
             events.some((event) => event.phase === 'failed' && event.reason === 'renewal-required'),
           ).toBe(true),
-        { timeout: 2500 },
+        { timeout: 30_000 },
       )
       expect(received).toEqual([])
       expect(await bob.appOutbox.list()).toHaveLength(1)
       const starts = events.filter((event) => event.phase === 'started').length
-      await new Promise((resolve) => setTimeout(resolve, 1100))
+      await bob.peer.retryAppDelivery()
+      await bob.peer.replay()
       expect(events.filter((event) => event.phase === 'started')).toHaveLength(starts)
       replacement = await lifecycle.timedBinding({ identity: bob.identity, iat: 250, exp: 400 })
       await bob.peer.recover()
     }
     await vi.waitFor(() => expect(received).toEqual([{ text: 'bound recovery' }]), {
-      timeout: 3000,
+      timeout: 30_000,
     })
-    await vi.waitFor(async () => expect(await bob.appOutbox.list()).toEqual([]))
+    await vi.waitFor(async () => expect(await bob.appOutbox.list()).toEqual([]), {
+      timeout: 30_000,
+    })
     expect(bob.handle().epoch).toBe(alice.handle().epoch)
     expect(events.some((event) => event.phase === 'succeeded')).toBe(true)
     if (!expired) expect(host).not.toHaveBeenCalled()

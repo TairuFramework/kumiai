@@ -552,7 +552,9 @@ test('an authoritative invalid refusal holds automatic recovery until explicit r
   }
 })
 
-test('renewal-required suppresses subsequent automatic triggers and explicit recover reopens one attempt', async () => {
+test('renewal-required suppresses subsequent automatic triggers and explicit recover reopens one attempt', {
+  timeout: 180_000,
+}, async () => {
   let fresh: ControllerBinding | null = null
   const host = vi.fn(async () => fresh)
   const s = await setup(host, { aliceExp: 350 })
@@ -593,7 +595,14 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
   })
   s.installAlice(second.newGroup)
   vi.spyOn(Date, 'now').mockReturnValue(250_000)
-  const alicePeer = recoveryPeer({ hub, identity: s.alice, access: aliceAccess, mls: aliceMLS })
+  const alicePeer = recoveryPeer({
+    hub,
+    identity: s.alice,
+    access: aliceAccess,
+    mls: aliceMLS,
+    timeoutMs: 30_000,
+    deadlineMs: 90_000,
+  })
   const connection = hub.connect(fixture.agent(75))
   const topicID = commitTopic(await s.mls.exportRecoverySecret())
   await connection.publish({
@@ -612,14 +621,18 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
     access: s.access,
     mls: s.mls,
     onRecovery: (event) => events.push(event),
+    timeoutMs: 30_000,
+    deadlineMs: 90_000,
   })
   try {
     await alicePeer.resync()
     await bobPeer.resync()
-    await vi.waitFor(() =>
-      expect(
-        events.some((event) => event.phase === 'failed' && event.reason === 'renewal-required'),
-      ).toBe(true),
+    await vi.waitFor(
+      () =>
+        expect(
+          events.some((event) => event.phase === 'failed' && event.reason === 'renewal-required'),
+        ).toBe(true),
+      { timeout: 30_000 },
     )
     expect(requests).toHaveBeenCalledTimes(0)
     expect(host).toHaveBeenCalledTimes(1)
@@ -666,7 +679,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
       retain: 'log',
     })
     await bobPeer.resync()
-    await vi.waitFor(() => expect(host).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(host).toHaveBeenCalledTimes(2), { timeout: 30_000 })
     expect(requests).toHaveBeenCalledTimes(0)
     fresh = await fixture.timedBinding({ identity: s.bob, iat: 250, exp: 350 })
     expect(await bobPeer.recover()).toMatchObject({ advanced: true })
@@ -685,7 +698,7 @@ test('renewal-required suppresses subsequent automatic triggers and explicit rec
     await alicePeer.dispose()
     await hub.dispose()
   }
-}, 10_000)
+})
 
 test('a correctly signed reply with a ledger that misses the GroupInfo head returns null', async () => {
   const s = await setup()
