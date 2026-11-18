@@ -481,6 +481,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                     live: true,
                   },
                   ...[
+                    'checkpoint-refresh',
                     'replay-only',
                     'fetch-pending',
                     'fetch-failure',
@@ -516,7 +517,8 @@ for (const mode of ['real-mls', 'double'] as const) {
             'ledger-seal-continuation',
             'inbound-and-timers',
           ].includes(interruption)
-          const interrupted = !['idle', 'replay-only'].includes(interruption) && !separate
+          const interrupted =
+            !['idle', 'replay-only', 'checkpoint-refresh'].includes(interruption) && !separate
           const context = createAsyncLocalOwnershipContext()
           const groupID = crypto.randomUUID()
           const group = await createRealGroup(1, groupID)
@@ -702,9 +704,14 @@ for (const mode of ['real-mls', 'double'] as const) {
           )) as typeof CheckpointWorkerModule
           const createWorker = checkpointModule.createCheckpointWorker
           let checkpointWorker: ReturnType<typeof createWorker> | undefined
+          let checkpointService: Parameters<typeof createWorker>[0]['checkpoints'] | undefined
+          let checkpointTurn: Promise<void> | undefined
+          const checkpointWindow = Promise.withResolvers<void>()
+          let releaseCheckpointRead: (() => void) | undefined
           const captureCheckpoint = vi
             .spyOn(checkpointModule, 'createCheckpointWorker')
             .mockImplementation((params) => {
+              checkpointService = params.checkpoints
               checkpointWorker = createWorker(params)
               return checkpointWorker
             })
@@ -760,6 +767,8 @@ for (const mode of ['real-mls', 'double'] as const) {
                   registrySourceExecutor(fixture.registry).executor.quiescing(key),
                 ).not.toBeNull()
                 liveEvents.push('prepare')
+                // Force the already-started refresh to commit after coverage capture.
+                if (interruption === 'checkpoint-refresh') await checkpointTurn
                 preparingLive = true
                 return prepare(key)
               })
@@ -767,6 +776,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               if (binding === null) throw new Error('Missing source binding')
               const unsubscribe = observeSourceClosure(binding, () => {
                 liveEvents.push('close')
+                checkpointWindow.resolve()
                 expect(
                   dispatcher,
                   'preparation completes both saved frames before closure',
@@ -1163,15 +1173,48 @@ for (const mode of ['real-mls', 'double'] as const) {
 
               const admission = sourceDrainAdmission(peer)
               if (admission !== undefined) {
+                if (interruption === 'checkpoint-refresh') {
+                  if (checkpointWorker === undefined || checkpointService === undefined)
+                    throw new Error('Missing checkpoint worker')
+                  await checkpointWorker.resume()
+                  const read = checkpointService.readRecords.bind(checkpointService)
+                  vi.spyOn(checkpointService, 'readRecords').mockImplementation(async () => {
+                    const gate = Promise.withResolvers<void>()
+                    releaseCheckpointRead = gate.resolve
+                    await gate.promise
+                    return read()
+                  })
+                  const admit = admission.admit.bind(admission)
+                  vi.spyOn(admission, 'admit').mockImplementation((report) => {
+                    if (refusedSubmissions.length >= 3) return null
+                    // resume enters readRecords synchronously, before admit holds the worker.
+                    // A retry must keep that hold, so only the first refresh can start.
+                    checkpointTurn = checkpointWorker?.resume()
+                    const token = admit(report)
+                    releaseCheckpointRead?.()
+                    releaseCheckpointRead = undefined
+                    return token
+                  })
+                }
                 const validate = admission.validate.bind(admission)
                 vi.spyOn(admission, 'validate').mockImplementation((token, submit) => {
                   const valid = validate(token, submit)
-                  if (!valid)
+                  if (!valid) {
                     refusedSubmissions.push({
                       token: structuredClone(token),
                       startVersion: submit.startVersion(key.groupID),
                       drain: peer.appDrain(),
                     })
+                    if (interruption === 'checkpoint-refresh') {
+                      expect(liveEvents).not.toContain('close')
+                      expect(token.durable.retainedIngress).toBe(0)
+                      if (refusedSubmissions.length > 1)
+                        expect(submit.startVersion(key.groupID)).toBe(
+                          token.durable.writeVersion + 1,
+                        )
+                    }
+                    if (refusedSubmissions.length === 3) checkpointWindow.resolve()
+                  }
                   return valid
                 })
               }
@@ -1379,6 +1422,20 @@ for (const mode of ['real-mls', 'double'] as const) {
                 releaseFetch.resolve()
                 await peer.retryAppDelivery()
                 if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0)
+              }
+              if (interruption === 'checkpoint-refresh') {
+                await checkpointWindow.promise
+                if (refusedSubmissions.length === 3) {
+                  expect(await fixture.device.groups.loadState(key)).toMatchObject({
+                    terminal: false,
+                  })
+                  expect(calls).toBe(2)
+                }
+                expect(
+                  refusedSubmissions.length,
+                  `terminal self-removal must escape checkpoint refresh contention within three attempts: ${JSON.stringify(refusedSubmissions)}`,
+                ).toBeLessThan(3)
+                expect(refusedSubmissions).toHaveLength(1)
               }
               await vi.waitFor(
                 async () => {
@@ -1814,6 +1871,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                 new Uint8Array([1]),
               )
           } finally {
+            releaseCheckpointRead?.()
             releaseTerminalDelivery.resolve()
             releaseBuilder.resolve()
             await queuedCrypto

@@ -128,6 +128,7 @@ export function createDrainCoordinator(params: {
   let exemptionRead = 0
   let cancellation = 0
   let givingUp: Promise<void> = Promise.resolve()
+  let retryCheckpointHold: (() => void) | undefined
   const holds = new Map<CoverageToken, () => void>()
   const tokens = new WeakMap<CoverageToken, { invalid: boolean; writing: boolean }>()
   const releaseToken = (token: CoverageToken) => {
@@ -136,8 +137,13 @@ export function createDrainCoordinator(params: {
   }
   const releaseHold = () => {
     for (const token of holds.keys()) releaseToken(token)
+    retryCheckpointHold?.()
+    retryCheckpointHold = undefined
   }
   const durableChanged = () => {
+    // A pre-admission checkpoint refresh may still commit while its token is held.
+    // Keep suppression across refusal/recapture, or each retry can start another refresh.
+    retryCheckpointHold ??= params.holdCheckpoints?.()
     reason('fence-retry')
     fenceRetry = true
     waiting = true
@@ -699,6 +705,9 @@ export function createDrainCoordinator(params: {
       }
       const release = params.holdCheckpoints?.()
       if (release !== undefined) holds.set(token, release)
+      // Transfer retry suppression only after the new token owns its hold.
+      retryCheckpointHold?.()
+      retryCheckpointHold = undefined
       tokens.set(token, { invalid: false, writing: false })
       return token
     },

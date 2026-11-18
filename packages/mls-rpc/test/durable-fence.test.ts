@@ -390,3 +390,25 @@ test('an unknown token refuses without projecting a durable-change retry', async
   expect(f.context.validate({ ...f.token }, { startVersion: () => f.clock.current() })).toBe(false)
   expect(f.coordinator.detail()).toBeNull()
 })
+
+test('durable refusal holds checkpoints across recapture, and disposal releases a parked retry', async () => {
+  const f = await fixture()
+  await f.write()
+  await expect(f.submit()).rejects.toThrow('durable-changed')
+  f.context.settled?.(f.token)
+  const retryRelease = f.held.mock.results[1]?.value
+  expect(retryRelease).toBeTypeOf('function')
+  expect(retryRelease).not.toHaveBeenCalled()
+  const next = f.context.admit(f.report)
+  if (next === null) throw new Error('Missing retry token')
+  expect(retryRelease).toHaveBeenCalledTimes(1)
+  expect(f.held.mock.results[2]?.value).not.toHaveBeenCalled()
+  await f.write()
+  await expect(f.submit(next)).rejects.toThrow('durable-changed')
+  f.context.settled?.(next)
+  const parkedRelease = f.held.mock.results[3]?.value
+  expect(parkedRelease).toBeTypeOf('function')
+  expect(parkedRelease).not.toHaveBeenCalled()
+  f.coordinator.dispose()
+  expect(parkedRelease).toHaveBeenCalledTimes(1)
+})
