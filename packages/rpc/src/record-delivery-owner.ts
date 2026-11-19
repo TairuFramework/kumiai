@@ -1,0 +1,514 @@
+import type { AppCompletionCoverage } from './app-completion-coverage.js'
+import { copyBytes } from './bytes.js'
+import type { GroupKey } from './control/types.js'
+import type { PendingAppFrame } from './crypto.js'
+
+export type DeliveryPhase = 'pending' | 'dispatching' | 'finishing'
+export type AttemptToken = Readonly<{ owner: number; id: string; attempt: number }>
+export type DeliveryFailure = Readonly<{
+  phase: DeliveryPhase
+  error: unknown
+  fingerprint: string
+}>
+export type FinishDebt = Readonly<{
+  key: GroupKey
+  id: string
+  topicID: string
+  record: PendingAppFrame
+  coverage: ReadonlyArray<AppCompletionCoverage>
+  sourceGeneration: number | null
+}>
+export type CompletionProof = Readonly<{
+  key: GroupKey
+  ids: ReadonlyArray<string>
+  writeVersion: number
+}>
+export type RemovalProof = CompletionProof & Readonly<{ reason: 'removed' }>
+export type ProtocolSnapshot = Readonly<{
+  protocol: string
+  /** Owner revision captured before the authoritative read starts. */
+  read: number
+  writeVersion: number
+  pending: ReadonlyArray<PendingAppFrame>
+  absent: ReadonlyArray<{ id: string; outcome: 'delivered' | 'removed' }>
+}>
+export type RecordState = Readonly<{
+  id: string
+  protocol: string
+  record: PendingAppFrame
+  revision: number
+  lifecycle:
+    | {
+        kind: 'active'
+        phase: DeliveryPhase
+        attempt: number
+        execution: 'ready' | 'running' | 'backoff'
+        failure: DeliveryFailure | null
+        nextRetryAt: number | null
+        finishDebt: FinishDebt | null
+      }
+    | { kind: 'settled'; outcome: 'delivered' | 'removed' }
+}>
+export type DeliveryEvent = Readonly<{
+  revision: number
+  id: string
+  record: PendingAppFrame
+  change: 'stalled' | 'updated' | 'resumed' | 'settled'
+  failure: DeliveryFailure | null
+}>
+export type DeliverySnapshot = Readonly<{
+  revision: number
+  records: ReadonlyArray<RecordState>
+  discovery: ReadonlyArray<{ protocol: string; read: number; failure: { error: unknown } | null }>
+  lifetime: 'open' | 'closing' | 'failed'
+  fatal: { error: unknown } | null
+}>
+export type DeliveryScope = Readonly<{ owner: number; scope: number }>
+export type RecordDeliveryOwner = {
+  register(record: PendingAppFrame): void
+  beginDispatch(id: string, eligible: () => boolean): AttemptToken | null
+  beginFinish(id: string): AttemptToken | null
+  attemptFailed(token: AttemptToken, error: unknown, nextRetryAt: number): void
+  completionCommitted(proof: CompletionProof, debts: ReadonlyArray<FinishDebt>): void
+  finishSucceeded(token: AttemptToken): void
+  finishFailed(token: AttemptToken, error: unknown, nextRetryAt: number): void
+  removeCommitted(proof: RemovalProof): void
+  discoveryFailed(protocol: string, read: number, error: unknown): void
+  reconcile(snapshot: ProtocolSnapshot): void
+  snapshot(): DeliverySnapshot
+  subscribe(listener: (event: DeliveryEvent) => void): {
+    snapshot: DeliverySnapshot
+    unsubscribe(): void
+  }
+  scope(ids: ReadonlyArray<string>, discoveryProtocols: ReadonlyArray<string>): DeliveryScope
+  include(scope: DeliveryScope, ids: ReadonlyArray<string>): void
+  seal(scope: DeliveryScope): void
+  join(scope: DeliveryScope): Promise<void>
+  fail(error: unknown): void
+}
+let nextOwner = 0
+
+export function deliveryFailureFingerprint(phase: DeliveryPhase, error: unknown): string {
+  if (typeof error === 'object' && error !== null) {
+    const value = error as { code?: unknown; name?: unknown; message?: unknown }
+    if (typeof value.code === 'string') return JSON.stringify([phase, 'code', value.code])
+    return JSON.stringify([phase, 'error', String(value.name), String(value.message)])
+  }
+  return JSON.stringify([phase, typeof error, String(error)])
+}
+
+function copyRecord(record: PendingAppFrame): PendingAppFrame {
+  return Object.freeze({
+    ...record,
+    frame: Object.freeze({ ...record.frame }),
+    payload: copyBytes(record.payload),
+  })
+}
+
+function copyDebt(debt: FinishDebt): FinishDebt {
+  return Object.freeze({
+    ...debt,
+    key: Object.freeze({ ...debt.key }),
+    record: copyRecord(debt.record),
+    coverage: Object.freeze(
+      debt.coverage.map((coverage) => {
+        const prefix = coverage.prefix.map((entry) =>
+          Object.freeze({
+            ...entry,
+            frame: Object.freeze({ ...entry.frame }),
+          }),
+        )
+        Object.freeze(prefix)
+        return Object.freeze({ ...coverage, key: Object.freeze({ ...coverage.key }), prefix })
+      }),
+    ),
+  })
+}
+
+function copyState(state: RecordState): RecordState {
+  const work = state.lifecycle
+  return Object.freeze({
+    ...state,
+    record: copyRecord(state.record),
+    lifecycle: Object.freeze(
+      work.kind === 'settled'
+        ? { ...work }
+        : {
+            ...work,
+            failure: work.failure === null ? null : Object.freeze({ ...work.failure }),
+            finishDebt: work.finishDebt === null ? null : copyDebt(work.finishDebt),
+          },
+    ),
+  })
+}
+
+type ScopeState = {
+  ids: Set<string>
+  protocols: Set<string>
+  sealed: boolean
+}
+type Waiter = { scope: ScopeState; resolve(): void; reject(error: unknown): void }
+type Subscription = { listener(event: DeliveryEvent): void }
+type Active = Extract<RecordState['lifecycle'], { kind: 'active' }>
+
+export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
+  const ownedKey = { ...key }
+  const owner = ++nextOwner
+  let revision = 0
+  let nextScope = 0
+  let fatal: { error: unknown } | null = null
+  let publishing = false
+  const records = new Map<string, RecordState>()
+  const writeVersions = new Map<string, number>()
+  const discovery = new Map<string, DeliverySnapshot['discovery'][number]>()
+  const protocolWrites = new Map<string, number>()
+  const listeners = new Set<Subscription>()
+  const scopes = new Map<number, ScopeState>()
+  const waiters = new Set<Waiter>()
+  const effects: Array<{ event: DeliveryEvent; listeners: Array<Subscription> }> = []
+
+  function assertKey(value: GroupKey): void {
+    if (value.groupID !== ownedKey.groupID || value.incarnation !== ownedKey.incarnation) {
+      throw new TypeError('Delivery key mismatch')
+    }
+  }
+
+  function snapshot(): DeliverySnapshot {
+    return Object.freeze({
+      revision,
+      records: Object.freeze([...records.values()].map(copyState)),
+      discovery: Object.freeze(
+        [...discovery.values()].map((entry) =>
+          Object.freeze({
+            ...entry,
+            failure: entry.failure === null ? null : Object.freeze({ ...entry.failure }),
+          }),
+        ),
+      ),
+      lifetime: fatal === null ? 'open' : 'failed',
+      fatal: fatal === null ? null : Object.freeze({ ...fatal }),
+    })
+  }
+
+  function evaluate(waiter: Waiter): void {
+    let failure = fatal
+    let pending = !waiter.scope.sealed
+    for (const id of waiter.scope.ids) {
+      const work = records.get(id)?.lifecycle
+      if (work === undefined || work.kind === 'active') pending = true
+      if (failure === null && work?.kind === 'active' && work.failure !== null)
+        failure = work.failure
+    }
+    for (const protocol of waiter.scope.protocols) {
+      const read = discovery.get(protocol)
+      if (failure === null && read?.failure != null) failure = read.failure
+    }
+    if (failure !== null) {
+      waiters.delete(waiter)
+      waiter.reject(failure.error)
+    } else if (!pending) {
+      waiters.delete(waiter)
+      waiter.resolve()
+    }
+  }
+
+  function flush(): void {
+    for (const waiter of waiters) evaluate(waiter)
+    if (publishing) return
+    publishing = true
+    try {
+      while (effects.length > 0) {
+        const effect = effects.shift()
+        if (!effect) break
+        for (const listener of effect.listeners) {
+          if (!listeners.has(listener)) continue
+          // A host listener cannot interrupt delivery of already committed effects.
+          try {
+            listener.listener(
+              Object.freeze({
+                ...effect.event,
+                record: copyRecord(effect.event.record),
+                failure:
+                  effect.event.failure === null ? null : Object.freeze({ ...effect.event.failure }),
+              }),
+            )
+          } catch {
+            // Host notifications have no authority over the committed lifecycle.
+          }
+        }
+      }
+    } finally {
+      publishing = false
+    }
+  }
+
+  function replace(previous: RecordState, lifecycle: RecordState['lifecycle']): void {
+    const current = { ...previous, revision: ++revision, lifecycle }
+    records.set(current.id, current)
+    const before = previous.lifecycle.kind === 'active' ? previous.lifecycle.failure : null
+    const after = lifecycle.kind === 'active' ? lifecycle.failure : null
+    const changes: Array<DeliveryEvent['change']> = []
+    if (before === null && after !== null) changes.push('stalled')
+    else if (before !== null && after !== null && before.fingerprint !== after.fingerprint)
+      changes.push('updated')
+    else if (before !== null && after === null) changes.push('resumed')
+    if (lifecycle.kind === 'settled') changes.push('settled')
+    for (const change of changes) {
+      effects.push({
+        event: { revision, id: current.id, record: current.record, change, failure: after },
+        listeners: [...listeners],
+      })
+    }
+  }
+
+  function register(record: PendingAppFrame): void {
+    assertKey(record.frame)
+    if (fatal !== null || records.has(record.frame.id)) return
+    records.set(record.frame.id, {
+      id: record.frame.id,
+      protocol: record.frame.protocol,
+      record: copyRecord(record),
+      revision: ++revision,
+      lifecycle: {
+        kind: 'active',
+        phase: 'pending',
+        attempt: 0,
+        execution: 'ready',
+        failure: null,
+        nextRetryAt: null,
+        finishDebt: null,
+      },
+    })
+  }
+
+  function begin(
+    id: string,
+    phase: 'dispatching' | 'finishing',
+    eligible: () => boolean,
+  ): AttemptToken | null {
+    const previous = records.get(id)
+    if (fatal !== null || !previous || previous.lifecycle.kind === 'settled') return null
+    const work = previous.lifecycle
+    if (work.execution === 'running' || (work.phase === 'finishing') !== (phase === 'finishing'))
+      return null
+    if (!eligible() || records.get(id) !== previous || fatal !== null) return null
+    const attempt = work.attempt + 1
+    replace(previous, { ...work, phase, attempt, execution: 'running', nextRetryAt: null })
+    flush()
+    return Object.freeze({ owner, id, attempt })
+  }
+
+  function currentAttempt(
+    token: AttemptToken,
+    allowFinishingReady = false,
+  ): { state: RecordState; work: Active } | null {
+    if (token.owner !== owner || fatal !== null) return null
+    const state = records.get(token.id)
+    if (!state || state.lifecycle.kind === 'settled') return null
+    const work = state.lifecycle
+    if (
+      work.attempt !== token.attempt ||
+      (work.execution !== 'running' &&
+        !(allowFinishingReady && work.phase === 'finishing' && work.execution === 'ready'))
+    )
+      return null
+    return { state, work }
+  }
+
+  function failed(
+    token: AttemptToken,
+    error: unknown,
+    nextRetryAt: number,
+    finishing: boolean,
+  ): void {
+    const current = currentAttempt(token, !finishing)
+    if (!current || (finishing && current.work.phase !== 'finishing')) return
+    const { state, work } = current
+    replace(state, {
+      ...work,
+      execution: 'backoff',
+      nextRetryAt,
+      failure: {
+        phase: work.phase,
+        error,
+        fingerprint: deliveryFailureFingerprint(work.phase, error),
+      },
+    })
+    flush()
+  }
+
+  function getScope(scope: DeliveryScope): ScopeState {
+    const value = scopes.get(scope.scope)
+    if (scope.owner !== owner || !value) throw new TypeError('Delivery scope mismatch')
+    return value
+  }
+
+  function validateProof(proof: CompletionProof): void {
+    assertKey(proof.key)
+  }
+
+  return {
+    register(record) {
+      register(record)
+      flush()
+    },
+    beginDispatch(id, eligible) {
+      return begin(id, 'dispatching', eligible)
+    },
+    beginFinish(id) {
+      return begin(id, 'finishing', () => true)
+    },
+    attemptFailed(token, error, nextRetryAt) {
+      failed(token, error, nextRetryAt, false)
+    },
+    completionCommitted(proof, debts) {
+      validateProof(proof)
+      // Validate the complete input before publishing any part of a durable outcome.
+      for (const debt of debts) {
+        assertKey(debt.key)
+        assertKey(debt.record.frame)
+        if (
+          !proof.ids.includes(debt.id) ||
+          debt.id !== debt.record.frame.id ||
+          debt.topicID !== debt.record.frame.topicID
+        ) {
+          throw new TypeError('Finish debt mismatch')
+        }
+        for (const coverage of debt.coverage) assertKey(coverage.key)
+      }
+      if (fatal !== null) return
+      for (const id of proof.ids) {
+        if (proof.writeVersion < (writeVersions.get(id) ?? -1)) continue
+        const debt = debts.find((entry) => entry.id === id)
+        if (!records.has(id) && debt) register(debt.record)
+        const previous = records.get(id)
+        if (!previous || previous.lifecycle.kind === 'settled') continue
+        writeVersions.set(id, proof.writeVersion)
+        protocolWrites.set(
+          previous.protocol,
+          Math.max(proof.writeVersion, protocolWrites.get(previous.protocol) ?? -1),
+        )
+        const work = previous.lifecycle
+        if (work.phase === 'finishing') continue
+        if (debt) {
+          replace(previous, {
+            ...work,
+            phase: 'finishing',
+            execution: 'ready',
+            nextRetryAt: null,
+            finishDebt: copyDebt(debt),
+          })
+        } else replace(previous, { kind: 'settled', outcome: 'delivered' })
+      }
+      flush()
+    },
+    finishSucceeded(token) {
+      const current = currentAttempt(token)
+      if (current?.work.phase !== 'finishing') return
+      replace(current.state, { kind: 'settled', outcome: 'delivered' })
+      flush()
+    },
+    finishFailed(token, error, nextRetryAt) {
+      failed(token, error, nextRetryAt, true)
+    },
+    removeCommitted(proof) {
+      validateProof(proof)
+      if (fatal !== null) return
+      for (const id of proof.ids) {
+        if (proof.writeVersion < (writeVersions.get(id) ?? -1)) continue
+        const previous = records.get(id)
+        if (!previous || previous.lifecycle.kind === 'settled') continue
+        writeVersions.set(id, proof.writeVersion)
+        protocolWrites.set(
+          previous.protocol,
+          Math.max(proof.writeVersion, protocolWrites.get(previous.protocol) ?? -1),
+        )
+        if (previous.lifecycle.phase === 'finishing') continue
+        replace(previous, { kind: 'settled', outcome: 'removed' })
+      }
+      flush()
+    },
+    discoveryFailed(protocol, read, error) {
+      if (fatal !== null || read < (discovery.get(protocol)?.read ?? -1)) return
+      discovery.set(protocol, { protocol, read, failure: { error } })
+      ++revision
+      flush()
+    },
+    reconcile(input) {
+      if (
+        fatal !== null ||
+        input.read < (discovery.get(input.protocol)?.read ?? -1) ||
+        input.writeVersion < (protocolWrites.get(input.protocol) ?? -1)
+      )
+        return
+      for (const record of input.pending) {
+        assertKey(record.frame)
+        if (record.frame.protocol !== input.protocol)
+          throw new TypeError('Delivery protocol mismatch')
+      }
+      discovery.set(input.protocol, { protocol: input.protocol, read: input.read, failure: null })
+      protocolWrites.set(input.protocol, input.writeVersion)
+      const pending = new Set(input.pending.map((record) => record.frame.id))
+      for (const previous of records.values()) {
+        if (
+          previous.protocol !== input.protocol ||
+          previous.lifecycle.kind === 'settled' ||
+          previous.revision > input.read ||
+          pending.has(previous.id)
+        )
+          continue
+        if (previous.lifecycle.phase === 'finishing') continue
+        const evidence = input.absent.find((entry) => entry.id === previous.id)
+        writeVersions.set(previous.id, input.writeVersion)
+        replace(previous, { kind: 'settled', outcome: evidence?.outcome ?? 'removed' })
+      }
+      for (const record of input.pending) register(record)
+      ++revision
+      flush()
+    },
+    snapshot,
+    subscribe(listener) {
+      const subscription = { listener }
+      listeners.add(subscription)
+      return {
+        snapshot: snapshot(),
+        unsubscribe() {
+          listeners.delete(subscription)
+        },
+      }
+    },
+    scope(ids, discoveryProtocols) {
+      const scope = ++nextScope
+      scopes.set(scope, {
+        ids: new Set(ids),
+        protocols: new Set(discoveryProtocols),
+        sealed: false,
+      })
+      return Object.freeze({ owner, scope })
+    },
+    include(scope, ids) {
+      const value = getScope(scope)
+      if (value.sealed) throw new TypeError('Delivery scope sealed')
+      for (const id of ids) value.ids.add(id)
+      flush()
+    },
+    seal(scope) {
+      getScope(scope).sealed = true
+      flush()
+    },
+    join(scope) {
+      const value = getScope(scope)
+      return new Promise<void>((resolve, reject) => {
+        const waiter = { scope: value, resolve, reject }
+        waiters.add(waiter)
+        evaluate(waiter)
+      })
+    },
+    fail(error) {
+      if (fatal !== null) return
+      fatal = { error }
+      ++revision
+      flush()
+    },
+  }
+}
