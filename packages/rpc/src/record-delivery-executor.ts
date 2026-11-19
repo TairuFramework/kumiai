@@ -2,11 +2,11 @@ import { defer, onAbort } from '@sozai/async'
 
 import type { PendingAppFrame } from './crypto.js'
 import type {
+  DeliveryRecordStatus,
   DeliveryScope,
   FinishDebt,
   ProtocolSnapshot,
   RecordDeliveryOwner,
-  RecordState,
 } from './record-delivery-owner.js'
 
 export type FinishRevision = Readonly<{ generation: number; version: number }>
@@ -97,6 +97,7 @@ type ProtocolTask = {
   rerun: boolean
   expedite: boolean
   wake: (() => void) | null
+  admitted: Set<string>
 }
 
 export function createDeliveryExecutor(params: {
@@ -114,7 +115,7 @@ export function createDeliveryExecutor(params: {
   const lifetime = new AbortController()
   const tasks = new Map<string, ProtocolTask>()
   const scopes = new WeakMap<DeliveryScope, Array<ProtocolTask>>()
-  const observations = new Set<{ scope: DeliveryScope; protocols: Set<string> }>()
+  const observations = new Set<{ scope: DeliveryScope; roots: Set<ProtocolTask> }>()
   const stop = () => {
     owner.fail(adapter.failureSignal?.reason)
     lifetime.abort(adapter.failureSignal?.reason)
@@ -125,14 +126,14 @@ export function createDeliveryExecutor(params: {
   void owner.join(terminal).catch((error: unknown) => lifetime.abort(error))
 
   function open(): boolean {
-    if (owner.snapshot().fatal !== null && !lifetime.signal.aborted)
-      lifetime.abort(owner.snapshot().fatal?.error)
+    if (owner.isFailed() && !lifetime.signal.aborted) lifetime.abort()
     return !lifetime.signal.aborted
   }
-  function active(protocol: string): Array<RecordState> {
-    return owner
-      .snapshot()
-      .records.filter((entry) => entry.protocol === protocol && entry.lifecycle.kind === 'active')
+  function active(protocol: string): Array<DeliveryRecordStatus> {
+    return owner.activeIDs(protocol).flatMap((id) => {
+      const status = owner.status(id)
+      return status === undefined ? [] : [status]
+    })
   }
   function debt(record: PendingAppFrame): FinishDebt {
     return {
@@ -145,29 +146,25 @@ export function createDeliveryExecutor(params: {
     }
   }
   async function reconcile(protocol: string, completedID?: string): Promise<void> {
-    const before = owner.snapshot()
-    const known = active(protocol)
-    const snapshot = await adapter.snapshot(
-      protocol,
-      known.map((entry) => entry.id),
-      before.revision,
-    )
-    const latest = owner.snapshot()
-    const latestRead = latest.discovery.find((entry) => entry.protocol === protocol)?.read ?? -1
+    const read = owner.version()
+    const known = owner.activeIDs(protocol)
+    const snapshot = await adapter.snapshot(protocol, known, read)
+    const latestRead = owner.discoveryRead(protocol)
     for (const absent of snapshot.absent) {
-      const entry = latest.records.find(
-        (entry) => entry.id === absent.id && entry.protocol === protocol,
-      )
+      const entry = owner.status(absent.id)
+      if (entry?.protocol !== protocol || entry.lifecycle.kind === 'settled') continue
       // Snapshot-derived proofs retain the owner's per-record and per-protocol read fences.
       if (snapshot.read < latestRead || (entry && entry.revision > snapshot.read)) continue
-      if (entry && (absent.outcome === 'delivered' || absent.id === completedID)) {
-        owner.completionCommitted(
-          { key: entry.record.frame, ids: [entry.id], writeVersion: snapshot.writeVersion },
-          [debt(entry.record)],
-        )
-      } else if (entry) {
+      const record = owner.record(entry.id)
+      if (!record) continue
+      const key = { groupID: record.frame.groupID, incarnation: record.frame.incarnation }
+      if (absent.outcome === 'delivered' || absent.id === completedID) {
+        owner.completionCommitted({ key, ids: [entry.id], writeVersion: snapshot.writeVersion }, [
+          debt(record),
+        ])
+      } else {
         owner.removeCommitted({
-          key: entry.record.frame,
+          key,
           ids: [entry.id],
           writeVersion: snapshot.writeVersion,
           reason: 'removed',
@@ -175,12 +172,11 @@ export function createDeliveryExecutor(params: {
       }
     }
     owner.reconcile(snapshot)
+  }
+  function admit(task: ProtocolTask, id: string): void {
+    task.admitted.add(id)
     for (const observation of observations) {
-      if (observation.protocols.has(protocol))
-        owner.include(
-          observation.scope,
-          active(protocol).map((entry) => entry.id),
-        )
+      if (observation.roots.has(task)) owner.include(observation.scope, [id])
     }
   }
   async function pause(task: ProtocolTask, delay: number): Promise<void> {
@@ -198,21 +194,25 @@ export function createDeliveryExecutor(params: {
       if (task.wake === wake) task.wake = null
     }
   }
-  async function finish(entry: RecordState, task: ProtocolTask): Promise<void> {
+  async function finish(entry: DeliveryRecordStatus, task: ProtocolTask): Promise<void> {
     let delay = retry.finishInitialMs
     while (open()) {
       const token = owner.beginFinish(entry.id)
       if (token === null) return
-      const work = active(entry.protocol).find((current) => current.id === entry.id)?.lifecycle
-      if (work?.kind !== 'active' || work.finishDebt === null) return
+      admit(task, entry.id)
+      const finishDebt = owner.finishDebt(entry.id)
+      if (finishDebt === null) return
       try {
-        let result = await adapter.finish(work.finishDebt)
+        let result = await adapter.finish(finishDebt)
         while (result.kind === 'deferred' && open()) {
           await adapter.waitForFinishChange(result.revision, lifetime.signal)
           if (!open()) return
-          result = await adapter.finish(work.finishDebt)
+          result = await adapter.finish(finishDebt)
         }
-        if (result.kind === 'settled') owner.finishSucceeded(token)
+        if (result.kind === 'settled') {
+          owner.finishSucceeded(token)
+          if (owner.status(entry.id)?.lifecycle.kind === 'settled') task.admitted.delete(entry.id)
+        }
         return
       } catch (error) {
         if (!open()) return
@@ -228,33 +228,41 @@ export function createDeliveryExecutor(params: {
     while (open()) {
       task.rerun = false
       let retryAt: number | null = null
-      let read = owner.snapshot().revision
+      let read = owner.version()
       try {
         await adapter.claim(protocol, async () => {
           if (!open()) return
-          read = owner.snapshot().revision
+          read = owner.version()
           await reconcile(protocol)
           discoveryDelay = retry.dispatchInitialMs
           if (!open()) return
+          let freshVersion = owner.version()
           // Finishing debt precedes candidate selection, even after its row vanished.
           for (const entry of active(protocol)) {
-            if (entry.lifecycle.kind === 'active' && entry.lifecycle.phase === 'finishing')
+            if (entry.lifecycle.kind === 'active' && entry.lifecycle.phase === 'finishing') {
               await finish(entry, task)
+              freshVersion = -1
+            }
           }
           for (const candidate of task.candidates()) {
             if (!open()) return
-            read = owner.snapshot().revision
-            await reconcile(protocol)
+            if (freshVersion !== owner.version()) {
+              read = owner.version()
+              await reconcile(protocol)
+              freshVersion = owner.version()
+            }
             for (const unfinished of active(protocol)) {
               if (
                 unfinished.lifecycle.kind === 'active' &&
                 unfinished.lifecycle.phase === 'finishing'
-              )
+              ) {
                 await finish(unfinished, task)
+                freshVersion = -1
+              }
             }
             if (!open()) return
-            const entry = active(protocol).find((entry) => entry.id === candidate.id)
-            if (!entry) continue
+            const entry = owner.status(candidate.id)
+            if (entry?.protocol !== protocol) continue
             const work = entry.lifecycle
             if (work.kind !== 'active') continue
             if (!task.expedite && work.nextRetryAt !== null && work.nextRetryAt > now()) {
@@ -265,9 +273,12 @@ export function createDeliveryExecutor(params: {
             task.expedite = false
             const token = owner.beginDispatch(entry.id, candidate.eligible)
             if (token === null) continue
+            admit(task, entry.id)
+            const record = owner.record(entry.id)
+            if (!record) return
             let failure: { error: unknown } | null = null
             try {
-              await adapter.deliver(entry.record)
+              await adapter.deliver(record)
             } catch (error) {
               failure = { error }
             }
@@ -275,8 +286,9 @@ export function createDeliveryExecutor(params: {
             // Resolve committed completion before classifying a handler rejection.
             while (open()) {
               try {
-                read = owner.snapshot().revision
+                read = owner.version()
                 await reconcile(protocol, failure === null ? entry.id : undefined)
+                freshVersion = owner.version()
                 discoveryDelay = retry.dispatchInitialMs
                 break
               } catch (error) {
@@ -286,8 +298,9 @@ export function createDeliveryExecutor(params: {
               }
             }
             if (!open()) return
-            const current = active(protocol).find((value) => value.id === entry.id)
-            if (!current) {
+            const current = owner.status(entry.id)
+            if (!current || current.lifecycle.kind === 'settled') {
+              task.admitted.delete(entry.id)
               dispatchDelay = retry.dispatchInitialMs
               continue
             }
@@ -295,6 +308,7 @@ export function createDeliveryExecutor(params: {
               if (failure !== null)
                 owner.attemptFailed(token, failure.error, now() + retry.finishInitialMs)
               await finish(current, task)
+              freshVersion = -1
               dispatchDelay = retry.dispatchInitialMs
             } else {
               const error = failure?.error ?? new Error('Delivery completion remains pending')
@@ -324,9 +338,17 @@ export function createDeliveryExecutor(params: {
     if (task.promise !== null || !open()) return
     task.promise = Promise.resolve()
       .then(() => run(protocol, task))
+      .catch((error: unknown) => owner.fail(error))
       .finally(() => {
         task.promise = null
+        for (const id of task.admitted) {
+          if (owner.status(id)?.lifecycle.kind !== 'active') task.admitted.delete(id)
+        }
         if (task.rerun && open()) start(protocol, task)
+      })
+      .catch((error: unknown) => {
+        task.promise = null
+        owner.fail(error)
       })
   }
   async function joinRoots(roots: Array<ProtocolTask>): Promise<void> {
@@ -339,7 +361,14 @@ export function createDeliveryExecutor(params: {
       if (!open()) return
       let task = tasks.get(protocol)
       if (!task) {
-        task = { candidates, promise: null, rerun: false, expedite: false, wake: null }
+        task = {
+          candidates,
+          promise: null,
+          rerun: false,
+          expedite: false,
+          wake: null,
+          admitted: new Set(),
+        }
         tasks.set(protocol, task)
       }
       task.candidates = candidates
@@ -356,20 +385,23 @@ export function createDeliveryExecutor(params: {
       }
     },
     admitted() {
-      const ids = owner
-        .snapshot()
-        .records.filter((entry) => entry.lifecycle.kind === 'active')
-        .map((entry) => entry.id)
-      const protocols = new Set(tasks.keys())
-      const scope = owner.scope(ids, [...protocols])
       const roots = [...tasks.values()].filter((task) => task.promise !== null)
+      const ids = roots.flatMap((task) =>
+        [...task.admitted].filter((id) => owner.status(id)?.lifecycle.kind === 'active'),
+      )
+      const protocols = [...tasks]
+        .filter(([, task]) => roots.includes(task))
+        .map(([protocol]) => protocol)
+      const scope = owner.scope(ids, protocols)
       scopes.set(scope, roots)
-      const observation = { scope, protocols }
+      const observation = { scope, roots: new Set(roots) }
       observations.add(observation)
-      void joinRoots(roots).then(() => {
-        observations.delete(observation)
-        owner.seal(scope)
-      })
+      void joinRoots(roots)
+        .then(() => {
+          observations.delete(observation)
+          owner.seal(scope)
+        })
+        .catch((error: unknown) => owner.fail(error))
       return scope
     },
     async joinOwnership(scope) {

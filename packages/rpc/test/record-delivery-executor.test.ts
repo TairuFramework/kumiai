@@ -248,29 +248,35 @@ describe('delivery executor', () => {
         revision,
       }
     })
-    let successorEligible = false
-    f.executor.request('chat', () => [
-      { id: 'one', eligible: () => true },
-      { id: 'two', eligible: () => successorEligible },
-    ])
+    const deliver = vi.mocked(f.adapter.deliver).getMockImplementation()
+    if (!deliver) throw new Error('Missing handler')
+    vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+      if (entry.frame.id === 'two') expect(f.state()?.kind).toBe('settled')
+      await deliver(entry)
+    })
+    f.request()
     await until(() => waiting.mock.calls.length === 1)
     expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
     expect(f.notices('resumed')).toBe(0)
     const competitor = vi.fn()
     const turn = f.queue.run('chat', competitor)
     await vi.advanceTimersByTimeAsync(60000)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
     expect(f.adapter.finish).toHaveBeenCalledTimes(1)
     expect(competitor).toHaveBeenCalledTimes(0)
     f.changes.changed()
     gate.resolve()
     await turn
     await until(() => f.state()?.kind === 'settled')
-    expect(f.adapter.finish).toHaveBeenCalledTimes(2)
-    expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
-    expect(f.notices('resumed')).toBe(1)
-    successorEligible = true
-    f.request()
     await until(() => f.state('two')?.kind === 'settled')
+    expect(
+      vi.mocked(f.adapter.finish).mock.calls.filter(([debt]) => debt.id === 'one'),
+    ).toHaveLength(2)
+    expect(
+      vi.mocked(f.adapter.deliver).mock.calls.filter(([entry]) => entry.frame.id === 'one'),
+    ).toHaveLength(1)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
+    expect(f.notices('resumed')).toBe(1)
   })
 
   test('terminal abort removes deferred wait and still joins another protected root', async () => {
@@ -327,6 +333,7 @@ describe('finish changes', () => {
     const changes = createFinishChanges(2)
     const controller = new AbortController()
     const add = controller.signal.addEventListener.bind(controller.signal)
+    const remove = vi.spyOn(controller.signal, 'removeEventListener')
     controller.signal.addEventListener = (
       type: string,
       listener: EventListenerOrEventListenerObject,
@@ -339,6 +346,7 @@ describe('finish changes', () => {
       generation: 2,
       version: 1,
     })
+    expect(remove).toHaveBeenCalled()
   })
   test('immutable revisions, coalesced changes, generation refusal, close and abort cleanup', async () => {
     const changes = createFinishChanges(2)
@@ -616,4 +624,249 @@ test('stale absence cannot settle a record changed during an authoritative read'
   await f.executor.joinOwnership(scope)
   expect(f.state()).toMatchObject({ kind: 'active', phase: 'dispatching', execution: 'running' })
   expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
+})
+
+test('admitted joins exclude dormant and withdrawn rows and wait for admitted work', async () => {
+  const f = fixture([record('one'), record('withdrawn'), record('dormant', 'untasked')])
+  f.owner.register(record('dormant', 'untasked'))
+  const root = defer<void>()
+  const delivered = vi.mocked(f.adapter.deliver).getMockImplementation()
+  if (!delivered) throw new Error('Missing handler')
+  vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+    await root.promise
+    await delivered(entry)
+  })
+  f.executor.request('chat', () => [
+    { id: 'one', eligible: () => true },
+    { id: 'withdrawn', eligible: () => false },
+  ])
+  const before = f.executor.admitted()
+  await until(() => vi.mocked(f.adapter.deliver).mock.calls.length === 1)
+  const during = f.executor.admitted()
+  let joined = false
+  const join = f.owner.join(during).then(() => {
+    joined = true
+  })
+  await Promise.resolve()
+  expect(joined).toBe(false)
+  root.resolve()
+  await f.executor.joinOwnership(before)
+  await until(() => joined)
+  await join
+  await f.owner.join(before)
+  expect(f.state('withdrawn')).toMatchObject({ phase: 'pending' })
+  expect(f.state('dormant')).toMatchObject({ phase: 'pending' })
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+})
+
+test.each([false, true])(
+  'committed local completion survives a failed subsequent read as finish debt, handler throws: %s',
+  async (handlerThrows) => {
+    vi.useFakeTimers()
+    const owner = createRecordDeliveryOwner(key)
+    let rows = [record('one')]
+    let completed = false
+    let failedRead = false
+    const list = vi.fn(async () => {
+      if (completed && !failedRead) {
+        failedRead = true
+        throw new Error('post-complete read')
+      }
+      return rows
+    })
+    const handlerError = new Error('handler after completion')
+    const events: Array<DeliveryEvent> = []
+    owner.subscribe((event) => events.push(event))
+    const deliver = vi.fn(async () => {
+      if (handlerThrows) {
+        rows = []
+        completed = true
+        throw handlerError
+      }
+    })
+    const finish = vi.fn(async (): Promise<FinishResult> => {
+      throw new Error('cursor')
+    })
+    const adapter = createLocalDeliveryAdapter({
+      key,
+      pending: { list } as unknown as PendingAppFrames,
+      completion: {
+        key,
+        complete: async () => {
+          rows = []
+          completed = true
+        },
+        transact: async () => {},
+      },
+      deliver,
+      finish,
+      finishChanges: createFinishChanges(1),
+      writeVersion: () => 1,
+    })
+    const executor = createDeliveryExecutor({
+      owner,
+      adapter,
+      now: Date.now,
+      retry: {
+        dispatchInitialMs: 100,
+        dispatchMaxMs: 15000,
+        finishInitialMs: 100,
+        finishMaxMs: 15000,
+      },
+    })
+    executor.request('chat', () => [{ id: 'one', eligible: () => true }])
+    const scope = executor.admitted()
+    await until(() => failedRead)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(finish).toHaveBeenCalledTimes(1)
+    if (handlerThrows)
+      expect(events.find((event) => event.change === 'stalled')?.failure?.error).toBe(handlerError)
+    expect(owner.snapshot().records[0]?.lifecycle).toMatchObject({
+      kind: 'active',
+      phase: 'finishing',
+      execution: 'backoff',
+    })
+    expect(deliver).toHaveBeenCalledTimes(1)
+    finish.mockResolvedValue({ kind: 'settled' })
+    await vi.advanceTimersByTimeAsync(100)
+    await executor.joinOwnership(scope)
+    expect(owner.snapshot().records[0]?.lifecycle).toEqual({
+      kind: 'settled',
+      outcome: 'delivered',
+    })
+    expect(finish).toHaveBeenCalledTimes(2)
+  },
+)
+
+test('executor hot path never calls diagnostic snapshot even with settled history', async () => {
+  const f = fixture()
+  for (let index = 0; index < 50; index++) {
+    const entry = record(`old-${index}`)
+    f.owner.register(entry)
+    f.owner.removeCommitted({ key, ids: [entry.frame.id], writeVersion: 1, reason: 'removed' })
+  }
+  const snapshot = vi.spyOn(f.owner, 'snapshot')
+  f.request()
+  const scope = f.executor.admitted()
+  await f.executor.joinOwnership(scope)
+  await f.owner.join(scope)
+  expect(snapshot).toHaveBeenCalledTimes(0)
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+})
+
+test('local snapshot captures a conservative version before its read', async () => {
+  let version = 1
+  const gate = defer<void>()
+  const list = vi.fn(async () => {
+    await gate.promise
+    return []
+  })
+  const adapter = createLocalDeliveryAdapter({
+    key,
+    pending: { list } as unknown as PendingAppFrames,
+    completion: { key, complete: async () => {}, transact: async () => {} },
+    deliver: async () => {},
+    finish: async () => ({ kind: 'settled' }),
+    finishChanges: createFinishChanges(1),
+    writeVersion: () => version,
+  })
+  const snapshot = adapter.snapshot('chat', [], 1)
+  await until(() => list.mock.calls.length === 1)
+  version = 2
+  gate.resolve()
+  expect((await snapshot).writeVersion).toBe(1)
+})
+
+test('local completion evidence is retired only after finishing settles', async () => {
+  let rows = [record('one')]
+  const finish = vi.fn(
+    async (): Promise<FinishResult> => ({
+      kind: 'deferred',
+      topicID: 'topic',
+      after: null,
+      target: 'one',
+      reason: 'prefix-unproven',
+      revision: { generation: 1, version: 0 },
+    }),
+  )
+  const adapter = createLocalDeliveryAdapter({
+    key,
+    pending: { list: async () => rows } as unknown as PendingAppFrames,
+    completion: {
+      key,
+      complete: async () => {
+        rows = []
+      },
+      transact: async () => {},
+    },
+    deliver: async () => {},
+    finish,
+    finishChanges: createFinishChanges(1),
+    writeVersion: () => 1,
+  })
+  await adapter.deliver(record('one'))
+  const debt = {
+    key,
+    id: 'one',
+    topicID: 'topic',
+    record: record('one'),
+    coverage: [],
+    sourceGeneration: null,
+  }
+  expect((await adapter.snapshot('chat', ['one'], 1)).absent[0]?.outcome).toBe('delivered')
+  await adapter.finish(debt)
+  expect((await adapter.snapshot('chat', ['one'], 2)).absent[0]?.outcome).toBe('delivered')
+  finish.mockResolvedValue({ kind: 'settled' })
+  await adapter.finish(debt)
+  expect((await adapter.snapshot('chat', ['one'], 3)).absent[0]?.outcome).toBe('removed')
+})
+
+test('first candidate uses the initial authoritative read without a redundant read', async () => {
+  const f = fixture()
+  f.request('chat', () => false)
+  await f.executor.joinOwnership(f.executor.admitted())
+  expect(f.adapter.snapshot).toHaveBeenCalledTimes(1)
+})
+
+test('snapshot-derived completion proofs contain only the exact group key', async () => {
+  const f = fixture()
+  const committed = vi.spyOn(f.owner, 'completionCommitted')
+  f.request()
+  await f.executor.joinOwnership(f.executor.admitted())
+  expect(committed.mock.calls[0]?.[0].key).toEqual(key)
+})
+
+test('unexpected executor errors fail the owner while ownership joins remain non-rejecting', async () => {
+  const f = fixture()
+  const error = new Error('unexpected owner query')
+  vi.spyOn(f.owner, 'version').mockImplementationOnce(() => {
+    throw error
+  })
+  f.request()
+  const scope = f.executor.admitted()
+  await expect(f.executor.joinOwnership(scope)).resolves.toBeUndefined()
+  expect(f.owner.snapshot().fatal?.error).toBe(error)
+})
+
+test('unexpected scope sealing errors become terminal owner failure', async () => {
+  const f = fixture()
+  const error = new Error('unexpected scope seal')
+  vi.spyOn(f.owner, 'seal').mockImplementationOnce(() => {
+    throw error
+  })
+  f.request()
+  const scope = f.executor.admitted()
+  await f.executor.joinOwnership(scope)
+  await until(() => f.owner.isFailed())
+  expect(f.owner.snapshot().fatal?.error).toBe(error)
+})
+
+test('candidates cannot dispatch another protocol through the wrong claim', async () => {
+  const f = fixture([record('one'), record('outside', 'other')])
+  f.owner.register(record('outside', 'other'))
+  f.executor.request('chat', () => [{ id: 'outside', eligible: () => true }])
+  await until(() => vi.mocked(f.adapter.snapshot).mock.calls.length > 0)
+  await f.queue.run('chat', async () => {})
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
+  expect(f.state('outside')).toMatchObject({ phase: 'pending' })
 })

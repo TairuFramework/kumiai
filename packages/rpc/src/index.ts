@@ -409,6 +409,7 @@ export {
   type DeliveryEvent,
   type DeliveryFailure,
   type DeliveryPhase,
+  type DeliveryRecordStatus,
   type DeliveryScope,
   type DeliverySnapshot,
   type FinishDebt,

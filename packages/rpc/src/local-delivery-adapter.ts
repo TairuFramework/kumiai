@@ -21,11 +21,20 @@ export function createLocalDeliveryAdapter(params: {
     throw new TypeError('Local delivery completion key mismatch')
   const claims = createKeyedQueue<string>()
   const completed = new Set<string>()
+  const completionChecks = new Set<string>()
   return {
     async snapshot(protocol, known, read) {
-      const records = await pending.list()
       const writeVersion = params.writeVersion()
+      const records = await pending.list()
       const present = new Set(records.map((record) => record.frame.id))
+      for (const id of known) {
+        if (!completionChecks.has(id)) continue
+        if (!present.has(id)) {
+          await completion.complete([id])
+          completed.add(id)
+        }
+        completionChecks.delete(id)
+      }
       return {
         protocol,
         read,
@@ -43,28 +52,20 @@ export function createLocalDeliveryAdapter(params: {
     async deliver(record) {
       if (record.frame.groupID !== key.groupID || record.frame.incarnation !== key.incarnation)
         throw new TypeError('Local delivery record key mismatch')
-      let failure: { error: unknown } | null = null
       try {
         await params.deliver(record)
       } catch (error) {
-        failure = { error }
+        // Reconcile a handler's possible committed completion on the authoritative read.
+        completionChecks.add(record.frame.id)
+        throw error
       }
-      // A handler can commit canonical completion and then throw. Prove that outcome
-      // through completion and a fresh read, rather than treating index removal as success.
-      if (
-        failure !== null &&
-        (await pending.list()).some((entry) => entry.frame.id === record.frame.id)
-      )
-        throw failure.error
       await completion.complete([record.frame.id])
-      if ((await pending.list()).some((entry) => entry.frame.id === record.frame.id))
-        throw new Error('Local completion left a pending record')
       completed.add(record.frame.id)
-      if (failure !== null) throw failure.error
     },
     async finish(debt) {
       const revision = finishChanges.current()
       const result = await params.finish(debt)
+      if (result.kind === 'settled') completed.delete(debt.id)
       return result.kind === 'deferred' ? { ...result, revision } : result
     },
     finishRevision: () => finishChanges.current(),

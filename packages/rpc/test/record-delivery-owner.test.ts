@@ -637,3 +637,37 @@ describe('proof-only settlements and input validation', () => {
     },
   )
 })
+
+test('scheduling queries exclude payloads and settled history while provider copies stay isolated', () => {
+  const owner = createRecordDeliveryOwner(key)
+  owner.register(record())
+  owner.register(record('past', 'history'))
+  owner.removeCommitted({ key, ids: ['past'], writeVersion: 1, reason: 'removed' })
+  expect(owner.activeIDs('history')).toEqual([])
+  expect(owner.record('past')).toBeUndefined()
+  expect(owner.activeIDs('chat')).toEqual(['one'])
+  expect(owner.status('one')).not.toHaveProperty('record')
+  const token = dispatch(owner)
+  expect(owner.status('one')?.lifecycle).toMatchObject({
+    phase: 'dispatching',
+    attempt: token.attempt,
+  })
+  committed(owner)
+  const status = owner.status('one')
+  expect(Object.isFrozen(status)).toBe(true)
+  expect(status?.lifecycle).not.toHaveProperty('finishDebt')
+  const saved = owner.record('one')
+  const finishing = owner.finishDebt('one')
+  if (!saved || !finishing) throw new Error('Missing provider copy')
+  saved.payload[0] = 9
+  finishing.record.payload[0] = 8
+  expect(owner.record('one')?.payload[0]).toBe(1)
+  const finish = owner.beginFinish('one')
+  if (!finish) throw new Error('Missing finish token')
+  owner.finishSucceeded(finish)
+  expect(owner.activeIDs('chat')).toEqual([])
+  expect(owner.status('one')?.lifecycle).toMatchObject({ kind: 'settled' })
+  expect(owner.finishDebt('one')).toBeNull()
+  expect(owner.version()).toBe(owner.snapshot().revision)
+  expect(owner.discoveryRead('unread')).toBe(-1)
+})

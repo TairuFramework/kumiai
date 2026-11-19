@@ -8,3 +8,6 @@ Keep existing host facades and production behaviour unchanged at this checkpoint
 Add shared protocol execution and local completion adapters for the 0.14 breaking host migration.
 Finishing retains protocol ownership through retries and waits for published coverage revisions.
 Existing live and storage bindings remain unchanged at this checkpoint.
+
+Scope idle observations to admitted attempts and retain canonical completion proof across discovery failures.
+Add indexed scheduling queries that avoid copying settled history or payload bytes during execution.

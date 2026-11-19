@@ -49,6 +49,16 @@ export type RecordState = Readonly<{
       }
     | { kind: 'settled'; outcome: 'delivered' | 'removed' }
 }>
+/** Scheduling metadata excludes records and finish-debt payloads. */
+export type DeliveryRecordStatus = Readonly<{
+  id: string
+  protocol: string
+  revision: number
+  lifecycle: Readonly<
+    | Omit<Extract<RecordState['lifecycle'], { kind: 'active' }>, 'finishDebt'>
+    | Extract<RecordState['lifecycle'], { kind: 'settled' }>
+  >
+}>
 export type DeliveryEvent = Readonly<{
   revision: number
   id: string
@@ -76,6 +86,14 @@ export type RecordDeliveryOwner = {
   removeCommitted(proof: RemovalProof): void
   discoveryFailed(protocol: string, read: number, error: unknown): void
   reconcile(snapshot: ProtocolSnapshot): void
+  version(): number
+  isFailed(): boolean
+  discoveryRead(protocol: string): number
+  status(id: string): DeliveryRecordStatus | undefined
+  activeIDs(protocol: string): ReadonlyArray<string>
+  /** Copy only the selected active record at the provider boundary. */
+  record(id: string): PendingAppFrame | undefined
+  finishDebt(id: string): FinishDebt | null
   snapshot(): DeliverySnapshot
   subscribe(listener: (event: DeliveryEvent) => void): {
     snapshot: DeliverySnapshot
@@ -177,6 +195,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   let fatal: { error: unknown } | null = null
   let publishing = false
   const records = new Map<string, DeliveryEntry>()
+  const activeRecords = new Map<string, Set<string>>()
   const discovery = new Map<string, DeliverySnapshot['discovery'][number]>()
   const protocolWrites = new Map<string, number>()
   const listeners = new Set<Subscription>()
@@ -263,6 +282,11 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   function replace(previous: RecordState, lifecycle: RecordState['lifecycle']): void {
     const current = { ...previous, revision: ++revision, lifecycle }
     records.set(current.id, current)
+    if (lifecycle.kind === 'settled') {
+      const ids = activeRecords.get(previous.protocol)
+      ids?.delete(previous.id)
+      if (ids?.size === 0) activeRecords.delete(previous.protocol)
+    }
     const before = previous.lifecycle.kind === 'active' ? previous.lifecycle.failure : null
     const after = lifecycle.kind === 'active' ? lifecycle.failure : null
     const changes: Array<DeliveryEvent['change']> = []
@@ -310,6 +334,12 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         finishDebt: null,
       },
     })
+    let ids = activeRecords.get(record.frame.protocol)
+    if (!ids) {
+      ids = new Set()
+      activeRecords.set(record.frame.protocol, ids)
+    }
+    ids.add(record.frame.id)
   }
 
   function begin(
@@ -480,9 +510,10 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       discovery.set(input.protocol, { protocol: input.protocol, read: input.read, failure: null })
       protocolWrites.set(input.protocol, input.writeVersion)
       const pending = new Set(input.pending.map((record) => record.frame.id))
-      for (const previous of records.values()) {
+      for (const id of activeRecords.get(input.protocol) ?? []) {
+        const previous = getRecord(id)
         if (
-          !hasRecord(previous) ||
+          !previous ||
           previous.protocol !== input.protocol ||
           previous.lifecycle.kind === 'settled' ||
           previous.revision > input.read ||
@@ -497,6 +528,40 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       for (const record of input.pending) register(record)
       ++revision
       flush()
+    },
+    version: () => revision,
+    isFailed: () => fatal !== null,
+    discoveryRead: (protocol) => discovery.get(protocol)?.read ?? -1,
+    status(id) {
+      const state = getRecord(id)
+      if (!state) return undefined
+      const work = state.lifecycle
+      const lifecycle =
+        work.kind === 'settled'
+          ? work
+          : {
+              kind: work.kind,
+              phase: work.phase,
+              attempt: work.attempt,
+              execution: work.execution,
+              failure: work.failure === null ? null : Object.freeze({ ...work.failure }),
+              nextRetryAt: work.nextRetryAt,
+            }
+      return Object.freeze({
+        id: state.id,
+        protocol: state.protocol,
+        revision: state.revision,
+        lifecycle: Object.freeze(lifecycle),
+      })
+    },
+    activeIDs: (protocol) => [...(activeRecords.get(protocol) ?? [])],
+    record(id) {
+      const state = getRecord(id)
+      return state?.lifecycle.kind === 'active' ? copyRecord(state.record) : undefined
+    },
+    finishDebt(id) {
+      const work = getRecord(id)?.lifecycle
+      return work?.kind === 'active' && work.finishDebt !== null ? copyDebt(work.finishDebt) : null
     },
     snapshot,
     subscribe(listener) {
