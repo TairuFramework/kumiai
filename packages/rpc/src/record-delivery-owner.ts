@@ -105,11 +105,12 @@ function copyRecord(record: PendingAppFrame): PendingAppFrame {
   })
 }
 
-function copyDebt(debt: FinishDebt): FinishDebt {
+function copyDebt(debt: FinishDebt, record = copyRecord(debt.record)): FinishDebt {
   return Object.freeze({
     ...debt,
     key: Object.freeze({ ...debt.key }),
-    record: copyRecord(debt.record),
+    record,
+    topicID: record.frame.topicID,
     coverage: Object.freeze(
       debt.coverage.map((coverage) => {
         const prefix = coverage.prefix.map((entry) =>
@@ -127,19 +128,35 @@ function copyDebt(debt: FinishDebt): FinishDebt {
 
 function copyState(state: RecordState): RecordState {
   const work = state.lifecycle
+  const record = copyRecord(state.record)
   return Object.freeze({
     ...state,
-    record: copyRecord(state.record),
+    record,
     lifecycle: Object.freeze(
       work.kind === 'settled'
         ? { ...work }
         : {
             ...work,
             failure: work.failure === null ? null : Object.freeze({ ...work.failure }),
-            finishDebt: work.finishDebt === null ? null : copyDebt(work.finishDebt),
+            finishDebt: work.finishDebt === null ? null : copyDebt(work.finishDebt, record),
           },
     ),
   })
+}
+
+// Proof-only settlements have no record to expose in DeliverySnapshot.records.
+// This union keeps every tombstone in the same ID-indexed authority.
+type DeliveryEntry =
+  | RecordState
+  | Readonly<{
+      id: string
+      revision: number
+      record?: never
+      protocol?: never
+      lifecycle: Extract<RecordState['lifecycle'], { kind: 'settled' }>
+    }>
+function hasRecord(entry: DeliveryEntry): entry is RecordState {
+  return entry.record !== undefined
 }
 
 type ScopeState = {
@@ -158,12 +175,12 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   let nextScope = 0
   let fatal: { error: unknown } | null = null
   let publishing = false
-  const records = new Map<string, RecordState>()
-  const writeVersions = new Map<string, number>()
+  const records = new Map<string, DeliveryEntry>()
+  let proofWriteVersion = -1
   const discovery = new Map<string, DeliverySnapshot['discovery'][number]>()
   const protocolWrites = new Map<string, number>()
   const listeners = new Set<Subscription>()
-  const scopes = new Map<number, ScopeState>()
+  const scopes = new WeakMap<DeliveryScope, ScopeState>()
   const waiters = new Set<Waiter>()
   const effects: Array<{ event: DeliveryEvent; listeners: Array<Subscription> }> = []
 
@@ -176,7 +193,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   function snapshot(): DeliverySnapshot {
     return Object.freeze({
       revision,
-      records: Object.freeze([...records.values()].map(copyState)),
+      records: Object.freeze([...records.values()].filter(hasRecord).map(copyState)),
       discovery: Object.freeze(
         [...discovery.values()].map((entry) =>
           Object.freeze({
@@ -185,6 +202,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
           }),
         ),
       ),
+      // Closing is reserved for the later peer-lifetime integration.
       lifetime: fatal === null ? 'open' : 'failed',
       fatal: fatal === null ? null : Object.freeze({ ...fatal }),
     })
@@ -261,6 +279,18 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     }
   }
 
+  function getRecord(id: string): RecordState | undefined {
+    const entry = records.get(id)
+    return entry !== undefined && hasRecord(entry) ? entry : undefined
+  }
+
+  function settle(id: string, outcome: 'delivered' | 'removed'): void {
+    if (records.get(id)?.lifecycle.kind === 'settled') return
+    const previous = getRecord(id)
+    if (previous) replace(previous, { kind: 'settled', outcome })
+    else records.set(id, { id, revision: ++revision, lifecycle: { kind: 'settled', outcome } })
+  }
+
   function register(record: PendingAppFrame): void {
     assertKey(record.frame)
     if (fatal !== null || records.has(record.frame.id)) return
@@ -286,7 +316,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     phase: 'dispatching' | 'finishing',
     eligible: () => boolean,
   ): AttemptToken | null {
-    const previous = records.get(id)
+    const previous = getRecord(id)
     if (fatal !== null || !previous || previous.lifecycle.kind === 'settled') return null
     const work = previous.lifecycle
     if (work.execution === 'running' || (work.phase === 'finishing') !== (phase === 'finishing'))
@@ -303,7 +333,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     allowFinishingReady = false,
   ): { state: RecordState; work: Active } | null {
     if (token.owner !== owner || fatal !== null) return null
-    const state = records.get(token.id)
+    const state = getRecord(token.id)
     if (!state || state.lifecycle.kind === 'settled') return null
     const work = state.lifecycle
     if (
@@ -338,7 +368,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   }
 
   function getScope(scope: DeliveryScope): ScopeState {
-    const value = scopes.get(scope.scope)
+    const value = scopes.get(scope)
     if (scope.owner !== owner || !value) throw new TypeError('Delivery scope mismatch')
     return value
   }
@@ -377,17 +407,16 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         for (const coverage of debt.coverage) assertKey(coverage.key)
       }
       if (fatal !== null) return
+      proofWriteVersion = Math.max(proofWriteVersion, proof.writeVersion)
       for (const id of proof.ids) {
-        if (proof.writeVersion < (writeVersions.get(id) ?? -1)) continue
         const debt = debts.find((entry) => entry.id === id)
         if (!records.has(id) && debt) register(debt.record)
-        const previous = records.get(id)
-        if (!previous || previous.lifecycle.kind === 'settled') continue
-        writeVersions.set(id, proof.writeVersion)
-        protocolWrites.set(
-          previous.protocol,
-          Math.max(proof.writeVersion, protocolWrites.get(previous.protocol) ?? -1),
-        )
+        const previous = getRecord(id)
+        if (!previous) {
+          settle(id, 'delivered')
+          continue
+        }
+        if (previous.lifecycle.kind === 'settled') continue
         const work = previous.lifecycle
         if (work.phase === 'finishing') continue
         if (debt) {
@@ -396,9 +425,9 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
             phase: 'finishing',
             execution: 'ready',
             nextRetryAt: null,
-            finishDebt: copyDebt(debt),
+            finishDebt: copyDebt(debt, previous.record),
           })
-        } else replace(previous, { kind: 'settled', outcome: 'delivered' })
+        } else settle(id, 'delivered')
       }
       flush()
     },
@@ -414,22 +443,17 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     removeCommitted(proof) {
       validateProof(proof)
       if (fatal !== null) return
+      proofWriteVersion = Math.max(proofWriteVersion, proof.writeVersion)
       for (const id of proof.ids) {
-        if (proof.writeVersion < (writeVersions.get(id) ?? -1)) continue
-        const previous = records.get(id)
-        if (!previous || previous.lifecycle.kind === 'settled') continue
-        writeVersions.set(id, proof.writeVersion)
-        protocolWrites.set(
-          previous.protocol,
-          Math.max(proof.writeVersion, protocolWrites.get(previous.protocol) ?? -1),
-        )
-        if (previous.lifecycle.phase === 'finishing') continue
-        replace(previous, { kind: 'settled', outcome: 'removed' })
+        const previous = getRecord(id)
+        if (previous?.lifecycle.kind === 'active' && previous.lifecycle.phase === 'finishing')
+          continue
+        settle(id, 'removed')
       }
       flush()
     },
     discoveryFailed(protocol, read, error) {
-      if (fatal !== null || read < (discovery.get(protocol)?.read ?? -1)) return
+      if (fatal !== null || read <= (discovery.get(protocol)?.read ?? -1)) return
       discovery.set(protocol, { protocol, read, failure: { error } })
       ++revision
       flush()
@@ -438,6 +462,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       if (
         fatal !== null ||
         input.read < (discovery.get(input.protocol)?.read ?? -1) ||
+        input.writeVersion < proofWriteVersion ||
         input.writeVersion < (protocolWrites.get(input.protocol) ?? -1)
       )
         return
@@ -451,15 +476,16 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       const pending = new Set(input.pending.map((record) => record.frame.id))
       for (const previous of records.values()) {
         if (
+          !hasRecord(previous) ||
           previous.protocol !== input.protocol ||
           previous.lifecycle.kind === 'settled' ||
           previous.revision > input.read ||
           pending.has(previous.id)
         )
           continue
-        if (previous.lifecycle.phase === 'finishing') continue
+        if (previous.lifecycle.phase === 'finishing' || previous.lifecycle.execution === 'running')
+          continue
         const evidence = input.absent.find((entry) => entry.id === previous.id)
-        writeVersions.set(previous.id, input.writeVersion)
         replace(previous, { kind: 'settled', outcome: evidence?.outcome ?? 'removed' })
       }
       for (const record of input.pending) register(record)
@@ -478,13 +504,13 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       }
     },
     scope(ids, discoveryProtocols) {
-      const scope = ++nextScope
+      const scope = Object.freeze({ owner, scope: ++nextScope })
       scopes.set(scope, {
         ids: new Set(ids),
         protocols: new Set(discoveryProtocols),
         sealed: false,
       })
-      return Object.freeze({ owner, scope })
+      return scope
     },
     include(scope, ids) {
       const value = getScope(scope)

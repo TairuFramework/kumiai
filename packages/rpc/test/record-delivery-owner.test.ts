@@ -387,3 +387,206 @@ describe('record delivery owner', () => {
     )
   })
 })
+
+function proofOnly(owner: RecordDeliveryOwner, outcome: 'delivered' | 'removed', id = 'one') {
+  const proof = { key, ids: [id], writeVersion: 5 }
+  if (outcome === 'delivered') owner.completionCommitted(proof, [])
+  else owner.removeCommitted({ ...proof, reason: 'removed' })
+}
+
+describe('proof-only settlements and input validation', () => {
+  test.each(['delivered', 'removed'] as const)(
+    'proof-before-register fences late registration: %s',
+    (outcome) => {
+      const owner = createRecordDeliveryOwner(key)
+      proofOnly(owner, outcome)
+      const before = owner.snapshot()
+      owner.register(record())
+      expect(owner.snapshot()).toEqual(before)
+      expect(owner.beginDispatch('one', () => true)).toBeNull()
+      committed(owner)
+      expect(owner.snapshot().records).toEqual([])
+    },
+  )
+
+  test.each(['delivered', 'removed'] as const)(
+    'proof watermark rejects stale reconciliation across IDs: %s',
+    (outcome) => {
+      const owner = createRecordDeliveryOwner(key)
+      const read = owner.snapshot().revision
+      proofOnly(owner, outcome)
+      const before = owner.snapshot()
+      owner.reconcile({
+        protocol: 'chat',
+        read,
+        writeVersion: 4,
+        pending: [record(), record('two')],
+        absent: [],
+      })
+      expect(owner.snapshot()).toEqual(before)
+      // At the watermark a fresh scan can discover another ID, but cannot revive the proven ID.
+      owner.reconcile({
+        protocol: 'chat',
+        read: before.revision,
+        writeVersion: 5,
+        pending: [record(), record('two')],
+        absent: [],
+      })
+      expect(owner.snapshot().records.map((entry) => entry.id)).toEqual(['two'])
+    },
+  )
+
+  test.each(['delivered', 'removed'] as const)(
+    'sealed joins over proof-only IDs resolve: %s',
+    async (outcome) => {
+      const owner = createRecordDeliveryOwner(key)
+      const scope = owner.scope(['one'], [])
+      owner.seal(scope)
+      let resolved = false
+      const joined = owner.join(scope).then(() => {
+        resolved = true
+      })
+      proofOnly(owner, outcome)
+      await Promise.resolve()
+      expect(resolved).toBe(true)
+      await joined
+      await expect(owner.join(scope)).resolves.toBeUndefined()
+    },
+  )
+
+  test('absence cannot settle a running attempt or discard its later finish debt', () => {
+    const owner = createRecordDeliveryOwner(key)
+    owner.register(record())
+    dispatch(owner)
+    scan(owner)
+    expect(state(owner).lifecycle).toMatchObject({ kind: 'active', execution: 'running' })
+    owner.completionCommitted({ key, ids: ['one'], writeVersion: 3 }, [debt()])
+    expect(state(owner).lifecycle).toMatchObject({
+      kind: 'active',
+      phase: 'finishing',
+      finishDebt: { id: 'one' },
+    })
+  })
+
+  test('finish debt derives its record from the registered owner record', () => {
+    const owner = createRecordDeliveryOwner(key)
+    owner.register(record())
+    const different = record('one', 'different')
+    different.frame.topicID = 'different-topic'
+    different.payload[0] = 9
+    different.idempotencyKey = 'different-key'
+    owner.completionCommitted({ key, ids: ['one'], writeVersion: 1 }, [
+      { ...debt(), topicID: different.frame.topicID, record: different },
+    ])
+    const current = state(owner)
+    if (current.lifecycle.kind !== 'active') throw new Error('Missing finishing state')
+    expect(current.lifecycle.finishDebt?.record).toBe(current.record)
+    expect(current.lifecycle.finishDebt?.record).toEqual(record())
+    expect(current.lifecycle.finishDebt?.topicID).toBe(current.record.frame.topicID)
+  })
+
+  const invalidDebts: Array<[string, (value: FinishDebt) => FinishDebt]> = [
+    ['ID outside proof', (value) => ({ ...value, id: 'outside', record: record('outside') })],
+    ['record ID', (value) => ({ ...value, record: record('outside') })],
+    ['topic', (value) => ({ ...value, topicID: 'outside' })],
+    ['debt key', (value) => ({ ...value, key: { ...key, incarnation: 2 } })],
+    [
+      'record key',
+      (value) => ({
+        ...value,
+        record: { ...value.record, frame: { ...value.record.frame, groupID: 'outside' } },
+      }),
+    ],
+    [
+      'coverage key',
+      (value) => ({
+        ...value,
+        coverage: value.coverage.map((coverage) => ({
+          ...coverage,
+          key: { ...key, incarnation: 2 },
+        })),
+      }),
+    ],
+  ]
+  test.each(invalidDebts)(
+    'invalid finish debt validates before any mutation: %s',
+    (_name, invalidate) => {
+      const owner = createRecordDeliveryOwner(key)
+      owner.register(record())
+      owner.register(record('two'))
+      const second: FinishDebt = { ...debt(), id: 'two', record: record('two') }
+      const before = owner.snapshot()
+      expect(() =>
+        owner.completionCommitted({ key, ids: ['one', 'two'], writeVersion: 5 }, [
+          debt(),
+          invalidate(second),
+        ]),
+      ).toThrow()
+      expect(owner.snapshot()).toEqual(before)
+      // Invalid inputs must not advance the otherwise invisible proof watermark either.
+      owner.reconcile({
+        protocol: 'chat',
+        read: before.revision,
+        writeVersion: 4,
+        pending: [record(), record('two'), record('three')],
+        absent: [],
+      })
+      expect(state(owner, 'three').lifecycle.kind).toBe('active')
+    },
+  )
+
+  test('reconcile validates every record key and protocol before mutation', () => {
+    const owner = createRecordDeliveryOwner(key)
+    owner.register(record())
+    for (const invalid of [
+      record('two', 'outside'),
+      { ...record('two'), frame: { ...record('two').frame, incarnation: 2 } },
+    ]) {
+      const before = owner.snapshot()
+      expect(() =>
+        owner.reconcile({
+          protocol: 'chat',
+          read: before.revision,
+          writeVersion: 1,
+          pending: [record(), invalid],
+          absent: [],
+        }),
+      ).toThrow()
+      expect(owner.snapshot()).toEqual(before)
+    }
+  })
+
+  test('successful discovery fences lower and equal read failures', () => {
+    const owner = createRecordDeliveryOwner(key)
+    owner.reconcile({ protocol: 'chat', read: 5, writeVersion: 1, pending: [], absent: [] })
+    const before = owner.snapshot()
+    owner.discoveryFailed('chat', 4, 'old')
+    expect(owner.snapshot()).toEqual(before)
+    owner.discoveryFailed('chat', 5, 'duplicate')
+    expect(owner.snapshot()).toEqual(before)
+  })
+
+  test.skipIf(global.gc === undefined).each([false, true])(
+    'scope handles are not retained by the owner, sealed: %s',
+    async (sealed) => {
+      const owner = createRecordDeliveryOwner(key)
+      function createScope() {
+        const scope = owner.scope([], [])
+        if (sealed) {
+          owner.seal(scope)
+          void owner.join(scope)
+        }
+        return new WeakRef(scope)
+      }
+      const reference = createScope()
+      for (let attempt = 0; attempt < 100; ++attempt) {
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        global.gc?.()
+        if (reference.deref() === undefined) break
+      }
+      expect(reference.deref()).toBeUndefined()
+      // Keep the owner alive throughout collection.
+      expect(owner.snapshot().lifetime).toBe('open')
+    },
+  )
+})
