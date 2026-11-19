@@ -538,7 +538,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       const work = state.lifecycle
       const lifecycle =
         work.kind === 'settled'
-          ? work
+          ? { ...work }
           : {
               kind: work.kind,
               phase: work.phase,

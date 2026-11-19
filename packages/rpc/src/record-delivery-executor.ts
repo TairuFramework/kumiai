@@ -246,19 +246,27 @@ export function createDeliveryExecutor(params: {
           }
           for (const candidate of task.candidates()) {
             if (!open()) return
-            if (freshVersion !== owner.version()) {
-              read = owner.version()
-              await reconcile(protocol)
-              freshVersion = owner.version()
-            }
-            for (const unfinished of active(protocol)) {
-              if (
-                unfinished.lifecycle.kind === 'active' &&
-                unfinished.lifecycle.phase === 'finishing'
-              ) {
-                await finish(unfinished, task)
-                freshVersion = -1
+            for (;;) {
+              if (!open()) return
+              if (freshVersion !== owner.version()) {
+                read = owner.version()
+                await reconcile(protocol)
+                freshVersion = owner.version()
               }
+              let finished = false
+              for (const unfinished of active(protocol)) {
+                if (
+                  unfinished.lifecycle.kind === 'active' &&
+                  unfinished.lifecycle.phase === 'finishing'
+                ) {
+                  await finish(unfinished, task)
+                  freshVersion = -1
+                  finished = true
+                  // Another root may already own this debt; never overtake it or spin.
+                  if (owner.status(unfinished.id)?.lifecycle.kind === 'active') return
+                }
+              }
+              if (!finished) break
             }
             if (!open()) return
             const entry = owner.status(candidate.id)

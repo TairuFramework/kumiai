@@ -671,3 +671,15 @@ test('scheduling queries exclude payloads and settled history while provider cop
   expect(owner.version()).toBe(owner.snapshot().revision)
   expect(owner.discoveryRead('unread')).toBe(-1)
 })
+
+test('settled status queries return distinct frozen lifecycle copies', () => {
+  const owner = createRecordDeliveryOwner(key)
+  owner.register(record())
+  owner.removeCommitted({ key, ids: ['one'], writeVersion: 1, reason: 'removed' })
+  const first = owner.status('one')
+  const second = owner.status('one')
+  expect(first?.lifecycle).toEqual({ kind: 'settled', outcome: 'removed' })
+  expect(second?.lifecycle).not.toBe(first?.lifecycle)
+  expect(Object.isFrozen(first?.lifecycle)).toBe(true)
+  expect(Object.isFrozen(second?.lifecycle)).toBe(true)
+})

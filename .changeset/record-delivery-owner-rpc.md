@@ -11,3 +11,6 @@ Existing live and storage bindings remain unchanged at this checkpoint.
 
 Scope idle observations to admitted attempts and retain canonical completion proof across discovery failures.
 Add indexed scheduling queries that avoid copying settled history or payload bytes during execution.
+
+Retain finishing obligations when canonical completion commits and then rejects.
+Reconcile candidate state after same-turn finishing before admitting a successor.

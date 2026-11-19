@@ -21,12 +21,16 @@ export function createLocalDeliveryAdapter(params: {
     throw new TypeError('Local delivery completion key mismatch')
   const claims = createKeyedQueue<string>()
   const completed = new Set<string>()
-  const completionChecks = new Set<string>()
+  const completionChecks = new Map<string, string>()
   return {
     async snapshot(protocol, known, read) {
       const writeVersion = params.writeVersion()
       const records = await pending.list()
       const present = new Set(records.map((record) => record.frame.id))
+      const active = new Set(known)
+      for (const [id, checkedProtocol] of completionChecks) {
+        if (checkedProtocol === protocol && !active.has(id)) completionChecks.delete(id)
+      }
       for (const id of known) {
         if (!completionChecks.has(id)) continue
         if (!present.has(id)) {
@@ -54,13 +58,13 @@ export function createLocalDeliveryAdapter(params: {
         throw new TypeError('Local delivery record key mismatch')
       try {
         await params.deliver(record)
+        await completion.complete([record.frame.id])
+        completed.add(record.frame.id)
       } catch (error) {
-        // Reconcile a handler's possible committed completion on the authoritative read.
-        completionChecks.add(record.frame.id)
+        // Either promise may reject after committing the pending-row removal.
+        completionChecks.set(record.frame.id, record.frame.protocol)
         throw error
       }
-      await completion.complete([record.frame.id])
-      completed.add(record.frame.id)
     },
     async finish(debt) {
       const revision = finishChanges.current()

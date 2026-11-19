@@ -870,3 +870,121 @@ test('candidates cannot dispatch another protocol through the wrong claim', asyn
   expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
   expect(f.state('outside')).toMatchObject({ phase: 'pending' })
 })
+
+test.each([undefined, null, new Error('coverage after commit')])(
+  'completion that commits then rejects retains finish debt: %s',
+  async (rejection) => {
+    const owner = createRecordDeliveryOwner(key)
+    let rows = [record('one')]
+    const complete = vi.fn(async () => {
+      rows = []
+      if (complete.mock.calls.length === 1) throw rejection
+    })
+    const deliver = vi.fn(async () => {})
+    const gate = defer<void>()
+    const finish = vi.fn(async (): Promise<FinishResult> => {
+      await gate.promise
+      return { kind: 'settled' }
+    })
+    const adapter = createLocalDeliveryAdapter({
+      key,
+      pending: { list: async () => rows } as unknown as PendingAppFrames,
+      completion: { key, complete, transact: async () => {} },
+      deliver,
+      finish,
+      finishChanges: createFinishChanges(1),
+      writeVersion: () => 1,
+    })
+    const executor = createDeliveryExecutor({
+      owner,
+      adapter,
+      now: Date.now,
+      retry: {
+        dispatchInitialMs: 100,
+        dispatchMaxMs: 15000,
+        finishInitialMs: 100,
+        finishMaxMs: 15000,
+      },
+    })
+    executor.request('chat', () => [{ id: 'one', eligible: () => true }])
+    const scope = executor.admitted()
+    await until(
+      () => finish.mock.calls.length > 0 || owner.status('one')?.lifecycle.kind === 'settled',
+    )
+    expect(finish).toHaveBeenCalledTimes(1)
+    expect(owner.status('one')?.lifecycle).toMatchObject({
+      kind: 'active',
+      phase: 'finishing',
+      failure: { error: rejection },
+    })
+    expect(complete).toHaveBeenCalledTimes(2)
+    expect(deliver).toHaveBeenCalledTimes(1)
+    gate.resolve()
+    await executor.joinOwnership(scope)
+    expect(owner.status('one')?.lifecycle).toEqual({ kind: 'settled', outcome: 'delivered' })
+    expect(finish).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('same-iteration finishing requires a fresh read before candidate dispatch', async () => {
+  const f = fixture([record('one'), record('two')])
+  const snapshot = vi.mocked(f.adapter.snapshot).getMockImplementation()
+  if (!snapshot) throw new Error('Missing snapshot')
+  vi.mocked(f.adapter.snapshot).mockImplementation(async (protocol, known, read) => {
+    if (vi.mocked(f.adapter.snapshot).mock.calls.length === 2) {
+      f.rows.delete('one')
+      return {
+        ...(await snapshot(protocol, known, read)),
+        absent: [{ id: 'one', outcome: 'delivered' }],
+      }
+    }
+    return snapshot(protocol, known, read)
+  })
+  const gate = defer<void>()
+  vi.mocked(f.adapter.finish).mockImplementationOnce(async () => {
+    await gate.promise
+    return { kind: 'settled' }
+  })
+  let selected = false
+  f.executor.request('chat', () => {
+    if (!selected) {
+      selected = true
+      f.owner.register(record('new-version', 'other'))
+    }
+    return [{ id: 'two', eligible: () => true }]
+  })
+  const scope = f.executor.admitted()
+  await until(() => vi.mocked(f.adapter.finish).mock.calls.length === 1)
+  f.rows.delete('two')
+  gate.resolve()
+  await f.executor.joinOwnership(scope)
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
+  expect(f.state()).toEqual({ kind: 'settled', outcome: 'delivered' })
+  expect(f.state('two')).toEqual({ kind: 'settled', outcome: 'removed' })
+})
+
+test('orphaned completion checks retire without discarding another protocol check', async () => {
+  const complete = vi.fn(async () => {})
+  const adapter = createLocalDeliveryAdapter({
+    key,
+    pending: { list: async () => [] } as unknown as PendingAppFrames,
+    completion: { key, complete, transact: async () => {} },
+    deliver: async () => {
+      throw new Error('handler')
+    },
+    finish: async () => ({ kind: 'settled' }),
+    finishChanges: createFinishChanges(1),
+    writeVersion: () => 1,
+  })
+  await expect(adapter.deliver(record('one'))).rejects.toThrow('handler')
+  await expect(adapter.deliver(record('two', 'other'))).rejects.toThrow('handler')
+  await adapter.snapshot('chat', [], 0)
+  expect((await adapter.snapshot('chat', ['one'], 1)).absent).toEqual([
+    { id: 'one', outcome: 'removed' },
+  ])
+  expect(complete).toHaveBeenCalledTimes(0)
+  expect((await adapter.snapshot('other', ['two'], 2)).absent).toEqual([
+    { id: 'two', outcome: 'delivered' },
+  ])
+  expect(complete).toHaveBeenCalledTimes(1)
+})
