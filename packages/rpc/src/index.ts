@@ -350,6 +350,7 @@ export {
   LedgerEntryRefusedError,
   UnsupportedLedgerEntriesVersionError,
 } from './ledger-entries.js'
+export { createLocalDeliveryAdapter } from './local-delivery-adapter.js'
 export type { AppOutboxCleared, EpochFloor } from './log-delivery.js'
 export {
   assertOpenedDeliveryEntry,
@@ -391,6 +392,31 @@ export {
   type Retention,
   retentionOf,
 } from './protocol.js'
+export {
+  createDeliveryExecutor,
+  createFinishChanges,
+  type DeliveryAdapter,
+  type DeliveryCandidate,
+  type DeliveryExecutor,
+  type FinishChanges,
+  type FinishResult,
+  type FinishRevision,
+} from './record-delivery-executor.js'
+export {
+  type AttemptToken,
+  type CompletionProof,
+  createRecordDeliveryOwner,
+  type DeliveryEvent,
+  type DeliveryFailure,
+  type DeliveryPhase,
+  type DeliveryScope,
+  type DeliverySnapshot,
+  type FinishDebt,
+  type ProtocolSnapshot,
+  type RecordDeliveryOwner,
+  type RecordState,
+  type RemovalProof,
+} from './record-delivery-owner.js'
 export type {
   EncodeLedgerReplyParams,
   EncodeLedgerRequestParams,

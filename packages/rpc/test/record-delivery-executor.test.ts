@@ -1,0 +1,619 @@
+import { createKeyedQueue, defer } from '@sozai/async'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import type { PendingAppFrame, PendingAppFrames } from '../src/crypto.js'
+import type { GroupTransaction, HandlerCompletion } from '../src/handler-completion.js'
+import { createLocalDeliveryAdapter } from '../src/local-delivery-adapter.js'
+import {
+  createDeliveryExecutor,
+  createFinishChanges,
+  type DeliveryAdapter,
+  type FinishResult,
+} from '../src/record-delivery-executor.js'
+import { createRecordDeliveryOwner, type DeliveryEvent } from '../src/record-delivery-owner.js'
+
+const key = { groupID: 'group', incarnation: 1 }
+function record(id: string, protocol = 'chat'): PendingAppFrame {
+  return {
+    frame: { ...key, id, protocol, topicID: 'topic', segment: 1, position: id, procedure: 'event' },
+    payload: new Uint8Array([1]),
+    senderDID: 'did:key:sender',
+    epoch: 1,
+    idempotencyKey: id,
+  }
+}
+async function until(check: () => boolean) {
+  for (let turn = 0; turn < 500; turn++) {
+    if (check()) return
+    await Promise.resolve()
+  }
+  expect(check(), 'expected post-state after microtasks').toBe(true)
+}
+function fixture(records = [record('one')]) {
+  vi.useFakeTimers()
+  const owner = createRecordDeliveryOwner(key)
+  const changes = createFinishChanges(1)
+  const failure = new AbortController()
+  const queue = createKeyedQueue<string>()
+  const rows = new Map(records.map((entry) => [entry.frame.id, entry]))
+  const delivered = new Set<string>()
+  const events: Array<DeliveryEvent> = []
+  owner.subscribe((event) => events.push(event))
+  const adapter: DeliveryAdapter = {
+    snapshot: vi.fn(async (protocol: string, known: ReadonlyArray<string>, read: number) => ({
+      protocol,
+      read,
+      writeVersion: 1,
+      pending: [...rows.values()].filter((entry) => entry.frame.protocol === protocol),
+      absent: known
+        .filter((id) => !rows.has(id))
+        .map((id) => ({
+          id,
+          outcome: delivered.has(id) ? ('delivered' as const) : ('removed' as const),
+        })),
+    })),
+    claim: (protocol, work) => queue.run(protocol, work),
+    deliver: vi.fn(async (entry) => {
+      rows.delete(entry.frame.id)
+      delivered.add(entry.frame.id)
+    }),
+    finish: vi.fn(async () => ({ kind: 'settled' as const })),
+    finishRevision: () => changes.current(),
+    waitForFinishChange: (revision, signal) => changes.wait(revision, signal),
+    failureSignal: failure.signal,
+  }
+  const executor = createDeliveryExecutor({
+    owner,
+    adapter,
+    now: Date.now,
+    retry: {
+      dispatchInitialMs: 100,
+      dispatchMaxMs: 15000,
+      finishInitialMs: 100,
+      finishMaxMs: 15000,
+    },
+  })
+  function request(protocol = 'chat', eligible = () => true) {
+    executor.request(protocol, () =>
+      records
+        .filter((entry) => entry.frame.protocol === protocol)
+        .map((entry) => ({ id: entry.frame.id, eligible })),
+    )
+  }
+  const state = (id = 'one') => owner.snapshot().records.find((entry) => entry.id === id)?.lifecycle
+  const notices = (change: DeliveryEvent['change'], id = 'one') =>
+    events.filter((event) => event.change === change && event.id === id).length
+  return { owner, changes, failure, queue, rows, adapter, executor, request, state, notices }
+}
+afterEach(() => vi.useRealTimers())
+
+describe('delivery executor', () => {
+  test('persistently failing protocol leaves another protocol progressing', async () => {
+    const f = fixture([record('one', 'a'), record('two', 'b')])
+    let broken = true
+    vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+      if (entry.frame.protocol === 'a' && broken) throw new Error('offline')
+      f.rows.delete(entry.frame.id)
+    })
+    f.request('a')
+    f.request('b')
+    await until(() => f.state('two')?.kind === 'settled' && f.notices('stalled') === 1)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(f.notices('stalled')).toBe(1)
+    expect(f.state()).toMatchObject({
+      phase: 'dispatching',
+      execution: 'backoff',
+      failure: { error: new Error('offline') },
+    })
+    broken = false
+    await vi.advanceTimersByTimeAsync(400)
+    await until(() => f.state()?.kind === 'settled')
+    expect(f.notices('resumed')).toBe(1)
+  })
+
+  test('row removed and finishing fails without redelivery or successor overtaking', async () => {
+    const f = fixture([record('one'), record('two')])
+    let broken = true
+    vi.mocked(f.adapter.finish).mockImplementation(async () => {
+      if (broken) throw new Error('cursor')
+      return { kind: 'settled' }
+    })
+    f.request()
+    await until(() => f.notices('stalled') === 1)
+    expect(f.rows.has('one')).toBe(false)
+    expect(f.state()).toMatchObject({ phase: 'finishing', execution: 'backoff' })
+    const successor = vi.fn()
+    const competing = f.queue.run('chat', successor)
+    await vi.advanceTimersByTimeAsync(300)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+    expect(successor).toHaveBeenCalledTimes(0)
+    expect(f.notices('resumed')).toBe(0)
+    broken = false
+    await vi.advanceTimersByTimeAsync(400)
+    await until(() => f.state('two')?.kind === 'settled')
+    await competing
+    expect(successor).toHaveBeenCalledTimes(1)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
+    expect(f.notices('resumed')).toBe(1)
+  })
+
+  test('two failed health joins share one executor and recover without retryNow', async () => {
+    const f = fixture()
+    vi.mocked(f.adapter.deliver).mockRejectedValue(new Error('offline'))
+    f.request()
+    const scope = f.executor.admitted()
+    await until(() => f.notices('stalled') === 1)
+    await expect(f.owner.join(scope)).rejects.toThrow('offline')
+    await expect(f.owner.join(scope)).rejects.toThrow('offline')
+    let joined = false
+    const ownership = f.executor.joinOwnership(scope).then(() => {
+      joined = true
+    })
+    await until(() => f.state()?.kind === 'active')
+    expect(joined).toBe(false)
+    vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+      f.rows.delete(entry.frame.id)
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    await ownership
+    await f.owner.join(scope)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
+    expect(f.notices('stalled')).toBe(1)
+    expect(f.notices('resumed')).toBe(1)
+  })
+
+  test('read error is discovery-only after a record settles', async () => {
+    const f = fixture()
+    vi.mocked(f.adapter.deliver).mockRejectedValueOnce(new Error('handler'))
+    f.request()
+    await until(() => f.notices('stalled') === 1)
+    await vi.advanceTimersByTimeAsync(100)
+    await until(() => f.state()?.kind === 'settled')
+    const failedAttempt = vi.spyOn(f.owner, 'attemptFailed')
+    vi.mocked(f.adapter.snapshot).mockRejectedValueOnce(new Error('read'))
+    f.request()
+    await until(() => f.owner.snapshot().discovery.some((entry) => entry.failure !== null))
+    expect(failedAttempt).toHaveBeenCalledTimes(0)
+    expect(f.notices('updated')).toBe(0)
+    expect(f.notices('stalled')).toBe(1)
+    expect(f.notices('resumed')).toBe(1)
+    await vi.advanceTimersByTimeAsync(100)
+    await until(() => f.owner.snapshot().discovery.every((entry) => entry.failure === null))
+  })
+
+  test('version changes during claim wait withdraw dispatch', async () => {
+    const f = fixture()
+    const slot = f.queue.enter('chat')
+    let eligible = true
+    f.request('chat', () => eligible)
+    eligible = false
+    slot.release()
+    await until(() => vi.mocked(f.adapter.snapshot).mock.calls.length === 1)
+    await f.queue.run('chat', async () => {})
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
+    expect(f.state()).toMatchObject({ phase: 'pending', failure: null })
+    eligible = true
+    f.request()
+    await until(() => f.state()?.kind === 'settled')
+  })
+
+  test('terminal failure joins a protected root before transfer detaches projections', async () => {
+    const f = fixture()
+    const root = defer<void>()
+    vi.mocked(f.adapter.deliver).mockImplementation(() => root.promise)
+    f.request()
+    const scope = f.executor.admitted()
+    await until(() => vi.mocked(f.adapter.deliver).mock.calls.length === 1)
+    f.failure.abort(new Error('terminal'))
+    await expect(f.owner.join(scope)).rejects.toThrow('terminal')
+    const detach = vi.fn(async () => {})
+    let joined = false
+    const transfer = f.executor.transfer(scope, detach).then(() => {
+      joined = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(joined).toBe(false)
+    expect(detach).toHaveBeenCalledTimes(0)
+    root.resolve()
+    await transfer
+    expect(detach).toHaveBeenCalledTimes(1)
+    expect(f.owner.snapshot().fatal?.error).toEqual(new Error('terminal'))
+    expect(f.notices('resumed')).toBe(0)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+  })
+
+  test('deferred finishing observes a change before wait registration', async () => {
+    const f = fixture([record('one'), record('two')])
+    const gate = defer<void>()
+    const waiting = vi.fn()
+    f.adapter.waitForFinishChange = async (revision, signal) => {
+      waiting()
+      await gate.promise
+      return f.changes.wait(revision, signal)
+    }
+    f.owner.register(record('one'))
+    const failed = f.owner.beginDispatch('one', () => true)
+    if (!failed) throw new Error('Missing attempt')
+    f.owner.attemptFailed(failed, new Error('offline'), Date.now())
+    vi.mocked(f.adapter.finish).mockImplementationOnce(async () => {
+      const revision = f.adapter.finishRevision()
+      return {
+        kind: 'deferred',
+        topicID: 'topic',
+        after: null,
+        target: 'one',
+        reason: 'prefix-unproven',
+        revision,
+      }
+    })
+    let successorEligible = false
+    f.executor.request('chat', () => [
+      { id: 'one', eligible: () => true },
+      { id: 'two', eligible: () => successorEligible },
+    ])
+    await until(() => waiting.mock.calls.length === 1)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+    expect(f.notices('resumed')).toBe(0)
+    const competitor = vi.fn()
+    const turn = f.queue.run('chat', competitor)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(f.adapter.finish).toHaveBeenCalledTimes(1)
+    expect(competitor).toHaveBeenCalledTimes(0)
+    f.changes.changed()
+    gate.resolve()
+    await turn
+    await until(() => f.state()?.kind === 'settled')
+    expect(f.adapter.finish).toHaveBeenCalledTimes(2)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+    expect(f.notices('resumed')).toBe(1)
+    successorEligible = true
+    f.request()
+    await until(() => f.state('two')?.kind === 'settled')
+  })
+
+  test('terminal abort removes deferred wait and still joins another protected root', async () => {
+    const f = fixture([record('one', 'a'), record('two', 'b')])
+    const root = defer<void>()
+    let waitSignal: AbortSignal | undefined
+    const remove = vi.fn()
+    f.adapter.waitForFinishChange = (revision, signal) => {
+      waitSignal = signal
+      const original = signal.removeEventListener.bind(signal)
+      signal.removeEventListener = (
+        type: string,
+        listener: EventListenerOrEventListenerObject,
+        options?: boolean | EventListenerOptions,
+      ) => {
+        remove(type, listener, options)
+        original(type, listener, options)
+      }
+      return f.changes.wait(revision, signal)
+    }
+    vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+      if (entry.frame.protocol === 'b') await root.promise
+      f.rows.delete(entry.frame.id)
+    })
+    vi.mocked(f.adapter.finish).mockImplementation(
+      async (): Promise<FinishResult> => ({
+        kind: 'deferred',
+        topicID: 'topic',
+        after: null,
+        target: 'one',
+        reason: 'prefix-unproven',
+        revision: f.changes.current(),
+      }),
+    )
+    f.request('a')
+    f.request('b')
+    const scope = f.executor.admitted()
+    await until(() => waitSignal !== undefined)
+    f.failure.abort('terminal')
+    let joined = false
+    const join = f.executor.joinOwnership(scope).then(() => {
+      joined = true
+    })
+    await until(() => remove.mock.calls.length > 0)
+    expect(waitSignal?.aborted).toBe(true)
+    expect(joined).toBe(false)
+    root.resolve()
+    await join
+  })
+})
+
+describe('finish changes', () => {
+  test('atomic recheck catches publication during listener installation', async () => {
+    const changes = createFinishChanges(2)
+    const controller = new AbortController()
+    const add = controller.signal.addEventListener.bind(controller.signal)
+    controller.signal.addEventListener = (
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      changes.changed()
+      add(type, listener, options)
+    }
+    await expect(changes.wait(changes.current(), controller.signal)).resolves.toEqual({
+      generation: 2,
+      version: 1,
+    })
+  })
+  test('immutable revisions, coalesced changes, generation refusal, close and abort cleanup', async () => {
+    const changes = createFinishChanges(2)
+    const initial = changes.current()
+    expect(Object.isFrozen(initial)).toBe(true)
+    const controller = new AbortController()
+    const remove = vi.spyOn(controller.signal, 'removeEventListener')
+    const waiting = changes.wait(initial, controller.signal)
+    controller.abort('cancelled')
+    await expect(waiting).rejects.toBe('cancelled')
+    expect(remove).toHaveBeenCalledTimes(1)
+    changes.changed()
+    changes.changed()
+    expect(initial.version).toBe(0)
+    await expect(changes.wait(initial, new AbortController().signal)).resolves.toEqual({
+      generation: 2,
+      version: 2,
+    })
+    await expect(
+      changes.wait({ generation: 1, version: 0 }, new AbortController().signal),
+    ).rejects.toThrow('generation')
+    const closed = changes.wait(changes.current(), new AbortController().signal)
+    changes.close(undefined)
+    await expect(closed).rejects.toBeUndefined()
+    changes.changed()
+    expect(changes.current().version).toBe(2)
+    await expect(changes.wait(initial, new AbortController().signal)).rejects.toBeUndefined()
+  })
+})
+
+test('local adapter serialises protocols and proves completion after resolution and authoritative read', async () => {
+  const entry = record('one')
+  let rows = [entry]
+  const completed = defer<void>()
+  const pending = { list: async () => rows } as PendingAppFrames
+  const completion: HandlerCompletion<GroupTransaction> = {
+    key,
+    complete: vi.fn(async () => {
+      await completed.promise
+      rows = []
+    }),
+    transact: async () => {
+      throw new Error('unused')
+    },
+  }
+  const changes = createFinishChanges(7)
+  const adapter = createLocalDeliveryAdapter({
+    key,
+    pending,
+    completion,
+    deliver: async () => {},
+    finish: async () => ({ kind: 'settled' }),
+    finishChanges: changes,
+    writeVersion: () => 4,
+  })
+  const delivering = adapter.deliver(entry)
+  await until(() => vi.mocked(completion.complete).mock.calls.length === 1)
+  expect((await adapter.snapshot('chat', ['one'], 1)).absent).toEqual([])
+  completed.resolve()
+  await delivering
+  expect(await adapter.snapshot('chat', ['one'], 2)).toMatchObject({
+    read: 2,
+    writeVersion: 4,
+    absent: [{ id: 'one', outcome: 'delivered' }],
+  })
+  const gate = defer<void>()
+  const first = adapter.claim('chat', () => gate.promise)
+  const successor = vi.fn(async () => {})
+  const second = adapter.claim('chat', successor)
+  await adapter.claim('other', async () => {})
+  expect(successor).toHaveBeenCalledTimes(0)
+  gate.resolve()
+  await first
+  await second
+  expect(successor).toHaveBeenCalledTimes(1)
+  expect(adapter.finishRevision()).toEqual({ generation: 7, version: 0 })
+  const wait = adapter.waitForFinishChange(changes.current(), new AbortController().signal)
+  changes.changed()
+  await expect(wait).resolves.toEqual({ generation: 7, version: 1 })
+})
+
+test('local finishing tags the revision captured before reading coverage', async () => {
+  const changes = createFinishChanges(3)
+  const adapter = createLocalDeliveryAdapter({
+    key,
+    pending: { list: async () => [] } as unknown as PendingAppFrames,
+    completion: { key, complete: async () => {}, transact: async () => {} },
+    deliver: async () => {},
+    writeVersion: () => 1,
+    finishChanges: changes,
+    finish: async () => {
+      changes.changed()
+      return {
+        kind: 'deferred',
+        topicID: 'topic',
+        after: null,
+        target: 'one',
+        reason: 'prefix-unproven',
+        revision: changes.current(),
+      }
+    },
+  })
+  const entry = record('one')
+  expect(
+    await adapter.finish({
+      key,
+      id: 'one',
+      topicID: 'topic',
+      record: entry,
+      coverage: [],
+      sourceGeneration: null,
+    }),
+  ).toMatchObject({ revision: { generation: 3, version: 0 } })
+})
+
+test('retryNow wakes a dispatch backoff without waiting for its deadline', async () => {
+  const f = fixture()
+  vi.mocked(f.adapter.deliver).mockRejectedValueOnce(undefined)
+  f.request()
+  await until(() => f.notices('stalled') === 1)
+  await until(() => vi.getTimerCount() > 0)
+  f.executor.retryNow('chat')
+  await until(() => f.state()?.kind === 'settled')
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
+  expect(f.notices('resumed')).toBe(1)
+})
+
+test('owner failure aborts a deferred wait without an adapter failure signal', async () => {
+  const f = fixture()
+  let signal: AbortSignal | undefined
+  f.adapter.waitForFinishChange = (revision, value) => {
+    signal = value
+    return f.changes.wait(revision, value)
+  }
+  vi.mocked(f.adapter.finish).mockImplementation(async () => ({
+    kind: 'deferred',
+    topicID: 'topic',
+    after: null,
+    target: 'one',
+    reason: 'prefix-unproven',
+    revision: f.changes.current(),
+  }))
+  f.request()
+  const scope = f.executor.admitted()
+  await until(() => signal !== undefined)
+  f.owner.fail(undefined)
+  await until(() => signal?.aborted === true)
+  await f.executor.joinOwnership(scope)
+  expect(f.state()).toMatchObject({ phase: 'finishing' })
+  expect(f.notices('resumed')).toBe(0)
+})
+
+test('successor selection reconciles records changed during finishing', async () => {
+  const f = fixture([record('one'), record('two')])
+  const gate = defer<void>()
+  vi.mocked(f.adapter.finish).mockImplementationOnce(async () => {
+    await gate.promise
+    return { kind: 'settled' }
+  })
+  f.request()
+  await until(() => vi.mocked(f.adapter.finish).mock.calls.length === 1)
+  f.rows.delete('two')
+  gate.resolve()
+  await until(() => f.state('two')?.kind === 'settled')
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+  expect(f.notices('settled', 'two')).toBe(1)
+})
+
+test('deferred finishing preserves the revision from the coverage read', async () => {
+  const f = fixture()
+  vi.mocked(f.adapter.finish).mockImplementationOnce(async () => {
+    const revision = f.changes.current()
+    f.changes.changed()
+    return {
+      kind: 'deferred',
+      topicID: 'topic',
+      after: null,
+      target: 'one',
+      reason: 'prefix-unproven',
+      revision,
+    }
+  })
+  const wait = vi.spyOn(f.adapter, 'waitForFinishChange')
+  f.request()
+  await until(() => wait.mock.calls.length === 1)
+  expect(wait.mock.calls[0]?.[0]).toEqual({ generation: 1, version: 0 })
+  await until(() => f.state()?.kind === 'settled')
+  expect(f.adapter.finish).toHaveBeenCalledTimes(2)
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+})
+
+test('admitted scopes discover actual rows without inventing candidate obligations', async () => {
+  const f = fixture()
+  f.rows.clear()
+  f.request()
+  const scope = f.executor.admitted()
+  await f.executor.joinOwnership(scope)
+  let healthy = false
+  const join = f.owner.join(scope).then(() => {
+    healthy = true
+  })
+  await until(() => healthy)
+  await join
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
+})
+
+test('post-dispatch discovery failure never becomes record failure or redelivery', async () => {
+  const f = fixture()
+  const snapshot = f.adapter.snapshot
+  let unreadable = true
+  f.adapter.snapshot = async (protocol, known, read) => {
+    if (vi.mocked(f.adapter.deliver).mock.calls.length > 0 && unreadable) {
+      unreadable = false
+      throw new Error('read after completion')
+    }
+    return snapshot(protocol, known, read)
+  }
+  f.request()
+  await until(() => f.owner.snapshot().discovery.some((entry) => entry.failure !== null))
+  expect(f.notices('stalled')).toBe(0)
+  await vi.advanceTimersByTimeAsync(100)
+  await until(() => f.state()?.kind === 'settled')
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+  expect(f.notices('resumed')).toBe(0)
+})
+
+test('completion then throw reports failure through final finishing settlement', async () => {
+  const f = fixture()
+  const delivered = vi.mocked(f.adapter.deliver).getMockImplementation()
+  if (!delivered) throw new Error('Missing delivery implementation')
+  vi.mocked(f.adapter.deliver).mockImplementationOnce(async (entry) => {
+    await delivered(entry)
+    throw new Error('after commit')
+  })
+  const finish = defer<void>()
+  vi.mocked(f.adapter.finish).mockImplementationOnce(async () => {
+    await finish.promise
+    return { kind: 'settled' }
+  })
+  f.request()
+  await until(() => vi.mocked(f.adapter.finish).mock.calls.length === 1)
+  expect(f.notices('stalled')).toBe(1)
+  expect(f.state()).toMatchObject({
+    phase: 'finishing',
+    failure: { error: new Error('after commit') },
+  })
+  expect(f.notices('resumed')).toBe(0)
+  finish.resolve()
+  await until(() => f.state()?.kind === 'settled')
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+  expect(f.notices('resumed')).toBe(1)
+})
+
+test('stale absence cannot settle a record changed during an authoritative read', async () => {
+  const f = fixture()
+  f.owner.register(record('one'))
+  const reading = defer<void>()
+  const gate = defer<void>()
+  vi.mocked(f.adapter.snapshot).mockImplementationOnce(async (protocol, known, read) => {
+    reading.resolve()
+    await gate.promise
+    return {
+      protocol,
+      read,
+      writeVersion: 1,
+      pending: [],
+      absent: known.map((id) => ({ id, outcome: 'removed' as const })),
+    }
+  })
+  f.request()
+  const scope = f.executor.admitted()
+  await reading.promise
+  expect(f.owner.beginDispatch('one', () => true)).not.toBeNull()
+  gate.resolve()
+  await f.executor.joinOwnership(scope)
+  expect(f.state()).toMatchObject({ kind: 'active', phase: 'dispatching', execution: 'running' })
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(0)
+})
