@@ -63,6 +63,7 @@ export type DeliverySnapshot = Readonly<{
   lifetime: 'open' | 'closing' | 'failed'
   fatal: { error: unknown } | null
 }>
+/** Use the identical handle returned by scope(); copied or reconstructed objects are invalid. */
 export type DeliveryScope = Readonly<{ owner: number; scope: number }>
 export type RecordDeliveryOwner = {
   register(record: PendingAppFrame): void
@@ -176,7 +177,6 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   let fatal: { error: unknown } | null = null
   let publishing = false
   const records = new Map<string, DeliveryEntry>()
-  let proofWriteVersion = -1
   const discovery = new Map<string, DeliverySnapshot['discovery'][number]>()
   const protocolWrites = new Map<string, number>()
   const listeners = new Set<Subscription>()
@@ -284,6 +284,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     return entry !== undefined && hasRecord(entry) ? entry : undefined
   }
 
+  // Proof-only settlements wake joins without publishing a fabricated record event.
   function settle(id: string, outcome: 'delivered' | 'removed'): void {
     if (records.get(id)?.lifecycle.kind === 'settled') return
     const previous = getRecord(id)
@@ -404,10 +405,17 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         ) {
           throw new TypeError('Finish debt mismatch')
         }
+        const existing = getRecord(debt.id)?.record
+        if (
+          existing &&
+          (debt.record.frame.protocol !== existing.frame.protocol ||
+            debt.record.frame.topicID !== existing.frame.topicID ||
+            debt.record.idempotencyKey !== existing.idempotencyKey)
+        )
+          throw new TypeError('Finish debt mismatch')
         for (const coverage of debt.coverage) assertKey(coverage.key)
       }
       if (fatal !== null) return
-      proofWriteVersion = Math.max(proofWriteVersion, proof.writeVersion)
       for (const id of proof.ids) {
         const debt = debts.find((entry) => entry.id === id)
         if (!records.has(id) && debt) register(debt.record)
@@ -443,7 +451,6 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     removeCommitted(proof) {
       validateProof(proof)
       if (fatal !== null) return
-      proofWriteVersion = Math.max(proofWriteVersion, proof.writeVersion)
       for (const id of proof.ids) {
         const previous = getRecord(id)
         if (previous?.lifecycle.kind === 'active' && previous.lifecycle.phase === 'finishing')
@@ -459,18 +466,17 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       flush()
     },
     reconcile(input) {
-      if (
-        fatal !== null ||
-        input.read < (discovery.get(input.protocol)?.read ?? -1) ||
-        input.writeVersion < proofWriteVersion ||
-        input.writeVersion < (protocolWrites.get(input.protocol) ?? -1)
-      )
-        return
+      if (fatal !== null) return
       for (const record of input.pending) {
         assertKey(record.frame)
         if (record.frame.protocol !== input.protocol)
           throw new TypeError('Delivery protocol mismatch')
       }
+      if (
+        input.read < (discovery.get(input.protocol)?.read ?? -1) ||
+        input.writeVersion < (protocolWrites.get(input.protocol) ?? -1)
+      )
+        return
       discovery.set(input.protocol, { protocol: input.protocol, read: input.read, failure: null })
       protocolWrites.set(input.protocol, input.writeVersion)
       const pending = new Set(input.pending.map((record) => record.frame.id))

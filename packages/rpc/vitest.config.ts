@@ -6,6 +6,7 @@ export default defineConfig({
   },
   test: {
     execArgv: [
+      '--expose-gc',
       '--import',
       new URL('../../scripts/vitest-native-crypto.mjs', import.meta.url).pathname,
     ],
