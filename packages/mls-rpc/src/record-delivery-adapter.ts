@@ -868,8 +868,8 @@ function construct<TTx extends GroupTransaction>(
         return undefined
       }
       if (available(protocol)) {
-        const state = waiting.get(protocol)
-        if (state === undefined) return undefined
+        const state = waiting.get(protocol) ?? { delay: 100, reported: false }
+        waiting.set(protocol, state)
         // Eligibility may change without a notification in the claim-release window.
         // Keep the turn alive until this waiting protocol actually dispatches.
         state.delay = 100
@@ -931,6 +931,8 @@ function construct<TTx extends GroupTransaction>(
         throw new DeliveryGenerationRetiredError(key, generation)
       dispatcher = deliver
       dispatcherCompletes = completes
+      // A stored dispatcher is usable before handoff joins an already admitted live body.
+      storedDelivery = true
       waiting.clear()
       worker.retryNow()
     },

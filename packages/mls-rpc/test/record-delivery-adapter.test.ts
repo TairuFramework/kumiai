@@ -2036,3 +2036,63 @@ test('r2 waiting protocol polls initially if eligibility changes without a publi
     await f.fixture.close()
   }
 })
+
+test('r3 eligible undispatched work polls even without prior waiting membership', async () => {
+  const f = await setup()
+  f.detach()
+  await f.plant([f.record])
+  f.delivery.owner.register(f.record)
+  let eligible = true
+  const deliver = vi.fn(async () => {})
+  const detach = f.legacy.attach(f.context, {
+    prepare: async () => ({ remaining: 1 }),
+    handoff: async () => {},
+    completed: async () => {},
+    owns: () => true,
+    eligible: () => eligible,
+    deliver,
+  })
+  const adapter = registryDeliveryAdapter(f.delivery)
+  const claim = adapter.claim
+  const snapshot = adapter.snapshot
+  let first = true
+  adapter.snapshot = async (protocol, known, read) => {
+    const result = await snapshot(protocol, known, read)
+    if (first) {
+      first = false
+      eligible = false // Available at snapshot, unavailable for candidate selection.
+    }
+    return result
+  }
+  adapter.claim = async (protocol, work) => {
+    const result = await claim(protocol, work)
+    eligible = true // Deliberately omit a projection notification to exercise the bounded fallback.
+    return result
+  }
+  const delays: Array<number | undefined> = []
+  const waitingDelay = adapter.waitingDelay
+  adapter.waitingDelay = (protocol) => {
+    const delay = waitingDelay?.(protocol)
+    delays.push(delay)
+    return delay
+  }
+  f.delivery.activate()
+  try {
+    f.delivery.executor.request('chat', () => [])
+    await vi.waitFor(() =>
+      expect(
+        f.delivery.owner.status(f.record.frame.id)?.lifecycle.kind,
+        'eligible but undispatched work must retain its first poll',
+      ).toBe('settled'),
+    )
+    expect(delays[0]).toBe(100)
+    expect(deliver).toHaveBeenCalledOnce()
+  } finally {
+    f.controller.abort(new Error('witness ended'))
+    adapter.claim = claim
+    adapter.snapshot = snapshot
+    adapter.waitingDelay = waitingDelay
+    detach()
+    await f.fixture.close()
+  }
+})

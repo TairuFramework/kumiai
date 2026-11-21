@@ -1146,3 +1146,112 @@ test('r1 steady retry requests yield the protocol claim after one expedited read
     await f.executor.joinOwnership(f.executor.admitted())
   }
 })
+
+test.each([new Error('provider offline'), new DeliverySnapshotPending()])(
+  'r3 retryNow cannot bypass persistent discovery backoff: %s',
+  async (error) => {
+    const f = fixture()
+    const release = defer<void>()
+    const snapshot = vi.mocked(f.adapter.snapshot)
+    snapshot.mockImplementation(async () => {
+      // Bound a broken implementation without letting a hot loop starve the assertion.
+      if (snapshot.mock.calls.length >= 8) await release.promise
+      throw error
+    })
+    try {
+      f.request()
+      f.executor.retryNow('chat')
+      await f.executor.joinTurn('chat')
+      expect(vi.getTimerCount(), 'discovery rejection must install its backoff timer').toBe(1)
+      expect(snapshot).toHaveBeenCalledTimes(1)
+      f.executor.retryNow('chat')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(snapshot, 'retryNow must not spend the discovery delay early').toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(99)
+      expect(snapshot).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(snapshot).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(199)
+      expect(snapshot).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(snapshot).toHaveBeenCalledTimes(3)
+    } finally {
+      f.failure.abort(new Error('witness ended'))
+      release.resolve()
+      await f.executor.joinOwnership(f.executor.admitted())
+    }
+  },
+)
+
+test('r3 new finishing debt interrupts discovery once without spinning on the same proof', async () => {
+  const saved = record('one')
+  const f = fixture([saved])
+  const release = defer<void>()
+  const snapshot = vi.mocked(f.adapter.snapshot)
+  f.owner.register(saved)
+  snapshot.mockImplementation(async () => {
+    if (snapshot.mock.calls.length >= 8) await release.promise
+    throw new Error('provider remains offline')
+  })
+  try {
+    f.request()
+    await f.executor.joinTurn('chat')
+    expect(snapshot).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+    f.owner.completionCommitted({ key, ids: ['one'], writeVersion: f.owner.version() }, [
+      {
+        key,
+        id: 'one',
+        topicID: saved.frame.topicID,
+        record: saved,
+        coverage: [],
+        sourceGeneration: null,
+      },
+    ])
+    f.executor.request('chat', () => [])
+    f.executor.retryNow('chat')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(snapshot, 'a new finishing proof must receive an immediate turn').toHaveBeenCalledTimes(
+      2,
+    )
+    expect(vi.getTimerCount(), 'the same debt must not defeat a failed read backoff').toBe(1)
+    await vi.advanceTimersByTimeAsync(199)
+    expect(snapshot).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(snapshot).toHaveBeenCalledTimes(3)
+  } finally {
+    f.failure.abort(new Error('witness ended'))
+    release.resolve()
+    await f.executor.joinOwnership(f.executor.admitted())
+  }
+})
+
+test('r3 switching to stored retry policy shortens discovery backoff without bypassing it', async () => {
+  const f = fixture()
+  let policy = { initialMs: 1000, maxMs: 60000 }
+  f.adapter.dispatchRetry = () => policy
+  const snapshot = vi.mocked(f.adapter.snapshot).mockRejectedValue(new DeliverySnapshotPending())
+  try {
+    f.request()
+    await f.executor.joinTurn('chat')
+    expect(snapshot).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+    policy = { initialMs: 100, maxMs: 15000 }
+    f.executor.retryNow('chat')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(snapshot, 'a policy change still requires a discovery delay').toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(99)
+    expect(snapshot).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(
+      snapshot,
+      'stored handoff must use its current bounded retry policy',
+    ).toHaveBeenCalledTimes(2)
+  } finally {
+    f.failure.abort(new Error('witness ended'))
+    await f.executor.joinOwnership(f.executor.admitted())
+  }
+})

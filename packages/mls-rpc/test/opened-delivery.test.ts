@@ -2824,13 +2824,13 @@ test.each(['restore', 'unregistered', 'claim-release'] as const)(
     const restored = defer<void>()
     const handler = vi.fn(async () => {})
     const reports = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let cleanupUsedFakeTimers: boolean | undefined
     const close = env.fixture.close
     const closeSpy = vi.spyOn(env.fixture, 'close').mockImplementation(async () => {
-      const fake = vi.isFakeTimers()
+      cleanupUsedFakeTimers = vi.isFakeTimers()
       closeSpy.mockRestore()
       vi.useRealTimers() // Keep a failed teardown observation from leaking timers into the next case.
       await close()
-      expect(fake, 'cleanup must use real timers before awaiting fixture close').toBe(false)
     })
     const capture = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
       const lane = create(params)
@@ -2948,5 +2948,9 @@ test.each(['restore', 'unregistered', 'claim-release'] as const)(
       reports.mockRestore()
       await env.fixture.close()
     }
+    expect(
+      cleanupUsedFakeTimers,
+      'cleanup must use real timers before awaiting fixture close',
+    ).toBe(false)
   },
 )

@@ -17,3 +17,7 @@ Canonical completion starts finishing even when that protocol has no existing ex
 
 Register waiting protocols before releasing their claim, so restore or eligibility changes cannot lose the first wake.
 Keep an initial poll for eligible work awaiting dispatch, while preserving report-once diagnostics and capped backoff.
+
+Poll eligible undispatched work even if availability changed twice before waiting registration, while retaining snapshot-time wake registration and host diagnostics.
+
+Adopt the stored retry policy when installing its dispatcher, before joining admitted live bodies; retain a real provider backoff during that transition.

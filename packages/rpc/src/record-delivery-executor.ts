@@ -104,6 +104,47 @@ export function createFinishChanges(generation: number): FinishChanges {
   }
 }
 
+/** Remaining delays, in milliseconds; null means that kind of work is absent. */
+export type NextTurnState = Readonly<{
+  dispatchBackoff: number | null
+  discoveryBackoff: number | null
+  finishBackoff: number | null
+  waitingPoll: number | null
+  /** Proven finishing work that has not had a turn since its latest transition. */
+  finishingDebt: boolean
+  requested: boolean
+  expedite: boolean
+}>
+
+/** A wake requests reconsideration; only a dispatch failure may be expedited. */
+export function nextTurnDelay(state: NextTurnState): number | 'park' {
+  if (state.finishBackoff !== null) return state.finishBackoff
+  if (state.finishingDebt) return 0
+  if (state.discoveryBackoff !== null) return state.discoveryBackoff
+  if (state.dispatchBackoff !== null) return state.expedite ? 0 : state.dispatchBackoff
+  if (state.requested) return 0
+  return state.waitingPoll ?? 'park'
+}
+
+const idleTurn: NextTurnState = {
+  dispatchBackoff: null,
+  discoveryBackoff: null,
+  finishBackoff: null,
+  waitingPoll: null,
+  finishingDebt: false,
+  requested: false,
+  expedite: false,
+}
+
+type TurnSchedule = {
+  dispatchUntil?: number | null
+  discoveryUntil?: number | null
+  finishUntil?: number | null
+  waitingUntil?: number | null
+  finishingDebt?: () => boolean
+  refresh?: (schedule: TurnSchedule) => void
+}
+
 type ProtocolTask = {
   candidates(): ReadonlyArray<DeliveryCandidate>
   promise: Promise<void> | null
@@ -208,6 +249,28 @@ export function createDeliveryExecutor(params: {
       if (task.wake === wake) task.wake = null
     }
   }
+  async function waitForTurn(task: ProtocolTask, schedule: TurnSchedule): Promise<boolean> {
+    const remaining = (until: number | null | undefined) =>
+      until == null ? null : Math.max(0, until - now())
+    while (open()) {
+      schedule.refresh?.(schedule)
+      const delay = nextTurnDelay({
+        dispatchBackoff: remaining(schedule.dispatchUntil),
+        discoveryBackoff: remaining(schedule.discoveryUntil),
+        finishBackoff: remaining(schedule.finishUntil),
+        waitingPoll: remaining(schedule.waitingUntil),
+        finishingDebt: schedule.finishingDebt?.() ?? false,
+        requested: task.rerun,
+        expedite: task.expedite,
+      })
+      if (delay === 'park') return false
+      if (delay === 0) return true
+      // A notification or timer only wakes the planner. Recheck the same deadlines:
+      // retryNow alone cannot spend a discovery/finish backoff early.
+      await pause(task, delay)
+    }
+    return false
+  }
   async function finish(entry: DeliveryRecordStatus, task: ProtocolTask): Promise<void> {
     let delay = retry.finishInitialMs
     while (open()) {
@@ -236,7 +299,7 @@ export function createDeliveryExecutor(params: {
       } catch (error) {
         if (!open()) return
         owner.finishFailed(token, error, now() + delay)
-        await pause(task, delay)
+        await waitForTurn(task, { finishUntil: now() + delay, finishingDebt: () => true })
         delay = Math.min(retry.finishMaxMs, delay * 2)
       }
     }
@@ -248,18 +311,25 @@ export function createDeliveryExecutor(params: {
     }
     let dispatchDelay = policy.initialMs
     let discoveryDelay = policy.initialMs
-    function refreshPolicy(): void {
+    function refreshPolicy(schedule?: TurnSchedule): void {
       const next = adapter.dispatchRetry?.(protocol)
       if (!next || (next.initialMs === policy.initialMs && next.maxMs === policy.maxMs)) return
       policy = next
       dispatchDelay = next.initialMs
       discoveryDelay = next.initialMs
+      // Live-to-stored handoff changes the retry policy even while a timer is armed.
+      // Refresh its deadline once, preserving a real backoff under the new policy.
+      if (schedule?.discoveryUntil != null)
+        schedule.discoveryUntil = Math.min(schedule.discoveryUntil, now() + next.initialMs)
+      if (schedule?.dispatchUntil != null)
+        schedule.dispatchUntil = Math.min(schedule.dispatchUntil, now() + next.initialMs)
     }
     while (open()) {
       task.rerun = false
       if (adapter.isActive?.() === false) return
       refreshPolicy()
-      let retryAt: number | null = null
+      let dispatchUntil: number | null = null
+      let discoveryUntil: number | null = null
       let read = owner.version()
       try {
         await adapter.claim(protocol, async () => {
@@ -308,8 +378,15 @@ export function createDeliveryExecutor(params: {
             if (entry?.protocol !== protocol) continue
             const work = entry.lifecycle
             if (work.kind !== 'active') continue
-            if (!task.expedite && work.nextRetryAt !== null && work.nextRetryAt > now()) {
-              retryAt = work.nextRetryAt
+            const admissionDelay = nextTurnDelay({
+              ...idleTurn,
+              dispatchBackoff:
+                work.nextRetryAt === null ? null : Math.max(0, work.nextRetryAt - now()),
+              requested: true,
+              expedite: task.expedite,
+            })
+            if (admissionDelay !== 'park' && admissionDelay > 0) {
+              dispatchUntil = work.nextRetryAt
               return
             }
             // Must remain synchronous after the awaited claim/read boundaries.
@@ -337,7 +414,10 @@ export function createDeliveryExecutor(params: {
               } catch (error) {
                 if (!(error instanceof DeliverySnapshotPending))
                   owner.discoveryFailed(protocol, read, error)
-                await pause(task, discoveryDelay)
+                await waitForTurn(task, {
+                  discoveryUntil: now() + discoveryDelay,
+                  refresh: refreshPolicy,
+                })
                 discoveryDelay = Math.min(policy.maxMs, discoveryDelay * 2)
               }
             }
@@ -365,7 +445,12 @@ export function createDeliveryExecutor(params: {
               failure === null ? error : failure.error,
               now() + dispatchDelay,
             )
-            if (task.expedite && !expeditedReadmission) {
+            const readmissionDelay = nextTurnDelay({
+              ...idleTurn,
+              dispatchBackoff: dispatchDelay,
+              expedite: task.expedite,
+            })
+            if (readmissionDelay === 0 && !expeditedReadmission) {
               expeditedReadmission = true
               // A dispatcher replacement requested during this attempt gets one immediate
               // admission under the same claim, with a fresh token and eligibility check.
@@ -374,7 +459,7 @@ export function createDeliveryExecutor(params: {
               continue
             }
             // Retain a new request for the next claim; releasing this claim provides fairness.
-            retryAt = now() + dispatchDelay
+            dispatchUntil = now() + dispatchDelay
             dispatchDelay = Math.min(policy.maxMs, dispatchDelay * 2)
             return
           }
@@ -383,23 +468,41 @@ export function createDeliveryExecutor(params: {
         if (!open()) return
         if (!(error instanceof DeliverySnapshotPending))
           owner.discoveryFailed(protocol, read, error)
-        retryAt = now() + discoveryDelay
+        discoveryUntil = now() + discoveryDelay
         discoveryDelay = Math.min(policy.maxMs, discoveryDelay * 2)
       }
       for (const resolve of task.turnWaiters) resolve()
       task.turnWaiters.clear()
       if (!open()) return
-      if (retryAt !== null) {
-        if (!task.expedite) await pause(task, retryAt - now())
-      } else if (!task.rerun) {
-        const delay = adapter.waitingDelay?.(protocol)
-        if (delay === undefined) return
-        await pause(task, delay)
-      }
+      // A failed turn already has its retry obligation; only a successful turn
+      // asks the adapter whether undispatched records need a handler poll.
+      const waitingPoll =
+        dispatchUntil === null && discoveryUntil === null
+          ? adapter.waitingDelay?.(protocol)
+          : undefined
+      if (
+        !(await waitForTurn(task, {
+          dispatchUntil,
+          discoveryUntil,
+          refresh: refreshPolicy,
+          waitingUntil: waitingPoll === undefined ? null : now() + waitingPoll,
+          // A canonical completion can arrive while discovery is backing off.
+          // Admit its new debt immediately, but after a failed read that same debt
+          // must respect discovery backoff rather than becoming an urgent spin.
+          finishingDebt: () =>
+            active(protocol).some((entry) => discoveryUntil === null || entry.revision > read),
+        }))
+      )
+        return
     }
   }
   function start(protocol: string, task: ProtocolTask): void {
-    if (task.promise !== null || !open()) return
+    if (
+      task.promise !== null ||
+      !open() ||
+      nextTurnDelay({ ...idleTurn, requested: task.rerun }) === 'park'
+    )
+      return
     task.promise = Promise.resolve()
       .then(() => run(protocol, task))
       .catch((error: unknown) => owner.fail(error))
@@ -408,7 +511,8 @@ export function createDeliveryExecutor(params: {
         for (const id of task.admitted) {
           if (owner.status(id)?.lifecycle.kind !== 'active') task.admitted.delete(id)
         }
-        if (task.rerun && open()) start(protocol, task)
+        if (nextTurnDelay({ ...idleTurn, requested: task.rerun }) === 0 && open())
+          start(protocol, task)
         else {
           for (const resolve of task.turnWaiters) resolve()
           task.turnWaiters.clear()
