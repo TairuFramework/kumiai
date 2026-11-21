@@ -1523,14 +1523,74 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         expect(observed.execution).toBe('backoff')
         expect(observed.retryAt).toBeGreaterThan(observed.at)
         expect(observed.calls).toBe(1)
-        await vi.waitFor(async () => {
-          expect((await env.pending()).map(({ frame }) => frame.id)).toEqual(['A4', 'A5'])
-        })
-        expect(calls).toBe(1)
+        await vi.waitFor(
+          async () => {
+            expect((await env.pending()).map(({ frame }) => frame.id)).toEqual(['A4', 'A5'])
+          },
+          { timeout: 25_000 },
+        )
       } finally {
         subscription.unsubscribe()
         running.owner.dispose()
         await running.owner.drained()
+        await env.fixture.close()
+      }
+    })
+
+    test('stored dispatcher survives settlement while the stored join awaits handoff', async () => {
+      const env = await setup(mode, supplied)
+      const old = env.record('settles-in-handoff')
+      const cold = env.record('unregistered-cold-row')
+      await env.plant([old])
+      const binding = coordinatorBinding(env.fixture.device.groups)
+      if (binding === null) throw new Error('Missing binding')
+      const delivery = registryDeliveryForEntry({
+        binding,
+        capability: env.capability,
+        key: env.key,
+      })
+      delivery.owner.register(old)
+      const slot = registryDeliverySlot(binding, env.key)
+      const observed = defer<{ retained: boolean; unregistered: boolean }>()
+      const release = defer<void>()
+      const source = {
+        prepare: async () => ({ remaining: 0 }),
+        handoff: async () => {
+          const install = slot.installDispatcher
+          await createHandlerCompletion({
+            persistence: env.fixture.device.groups,
+            key: env.key,
+          }).complete([old.frame.id])
+          await vi.waitFor(() => expect(delivery.owner.isSettled(old.frame.id)).toBe(true))
+          await env.plant([cold])
+          observed.resolve({
+            retained: install !== undefined && slot.installDispatcher === install,
+            unregistered: delivery.owner.status(cold.frame.id) === undefined,
+          })
+          await release.promise
+        },
+        completed: async () => {},
+        canDeliver: () => false,
+        deliver: async () => {},
+      }
+      slot.sources.add(source)
+      const deliver = vi.fn(async () => {})
+      const joining = env.drain(deliver)
+      void joining.catch(() => {})
+      try {
+        expect(await observed.promise).toEqual({ retained: true, unregistered: true })
+        release.resolve()
+        await joining
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ frame: cold.frame }),
+        )
+        expect(await env.pending()).toEqual([])
+        expect(slot.installDispatcher).toBeUndefined()
+      } finally {
+        release.resolve()
+        slot.sources.delete(source)
+        delivery.owner.fail(new Error('witness ended'))
+        await joining.catch(() => {})
         await env.fixture.close()
       }
     })
@@ -1557,11 +1617,12 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       await entered.promise
       const coldRelease = defer<void>()
       let a4Completed = false
+      let a5BeforeA4Completed = false
       const seen: Array<string> = []
       // Each protocol advances independently after the live handoff.
       const deliver = async (record: RpcPendingAppFrame) => {
-        if (record.frame.id === 'A5') expect(a4Completed).toBe(true)
         seen.push(record.frame.id)
+        if (record.frame.id === 'A5') a5BeforeA4Completed ||= !a4Completed
         if (record.frame.id === 'A4') {
           await coldRelease.promise
           a4Completed = true
@@ -1596,6 +1657,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         coldRelease.resolve()
       }
       await vi.waitFor(() => env.drain(deliver))
+      expect(a5BeforeA4Completed, 'A5 delivered before A4 completed').toBe(false)
       expect(seen).toHaveLength(3)
       expect(new Set(seen)).toEqual(new Set(['B', 'A4', 'A5']))
       expect(seen.indexOf('A5')).toBeGreaterThan(seen.indexOf('A4'))

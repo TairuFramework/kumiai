@@ -41,3 +41,32 @@ const cases = [null, 0, 17].flatMap((discoveryBackoff) =>
 test.each(cases)('next turn $state -> $expected', ({ state, expected }) => {
   expect(nextTurnDelay(state)).toBe(expected)
 })
+
+test.each(cases)('next turn invariants $state', ({ state }) => {
+  const result = nextTurnDelay(state)
+  if (state.finishBackoff !== null && state.finishBackoff > 0) expect(result).toBeGreaterThan(0)
+  if (
+    state.finishBackoff === null &&
+    !state.finishingDebt &&
+    state.discoveryBackoff !== null &&
+    state.discoveryBackoff > 0
+  )
+    expect(result).toBeGreaterThan(0)
+  const toggled = nextTurnDelay({ ...state, expedite: !state.expedite })
+  const dispatchDecides =
+    state.finishBackoff === null &&
+    !state.finishingDebt &&
+    state.discoveryBackoff === null &&
+    state.dispatchBackoff !== null
+  if (!dispatchDecides) expect(toggled).toBe(result)
+  else if (state.dispatchBackoff !== 0) expect(toggled).not.toBe(result)
+  const empty =
+    state.finishBackoff === null &&
+    state.discoveryBackoff === null &&
+    state.dispatchBackoff === null &&
+    state.waitingPoll === null &&
+    !state.finishingDebt &&
+    !state.requested
+  // Expedite alone is a wake hint, not work: it cannot keep an empty task alive.
+  expect(result === 'park').toBe(empty)
+})

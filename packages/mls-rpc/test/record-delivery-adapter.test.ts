@@ -2096,3 +2096,20 @@ test('r3 eligible undispatched work polls even without prior waiting membership'
     await f.fixture.close()
   }
 })
+
+test('r5 available undispatched work backs off to a bounded one-second poll', async () => {
+  const f = await setup()
+  f.delivery.owner.register(f.record)
+  const adapter = registryDeliveryAdapter(f.delivery)
+  try {
+    expect(Array.from({ length: 7 }, () => adapter.waitingDelay?.('chat'))).toEqual([
+      100, 200, 400, 800, 1000, 1000, 1000,
+    ])
+    f.delivery.setDispatcher(async () => {})
+    expect(adapter.waitingDelay?.('chat')).toBe(100)
+  } finally {
+    f.controller.abort(new Error('witness ended'))
+    f.detach()
+    await f.fixture.close()
+  }
+})

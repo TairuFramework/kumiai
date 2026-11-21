@@ -299,7 +299,7 @@ export function createDeliveryExecutor(params: {
       } catch (error) {
         if (!open()) return
         owner.finishFailed(token, error, now() + delay)
-        await waitForTurn(task, { finishUntil: now() + delay, finishingDebt: () => true })
+        await waitForTurn(task, { finishUntil: now() + delay })
         delay = Math.min(retry.finishMaxMs, delay * 2)
       }
     }
@@ -497,12 +497,8 @@ export function createDeliveryExecutor(params: {
     }
   }
   function start(protocol: string, task: ProtocolTask): void {
-    if (
-      task.promise !== null ||
-      !open() ||
-      nextTurnDelay({ ...idleTurn, requested: task.rerun }) === 'park'
-    )
-      return
+    // No turn exists until a caller requests work; run() owns its scheduling policy.
+    if (task.promise !== null || !open() || !task.rerun) return
     task.promise = Promise.resolve()
       .then(() => run(protocol, task))
       .catch((error: unknown) => owner.fail(error))
@@ -511,8 +507,7 @@ export function createDeliveryExecutor(params: {
         for (const id of task.admitted) {
           if (owner.status(id)?.lifecycle.kind !== 'active') task.admitted.delete(id)
         }
-        if (nextTurnDelay({ ...idleTurn, requested: task.rerun }) === 0 && open())
-          start(protocol, task)
+        if (task.rerun && open()) start(protocol, task)
         else {
           for (const resolve of task.turnWaiters) resolve()
           task.turnWaiters.clear()

@@ -21,3 +21,5 @@ Keep an initial poll for eligible work awaiting dispatch, while preserving repor
 Poll eligible undispatched work even if availability changed twice before waiting registration, while retaining snapshot-time wake registration and host diagnostics.
 
 Adopt the stored retry policy when installing its dispatcher, before joining admitted live bodies; retain a real provider backoff during that transition.
+
+Retain a supplied stored dispatcher through live handoff until a stored join requests it; selecting the stored retry policy alone cannot release it. Back off available-but-undispatched polling from 100 ms to a one-second cap.

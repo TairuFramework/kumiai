@@ -523,11 +523,12 @@ function construct<TTx extends GroupTransaction>(
           .map((coverage) => ({ a, coverage: copyStoredValue(coverage) })),
       )
   const inventoryProtocol = 'kumiai/internal/delivery-inventory/v1'
-  let storedDelivery = false
+  let storedPolicy = false
+  let storedSessionRequested = false
   let storedJoins = 0
   const protocols = new Set<string>()
   const inventories = new Set<ReturnType<RecordDeliveryOwner['scope']>>()
-  const waiting = new Map<string, { delay: number; reported: boolean }>()
+  const waiting = new Map<string, { delay: number; reported: boolean; availableDelay?: number }>()
   const markWaiting = (protocol: string) => {
     let state = waiting.get(protocol)
     if (state === undefined) {
@@ -857,7 +858,7 @@ function construct<TTx extends GroupTransaction>(
         }
       }),
     dispatchRetry: () =>
-      storedDelivery ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 },
+      storedPolicy ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 },
     waitingDelay(protocol) {
       const undispatched = owner.activeIDs(protocol).some((id) => {
         const work = owner.status(id)?.lifecycle
@@ -872,10 +873,12 @@ function construct<TTx extends GroupTransaction>(
         waiting.set(protocol, state)
         // Eligibility may change without a notification in the claim-release window.
         // Keep the turn alive until this waiting protocol actually dispatches.
-        state.delay = 100
-        return state.delay
+        const delay = state.availableDelay ?? 100
+        state.availableDelay = Math.min(1000, delay * 2)
+        return delay
       }
       const state = markWaiting(protocol)
+      state.availableDelay = undefined
       const delay = state.delay
       if (!state.reported) {
         state.reported = true
@@ -932,7 +935,8 @@ function construct<TTx extends GroupTransaction>(
       dispatcher = deliver
       dispatcherCompletes = completes
       // A stored dispatcher is usable before handoff joins an already admitted live body.
-      storedDelivery = true
+      storedPolicy = true
+      storedSessionRequested = false
       waiting.clear()
       worker.retryNow()
     },
@@ -957,6 +961,7 @@ function construct<TTx extends GroupTransaction>(
           for (const [protocol, state] of waiting)
             if (available(protocol)) {
               state.delay = 100
+              state.availableDelay = undefined
               worker.retryNow(protocol)
             }
           // Dead opened occurrences have cursor work even when no pending row was created.
@@ -1068,7 +1073,7 @@ function construct<TTx extends GroupTransaction>(
   }
   function releaseStoredDispatcher(): void {
     if (
-      !storedDelivery ||
+      !storedSessionRequested ||
       owner.isFailed() ||
       storedJoins !== 0 ||
       inventories.size !== 0 ||
@@ -1079,7 +1084,8 @@ function construct<TTx extends GroupTransaction>(
     // A completed drain releases its override; rejected health joins retain record/discovery debt.
     dispatcher = undefined
     dispatcherCompletes = false
-    storedDelivery = false
+    storedPolicy = false
+    storedSessionRequested = false
     waiting.clear()
     if (slot.current === delivery) slot.installDispatcher = undefined
   }
@@ -1110,7 +1116,8 @@ function construct<TTx extends GroupTransaction>(
     detachBindings: new Set(),
     requestStored() {
       assertRegistryDelivery(delivery)
-      storedDelivery = true
+      storedPolicy = true
+      storedSessionRequested = true
       const scope = owner.scope(
         [...protocols].flatMap((protocol) => owner.activeIDs(protocol)),
         [inventoryProtocol, ...protocols],

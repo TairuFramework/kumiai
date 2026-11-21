@@ -16,3 +16,5 @@ Dispose shared-owner subscriptions without requiring a subsequent drain.
 Preserve a retry requested during an expedited attempt for a fresh protocol claim after queued callers are admitted.
 
 Decide each protocol turn with one scheduling policy: expedite only handler dispatch backoff; keep provider retries bounded across notifications while admitting newly proven finishing work.
+
+Keep requested-turn start guards direct and retain finishing-backoff precedence without a redundant finishing-debt hint.

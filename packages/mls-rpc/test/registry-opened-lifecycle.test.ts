@@ -628,7 +628,10 @@ for (const mode of ['real-mls', 'double'] as const) {
           let restoreTimers: (() => void) | undefined
           const retryTimers: Array<ReturnType<typeof setTimeout>> = []
           let cancelledRetries: (() => boolean) | undefined
-          let terminalObserved = false
+          let armedAtTerminal: Array<unknown> = []
+          let firedRetryTimers: (() => number) | undefined
+          let discoveryAdvanced = false
+          let retryClockStart = 0
           let offered: ReturnType<typeof vi.fn> | undefined
           const intakeModule = (await import(
             new URL('../../rpc/lib/buffered-control.js', import.meta.url).href
@@ -1238,13 +1241,14 @@ for (const mode of ['real-mls', 'double'] as const) {
                 const clear = globalThis.clearTimeout
                 const cleared: Array<unknown> = []
                 const fired = new Set<unknown>()
+                retryClockStart = Date.now()
                 // Later restoreAllMocks must not reinstall this fake clock.
                 globalThis.setTimeout = new Proxy(schedule, {
                   apply(target, receiver: unknown, args: Array<unknown>) {
                     const callback = args[0] as (...args: Array<unknown>) => void
                     const handle = Reflect.apply(target, receiver, [
                       (...values: Array<unknown>) => {
-                        if (!terminalObserved) fired.add(handle)
+                        fired.add(handle)
                         callback(...values)
                       },
                       ...args.slice(1),
@@ -1261,10 +1265,24 @@ for (const mode of ['real-mls', 'double'] as const) {
                     return Reflect.apply(target, receiver, args)
                   },
                 })
-                // Pre-terminal retries may fire as time advances. Every timer still armed
-                // when terminal state is observed must be cancelled, even if it fires later.
                 cancelledRetries = () =>
-                  retryTimers.every((timer) => fired.has(timer) || cleared.includes(timer))
+                  (live && interruption === 'ahead' ? armedAtTerminal : retryTimers).every(
+                    (timer) => cleared.includes(timer),
+                  )
+                firedRetryTimers = () => armedAtTerminal.filter((timer) => fired.has(timer)).length
+                const binding = coordinatorBinding(fixture.device.groups)
+                if (binding === null) throw new Error('Missing terminal binding')
+                const unsubscribe = observeSourceClosure(
+                  binding,
+                  () => {
+                    // Phase-2 terminal notification, before source-stop cancels its retry.
+                    armedAtTerminal = retryTimers.filter(
+                      (timer) => !cleared.includes(timer) && !fired.has(timer),
+                    )
+                  },
+                  { beforeRevocation: true },
+                )
+                stop.signal.addEventListener('abort', unsubscribe, { once: true })
                 restoreTimers = () => {
                   globalThis.setTimeout = schedule
                   globalThis.clearTimeout = clear
@@ -1374,11 +1392,11 @@ for (const mode of ['real-mls', 'double'] as const) {
                 })
                 removalReplay = fetching.promise
               }
-              if (interruption === 'ahead')
+              if (interruption === 'ahead') {
+                // Spend a fixed 100 ms once; observations never spend retry time.
+                await vi.advanceTimersByTimeAsync(100)
                 await vi.waitFor(
                   async () => {
-                    // Drain the active request before asserting that its retry has been armed.
-                    await vi.advanceTimersByTimeAsync(100)
                     expect(retryTimers.length).toBeGreaterThan(0)
                     expect(vi.getTimerCount()).toBeGreaterThan(0)
                   },
@@ -1388,6 +1406,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                     message: 'ahead recovery arms its retry before removal',
                   },
                 )
+              }
               const liveBinding = controlBatch(running.mls())
               if (liveBinding === undefined) throw new Error('Missing live control binding')
               const runLive = liveBinding.run.bind(liveBinding)
@@ -1453,9 +1472,22 @@ for (const mode of ['real-mls', 'double'] as const) {
               }
               await vi.waitFor(
                 async () => {
-                  // Progress strict discovery backoff while waiting for terminal cleanup.
-                  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(100)
-                  // Retry a refused fence after advancing the injected retry clock.
+                  // Spend exactly the initial live discovery delay once across setup and cleanup.
+                  // Read terminal first: no observation may advance time after it is reached.
+                  const terminalState = await fixture.device.groups.loadState(key)
+                  const terminal =
+                    terminalState !== null && !terminalState.deleted && terminalState.terminal
+                  if (
+                    !terminal &&
+                    live &&
+                    interruption === 'ahead' &&
+                    vi.isFakeTimers() &&
+                    !discoveryAdvanced
+                  ) {
+                    discoveryAdvanced = true
+                    await vi.advanceTimersByTimeAsync(900)
+                  }
+                  // Retry a refused fence without spending any more clock time.
                   if (
                     live &&
                     peer.appDrain()?.topics.some(({ reason }) => reason === 'fence-retry')
@@ -1474,20 +1506,33 @@ for (const mode of ['real-mls', 'double'] as const) {
                       refusedSubmissions: refusedSubmissions.slice(-3),
                     }),
                   ).toMatchObject({ terminal: true })
-                  terminalObserved = true
                   expect(await openedAccess.pending.list()).toEqual(live ? [] : pending)
                   expect(calls).toBe(live ? 2 : 0)
                   if (interruption === 'ahead')
                     expect(
                       (await fixture.device.groups.ports(key).control.load()).cursor?.incomplete,
                     ).toBe(live ? undefined : true)
-                  if (interruption === 'ahead' || interruption === 'fetch-backoff')
+                  if (interrupted) {
+                    expect(Date.now() - retryClockStart, 'poll count cannot spend retry time').toBe(
+                      interruption === 'ahead' ? (live ? 1000 : 100) : 0,
+                    )
+                    expect(
+                      firedRetryTimers?.(),
+                      'terminal retries must be cancelled, not fired',
+                    ).toBe(0)
+                  }
+                  if (interruption === 'ahead' || interruption === 'fetch-backoff') {
                     expect(retryTimers.length).toBeGreaterThan(0)
+                    expect(
+                      armedAtTerminal.length,
+                      'terminal closure must observe an armed retry',
+                    ).toBeGreaterThan(0)
+                  }
                   expect(cancelledRetries?.() ?? true).toBe(true)
                 },
                 {
                   timeout: 25_000,
-                  // The callback advances the clock by the initial discovery delay.
+                  // Poll observations do not advance retry time.
                   interval: 0,
                   message: 'terminal removal cancels retries and preserves saved plaintext',
                 },
