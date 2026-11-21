@@ -13,6 +13,8 @@ import type {
 import type { ControllerBinding } from './credential.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
+export type { YieldOptions } from '@kokuin/token'
+
 export type GroupOptions = {
   /** MLS key retention overrides. Unspecified fields keep the ts-mls defaults. */
   keyRetention?: Partial<KeyRetentionConfig>

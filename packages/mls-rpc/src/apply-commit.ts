@@ -5,6 +5,7 @@ import {
   type GroupHandle,
   MissingLedgerEntriesError,
   type VerifiedLedgerEntry,
+  type YieldOptions,
 } from '@kumiai/mls'
 import {
   type AdmissionContext,
@@ -33,18 +34,19 @@ import { trackEvictionSubmission } from './submission-tracker.js'
 /** Reserved by `@kumiai/mls` for its own control entries; never surfaced to a host. */
 const CONTROL_TYPE_PREFIX = 'kumiai.'
 
-export type ApplyCommitParams = CommitContext & {
-  /** Standalone host resolver. Managed calls supply only their private owned resolver. */
-  resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
-  handle: GroupHandle
-  commit: Uint8Array
-  entrySlot: LedgerEntrySlot
-  /** This member's DID: its own authenticated commit is never applied as received. */
-  ownDID: string
-  deferNotifications?: (notify: () => void) => void
-  /** Runs before the handle adopts the new state. */
-  persist?: ((handle: GroupHandle, ctx?: PersistContext) => Promise<void>) | undefined
-}
+export type ApplyCommitParams = CommitContext &
+  YieldOptions & {
+    /** Standalone host resolver. Managed calls supply only their private owned resolver. */
+    resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
+    handle: GroupHandle
+    commit: Uint8Array
+    entrySlot: LedgerEntrySlot
+    /** This member's DID: its own authenticated commit is never applied as received. */
+    ownDID: string
+    deferNotifications?: (notify: () => void) => void
+    /** Runs before the handle adopts the new state. */
+    persist?: ((handle: GroupHandle, ctx?: PersistContext) => Promise<void>) | undefined
+  }
 
 export type ApplyCommitResult = {
   validation?: 'unavailable'
@@ -153,6 +155,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
     await handle.processMessage({
       message: commit,
       deferNotifications: params.deferNotifications,
+      yield: params.yield,
       ...(persist != null && {
         persist: async (current: GroupHandle, ctx) => {
           try {

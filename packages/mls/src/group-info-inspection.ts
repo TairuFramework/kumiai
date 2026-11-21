@@ -32,7 +32,7 @@ import {
 
 export type InspectRecoveryGroupInfoParams = Pick<
   JoinGroupExternalParams,
-  'groupInfo' | 'identity' | 'credential' | 'controller' | 'ledgerEntries' | 'options'
+  'groupInfo' | 'identity' | 'credential' | 'controller' | 'ledgerEntries' | 'options' | 'yield'
 >
 
 /** @internal Shared external-join parsing and original credential authentication. */
@@ -77,6 +77,7 @@ export async function externalGroupInfoInputs(params: InspectRecoveryGroupInfoPa
       )
         return false
       await verifyLeafCredential(credential, signaturePublicKey, {
+        yield: params.yield,
         crypto: params.options?.crypto,
         judging: () => ({ stage: 'structural', mode: 'rejudge' }),
         leafLifetime: () =>
@@ -137,7 +138,11 @@ export async function inspectRecoveryGroupInfo(
       actual: computeHead({ groupID, entryIDs: params.ledgerEntries.map(ledgerEntryDigest) }),
     })
     for (const token of params.ledgerEntries) {
-      const verified = await verifyLedgerEntry({ token, crypto: params.options?.crypto })
+      const verified = await verifyLedgerEntry({
+        token,
+        yield: params.yield,
+        crypto: params.options?.crypto,
+      })
       if (verified === null || verified.entry.groupID !== groupID)
         throw new SealedGroupInfoError({
           reason: 'unauthenticated',
@@ -151,17 +156,30 @@ export async function inspectRecoveryGroupInfo(
       message: 'Lifecycle recovery requires its ledger',
     })
   }
-  const folded = await foldLedgerControl(log, anchor, groupID, { crypto: params.options?.crypto })
+  const folded = await foldLedgerControl(log, anchor, groupID, {
+    yield: params.yield,
+    crypto: params.options?.crypto,
+  })
   const group = {
     crypto: params.options?.crypto,
     anchor,
     state: { ratchetTree: tree },
     registry: await registryWithTreeBindings(folded.registry, tree, anchor, {
+      yield: params.yield,
       crypto: params.options?.crypto,
     }),
     ledger: log,
   }
-  await validatePublicWelcomeTree(group)
-  await assertRecoveryBinding({ group, identity: params.identity, controller: params.controller })
+  await validatePublicWelcomeTree(group, undefined, {
+    stage: 'full',
+    mode: 'rejudge',
+    yield: params.yield,
+  })
+  await assertRecoveryBinding({
+    yield: params.yield,
+    group,
+    identity: params.identity,
+    controller: params.controller,
+  })
   return { groupID, epoch }
 }

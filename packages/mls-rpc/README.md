@@ -1233,3 +1233,7 @@ The submission fence validates observations and durable versions before revoking
 After proven commit and ownership release, cleanup hands off delivery, runs teardown hooks and stops the source peer.
 Failures are reported and retried without repeating successful steps or displacing the destination.
 Teardown hooks cannot veto a committed switch; a pre-submission veto belongs in reversible preparation.
+
+`applyCommit({ ..., yield: false })` forwards the per-call yield policy to `GroupHandle.processMessage`.
+This skips cooperative timer pauses during commit preparation inside a host write transaction.
+Omitting `yield`, or passing `true`, preserves the existing behaviour, including validation and refusal handling.

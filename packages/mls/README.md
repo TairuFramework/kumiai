@@ -194,3 +194,22 @@ That makes the failure worse than an empty slot: the hub goes on reporting the s
 Access-issued handles refuse private commit authoring outside `withCommitPermit`.
 Only the internal commit funnel produces permit receipts. The callback cannot supply a receipt.
 `authorPrivateCommit` is internal and has no package export.
+
+### Cooperative yielding
+
+Pass `yield: false` for calls inside a host write transaction to skip cooperative timer pauses.
+Omitting `yield`, or passing `true`, preserves the existing behaviour. The option applies only to that call.
+Crypto, ledger validation, commit policy, head checks and persist ordering are unchanged.
+
+The option is a top-level field on the parameter object for `processMessage`, `bootstrapLedger`,
+`createGroup`, `restoreGroup`, `processWelcome`, `processWelcomeOnce`, `joinGroupExternal`,
+`createInvite`, `commitInvite`, `commitLedgerEntries`, `removeMember`, `registerDevice`, `labelDevice`, `addDevice`,
+`revokeDevice`, `announceControllerBeacon`, `publishControllerLog`, `attestTreeTime`, `renewLeaf`
+and `revokeWithProof`.
+Positional APIs accept a second options argument: `handle.applyLedgerEntries(tokens, { yield: false })`,
+`handle.proposeSelfRemoval({ yield: false })`, `proposeSelfRemoval(group, { yield: false })`,
+`commitSelfRemovals(group, { yield: false })` and `removeLapsedLeaves(group, { yield: false })`.
+`YieldOptions` is exported for callers. The option does not become a default on the returned handle.
+
+The policy also reaches token signing, verification and lifecycle authentication, including cold caches.
+`signLedgerEntry` and `verifyLedgerEntry` accept the same top-level option.
