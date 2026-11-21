@@ -1641,7 +1641,17 @@ test('restart reseals an unproven send and the receiver keeps one message', asyn
     expect(await inviter.outboxEntries(groupID)).toEqual([{ seq: 0, status: 'accepted' }])
     expect(await inviter.outboxEvents(groupID)).toEqual([{ kind: 'accepted' }])
   })
-  const first = attempts.find(({ senderDID }) => senderDID === inviter.identity.id)
+  const before = inspect(inviter, 'inviter').groups.ports({ groupID, incarnation: 1 }).outbox
+  const entry = (await before.list()).find(({ seq }) => seq === 0)
+  if (entry?.lastAttempt == null) throw new Error('Missing accepted app publication attempt')
+  const attempt = entry.lastAttempt
+  // Keep checkpoint traffic in attempts; identify this app entry by its durable attempt.
+  const first = attempts.find(
+    ({ senderDID, publishID, topicID }) =>
+      senderDID === inviter.identity.id &&
+      publishID === attempt.publishID &&
+      topicID === attempt.topicID,
+  )
   if (first == null) throw new Error('Missing unproven publication attempt')
   const observer = hub.connect(joiner.identity)
   await observer.subscribe({ subscriberDID: joiner.identity.id, topicID: first.topicID })
@@ -1653,7 +1663,6 @@ test('restart reseals an unproven send and the receiver keeps one message', asyn
     storedBefore.messages,
     'lost responses still leave one real HTTP hub occurrence',
   ).toHaveLength(1)
-  const before = inspect(inviter, 'inviter').groups.ports({ groupID, incarnation: 1 }).outbox
   expect(await before.loadSettlement(0), 'no response proof is certified').toBeNull()
   await inviter.dispose()
   const restarted = await member('inviter', inviter.identity, inviter.rows())
@@ -1666,9 +1675,21 @@ test('restart reseals an unproven send and the receiver keeps one message', asyn
       { kind: 'published', topicID: first.topicID },
     ])
   })
+  const after = inspect(restarted, 'inviter').groups.ports({ groupID, incarnation: 1 }).outbox
+  const published = (await after.events()).find(
+    (event) => event.kind === 'published' && event.entry.seq === entry.seq,
+  )
+  const resealedAttempt = published?.entry.lastAttempt
+  if (resealedAttempt == null) throw new Error('Missing resealed app publication attempt')
+  expect(resealedAttempt.topicID, 'restart retains the app topic').toBe(attempt.topicID)
+  expect(resealedAttempt.publishID, 'restart replaces the original app attempt').not.toBe(
+    attempt.publishID,
+  )
   const resealed = attempts.find(
-    ({ senderDID, publishID }) =>
-      senderDID === inviter.identity.id && publishID !== first.publishID,
+    ({ senderDID, publishID, topicID }) =>
+      senderDID === inviter.identity.id &&
+      topicID === attempt.topicID &&
+      publishID === resealedAttempt.publishID,
   )
   expect(resealed?.publishID, 'restart uses a new publishID').toEqual(expect.any(String))
   expect(resealed?.payload, 'restart reseals rather than retrying old ciphertext').not.toBe(

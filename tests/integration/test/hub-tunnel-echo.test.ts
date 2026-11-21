@@ -8,8 +8,6 @@ import { describe, expect, test } from 'vitest'
 import { fixtureTopic } from './fixture-topic.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
-const flush = (ms = 120) => new Promise((resolve) => setTimeout(resolve, ms))
-
 // ---------------------------------------------------------------------------
 // Protocol
 // ---------------------------------------------------------------------------
@@ -45,6 +43,15 @@ describe('hub-tunnel echo', () => {
     const serverID = randomIdentity()
     const clientHub = hub.connect(clientID)
     const serverHub = hub.connect(serverID)
+    const receiveSubscriptions: Array<Promise<void>> = []
+    for (const connection of [clientHub, serverHub]) {
+      const subscribe = connection.subscribe
+      connection.subscribe = (params) => {
+        const ready = Promise.resolve(subscribe(params))
+        receiveSubscriptions.push(ready)
+        return ready
+      }
+    }
     const clientToServer = fixtureTopic('tunnel-c2s')
     const serverToClient = fixtureTopic('tunnel-s2c')
 
@@ -75,10 +82,10 @@ describe('hub-tunnel echo', () => {
 
     const server = serve<Protocol>({ handlers, requireAuth: false, transport: serverTransport })
     const client = new Client<Protocol>({ transport: clientTransport })
-    // A mailbox subscriber only sees later publishes, and `write` gates on its own subscribe only.
-    await flush()
-
     try {
+      // Mailbox requests require the remote subscription as well as the sender's own.
+      expect(receiveSubscriptions).toHaveLength(2)
+      await Promise.all(receiveSubscriptions)
       const result = await client.request('echo', { param: { msg: 'hello' } })
       expect(result).toEqual({ msg: 'hello' })
     } finally {
