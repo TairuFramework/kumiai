@@ -373,7 +373,7 @@ export function createDeliveryExecutor(params: {
               selected--
               continue
             }
-            task.expedite = false
+            // Retain a new request for the next claim; releasing this claim provides fairness.
             retryAt = now() + dispatchDelay
             dispatchDelay = Math.min(policy.maxMs, dispatchDelay * 2)
             return

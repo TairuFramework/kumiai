@@ -33,6 +33,7 @@ import {
 import { GroupStateConflictError } from '../src/persistence-errors.js'
 import type { GroupKey, MemoryTransaction, PendingAppFrame } from '../src/persistence-types.js'
 import {
+  registryDeliveryAdapter,
   registryDeliveryForEntry,
   registryDeliverySlot,
   replaceRegistryDeliveryForEntry,
@@ -2808,11 +2809,11 @@ test.each(['pending', 'empty'] as const)(
   },
 )
 
-test.each(['restore', 'unregistered'] as const)(
+test.each(['restore', 'unregistered', 'claim-release'] as const)(
   'r1 eligible real peer source waits visibly: %s',
   async (route) => {
     const env = await setup('double', false, 'peer factory')
-    const row = env.record('eligibility-row', route === 'restore' ? 'chat' : 'missing')
+    const row = env.record('eligibility-row', route === 'unregistered' ? 'missing' : 'chat')
     await env.plant([row])
     const laneModule = (await import(
       new URL('../../rpc/lib/app-lane.js', import.meta.url).href
@@ -2820,23 +2821,34 @@ test.each(['restore', 'unregistered'] as const)(
     const create = laneModule.createAppLane
     const entered = defer<void>()
     const release = defer<void>()
+    const restored = defer<void>()
     const handler = vi.fn(async () => {})
     const reports = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const close = env.fixture.close
+    const closeSpy = vi.spyOn(env.fixture, 'close').mockImplementation(async () => {
+      const fake = vi.isFakeTimers()
+      closeSpy.mockRestore()
+      vi.useRealTimers() // Keep a failed teardown observation from leaking timers into the next case.
+      await close()
+      expect(fake, 'cleanup must use real timers before awaiting fixture close').toBe(false)
+    })
     const capture = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
       const lane = create(params)
       const restore = lane.restore
       lane.restore = async (records) => {
-        if (route === 'restore') {
+        if (route !== 'unregistered') {
           entered.resolve()
           await release.promise
         }
         await restore(records)
+        restored.resolve()
         if (route === 'unregistered') entered.resolve()
       }
       return lane
     })
     let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
     let joining: Promise<void> | undefined
+    let restoreClaim: (() => void) | undefined
     const starting = startLeaseRotationPeer({
       mode: 'double',
       fixture: env.fixture,
@@ -2846,10 +2858,37 @@ test.each(['restore', 'unregistered'] as const)(
       openedDeliveryContext: env.context,
     })
     try {
-      if (route === 'restore') await entered.promise
+      if (route !== 'unregistered') await entered.promise
       else {
         running = await starting
         await entered.promise
+      }
+      if (route === 'claim-release') {
+        const binding = coordinatorBinding(env.fixture.device.groups)
+        if (!binding) throw new Error('Missing coordinator')
+        const delivery = registryDeliveryForEntry({
+          binding,
+          capability: env.capability,
+          key: env.key,
+        })
+        const adapter = registryDeliveryAdapter(delivery)
+        const claim = adapter.claim
+        let released = false
+        const hook = vi.spyOn(adapter, 'claim').mockImplementation(async (protocol, work) => {
+          const result = await claim(protocol, work)
+          if (protocol === row.frame.protocol && !released) {
+            released = true
+            expect(
+              handler,
+              'the first turn must have found the unrestored record ineligible',
+            ).not.toHaveBeenCalled()
+            // Complete restore after the claimed candidate pass and before the executor's wait decision.
+            release.resolve()
+            await restored.promise
+          }
+          return result
+        })
+        restoreClaim = () => hook.mockRestore()
       }
       if (route === 'restore') vi.useFakeTimers()
       let settled = false
@@ -2860,30 +2899,38 @@ test.each(['restore', 'unregistered'] as const)(
       }).then(() => {
         settled = true
       })
-      await vi.waitFor(() =>
-        expect(reports).toHaveBeenCalledWith(
-          '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
-          { protocol: row.frame.protocol },
-        ),
-      )
-      expect(settled).toBe(false)
-      expect(handler).not.toHaveBeenCalled()
-      if (route === 'restore') {
-        await vi.advanceTimersByTimeAsync(25500)
-        release.resolve()
+      if (route === 'claim-release') {
         await vi.waitFor(() =>
-          expect(settled, 'eligibility change must wake the backed-off join').toBe(true),
+          expect(settled, 'restore during claim release must not lose its wake').toBe(true),
         )
-      } else
-        await createHandlerCompletion({
-          persistence: env.fixture.device.groups,
-          key: env.key,
-        }).complete([row.frame.id])
+      } else {
+        await vi.waitFor(() =>
+          expect(reports).toHaveBeenCalledWith(
+            '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+            { protocol: row.frame.protocol },
+          ),
+        )
+        expect(settled).toBe(false)
+        expect(handler).not.toHaveBeenCalled()
+        if (route === 'restore') {
+          await vi.advanceTimersByTimeAsync(25500)
+          release.resolve()
+          await vi.waitFor(() =>
+            expect(settled, 'eligibility change must wake the backed-off join').toBe(true),
+          )
+        } else
+          await createHandlerCompletion({
+            persistence: env.fixture.device.groups,
+            key: env.key,
+          }).complete([row.frame.id])
+      }
       await joining
       running ??= await starting
       expect(await env.pending()).toEqual([])
-      expect(handler).toHaveBeenCalledTimes(route === 'restore' ? 1 : 0)
+      expect(handler).toHaveBeenCalledTimes(route === 'unregistered' ? 0 : 1)
     } finally {
+      vi.useRealTimers()
+      restoreClaim?.()
       release.resolve()
       running ??= await starting
       await createHandlerCompletion({ persistence: env.fixture.device.groups, key: env.key })
@@ -2900,7 +2947,6 @@ test.each(['restore', 'unregistered'] as const)(
       capture.mockRestore()
       reports.mockRestore()
       await env.fixture.close()
-      vi.useRealTimers()
     }
   },
 )

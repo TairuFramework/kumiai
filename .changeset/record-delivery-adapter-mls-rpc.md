@@ -14,3 +14,6 @@ Drain acknowledgement entries when their record settles or its generation is rep
 Compute stored-handler availability per record, preserving source ownership and eligibility.
 Report the waiting protocol and resume polling promptly when restored or newly registered sources become eligible.
 Canonical completion starts finishing even when that protocol has no existing executor task.
+
+Register waiting protocols before releasing their claim, so restore or eligibility changes cannot lose the first wake.
+Keep an initial poll for eligible work awaiting dispatch, while preserving report-once diagnostics and capped backoff.

@@ -12,3 +12,5 @@ Preserve completion ownership through disposal, transactional rollback and crash
 
 Read restored pending rows through the captured generation, prepare healthy protocols independently of stalled protocols, and bound immediate readmission so steady traffic releases protocol claims.
 Dispose shared-owner subscriptions without requiring a subsequent drain.
+
+Preserve a retry requested during an expedited attempt for a fresh protocol claim after queued callers are admitted.

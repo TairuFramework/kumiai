@@ -1987,3 +1987,52 @@ test('r1 canonical finishing starts without an existing protocol task', async ()
     await f.fixture.close()
   }
 })
+
+test('r2 waiting protocol polls initially if eligibility changes without a published wake', async () => {
+  const f = await setup()
+  f.detach()
+  await f.plant([f.record])
+  f.delivery.owner.register(f.record)
+  let eligible = false
+  const deliver = vi.fn(async () => {})
+  const detach = f.legacy.attach(f.context, {
+    prepare: async () => ({ remaining: 1 }),
+    handoff: async () => {},
+    completed: async () => {},
+    owns: () => true,
+    eligible: () => eligible,
+    deliver,
+  })
+  const adapter = registryDeliveryAdapter(f.delivery)
+  const claim = adapter.claim
+  adapter.claim = async (protocol, work) => {
+    const result = await claim(protocol, work)
+    eligible = true // Deliberately omit a projection notification to exercise the bounded fallback.
+    return result
+  }
+  const delays: Array<number | undefined> = []
+  const waitingDelay = adapter.waitingDelay
+  adapter.waitingDelay = (protocol) => {
+    const delay = waitingDelay?.(protocol)
+    delays.push(delay)
+    return delay
+  }
+  f.delivery.activate()
+  try {
+    f.delivery.executor.request('chat', () => [])
+    await vi.waitFor(() =>
+      expect(
+        f.delivery.owner.status(f.record.frame.id)?.lifecycle.kind,
+        'eligible but undispatched work must retain its first poll',
+      ).toBe('settled'),
+    )
+    expect(delays[0]).toBe(100)
+    expect(deliver).toHaveBeenCalledOnce()
+  } finally {
+    f.controller.abort(new Error('witness ended'))
+    adapter.claim = claim
+    adapter.waitingDelay = waitingDelay
+    detach()
+    await f.fixture.close()
+  }
+})

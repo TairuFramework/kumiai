@@ -527,7 +527,17 @@ function construct<TTx extends GroupTransaction>(
   let storedJoins = 0
   const protocols = new Set<string>()
   const inventories = new Set<ReturnType<RecordDeliveryOwner['scope']>>()
-  const waiting = new Map<string, number>()
+  const waiting = new Map<string, { delay: number; reported: boolean }>()
+  const markWaiting = (protocol: string) => {
+    let state = waiting.get(protocol)
+    if (state === undefined) {
+      state = { delay: 100, reported: false }
+      waiting.set(protocol, state)
+    }
+    // Publish wake membership before owner effects or the protocol claim can release.
+    owner.waitingForHandler(protocol)
+    return state
+  }
   const report = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
   const sourceFor = (record: PendingAppFrame) =>
     [...slot.sources].find(
@@ -710,8 +720,7 @@ function construct<TTx extends GroupTransaction>(
               completionChecks.delete(id)
           }
           if (protocol === inventoryProtocol) inventory(records ?? [])
-          if (!available(protocol) && protocol !== inventoryProtocol)
-            owner.waitingForHandler(protocol)
+          if (!available(protocol) && protocol !== inventoryProtocol) markWaiting(protocol)
           return {
             protocol,
             read,
@@ -750,6 +759,7 @@ function construct<TTx extends GroupTransaction>(
                   openedDeliveryContext: slot.context as OpenedDeliveryContext,
                 }).deliver(saved))
         if (!selected) throw new Error('Missing opened delivery handler')
+        waiting.delete(record.frame.protocol)
         for (const a of projections)
           if (projectionOwnership.get(a.projection)?.(record)) owe(record.frame.id, a)
         const id = record.frame.id
@@ -849,30 +859,36 @@ function construct<TTx extends GroupTransaction>(
     dispatchRetry: () =>
       storedDelivery ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 },
     waitingDelay(protocol) {
-      if (
-        protocol === inventoryProtocol ||
-        owner.activeIDs(protocol).length === 0 ||
-        available(protocol)
-      ) {
+      const undispatched = owner.activeIDs(protocol).some((id) => {
+        const work = owner.status(id)?.lifecycle
+        return work?.kind === 'active' && work.phase !== 'finishing'
+      })
+      if (protocol === inventoryProtocol || !undispatched) {
         waiting.delete(protocol)
         return undefined
       }
-      owner.waitingForHandler(protocol)
-      const delay = waiting.get(protocol) ?? 100
-      if (!waiting.has(protocol)) {
+      if (available(protocol)) {
+        const state = waiting.get(protocol)
+        if (state === undefined) return undefined
+        // Eligibility may change without a notification in the claim-release window.
+        // Keep the turn alive until this waiting protocol actually dispatches.
+        state.delay = 100
+        return state.delay
+      }
+      const state = markWaiting(protocol)
+      const delay = state.delay
+      if (!state.reported) {
+        state.reported = true
         try {
           report('Stored app delivery waiting for an opened handler', { protocol })
         } catch {}
       }
-      waiting.set(
-        protocol,
-        getRetryDelay(
-          {
-            maxAttempts: 1,
-            backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
-          },
-          2,
-        ),
+      state.delay = getRetryDelay(
+        {
+          maxAttempts: 1,
+          backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+        },
+        2,
       )
       return delay
     },
@@ -936,9 +952,9 @@ function construct<TTx extends GroupTransaction>(
           (!serviceOf(delivery).published || slot.current === delivery)
         ) {
           finishChanges.changed()
-          for (const protocol of waiting.keys())
+          for (const [protocol, state] of waiting)
             if (available(protocol)) {
-              waiting.delete(protocol)
+              state.delay = 100
               worker.retryNow(protocol)
             }
           // Dead opened occurrences have cursor work even when no pending row was created.
@@ -1097,7 +1113,7 @@ function construct<TTx extends GroupTransaction>(
         [...protocols].flatMap((protocol) => owner.activeIDs(protocol)),
         [inventoryProtocol, ...protocols],
       )
-      for (const protocol of protocols) if (!available(protocol)) owner.waitingForHandler(protocol)
+      for (const protocol of protocols) if (!available(protocol)) markWaiting(protocol)
       inventories.add(scope)
       worker.request(inventoryProtocol, () => [])
       storedJoins++

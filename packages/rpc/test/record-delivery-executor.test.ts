@@ -1100,29 +1100,48 @@ test('a withdrawn local projection ends its backoff without another provider rea
 test('r1 steady retry requests yield the protocol claim after one expedited readmission', async () => {
   const f = fixture()
   const release = defer<void>()
+  const releaseCompetitor = defer<void>()
+  const thirdEntered = defer<void>()
+  const order: Array<string> = []
   let competitor: Promise<void> | undefined
   let callsAtAdmission = 0
   let calls = 0
   vi.mocked(f.adapter.deliver).mockImplementation(async () => {
     calls++
+    order.push(`call-${calls}`)
     competitor ??= f.queue.run('chat', async () => {
       callsAtAdmission = calls
+      order.push('competitor')
+      await releaseCompetitor.promise
     })
     f.executor.retryNow('chat')
-    if (calls >= 3) await release.promise
+    if (calls >= 3) {
+      thirdEntered.resolve()
+      await release.promise
+    }
     throw new Error('persistent handler failure')
   })
   try {
     f.request()
+    const turn = f.executor.joinTurn('chat')
     await vi.waitFor(() =>
       expect(callsAtAdmission, 'steady traffic must release admission ownership').toBeGreaterThan(
         0,
       ),
     )
     expect(callsAtAdmission).toBe(2)
+    await turn
+    expect(
+      vi.getTimerCount(),
+      'an expedited request must survive claim release without a backoff timer',
+    ).toBe(0)
+    releaseCompetitor.resolve()
+    await thirdEntered.promise
+    expect(order.slice(0, 4)).toEqual(['call-1', 'call-2', 'competitor', 'call-3'])
   } finally {
     f.failure.abort(new Error('shutdown'))
     release.resolve()
+    releaseCompetitor.resolve()
     await competitor
     await f.executor.joinOwnership(f.executor.admitted())
   }
