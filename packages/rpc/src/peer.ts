@@ -6872,7 +6872,7 @@ export function createGroupPeerWithControlWalk<
     while (!disposed) {
       try {
         const records = await Promise.race<Array<PendingAppFrame> | null>([
-          crypto.pending.list(),
+          openedBinding?.list() ?? crypto.pending.list(),
           pendingRestoreAborted.then(() => null),
         ])
         if (records == null || disposed) return

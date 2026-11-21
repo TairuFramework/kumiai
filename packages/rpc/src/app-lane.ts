@@ -52,7 +52,12 @@ import {
   createFinishChanges,
   type DeliveryExecutor,
 } from './record-delivery-executor.js'
-import { createRecordDeliveryOwner, type RecordDeliveryOwner } from './record-delivery-owner.js'
+import {
+  createRecordDeliveryOwner,
+  type DeliveryDiscoveryEvent,
+  type DeliveryEvent,
+  type RecordDeliveryOwner,
+} from './record-delivery-owner.js'
 import { protocolTopic } from './topic.js'
 
 export { APP_OUTSTANDING_FETCHES_MAX } from './hub-mux.js'
@@ -387,6 +392,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const openedFrameIDs = new Set<string>()
   const finishingRecords = new Set<Promise<void>>()
   const deliveringRecords = new Set<Promise<unknown>>()
+  const bodyProtocols = new WeakMap<Promise<unknown>, string>()
   let openedFailure: unknown
   const deliveryOwner = params.deliveryOwner ?? createRecordDeliveryOwner(params.groupKey)
   const finishChanges = createFinishChanges(0)
@@ -687,7 +693,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           resumeUnknown(record)
         }
         notifyOpened()
-        if (params.deliveryOwner === undefined) deliveryExecutor.retryNow()
+        if (params.deliveryOwner === undefined)
+          for (const protocol of deliveryOwner.protocols())
+            if (deliveryOwner.activeIDs(protocol, 'finishing').length > 0)
+              requestFinishing(protocol)
       })
     },
   }
@@ -1265,7 +1274,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   }
 
   const localAdapter =
-    crypto.pending === undefined
+    params.deliveryExecutor !== undefined || crypto.pending === undefined
       ? undefined
       : createLocalDeliveryAdapter({
           key: params.groupKey,
@@ -1354,6 +1363,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     } catch (error) {
       owned = Promise.reject(error)
     }
+    bodyProtocols.set(owned, record.frame.protocol)
     deliveringRecords.add(owned)
     void owned
       .finally(() => {
@@ -1364,6 +1374,16 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     return owned
   }
   const pendingStarts = new Map<string, ReturnType<typeof setTimeout>>()
+  const requestFinishing = (protocol: string): void => {
+    if (disposed) return
+    deliveryExecutor.request(protocol, () =>
+      orderedRecords(protocol).map((record) => ({
+        id: record.frame.id,
+        eligible: () => eligible(record),
+      })),
+    )
+    deliveryExecutor.retryNow(protocol)
+  }
   const requestWorker = (name: string): boolean => {
     if (disposed || deliveryHandedOff || crypto.pending === undefined) return false
     const selected = orderedRecords(name).filter(
@@ -1383,6 +1403,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       version: deliveryWalk.version(),
       ids: new Set(selected.map((record) => record.frame.id)),
     })
+    publishFinishChanges()
     const request = () =>
       deliveryExecutor.request(name, () =>
         selected.map((record) => ({ id: record.frame.id, eligible: () => eligible(record) })),
@@ -1417,25 +1438,34 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const prepareOpenedDrain = async (): Promise<{ remaining: number }> => {
     for (let pass = 0; pass < APP_PREPARATION_MAX_PASSES; pass++) {
       await runAppLane(async () => {})
-      if (deliveryError() != null) break
       const before = pendingRecords.map((record) => record.frame.id).join('\0')
-      const names = new Set(pendingRecords.map((record) => record.frame.protocol))
-      const requested = [...names].filter((name) => scheduleWorker(name, true))
+      const names = new Set([
+        ...pendingRecords.map((record) => record.frame.protocol),
+        ...deliveryOwner.protocols(),
+      ])
+      const healthy = (name: string) => deliveryOwner.failure(name) === null
+      const requested = [...names].filter((name) => healthy(name) && scheduleWorker(name, true))
       // Join selected turns and admitted bodies, never unrelated discovery or retry lifetime.
       const turns = Promise.allSettled(requested.map((name) => deliveryExecutor.joinTurn(name)))
-      const health = deliveryOwner.join(deliveryExecutor.admitted())
-      await Promise.race([turns, health]).catch(() => {})
-      await Promise.allSettled([...deliveringRecords, ...finishingRecords])
-      await runAppLane(async () => {})
-      if (
-        deliveryError() != null ||
-        before === pendingRecords.map((record) => record.frame.id).join('\0')
+      const scope = deliveryOwner.scope(
+        requested.flatMap((name) => deliveryOwner.activeIDs(name)),
+        requested,
       )
-        break
+      deliveryOwner.seal(scope)
+      const health = deliveryOwner.join(scope)
+      await Promise.race([turns, health]).catch(() => {})
+      await Promise.allSettled(
+        [...deliveringRecords, ...finishingRecords].filter((body) => {
+          const protocol = bodyProtocols.get(body)
+          return protocol === undefined || healthy(protocol)
+        }),
+      )
+      await runAppLane(async () => {})
+      if (before === pendingRecords.map((record) => record.frame.id).join('\0')) break
     }
     return { remaining: pendingRecords.length }
   }
-  const projectOwnerNotice = (event: import('./record-delivery-owner.js').DeliveryEvent) => {
+  const projectOwnerNotice = (event: DeliveryEvent) => {
     const record = event.record
     if (event.change === 'settled') {
       void runAppLane(async () => {
@@ -1473,7 +1503,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         Object.freeze({ ...base, settlement: 'resumed' as const }),
       )
   }
-  const projectDiscovery = (event: import('./record-delivery-owner.js').DeliveryDiscoveryEvent) => {
+  const projectDiscovery = (event: DeliveryDiscoveryEvent) => {
     if (disposed || !event.record || (event.change === 'resumed' && event.recordFailure)) return
     const address = groupID()
     if (address === undefined) {
@@ -1542,6 +1572,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   replaying = false
   const retryDelivery = (topicID?: string): void => {
     if (disposed) return
+    publishFinishChanges()
     if (openedOnly) {
       for (const name of new Set(pendingRecords.map((record) => record.frame.protocol)))
         scheduleWorker(name)
@@ -2162,6 +2193,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         buffered.sealed = { state: 'pending', id: record.frame.id }
       }
     }
+    publishFinishChanges()
     pendingRecords.sort(
       (a, b) =>
         a.frame.segment - b.frame.segment ||
@@ -2440,7 +2472,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                   },
                 ],
           )
-        deliveryExecutor.retryNow()
+        for (const protocol of deliveryOwner.protocols())
+          if (deliveryOwner.activeIDs(protocol, 'finishing').length > 0) requestFinishing(protocol)
       }
       const record = pendingRecords.find((record) => record.frame.id === id)
       if (record === undefined && openedFrameIDs.delete(id)) {
@@ -2459,6 +2492,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           return
         }
         const finishing = finishRecord(record, false)
+        bodyProtocols.set(finishing, record.frame.protocol)
         finishingRecords.add(finishing)
         try {
           await finishing
@@ -2559,6 +2593,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     },
     dispose: (): void => {
       disposed = true
+      ownerObservation.unsubscribe()
+      discoveryObservation.unsubscribe()
       pendingOwnerNotices.length = 0
       cancelWorkerStarts()
       projectionActive = false

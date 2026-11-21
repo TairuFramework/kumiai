@@ -10,3 +10,7 @@ A missing opened handler waits with a host diagnostic, adopts a later handler an
 Require explicit failed-generation replacement, joining protected work before publishing fresh bindings.
 Retain absent-row finishing obligations, scope captures and consumed coverage to their originating projection, and bound reconstruction reads and retries.
 Drain acknowledgement entries when their record settles or its generation is replaced, and weakly track opened facades so closed peers are collectible.
+
+Compute stored-handler availability per record, preserving source ownership and eligibility.
+Report the waiting protocol and resume polling promptly when restored or newly registered sources become eligible.
+Canonical completion starts finishing even when that protocol has no existing executor task.

@@ -10,6 +10,7 @@ import { createAppLane, frameID } from '../src/app-lane.js'
 import type { PendingAppFrame } from '../src/crypto.js'
 import * as hostBoundaryModule from '../src/host-boundary.js'
 import { createHubMux } from '../src/hub-mux.js'
+import * as localAdapterModule from '../src/local-delivery-adapter.js'
 import { bindOpenedDelivery, type OpenedDeliveryBinding } from '../src/opened-delivery.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
@@ -674,5 +675,113 @@ test('disposed local cleanup joins the claim wrapper after its source body has e
     releaseOther.resolve()
     lane.dispose()
     await lane.idle()
+  }
+})
+
+async function boundPeerWitness(beforePeer?: () => void) {
+  const pending = pendingStore()
+  const rawRead = vi.spyOn(pending, 'list')
+  const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob', pending })
+  if (!crypto.pending) throw new Error('Missing pending')
+  const capturedRead = vi.fn(async () => [])
+  const binding = createDeliveryBinding({
+    key: { groupID: 'memory-group', incarnation: 1 },
+    list: capturedRead,
+    complete: async () => {},
+    claim: async (_record, work) => {
+      await work()
+      return true
+    },
+    attach: () => () => {},
+  })
+  bindOpenedDelivery(crypto.pending, binding)
+  beforePeer?.()
+  const member = makeMLSPeer(new DurableFakeHub(), 'bob', new Uint8Array(32).fill(22), {
+    crypto,
+    handlers: { 'chat/posted': async () => {} },
+  })
+  return { member, rawRead, capturedRead, binding }
+}
+
+test('r1 startup reads through the captured generation pending binding', async () => {
+  const f = await boundPeerWitness()
+  try {
+    await vi.waitFor(() =>
+      expect(f.rawRead.mock.calls.length + f.capturedRead.mock.calls.length).toBeGreaterThan(0),
+    )
+    expect(
+      f.rawRead,
+      'startup must not consult the uncaptured registry facade',
+    ).not.toHaveBeenCalled()
+    expect(f.capturedRead).toHaveBeenCalled()
+  } finally {
+    await f.member.peer.dispose()
+    await f.member.peer.drained()
+  }
+})
+
+test('r1 a bound peer does not construct an unused local adapter', async () => {
+  let create: ReturnType<typeof vi.spyOn> | undefined
+  const f = await boundPeerWitness(() => {
+    create = vi.spyOn(localAdapterModule, 'createLocalDeliveryAdapter')
+  })
+  try {
+    await f.member.peer.replay()
+    expect(create).not.toHaveBeenCalled()
+  } finally {
+    await f.member.peer.dispose()
+    await f.member.peer.drained()
+    create?.mockRestore()
+  }
+})
+
+test('r1 dispose without drain removes both shared owner subscriptions', async () => {
+  const subscribe = vi.spyOn(appLaneModule, 'createAppLane')
+  const f = await boundPeerWitness()
+  const lane = subscribe.mock.results.find((result) => result.type === 'return')?.value as
+    | ReturnType<typeof createAppLane>
+    | undefined
+  if (!lane) throw new Error('Missing lane')
+  // Observe the actual owner removals on the lane; drain is deliberately not used for the assertion.
+  const owner = lane.deliveryOwner
+  let calls = 0
+  const original = owner.subscribe
+  const watched = vi.spyOn(owner, 'subscribe').mockImplementation((listener) => {
+    const observation = original(listener)
+    return {
+      ...observation,
+      unsubscribe() {
+        calls++
+        observation.unsubscribe()
+      },
+    }
+  })
+  const discoveryOriginal = owner.subscribeDiscovery
+  let discoveries = 0
+  const discovery = vi.spyOn(owner, 'subscribeDiscovery').mockImplementation((listener) => {
+    const observation = discoveryOriginal(listener)
+    return {
+      ...observation,
+      unsubscribe() {
+        discoveries++
+        observation.unsubscribe()
+      },
+    }
+  })
+  // A second bound lane provides the subscription whose release is measured.
+  const params = subscribe.mock.calls[0]?.[0]
+  if (!params) throw new Error('Missing lane parameters')
+  const second = createAppLane(params)
+  try {
+    second.dispose()
+    expect(calls).toBe(1)
+    expect(discoveries).toBe(1)
+  } finally {
+    second.releaseOpened()
+    await f.member.peer.dispose()
+    await f.member.peer.drained()
+    watched.mockRestore()
+    discovery.mockRestore()
+    subscribe.mockRestore()
   }
 })

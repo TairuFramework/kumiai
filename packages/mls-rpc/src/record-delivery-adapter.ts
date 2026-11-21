@@ -467,6 +467,8 @@ function construct<TTx extends GroupTransaction>(
     for (const id of owedAcknowledgements.keys())
       if (rawOwner.isSettled(id)) owedAcknowledgements.delete(id)
   }
+  // Owner methods close over state and never use this or prototype members. Preserve that
+  // contract here so these settlement hooks delegate to the same authoritative closure.
   const owner: RecordDeliveryOwner = {
     ...rawOwner,
     completionCommitted(...args) {
@@ -527,20 +529,26 @@ function construct<TTx extends GroupTransaction>(
   const inventories = new Set<ReturnType<RecordDeliveryOwner['scope']>>()
   const waiting = new Map<string, number>()
   const report = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
-  const hasHandler = () =>
-    dispatcher !== undefined || [...slot.sources].some((source) => source.canDeliver?.() !== false)
+  const sourceFor = (record: PendingAppFrame) =>
+    [...slot.sources].find(
+      (source) =>
+        source.canDeliver?.() !== false &&
+        source.owns?.(record) !== false &&
+        source.eligible?.(record) !== false,
+    )
+  const dispatchable = (record: PendingAppFrame) =>
+    dispatcher !== undefined || sourceFor(record) !== undefined
+  const available = (protocol: string) =>
+    owner.activeIDs(protocol).some((id) => {
+      const record = owner.record(id)
+      return record !== undefined && dispatchable(record)
+    })
   const candidatesForProtocol = (protocol: string) =>
     owner.activeIDs(protocol).map((id) => ({
       id,
       eligible: () => {
         const record = owner.record(id)
-        return (
-          record !== undefined &&
-          (dispatcher !== undefined ||
-            [...slot.sources].some(
-              (source) => source.canDeliver?.() !== false && source.eligible?.(record) !== false,
-            ))
-        )
+        return record !== undefined && dispatchable(record)
       },
     }))
   const inventory = (records: ReadonlyArray<PendingAppFrame>) => {
@@ -702,7 +710,8 @@ function construct<TTx extends GroupTransaction>(
               completionChecks.delete(id)
           }
           if (protocol === inventoryProtocol) inventory(records ?? [])
-          if (!hasHandler() && protocol !== inventoryProtocol) owner.waitingForHandler(protocol)
+          if (!available(protocol) && protocol !== inventoryProtocol)
+            owner.waitingForHandler(protocol)
           return {
             protocol,
             read,
@@ -728,9 +737,7 @@ function construct<TTx extends GroupTransaction>(
     deliver: (record) =>
       registryDeliveryWork(delivery, async () => {
         if (!sameKey(record.frame, key)) throw new TypeError('Delivery key mismatch')
-        const source = [...slot.sources].find(
-          (source) => source.canDeliver?.() !== false && source.eligible?.(record) !== false,
-        )
+        const source = sourceFor(record)
         const completes = dispatcher === undefined || dispatcherCompletes
         const selected =
           dispatcher ??
@@ -845,7 +852,7 @@ function construct<TTx extends GroupTransaction>(
       if (
         protocol === inventoryProtocol ||
         owner.activeIDs(protocol).length === 0 ||
-        hasHandler()
+        available(protocol)
       ) {
         waiting.delete(protocol)
         return undefined
@@ -854,7 +861,7 @@ function construct<TTx extends GroupTransaction>(
       const delay = waiting.get(protocol) ?? 100
       if (!waiting.has(protocol)) {
         try {
-          report('Stored app delivery waiting for an opened handler')
+          report('Stored app delivery waiting for an opened handler', { protocol })
         } catch {}
       }
       waiting.set(
@@ -929,6 +936,11 @@ function construct<TTx extends GroupTransaction>(
           (!serviceOf(delivery).published || slot.current === delivery)
         ) {
           finishChanges.changed()
+          for (const protocol of waiting.keys())
+            if (available(protocol)) {
+              waiting.delete(protocol)
+              worker.retryNow(protocol)
+            }
           // Dead opened occurrences have cursor work even when no pending row was created.
           // Request that protocol's existing executor; provider admission stays under its claim.
           if (serviceOf(delivery).active)
@@ -993,6 +1005,9 @@ function construct<TTx extends GroupTransaction>(
         owner.completionCommitted(proof, obligations)
         for (const debt of obligations) {
           protocols.add(debt.record.frame.protocol)
+          executor.request(debt.record.frame.protocol, () =>
+            candidatesForProtocol(debt.record.frame.protocol),
+          )
           worker.retryNow(debt.record.frame.protocol)
         }
       }
@@ -1082,7 +1097,7 @@ function construct<TTx extends GroupTransaction>(
         [...protocols].flatMap((protocol) => owner.activeIDs(protocol)),
         [inventoryProtocol, ...protocols],
       )
-      for (const protocol of protocols) if (!hasHandler()) owner.waitingForHandler(protocol)
+      for (const protocol of protocols) if (!available(protocol)) owner.waitingForHandler(protocol)
       inventories.add(scope)
       worker.request(inventoryProtocol, () => [])
       storedJoins++

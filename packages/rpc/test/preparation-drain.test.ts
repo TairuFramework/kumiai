@@ -26,6 +26,7 @@ afterEach(() => vi.useRealTimers())
 
 function fixture(
   options: {
+    protocols?: Record<string, typeof chat>
     onAnchorRead?: () => void
     safetyHold?: () => SafetyHold
     segments?: boolean
@@ -106,7 +107,7 @@ function fixture(
       } as never,
       crypto: reader,
       localDID: 'bob',
-      protocols: { chat },
+      protocols: options.protocols ?? { chat },
       retentionSeconds: 60,
       appCursorStore: cursor,
       anchor: () => {
@@ -530,4 +531,29 @@ test('preparation does not join an unrelated claim for an ineligible selection',
     release.resolve()
     await preparing
   }
+})
+
+test('r1 preparation skips a failed protocol while a healthy protocol prepares', async () => {
+  const f = fixture({ protocols: { chat, other: chat } })
+  const bad = await f.stage(await f.make(1))
+  const good = {
+    ...bad,
+    frame: {
+      ...bad.frame,
+      id: 'healthy',
+      protocol: 'other',
+      topicID: 'other',
+      position: position(2),
+    },
+  }
+  await f.restore(good)
+  const token = f.lane.deliveryOwner.beginDispatch(bad.frame.id, () => true)
+  if (!token) throw new Error('Missing failure attempt')
+  f.lane.deliveryOwner.attemptFailed(token, new Error('failed chat'), Date.now() + 100000)
+  f.lane.stopOpening({ committed: true })
+  expect(await f.lane.prepareOpenedDrain()).toEqual({ remaining: 1 })
+  expect(f.seen).toEqual([position(2)])
+  expect(f.lane.deliveryOwner.status(bad.frame.id)?.lifecycle).toMatchObject({
+    failure: { error: new Error('failed chat') },
+  })
 })

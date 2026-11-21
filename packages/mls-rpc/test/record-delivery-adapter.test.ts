@@ -1966,3 +1966,24 @@ test('dead-prefix maintenance cannot advance another protocol under its held cla
     await f.fixture.close()
   }
 })
+
+test('r1 canonical finishing starts without an existing protocol task', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  await f.cursor('001')
+  const p = projection(f)
+  p.publish([{ ...f.coverage, prefix: [{ frame: f.record.frame, state: 'pending' }] }])
+  const detach = f.delivery.attachProjection(p.source)
+  f.delivery.activate()
+  try {
+    await handlerCompletionForEntry(f).complete([f.record.frame.id])
+    await vi.waitFor(() =>
+      expect(f.delivery.owner.status(f.record.frame.id)?.lifecycle.kind).toBe('settled'),
+    )
+    expect(p.source.committed).toHaveBeenCalledExactlyOnceWith([f.record.frame.id])
+  } finally {
+    f.controller.abort(new Error('witness ended'))
+    await detach()
+    await f.fixture.close()
+  }
+})

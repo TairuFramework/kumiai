@@ -1437,3 +1437,14 @@ test.each(['record', 'discovery'] as const)(
     expect(stalled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ groupID: address }))
   },
 )
+
+test('r1 local completion starts finishing for a walk-blocked record with no task', async () => {
+  const f = fixture()
+  const record = await f.stage(await f.make(1))
+  f.rows.delete(record.frame.id)
+  f.lane.completionCoverage.committed([record.frame.id], [])
+  await vi.waitFor(() =>
+    expect(f.lane.deliveryOwner.status(record.frame.id)?.lifecycle.kind).toBe('settled'),
+  )
+  expect(f.lane.pendingRecords()).toEqual([])
+})

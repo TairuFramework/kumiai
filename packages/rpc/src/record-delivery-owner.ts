@@ -105,7 +105,7 @@ export type RecordDeliveryOwner = {
   activeIDs(protocol: string, phase?: DeliveryPhase): ReadonlyArray<string>
   /** Scheduling and health metadata never copy retained plaintext. */
   protocols(): ReadonlyArray<string>
-  failure(): { error: unknown } | null
+  failure(protocol?: string): { error: unknown } | null
   /** Copy only the selected active record at the provider boundary. */
   record(id: string): PendingAppFrame | undefined
   finishDebt(id: string): FinishDebt | null
@@ -691,15 +691,18 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       })
     },
     protocols: () => [...new Set([...activeRecords.keys(), ...discovery.keys()])],
-    failure() {
+    failure(protocol) {
       if (fatal !== null) return { ...fatal }
-      for (const ids of activeRecords.values())
+      for (const ids of protocol === undefined
+        ? activeRecords.values()
+        : [activeRecords.get(protocol) ?? []])
         for (const id of ids) {
           const work = getRecord(id)?.lifecycle
           if (work?.kind === 'active' && work.failure !== null) return { error: work.failure.error }
         }
       for (const entry of discovery.values())
-        if (entry.failure !== null) return { error: entry.failure.error }
+        if ((protocol === undefined || entry.protocol === protocol) && entry.failure !== null)
+          return { error: entry.failure.error }
       return null
     },
     activeIDs: (protocol, phase) =>

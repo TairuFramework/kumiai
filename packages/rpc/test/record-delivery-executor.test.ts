@@ -1096,3 +1096,34 @@ test('a withdrawn local projection ends its backoff without another provider rea
     f.failure.abort(new Error('witness ended'))
   }
 })
+
+test('r1 steady retry requests yield the protocol claim after one expedited readmission', async () => {
+  const f = fixture()
+  const release = defer<void>()
+  let competitor: Promise<void> | undefined
+  let callsAtAdmission = 0
+  let calls = 0
+  vi.mocked(f.adapter.deliver).mockImplementation(async () => {
+    calls++
+    competitor ??= f.queue.run('chat', async () => {
+      callsAtAdmission = calls
+    })
+    f.executor.retryNow('chat')
+    if (calls >= 3) await release.promise
+    throw new Error('persistent handler failure')
+  })
+  try {
+    f.request()
+    await vi.waitFor(() =>
+      expect(callsAtAdmission, 'steady traffic must release admission ownership').toBeGreaterThan(
+        0,
+      ),
+    )
+    expect(callsAtAdmission).toBe(2)
+  } finally {
+    f.failure.abort(new Error('shutdown'))
+    release.resolve()
+    await competitor
+    await f.executor.joinOwnership(f.executor.admitted())
+  }
+})

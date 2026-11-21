@@ -334,6 +334,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         await vi.waitFor(() =>
           expect(report).toHaveBeenCalledWith(
             '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+            { protocol: 'chat' },
           ),
         )
         expect(delivered).toEqual([])
@@ -1519,6 +1520,8 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         // Live and stored health now observe the same failed owner, while retries keep running.
         expect(await drain).toBe(failure)
         await expect(env.drain(deliver)).rejects.toBe(failure)
+        // Keep the controller-required 50ms hold window before releasing A4.
+        await new Promise((resolve) => setTimeout(resolve, 50))
         expect(seen).toEqual(['B', 'A4'])
         expect(await env.pending()).toEqual(records.slice(0, 2))
       } finally {
@@ -2316,6 +2319,7 @@ test('an absent handler reports waiting and storage-only completion satisfies th
     await vi.waitFor(() =>
       expect(report).toHaveBeenCalledWith(
         '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+        { protocol: 'chat' },
       ),
     )
     expect(settled).toBe(false)
@@ -2364,6 +2368,7 @@ test('carry M2 missing-handler transition clears an earlier stall for fresh join
     await vi.waitFor(() =>
       expect(report).toHaveBeenCalledWith(
         '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+        { protocol: 'chat' },
       ),
     )
     let settled = false
@@ -2424,6 +2429,7 @@ test('carry M4 a waiting run adopts a later joiner supplied handler', async () =
     await vi.waitFor(() =>
       expect(report).toHaveBeenCalledWith(
         '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+        { protocol: 'chat' },
       ),
     )
     second = env.drain(deliver)
@@ -2710,6 +2716,7 @@ test('a throwing projection attach removes its handler from the registry binding
       expect(refused, 'a failed attachment must never become a dispatcher').not.toHaveBeenCalled()
       expect(report).toHaveBeenCalledWith(
         '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+        { protocol: 'chat' },
       )
     })
     await createHandlerCompletion({
@@ -2797,6 +2804,103 @@ test.each(['pending', 'empty'] as const)(
       detach?.()
       await vi.waitFor(() => env.drain(async () => {}), { timeout: 3000 })
       await env.fixture.close()
+    }
+  },
+)
+
+test.each(['restore', 'unregistered'] as const)(
+  'r1 eligible real peer source waits visibly: %s',
+  async (route) => {
+    const env = await setup('double', false, 'peer factory')
+    const row = env.record('eligibility-row', route === 'restore' ? 'chat' : 'missing')
+    await env.plant([row])
+    const laneModule = (await import(
+      new URL('../../rpc/lib/app-lane.js', import.meta.url).href
+    )) as { createAppLane: typeof CreateAppLane }
+    const create = laneModule.createAppLane
+    const entered = defer<void>()
+    const release = defer<void>()
+    const handler = vi.fn(async () => {})
+    const reports = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const capture = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
+      const lane = create(params)
+      const restore = lane.restore
+      lane.restore = async (records) => {
+        if (route === 'restore') {
+          entered.resolve()
+          await release.promise
+        }
+        await restore(records)
+        if (route === 'unregistered') entered.resolve()
+      }
+      return lane
+    })
+    let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
+    let joining: Promise<void> | undefined
+    const starting = startLeaseRotationPeer({
+      mode: 'double',
+      fixture: env.fixture,
+      key: env.key,
+      outbox: env.fixture.device.groups.ports(env.key).outbox,
+      handler,
+      openedDeliveryContext: env.context,
+    })
+    try {
+      if (route === 'restore') await entered.promise
+      else {
+        running = await starting
+        await entered.promise
+      }
+      if (route === 'restore') vi.useFakeTimers()
+      let settled = false
+      joining = joinStoredOpened({
+        persistence: env.fixture.device.groups,
+        key: env.key,
+        openedDeliveryContext: env.context,
+      }).then(() => {
+        settled = true
+      })
+      await vi.waitFor(() =>
+        expect(reports).toHaveBeenCalledWith(
+          '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+          { protocol: row.frame.protocol },
+        ),
+      )
+      expect(settled).toBe(false)
+      expect(handler).not.toHaveBeenCalled()
+      if (route === 'restore') {
+        await vi.advanceTimersByTimeAsync(25500)
+        release.resolve()
+        await vi.waitFor(() =>
+          expect(settled, 'eligibility change must wake the backed-off join').toBe(true),
+        )
+      } else
+        await createHandlerCompletion({
+          persistence: env.fixture.device.groups,
+          key: env.key,
+        }).complete([row.frame.id])
+      await joining
+      running ??= await starting
+      expect(await env.pending()).toEqual([])
+      expect(handler).toHaveBeenCalledTimes(route === 'restore' ? 1 : 0)
+    } finally {
+      release.resolve()
+      running ??= await starting
+      await createHandlerCompletion({ persistence: env.fixture.device.groups, key: env.key })
+        .complete([row.frame.id])
+        .catch(() => {})
+      const binding = coordinatorBinding(env.fixture.device.groups)
+      if (binding)
+        registryDeliveryForEntry({ binding, capability: env.capability, key: env.key }).owner.fail(
+          new Error('witness ended'),
+        )
+      await joining?.catch(() => {})
+      running.owner.dispose()
+      await running.owner.drained()
+      capture.mockRestore()
+      reports.mockRestore()
+      await env.fixture.close()
+      vi.useRealTimers()
     }
   },
 )

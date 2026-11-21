@@ -2477,9 +2477,10 @@ for (const mode of ['real-mls', 'double'] as const) {
         try {
           await env.plant('live')
           const access = await env.fixture.registry.access(env.key.groupID)
-          const completion = vi.spyOn(access.pending, 'complete')
           const binding = openedDeliveryBinding(access.pending)
           if (binding === undefined) throw new Error('Missing opened binding')
+          if (!binding.completion) throw new Error('Missing canonical completion')
+          const canonicalCompletion = vi.spyOn(binding.completion, 'complete')
           const attach = binding.attach
           const handedOff = vi.fn()
           // Instrument the facade without mutating the immutable generation binding.
@@ -2553,11 +2554,14 @@ for (const mode of ['real-mls', 'double'] as const) {
             })
             vi.useRealTimers()
           }
-          completion.mockClear()
           release.resolve()
-          await work
+          await expect(work).resolves.toBeUndefined()
+          expect(canonicalCompletion).toHaveBeenCalledExactlyOnceWith(['live'])
+          expect(binding.delivery?.owner.status('live')?.lifecycle).toMatchObject({
+            kind: 'settled',
+            outcome: 'delivered',
+          })
           expect(calls).toBe(1)
-          expect(completion).not.toHaveBeenCalled()
           expect(env.delivered).toEqual([])
           expect(await env.pending()).toEqual([])
         } finally {

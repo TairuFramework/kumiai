@@ -263,6 +263,7 @@ export function createDeliveryExecutor(params: {
       let read = owner.version()
       try {
         await adapter.claim(protocol, async () => {
+          let expeditedReadmission = false
           if (!open()) return
           read = owner.version()
           await reconcile(protocol)
@@ -364,13 +365,15 @@ export function createDeliveryExecutor(params: {
               failure === null ? error : failure.error,
               now() + dispatchDelay,
             )
-            if (task.expedite) {
+            if (task.expedite && !expeditedReadmission) {
+              expeditedReadmission = true
               // A dispatcher replacement requested during this attempt gets one immediate
               // admission under the same claim, with a fresh token and eligibility check.
               freshVersion = owner.version()
               selected--
               continue
             }
+            task.expedite = false
             retryAt = now() + dispatchDelay
             dispatchDelay = Math.min(policy.maxMs, dispatchDelay * 2)
             return

@@ -9,3 +9,6 @@ Completion retains finishing obligations after row removal, including commit-the
 Capture owner, executor, canonical completion, generation and failure signal together in opened-delivery bindings.
 Require explicit replacement of failed generations and reject mixed keys or contexts before registering work.
 Preserve completion ownership through disposal, transactional rollback and crash/restart replay; immutable owner notices replace legacy source health callbacks.
+
+Read restored pending rows through the captured generation, prepare healthy protocols independently of stalled protocols, and bound immediate readmission so steady traffic releases protocol claims.
+Dispose shared-owner subscriptions without requiring a subsequent drain.
