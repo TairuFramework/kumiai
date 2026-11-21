@@ -628,6 +628,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           let restoreTimers: (() => void) | undefined
           const retryTimers: Array<ReturnType<typeof setTimeout>> = []
           let cancelledRetries: (() => boolean) | undefined
+          let terminalObserved = false
           let offered: ReturnType<typeof vi.fn> | undefined
           const intakeModule = (await import(
             new URL('../../rpc/lib/buffered-control.js', import.meta.url).href
@@ -1236,12 +1237,18 @@ for (const mode of ['real-mls', 'double'] as const) {
                 const schedule = globalThis.setTimeout
                 const clear = globalThis.clearTimeout
                 const cleared: Array<unknown> = []
+                const fired = new Set<unknown>()
                 // Later restoreAllMocks must not reinstall this fake clock.
                 globalThis.setTimeout = new Proxy(schedule, {
                   apply(target, receiver: unknown, args: Array<unknown>) {
-                    const handle = Reflect.apply(target, receiver, args) as ReturnType<
-                      typeof setTimeout
-                    >
+                    const callback = args[0] as (...args: Array<unknown>) => void
+                    const handle = Reflect.apply(target, receiver, [
+                      (...values: Array<unknown>) => {
+                        if (!terminalObserved) fired.add(handle)
+                        callback(...values)
+                      },
+                      ...args.slice(1),
+                    ]) as ReturnType<typeof setTimeout>
                     const delay = args[1]
                     if (typeof delay === 'number' && delay >= 1000 && delay <= 60_000)
                       retryTimers.push(handle)
@@ -1254,7 +1261,10 @@ for (const mode of ['real-mls', 'double'] as const) {
                     return Reflect.apply(target, receiver, args)
                   },
                 })
-                cancelledRetries = () => retryTimers.every((timer) => cleared.includes(timer))
+                // Pre-terminal retries may fire as time advances. Every timer still armed
+                // when terminal state is observed must be cancelled, even if it fires later.
+                cancelledRetries = () =>
+                  retryTimers.every((timer) => fired.has(timer) || cleared.includes(timer))
                 restoreTimers = () => {
                   globalThis.setTimeout = schedule
                   globalThis.clearTimeout = clear
@@ -1443,7 +1453,9 @@ for (const mode of ['real-mls', 'double'] as const) {
               }
               await vi.waitFor(
                 async () => {
-                  // The injected clock parks backoff; retry only after observing a fence refusal.
+                  // Progress strict discovery backoff while waiting for terminal cleanup.
+                  if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(100)
+                  // Retry a refused fence after advancing the injected retry clock.
                   if (
                     live &&
                     peer.appDrain()?.topics.some(({ reason }) => reason === 'fence-retry')
@@ -1462,6 +1474,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                       refusedSubmissions: refusedSubmissions.slice(-3),
                     }),
                   ).toMatchObject({ terminal: true })
+                  terminalObserved = true
                   expect(await openedAccess.pending.list()).toEqual(live ? [] : pending)
                   expect(calls).toBe(live ? 2 : 0)
                   if (interruption === 'ahead')
@@ -1474,7 +1487,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                 },
                 {
                   timeout: 25_000,
-                  // Observe cleanup without advancing or firing the injected retry clock.
+                  // The callback advances the clock by the initial discovery delay.
                   interval: 0,
                   message: 'terminal removal cancels retries and preserves saved plaintext',
                 },

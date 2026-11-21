@@ -32,6 +32,7 @@ export async function startLeaseRotationPeer(params: {
     },
     MemoryTransaction
   >['posted']
+  otherHandler?: () => Promise<void>
   openedDeliveryContext?: OpenedDeliveryContext
   recovery?: GroupPeerParams<Record<string, never>>['recovery']
   freezeHub?: boolean
@@ -139,12 +140,18 @@ export async function startLeaseRotationPeer(params: {
         appOutboxLimit: 4,
         localDID: fixture.identity.id,
         protocols: {
+          ...(params.otherHandler
+            ? ({
+                other: { posted: { type: 'event', retain: 'log', data: { type: 'object' } } },
+              } as const)
+            : {}),
           chat: {
             posted: { type: 'event', retain: 'log', data: { type: 'object' } },
             ping: { type: 'event', data: { type: 'object' } },
           },
         } as const,
         handlers: {
+          ...(params.otherHandler ? { other: { posted: params.otherHandler } } : {}),
           chat: { posted: params.handler ?? (async () => {}), ping: params.onPing ?? (() => {}) },
         },
         prepareBuild: build.prepareBuild,

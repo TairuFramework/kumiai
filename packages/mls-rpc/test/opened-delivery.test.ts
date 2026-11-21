@@ -1478,6 +1478,63 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       },
     )
 
+    test('independent live protocol completes during the failed protocol backoff', async () => {
+      const env = await setup(mode, supplied)
+      await env.plant([env.record('A4'), env.record('A5', 'chat', 5), env.record('B', 'other')])
+      const delivery = registryDeliveryForEntry({
+        binding: coordinatorBinding(env.fixture.device.groups) as object,
+        capability: env.capability,
+        key: env.key,
+      })
+      const failed = defer<void>()
+      const otherDelivered = defer<{
+        retryAt: number | null | undefined
+        execution: string | undefined
+        at: number
+        calls: number
+      }>()
+      const failure = new Error('live handler refused')
+      const subscription = delivery.owner.subscribe((event) => {
+        if (event.id === 'A4' && event.failure?.error === failure) failed.resolve()
+      })
+      let calls = 0
+      const running = await startLeaseRotationPeer({
+        mode,
+        fixture: env.fixture,
+        key: env.key,
+        outbox: env.fixture.device.groups.ports(env.key).outbox,
+        handler: async () => {
+          calls++
+          throw failure
+        },
+        otherHandler: async () => {
+          await failed.promise
+          const a4 = delivery.owner.snapshot().records.find(({ id }) => id === 'A4')
+          otherDelivered.resolve({
+            retryAt: a4?.lifecycle.kind === 'active' ? a4.lifecycle.nextRetryAt : undefined,
+            execution: a4?.lifecycle.kind === 'active' ? a4.lifecycle.execution : undefined,
+            at: Date.now(),
+            calls,
+          })
+        },
+      })
+      try {
+        const observed = await otherDelivered.promise
+        expect(observed.execution).toBe('backoff')
+        expect(observed.retryAt).toBeGreaterThan(observed.at)
+        expect(observed.calls).toBe(1)
+        await vi.waitFor(async () => {
+          expect((await env.pending()).map(({ frame }) => frame.id)).toEqual(['A4', 'A5'])
+        })
+        expect(calls).toBe(1)
+      } finally {
+        subscription.unsubscribe()
+        running.owner.dispose()
+        await running.owner.drained()
+        await env.fixture.close()
+      }
+    })
+
     test('failed old anchor blocks newer work in the same protocol only after live handoff', async () => {
       const env = await setup(mode, supplied)
       const records = [env.record('A4'), env.record('A5', 'chat', 5), env.record('B', 'other')]
@@ -1499,11 +1556,16 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       })
       await entered.promise
       const coldRelease = defer<void>()
+      let a4Completed = false
       const seen: Array<string> = []
-      // The shared executor revalidates the failed live attempt while the other protocol proceeds.
+      // Each protocol advances independently after the live handoff.
       const deliver = async (record: RpcPendingAppFrame) => {
+        if (record.frame.id === 'A5') expect(a4Completed).toBe(true)
         seen.push(record.frame.id)
-        if (record.frame.id === 'A4') await coldRelease.promise
+        if (record.frame.id === 'A4') {
+          await coldRelease.promise
+          a4Completed = true
+        }
       }
       const drain = env.drain(deliver).then(
         () => null,
@@ -1513,7 +1575,9 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       try {
         await vi.waitFor(
           async () => {
-            expect(seen).toEqual(['B', 'A4'])
+            expect(seen).toHaveLength(2)
+            expect(new Set(seen)).toEqual(new Set(['B', 'A4']))
+            expect(a4Completed).toBe(false)
             expect(await env.pending()).toEqual(records.slice(0, 2))
           },
           { timeout: 25_000, message: 'live handoff retains the blocked protocol prefix' },
@@ -1523,14 +1587,19 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         await expect(env.drain(deliver)).rejects.toBe(failure)
         // Keep the controller-required 50ms hold window before releasing A4.
         await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(seen).toEqual(['B', 'A4'])
+        expect(seen).toHaveLength(2)
+        expect(new Set(seen)).toEqual(new Set(['B', 'A4']))
+        expect(a4Completed).toBe(false)
         expect(await env.pending()).toEqual(records.slice(0, 2))
       } finally {
         refuse = false
         coldRelease.resolve()
       }
       await vi.waitFor(() => env.drain(deliver))
-      expect(seen).toEqual(['B', 'A4', 'A5'])
+      expect(seen).toHaveLength(3)
+      expect(new Set(seen)).toEqual(new Set(['B', 'A4', 'A5']))
+      expect(seen.indexOf('A5')).toBeGreaterThan(seen.indexOf('A4'))
+      expect(a4Completed).toBe(true)
       running.owner.dispose()
       await running.owner.drained()
       await env.fixture.close()
