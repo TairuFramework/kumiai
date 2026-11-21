@@ -528,6 +528,7 @@ for (const mode of ['real-mls', 'double'] as const) {
           const entered = defer<void>()
           const release = defer<void>()
           let failing = true
+          const stalled = vi.fn()
           let calls = 0
           const dispatcher = vi.fn()
           const handle = async (event: { epoch: number; tx?: MemoryTransaction }) => {
@@ -673,6 +674,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                   prepareBuild: heldBuild,
                 }
               }
+              hostInput = { ...hostInput, onAppDeliveryStalled: stalled }
               const params = wrapHost(boundary, hostInput)
               peerParams = params as typeof peerParams
               if (
@@ -716,6 +718,7 @@ for (const mode of ['real-mls', 'double'] as const) {
               return checkpointWorker
             })
           const stop = new AbortController()
+          const reports = vi.spyOn(console, 'error')
           let work: Promise<void> | undefined
           try {
             const options = fixture.environment.options ?? {}
@@ -1814,10 +1817,16 @@ for (const mode of ['real-mls', 'double'] as const) {
             }
             let settled = false
             releaseTerminalDelivery.resolve()
-            work = fixture.registry.delete(key).then(() => {
-              settled = true
-            })
-            void work.catch(() => {})
+            // A stalled handler rejects the terminal delete; durable retries continue and a later delete rejoins.
+            let deleteError: unknown
+            work = fixture.registry.delete(key).then(
+              () => {
+                settled = true
+              },
+              (error: unknown) => {
+                deleteError = error
+              },
+            )
             await Promise.race([entered.promise, work])
             expect(settled).toBe(false)
             if (!vi.isFakeTimers()) vi.useFakeTimers()
@@ -1829,6 +1838,25 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(publish).not.toHaveBeenCalled()
             release.resolve()
             await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2))
+            await work
+            expect(deleteError).toEqual(new Error('Handler remains blocked'))
+            // Startup interrupted before source attachment uses the reporter, as does restart.
+            if (running !== undefined && interruption !== 'startup-continuation')
+              expect(stalled).toHaveBeenCalledWith(
+                expect.objectContaining({
+                  groupID: topicID,
+                  topicID: pending[0]?.frame.topicID,
+                  position: pending[0]?.frame.position,
+                  protocol: 'chat',
+                  reason: 'delivery-failed',
+                  error: new Error('Handler remains blocked'),
+                }),
+              )
+            else
+              expect(reports).toHaveBeenCalledWith(
+                '[@kumiai/mls-rpc] Stored app delivery stalled; retrying',
+                new Error('Handler remains blocked'),
+              )
             await running?.owner.peer()?.replay()
             await wake()
             running?.owner.peer()?.retryAppDelivery()
@@ -1847,7 +1875,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             failing = false
             await vi.advanceTimersByTimeAsync(15_000)
             for (const [index, completion] of completions.entries()) {
-              await Promise.race([completion.entered.promise, work])
+              await completion.entered.promise
               await vi.advanceTimersByTimeAsync(200)
               expect(settled).toBe(false)
               expect((await fixture.inspectRows()).pending?.size ?? 0).toBe(1 - index)
@@ -1856,7 +1884,11 @@ for (const mode of ['real-mls', 'double'] as const) {
               completion.release.resolve()
             }
             vi.useRealTimers()
+            work = fixture.registry.delete(key).then(() => {
+              settled = true
+            })
             await work
+            expect(settled).toBe(true)
             unsubscribe()
             expect((await fixture.device.groups.load(groupID))?.activeIncarnation).toBeNull()
             expect(mls.sendAdmission()).toMatchObject({ admissible: false, reason: 'terminal' })
@@ -1898,6 +1930,7 @@ for (const mode of ['real-mls', 'double'] as const) {
             running?.owner.dispose()
             await running?.owner.drained()
             await fixture.close()
+            reports.mockRestore()
           }
         },
       )
