@@ -93,8 +93,9 @@ function bindContext(state: DeliveryState, context: OpenedDeliveryContext): void
     throw new TypeError('Opened delivery requires the shared coordinator context')
   registryDeliverySlot(state.binding, state.key).context = context
 }
-async function serial<T>(state: DeliveryState, protocol: string, fn: () => Promise<T>): Promise<T> {
-  return await withRegistryProtocolClaim({
+function serial<T>(state: DeliveryState, protocol: string, fn: () => Promise<T>): Promise<T> {
+  // Preserve the legacy claim lifetime: an extra async join delays release past peer cleanup.
+  return withRegistryProtocolClaim({
     binding: state.binding,
     key: state.key,
     protocol,
@@ -288,6 +289,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
     await Promise.all(
       [...protocols].map(async (protocol) => {
         let delay = 100
+        let waitingForHandler = false
         let retryRecord: PendingAppFrame | undefined
         for (;;) {
           assertHealthy(capability)
@@ -317,7 +319,16 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
                       completion,
                       openedDeliveryContext: context,
                     }))
-              if (dispatcher === undefined) throw new Error('Missing opened delivery handler')
+              if (dispatcher === undefined) {
+                if (!waitingForHandler) {
+                  waitingForHandler = true
+                  try {
+                    report('Stored app delivery waiting for an opened handler')
+                  } catch {}
+                }
+                return 'waiting-for-handler' as const
+              }
+              waitingForHandler = false
               await dispatcher.deliver(copyStoredValue(record))
               let completionDelay = 100
               for (;;) {
@@ -349,6 +360,11 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
               retryRecord = undefined
               return true
             })
+            if (delivered === 'waiting-for-handler') {
+              // Absence is not a failed delivery. Storage-only completion can satisfy this join.
+              await pauseOpenedRetry(delay, capability.failureSignal)
+              continue
+            }
             if (!delivered) return
             delay = 100
           } catch (error) {

@@ -35,6 +35,7 @@ import {
   DeliveryGenerationRetiredError,
   finishDebtForRecord,
   installRegistryCompletionFactory,
+  isRegistryDeliveryActive,
   type RegistryDelivery,
   registryDeliveryForEntry,
   registryDeliveryWork,
@@ -361,10 +362,11 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
         if (!(error instanceof DeliveryGenerationRetiredError)) throw error
         // Report terminal health independently of an already proven completion.
         try {
-          getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')(
-            'Completion committed after delivery retirement',
-            error,
-          )
+          if (isRegistryDeliveryActive(delivery))
+            getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')(
+              'Completion committed after delivery retirement',
+              error,
+            )
         } catch {}
       }
       for (const registration of new Set(captures.map((item) => item.registration))) {

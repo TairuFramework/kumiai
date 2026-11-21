@@ -1838,8 +1838,12 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(publish).not.toHaveBeenCalled()
             release.resolve()
             await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2))
+            await vi.waitFor(() =>
+              expect(deleteError, 'throwing handler must reject the terminal delete').toEqual(
+                new Error('Handler remains blocked'),
+              ),
+            )
             await work
-            expect(deleteError).toEqual(new Error('Handler remains blocked'))
             // Startup interrupted before source attachment uses the reporter, as does restart.
             if (running !== undefined && interruption !== 'startup-continuation')
               expect(stalled).toHaveBeenCalledWith(
@@ -1852,11 +1856,16 @@ for (const mode of ['real-mls', 'double'] as const) {
                   error: new Error('Handler remains blocked'),
                 }),
               )
-            else
+            else {
+              expect(
+                stalled,
+                'the reporter route has no attached delivery callback',
+              ).not.toHaveBeenCalled()
               expect(reports).toHaveBeenCalledWith(
                 '[@kumiai/mls-rpc] Stored app delivery stalled; retrying',
                 new Error('Handler remains blocked'),
               )
+            }
             await running?.owner.peer()?.replay()
             await wake()
             running?.owner.peer()?.retryAppDelivery()
@@ -1876,6 +1885,24 @@ for (const mode of ['real-mls', 'double'] as const) {
             await vi.advanceTimersByTimeAsync(15_000)
             for (const [index, completion] of completions.entries()) {
               await completion.entered.promise
+              if (index === 1) {
+                // Record one has resumed; this rejoin must wait behind record two's completion.
+                work = fixture.registry.delete(key).then(() => {
+                  settled = true
+                })
+                void work.catch(() => {})
+                let observations = 0
+                await vi.waitFor(async () => {
+                  expect(settled, 'rejoined delete must wait for the last held completion').toBe(
+                    false,
+                  )
+                  expect((await fixture.device.groups.load(groupID))?.activeIncarnation).toBe(1)
+                  expect(await fixture.device.groups.loadState(key)).toMatchObject({
+                    terminal: true,
+                  })
+                  expect(++observations).toBeGreaterThanOrEqual(3)
+                })
+              }
               await vi.advanceTimersByTimeAsync(200)
               expect(settled).toBe(false)
               expect((await fixture.inspectRows()).pending?.size ?? 0).toBe(1 - index)
@@ -1884,9 +1911,6 @@ for (const mode of ['real-mls', 'double'] as const) {
               completion.release.resolve()
             }
             vi.useRealTimers()
-            work = fixture.registry.delete(key).then(() => {
-              settled = true
-            })
             await work
             expect(settled).toBe(true)
             unsubscribe()
@@ -1920,10 +1944,12 @@ for (const mode of ['real-mls', 'double'] as const) {
             captureCheckpoint.mockRestore()
             restoreTimers?.()
             restoreNetwork?.()
-            vi.useRealTimers()
             failing = false
             release.resolve()
             for (const completion of completions) completion.release.resolve()
+            // A failed witness must also let an admitted retry reach its released completion gates.
+            if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(60_000)
+            vi.useRealTimers()
             stop.abort(new Error('Terminal witness ended'))
             await work?.catch(() => {})
             restoreCompletion?.()

@@ -25,7 +25,11 @@ import { createDeliveryWalk } from '../../rpc/lib/delivery-walk.js'
 import type { createHubMux as CreateHubMux } from '../../rpc/lib/hub-mux.js'
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
-import { drainStoredOpened, registryOpenedDeliveryContext } from '../src/opened-delivery.js'
+import {
+  drainStoredOpened,
+  joinStoredOpened,
+  registryOpenedDeliveryContext,
+} from '../src/opened-delivery.js'
 import { GroupStateConflictError } from '../src/persistence-errors.js'
 import type { GroupKey, MemoryTransaction, PendingAppFrame } from '../src/persistence-types.js'
 import {
@@ -305,6 +309,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       const binding = openedDeliveryBinding(access.pending)
       if (binding === undefined) throw new Error('Missing opened binding')
       const delivered: Array<string> = []
+      const report = vi.spyOn(console, 'error').mockImplementation(() => {})
       const source = (name: string) => ({
         prepare: async () => ({ remaining: 0 }),
         handoff: async () => {},
@@ -325,10 +330,13 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       )
       let removeReplacement: (() => void) | undefined
       try {
-        await new Promise((resolve) => setTimeout(resolve, 30))
+        await vi.waitFor(() =>
+          expect(report).toHaveBeenCalledWith(
+            '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+          ),
+        )
         expect(delivered).toEqual([])
         expect(settled).toBe(false)
-        expect(await drain).toMatchObject({ message: 'Missing opened delivery handler' })
         expect(await env.pending()).toHaveLength(1)
         removeReplacement = binding.attach(env.context, source('replacement'))
         await vi.waitFor(
@@ -338,12 +346,14 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           },
           { timeout: 2000 },
         )
+        expect(await drain).toBeNull()
         expect(delivered).toEqual(['replacement'])
         expect(await env.pending()).toEqual([])
       } finally {
         removeReplacement ??= binding.attach(env.context, source('cleanup'))
         await drain
         removeReplacement()
+        report.mockRestore()
         await env.fixture.close()
       }
     })
@@ -2193,6 +2203,44 @@ test('r1 minor 3: a cancelled worker drops errors before a new join', async () =
     recover = true
     env.capability.failureSignal = originalSignal
     await vi.waitFor(() => env.drain(deliver))
+    await env.fixture.close()
+  }
+})
+
+test('an absent handler reports waiting and storage-only completion satisfies the same join', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const record = env.record('waiting-for-handler')
+  await env.plant([record])
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let settled = false
+  const work = joinStoredOpened({
+    persistence: env.fixture.device.groups,
+    key: env.key,
+    openedDeliveryContext: env.context,
+  }).then(() => {
+    settled = true
+  })
+  void work.catch(() => {})
+  try {
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenCalledWith(
+        '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+      ),
+    )
+    expect(settled).toBe(false)
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await expect(work).resolves.toBeUndefined()
+    expect(settled).toBe(true)
+  } finally {
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await work.catch(() => {})
+    report.mockRestore()
     await env.fixture.close()
   }
 })
