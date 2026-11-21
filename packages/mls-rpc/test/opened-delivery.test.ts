@@ -23,11 +23,15 @@ import { describe, expect, test, vi } from 'vitest'
 import type { createAppLane as CreateAppLane } from '../../rpc/lib/app-lane.js'
 import { createDeliveryWalk } from '../../rpc/lib/delivery-walk.js'
 import type { createHubMux as CreateHubMux } from '../../rpc/lib/hub-mux.js'
-import { entryCapability } from '../src/entry-capability.js'
+import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import { drainStoredOpened, registryOpenedDeliveryContext } from '../src/opened-delivery.js'
 import { GroupStateConflictError } from '../src/persistence-errors.js'
 import type { GroupKey, MemoryTransaction, PendingAppFrame } from '../src/persistence-types.js'
+import {
+  registryDeliveryForEntry,
+  replaceRegistryDeliveryForEntry,
+} from '../src/record-delivery-adapter.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { retireToSuccessor } from '../src/successor.js'
 import { preparedTransition } from './fixtures/closing.js'
@@ -2171,8 +2175,17 @@ test('r1 minor 3: a cancelled worker drops errors before a new join', async () =
   try {
     await expect(env.drain(deliver)).rejects.toBe(failure)
     stop.abort(new Error('worker cancelled'))
-    await new Promise((resolve) => setTimeout(resolve, 0))
     env.capability.failureSignal = originalSignal
+    const binding = coordinatorBinding(env.fixture.device.groups)
+    if (binding === null) throw new Error('Missing binding')
+    const expected = registryDeliveryForEntry({ binding, capability: env.capability, key: env.key })
+    await replaceRegistryDeliveryForEntry({
+      binding,
+      capability: env.capability,
+      key: env.key,
+      expected,
+      context: env.context,
+    })
     recover = true
     await expect(env.drain(deliver)).resolves.toBeUndefined()
     expect(await env.pending()).toEqual([])

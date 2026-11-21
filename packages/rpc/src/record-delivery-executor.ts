@@ -253,6 +253,7 @@ export function createDeliveryExecutor(params: {
                 await reconcile(protocol)
                 freshVersion = owner.version()
               }
+              // This protocol claim owns finishing until settlement or terminal failure.
               let finished = false
               for (const unfinished of active(protocol)) {
                 if (
@@ -262,8 +263,6 @@ export function createDeliveryExecutor(params: {
                   await finish(unfinished, task)
                   freshVersion = -1
                   finished = true
-                  // Another root may already own this debt; never overtake it or spin.
-                  if (owner.status(unfinished.id)?.lifecycle.kind === 'active') return
                 }
               }
               if (!finished) break

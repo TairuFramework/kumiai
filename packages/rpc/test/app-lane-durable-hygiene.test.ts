@@ -14,6 +14,7 @@ import { bindOpenedDelivery, type OpenedDeliveryBinding } from '../src/opened-de
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { testAppLaneParams } from './fixtures/app-lane.js'
+import { createDeliveryBinding } from './fixtures/delivery-binding.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { completeTestRecord, createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
 import { chat, makeMLSPeer } from './fixtures/peer.js'
@@ -485,22 +486,25 @@ test('r1 drained cleanup: rejecting idle still releases, detaches and closes set
   if (crypto.pending === undefined) throw new Error('Missing pending store')
   const sources = new Set<Parameters<OpenedDeliveryBinding['attach']>[1]>()
   const detached = vi.fn()
-  bindOpenedDelivery(crypto.pending, {
-    key: { groupID: 'memory-group', incarnation: 1 },
-    list: async () => [],
-    complete: async () => {},
-    claim: async (_record, invoke) => {
-      await invoke()
-      return true
-    },
-    attach: (_context, source) => {
-      sources.add(source)
-      return () => {
-        detached()
-        sources.delete(source)
-      }
-    },
-  })
+  bindOpenedDelivery(
+    crypto.pending,
+    createDeliveryBinding({
+      key: { groupID: 'memory-group', incarnation: 1 },
+      list: async () => [],
+      complete: async () => {},
+      claim: async (_record, invoke) => {
+        await invoke()
+        return true
+      },
+      attach: (_context, source) => {
+        sources.add(source)
+        return () => {
+          detached()
+          sources.delete(source)
+        }
+      },
+    }),
+  )
   const boundaries: Array<ReturnType<typeof hostBoundaryModule.createHostBoundary>> = []
   const createBoundary = hostBoundaryModule.createHostBoundary
   const boundaryFactory = vi

@@ -3,6 +3,7 @@ import {
   type AppCompletionCoverageSource,
   type BatchBudget,
   bindDurableClock,
+  type FinishDebt,
   type HandlerCompletion,
   registerAppCompletionCoverage,
   sortPendingAppFrames,
@@ -27,6 +28,15 @@ import type {
   PendingAppFrame,
   PreOpenAppFrameRef,
 } from './persistence-types.js'
+import {
+  assertRegistryDelivery,
+  assertRegistryDeliveryAuthority,
+  finishDebtForRecord,
+  installRegistryCompletionFactory,
+  type RegistryDelivery,
+  registryDeliveryForEntry,
+  registryDeliveryWork,
+} from './record-delivery-adapter.js'
 
 type Registration = { source: AppCompletionCoverageSource; active: boolean }
 type Capture = { registration: Registration; coverage: AppCompletionCoverage }
@@ -47,7 +57,7 @@ class NoCompletion extends Error {
 class CoverageMoved extends Error {}
 /** One turn's sentinels: catches recognise only these instances, never a retained one. */
 type Sentinels = { none?: NoCompletion; moved?: CoverageMoved }
-const services = new WeakMap<object, Map<string, unknown>>()
+const services = new WeakMap<RegistryDelivery, unknown>()
 function occurrence(frame: PreOpenAppFrameRef): string {
   return JSON.stringify([
     frame.groupID,
@@ -82,16 +92,14 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
   capability: EntryCapability<TTx>
   binding: object
   key: GroupKey
+  delivery?: RegistryDelivery
 }): HandlerCompletion<TTx> {
   const { capability, binding } = params
   const key = { ...params.key }
-  const cacheKey = JSON.stringify([key.groupID, key.incarnation])
-  let cached = services.get(binding)
-  if (cached === undefined) {
-    cached = new Map()
-    services.set(binding, cached)
-  }
-  const existing = cached.get(cacheKey) as HandlerCompletion<TTx> | undefined
+  const delivery = params.delivery ?? registryDeliveryForEntry(params)
+  const failureSignal = delivery.failureSignal
+  assertRegistryDeliveryAuthority(delivery, params)
+  const existing = services.get(delivery) as HandlerCompletion<TTx> | undefined
   if (existing !== undefined) return existing
   const scheduler = groupBatchFor(binding, key.groupID)
   const registrations = new Set<Registration>()
@@ -295,6 +303,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     sentinels: Sentinels,
   ): Promise<Staged | undefined> {
     try {
+      assertRegistryDelivery(delivery)
       const staged = await capability.run(
         { groupID: key.groupID, mutationID: crypto.randomUUID() },
         async (reads) => {
@@ -315,6 +324,22 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
           return staged
         },
         async (stores, staged) => apply(stores, staged, captures, sentinels, handle),
+      )
+      const debts: Array<FinishDebt> = [...staged.saved.values()].flatMap((saved) => {
+        const record = saved.pending
+        if (record === null) return []
+        return [
+          finishDebtForRecord(
+            record,
+            captures.map((item) => item.coverage),
+            delivery.generation,
+          ),
+        ]
+      })
+      // A resolved root proves the write before any fallible projection is notified.
+      delivery.committed(
+        { key, ids: [...staged.saved.keys()], writeVersion: capability.writeVersion(key.groupID) },
+        debts,
       )
       for (const registration of new Set(captures.map((item) => item.registration))) {
         if (registration.active)
@@ -359,9 +384,10 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         next = await scheduler.schedule({
           source: JSON.stringify([sourceID, 'identify']),
           kind: 'completion',
-          signal: capability.failureSignal,
-          run: (budget) =>
-            capability.read(key.groupID, async (reads) => {
+          signal: failureSignal,
+          run: (budget) => {
+            assertRegistryDelivery(delivery)
+            return capability.read(key.groupID, async (reads) => {
               budget.begin()
               let index = next
               for (const id of ids.slice(next)) {
@@ -372,7 +398,8 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
                 index++
               }
               return index
-            }),
+            })
+          },
         })
       }
       const protocols = [...found].sort()
@@ -392,7 +419,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         staged = await scheduler.schedule({
           source: scheduledSource,
           kind: 'completion',
-          signal: capability.failureSignal,
+          signal: failureSignal,
           run: (budget) => turn(remaining, captures, budget, callback, advancing, sentinels),
         })
       } catch (error) {
@@ -427,7 +454,7 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
       .schedule({
         source: sourceID,
         kind: 'completion',
-        signal: capability.failureSignal,
+        signal: failureSignal,
         run: (budget) => {
           selected = waiting.splice(0)
           const ids = [...new Set(selected.flatMap((request) => request.ids))]
@@ -468,32 +495,48 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
       return { ...key }
     },
     complete(ids) {
+      try {
+        assertRegistryDelivery(delivery)
+      } catch (error) {
+        return Promise.reject(error)
+      }
       capability.assertRoot()
       const owned = [...new Set(ids)]
       if (owned.length === 0) return Promise.resolve()
-      return new Promise<void>((resolve, reject) => {
-        waiting.push({ ids: owned, advanceCoverage: false, resolve, reject })
-        pumpCompletions()
-      })
+      return registryDeliveryWork(
+        delivery,
+        () =>
+          new Promise<void>((resolve, reject) => {
+            waiting.push({ ids: owned, advanceCoverage: false, resolve, reject })
+            pumpCompletions()
+          }),
+      )
     },
     transact(ids, handle) {
+      try {
+        assertRegistryDelivery(delivery)
+      } catch (error) {
+        return Promise.reject(error)
+      }
       capability.assertRoot()
       const owned = [...new Set(ids)]
       if (owned.length === 0) return Promise.resolve()
-      return run(owned, capture(owned), handle)
+      return registryDeliveryWork(delivery, () => run(owned, capture(owned), handle))
     },
   }
   registerAppCompletionCoverage(completion, (source) => {
+    assertRegistryDelivery(delivery)
     const registration = { source, active: true }
     registrations.add(registration)
     return {
       advance() {
+        assertRegistryDelivery(delivery)
         capability.assertRoot()
         if (!registration.active) throw new GroupStateConflictError('Completion coverage unbound')
         const captured = capture([], registration)
         return captured.length === 0
           ? Promise.resolve()
-          : run([], captured, undefined, registration, true)
+          : registryDeliveryWork(delivery, () => run([], captured, undefined, registration, true))
       },
       unbind() {
         registration.active = false
@@ -502,6 +545,8 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
     }
   })
   bindDurableClock(groupDurableVersion(capability, key.groupID), completion)
-  cached.set(cacheKey, completion)
+  services.set(delivery, completion)
   return completion
 }
+
+installRegistryCompletionFactory(handlerCompletionForEntry)

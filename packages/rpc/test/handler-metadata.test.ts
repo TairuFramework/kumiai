@@ -13,6 +13,7 @@ import { bindDurableClock } from '../src/durable-clock.js'
 import * as boundaryModule from '../src/host-boundary.js'
 import * as openedModule from '../src/opened-delivery.js'
 import { bindOpenedDelivery } from '../src/opened-delivery.js'
+import { createDeliveryBinding } from './fixtures/delivery-binding.js'
 import {
   completeTestRecord,
   createFakeCrypto,
@@ -119,13 +120,16 @@ describe('peer coordination key validation', () => {
         list: async () => [],
         complete: writes.write(async () => {}),
       })
-      bindOpenedDelivery(crypto.pending, {
-        key,
-        list: async () => [],
-        complete: async () => {},
-        claim: async () => false,
-        attach: untouched,
-      })
+      bindOpenedDelivery(
+        crypto.pending,
+        createDeliveryBinding({
+          key,
+          list: async () => [],
+          complete: async () => {},
+          claim: async () => false,
+          attach: untouched,
+        }),
+      )
     } else
       bindAppBatch(crypto, {
         key,

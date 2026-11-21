@@ -24,9 +24,15 @@ import type {
   PendingAppFrame,
   PendingAppFrames,
 } from './persistence-types.js'
+import {
+  registryDeliveryForEntry,
+  registryDeliverySlot,
+  withRegistryProtocolClaim,
+} from './record-delivery-adapter.js'
 import type { OpenedAppHandlerResolver } from './registry/types.js'
 
 type DeliveryState = {
+  binding: object
   key: GroupKey
   lanes: Map<string, Promise<unknown>>
   sources: Set<Parameters<OpenedDeliveryBinding['attach']>[1]>
@@ -66,9 +72,13 @@ function deliveryState(binding: object, key: GroupKey): DeliveryState {
   let state = groups.get(id)
   if (state === undefined) {
     state = {
+      binding,
       key: { ...key },
-      lanes: new Map(),
-      sources: new Set(),
+      get context() {
+        return registryDeliverySlot(binding, key).context
+      },
+      lanes: registryDeliverySlot(binding, key).lanes,
+      sources: registryDeliverySlot(binding, key).sources,
       errors: new Map(),
       waiters: new Set(),
     }
@@ -80,17 +90,15 @@ function bindContext(state: DeliveryState, context: OpenedDeliveryContext): void
   requireOpenedDeliveryContext(context)
   if (state.context !== undefined && state.context !== context)
     throw new TypeError('Opened delivery requires the shared coordinator context')
-  state.context = context
+  registryDeliverySlot(state.binding, state.key).context = context
 }
 async function serial<T>(state: DeliveryState, protocol: string, fn: () => Promise<T>): Promise<T> {
-  const previous = state.lanes.get(protocol) ?? Promise.resolve()
-  const next = previous.catch(() => {}).then(fn)
-  state.lanes.set(protocol, next)
-  try {
-    return await next
-  } finally {
-    if (state.lanes.get(protocol) === next) state.lanes.delete(protocol)
-  }
+  return await withRegistryProtocolClaim({
+    binding: state.binding,
+    key: state.key,
+    protocol,
+    work: fn,
+  })
 }
 function assertHealthy(capability: EntryCapability<GroupTransaction>): void {
   if (capability.failureSignal?.aborted) throw capability.failureSignal.reason
@@ -141,6 +149,7 @@ export function bindRegistryOpenedDelivery<TTx extends GroupTransaction>(params:
       return () => state.sources.delete(source)
     },
   }
+  registryDeliverySlot(params.binding, key).facades.add(params.pending)
   bindOpenedDelivery(params.pending, binding)
 }
 
@@ -179,6 +188,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
     throw new GroupStateConflictError('Opened delivery requires registered entry capability')
   capability.assertRoot()
   const state = deliveryState(binding, key)
+  await registryDeliverySlot(binding, key).replacement
   bindContext(state, context)
   const join = async () => {
     if (state.errors.size > 0) throw state.errors.values().next().value?.error
@@ -229,6 +239,33 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
           completion,
           openedDeliveryContext: context,
         })
+  const slot = registryDeliverySlot(binding, key)
+  slot.installDispatcher = (delivery, nextCapability) => {
+    const nextCompletion = handlerCompletionForEntry({
+      capability: nextCapability as EntryCapability<TTx>,
+      binding,
+      key,
+      delivery,
+    })
+    const nextSupplied =
+      params.openedHandler?.({
+        key: { ...key },
+        completion: nextCompletion,
+        openedDeliveryContext: context,
+      }) ?? (typeof params.deliver === 'function' ? params.deliver : undefined)
+    if (nextSupplied !== undefined) {
+      const nextHandler = normaliseOpenedAppHandler({
+        deliver: nextSupplied,
+        completion: nextCompletion,
+        openedDeliveryContext: context,
+      })
+      delivery.setDispatcher((record) => nextHandler.deliver(record))
+    }
+  }
+  if (handler !== undefined)
+    registryDeliveryForEntry({ binding, capability, key }).setDispatcher((record) =>
+      handler.deliver(record),
+    )
   const run = async () => {
     await Promise.all([...state.sources].map((source) => source.handoff()))
     const records = await capability.read(key.groupID, (reads) =>

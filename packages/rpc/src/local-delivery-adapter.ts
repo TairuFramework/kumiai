@@ -34,6 +34,7 @@ export function createLocalDeliveryAdapter(params: {
       for (const id of known) {
         if (!completionChecks.has(id)) continue
         if (!present.has(id)) {
+          // Classifies only; this does not retry mls-rpc's failed coverage advance.
           await completion.complete([id])
           completed.add(id)
         }

@@ -14,3 +14,6 @@ Add indexed scheduling queries that avoid copying settled history or payload byt
 
 Retain finishing obligations when canonical completion commits and then rejects.
 Reconcile candidate state after same-turn finishing before admitting a successor.
+
+Add optional generation and owner/executor migration members to opened-delivery bindings for the 0.14 host migration.
+Use real local delivery services in binding fixtures while preserving key validation before registration.

@@ -16,6 +16,8 @@ import {
 } from './handlers.js'
 import type { GroupProtocolDefinition } from './protocol.js'
 import { retentionOf } from './protocol.js'
+import type { DeliveryExecutor } from './record-delivery-executor.js'
+import type { RecordDeliveryOwner } from './record-delivery-owner.js'
 
 /** The host propagates delivery tokens across awaits, independently of ownership tokens. */
 export type OpenedDeliveryContext = {
@@ -85,6 +87,8 @@ export function requireOpenedDeliveryContext(
 
 /** A registry-bound pending facade hands admitted completion to its exact storage key. */
 export type OpenedDeliveryBinding = {
+  generation?: number
+  delivery?: { owner: RecordDeliveryOwner; executor: DeliveryExecutor }
   key: GroupKey
   failureSignal?: AbortSignal
   list(): Promise<Array<PendingAppFrame>>
