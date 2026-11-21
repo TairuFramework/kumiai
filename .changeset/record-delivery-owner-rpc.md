@@ -17,3 +17,5 @@ Reconcile candidate state after same-turn finishing before admitting a successor
 
 Add optional generation and owner/executor migration members to opened-delivery bindings for the 0.14 host migration.
 Use real local delivery services in binding fixtures while preserving key validation before registration.
+
+Fail terminally if finishing admission violates protocol ownership, and keep local binding doubles conservative while rows remain pending.

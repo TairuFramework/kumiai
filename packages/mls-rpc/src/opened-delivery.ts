@@ -14,7 +14,7 @@ import { getRetryDelay } from '@sozai/async'
 import { getReporter } from '@sozai/log'
 
 import { coordinatorBinding, type EntryCapability, entryCapability } from './entry-capability.js'
-import { handlerCompletionForEntry } from './handler-completion.js'
+import { handlerCompletionForEntry, handlerCompletionForGeneration } from './handler-completion.js'
 import { copyStoredValue } from './memory-incarnation-stores.js'
 import { GroupStateConflictError } from './persistence-errors.js'
 import type {
@@ -25,6 +25,7 @@ import type {
   PendingAppFrames,
 } from './persistence-types.js'
 import {
+  registerRegistryOpenedFacade,
   registryDeliveryForEntry,
   registryDeliverySlot,
   withRegistryProtocolClaim,
@@ -36,7 +37,7 @@ type DeliveryState = {
   key: GroupKey
   lanes: Map<string, Promise<unknown>>
   sources: Set<Parameters<OpenedDeliveryBinding['attach']>[1]>
-  context?: OpenedDeliveryContext
+  readonly context?: OpenedDeliveryContext
   drain?: Promise<void>
   errors: Map<string, { error: unknown }>
   waiters: Set<(error: unknown) => void>
@@ -145,11 +146,19 @@ export function bindRegistryOpenedDelivery<TTx extends GroupTransaction>(params:
     },
     attach(context, source) {
       bindContext(state, context)
+      const slot = registryDeliverySlot(params.binding, key)
+      const publication = slot.publication
+      let attached = true
       state.sources.add(source)
-      return () => state.sources.delete(source)
+      return () => {
+        if (attached) {
+          attached = false
+          if (slot.publication === publication) state.sources.delete(source)
+        }
+      }
     },
   }
-  registryDeliverySlot(params.binding, key).facades.add(params.pending)
+  registerRegistryOpenedFacade(params.binding, key, params.pending)
   bindOpenedDelivery(params.pending, binding)
 }
 
@@ -241,7 +250,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
         })
   const slot = registryDeliverySlot(binding, key)
   slot.installDispatcher = (delivery, nextCapability) => {
-    const nextCompletion = handlerCompletionForEntry({
+    const nextCompletion = handlerCompletionForGeneration({
       capability: nextCapability as EntryCapability<TTx>,
       binding,
       key,

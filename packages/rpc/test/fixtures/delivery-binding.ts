@@ -24,6 +24,8 @@ export function createDeliveryBinding(params: OpenedDeliveryBinding): OpenedDeli
       throw new Error('Fixture has no delivery dispatcher')
     },
     finish: async (debt) => {
+      if ((await params.list()).some((record) => record.frame.id === debt.id))
+        throw new Error('Fixture record remains pending')
       if (debt.coverage.length > 0) throw new Error('Fixture has no coverage provider')
       return { kind: 'settled' }
     },

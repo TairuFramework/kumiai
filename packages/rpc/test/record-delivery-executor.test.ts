@@ -988,3 +988,62 @@ test('orphaned completion checks retire without discarding another protocol chec
   ])
   expect(complete).toHaveBeenCalledTimes(1)
 })
+
+test('an impossible concurrent finishing admission fails the owner instead of spinning', async () => {
+  const f = fixture()
+  const entry = record('one')
+  f.owner.register(entry)
+  f.owner.completionCommitted({ key, ids: ['one'], writeVersion: 1 }, [
+    { key, id: 'one', topicID: 'topic', record: entry, coverage: [], sourceGeneration: null },
+  ])
+  expect(f.owner.beginFinish('one')).not.toBeNull()
+  f.request()
+  try {
+    await until(() => f.owner.isFailed())
+    expect(f.owner.snapshot().fatal?.error).toMatchObject({
+      message: 'Finishing admission is already owned within the protocol claim',
+    })
+  } finally {
+    f.failure.abort(new Error('test complete'))
+  }
+})
+
+test('a finishing entry settled after the protocol scan does not fail its owner', async () => {
+  const entries = [record('one'), record('two')]
+  const f = fixture(entries)
+  for (const entry of entries) f.owner.register(entry)
+  f.rows.clear()
+  f.owner.completionCommitted(
+    { key, ids: ['one', 'two'], writeVersion: 1 },
+    entries.map((entry) => ({
+      key,
+      id: entry.frame.id,
+      topicID: 'topic',
+      record: entry,
+      coverage: [],
+      sourceGeneration: null,
+    })),
+  )
+  const entered = defer<void>()
+  const gate = defer<void>()
+  vi.mocked(f.adapter.finish).mockImplementation(async (debt) => {
+    if (debt.id === 'one') {
+      entered.resolve()
+      await gate.promise
+    }
+    return { kind: 'settled' }
+  })
+  f.request()
+  await entered.promise
+  const other = f.owner.beginFinish('two')
+  if (!other) throw new Error('Missing second finishing token')
+  f.owner.finishSucceeded(other)
+  const scope = f.executor.admitted()
+  gate.resolve()
+  await f.executor.joinOwnership(scope)
+  try {
+    expect(f.owner.isFailed()).toBe(false)
+  } finally {
+    f.failure.abort(new Error('test complete'))
+  }
+})

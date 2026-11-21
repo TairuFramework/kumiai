@@ -1,6 +1,7 @@
 import {
   type AppCompletionCoverage,
   type AppCompletionCoverageSource,
+  type BatchBudget,
   bindAppCompletionCoverage,
   bindOpenedDelivery,
   type CompletionProof,
@@ -20,8 +21,10 @@ import {
 } from '@kumiai/rpc'
 import { defer, onAbort } from '@sozai/async'
 
-import type { EntryCapability, EntryReads } from './entry-capability.js'
+import { type EntryCapability, type EntryReads, entryClockOwner } from './entry-capability.js'
+import { groupBatchFor } from './group-batch-binding.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
+import { GroupStateConflictError } from './persistence-errors.js'
 import type {
   GroupKey,
   GroupTransaction,
@@ -83,7 +86,8 @@ function completionForEntry<TTx extends GroupTransaction>(params: {
 type Slot = {
   lanes: Map<string, Promise<unknown>>
   sources: Set<Parameters<OpenedDeliveryBinding['attach']>[1]>
-  facades: Set<PendingAppFrames>
+  facades: Set<WeakRef<PendingAppFrames>>
+  publication: number
   context?: OpenedDeliveryContext
   current?: RegistryDelivery
   nextGeneration: number
@@ -112,6 +116,7 @@ type Service = {
   started: Set<Promise<unknown>>
   projections: Set<Attachment>
   detachBindings: Set<() => void>
+  completionChecks: Map<string, FinishDebt>
 }
 const slots = new WeakMap<object, Map<string, Slot>>()
 const services = new WeakMap<RegistryDelivery, Service>()
@@ -124,10 +129,34 @@ export function registryDeliverySlot(binding: object, key: GroupKey): Slot {
   const id = JSON.stringify([key.groupID, key.incarnation])
   let slot = groups.get(id)
   if (!slot) {
-    slot = { lanes: new Map(), sources: new Set(), facades: new Set(), nextGeneration: 0 }
+    slot = {
+      lanes: new Map(),
+      sources: new Set(),
+      facades: new Set(),
+      publication: 0,
+      nextGeneration: 0,
+    }
     groups.set(id, slot)
   }
   return slot
+}
+export function liveRegistryOpenedFacades(binding: object, key: GroupKey): Array<PendingAppFrames> {
+  const slot = registryDeliverySlot(binding, key)
+  const live: Array<PendingAppFrames> = []
+  for (const reference of slot.facades) {
+    const pending = reference.deref()
+    if (pending === undefined) slot.facades.delete(reference)
+    else live.push(pending)
+  }
+  return live
+}
+export function registerRegistryOpenedFacade(
+  binding: object,
+  key: GroupKey,
+  pending: PendingAppFrames,
+): void {
+  if (!liveRegistryOpenedFacades(binding, key).includes(pending))
+    registryDeliverySlot(binding, key).facades.add(new WeakRef(pending))
 }
 function serviceOf(delivery: RegistryDelivery): Service {
   const service = services.get(delivery)
@@ -211,13 +240,25 @@ export type ReconstructedFinish =
       reason: 'prefix-unproven'
     }
 
-async function reconstruct(
+type FinishCapture<TAttachment> = {
+  attachment: TAttachment
+  coverage: AppCompletionCoverage
+  current(coverage: AppCompletionCoverage): boolean
+}
+type CapturedFinish<TAttachment> =
+  | Exclude<ReconstructedFinish, { kind: 'ready' }>
+  | {
+      kind: 'ready'
+      coverage: Array<FinishCapture<TAttachment>>
+      writeVersion: number
+    }
+async function reconstruct<TAttachment>(
   reads: Pick<EntryReads, 'appFrame' | 'appFrameDone' | 'appCursor'>,
   debt: FinishDebt,
-  captures: ReadonlyArray<AppCompletionCoverage>,
-  current: (capture: AppCompletionCoverage) => boolean,
+  captures: ReadonlyArray<FinishCapture<TAttachment>>,
   writeVersion: number,
-): Promise<ReconstructedFinish> {
+  budget: BatchBudget,
+): Promise<CapturedFinish<TAttachment>> {
   const key = debt.key
   if (
     !sameKey(key, debt.record.frame) ||
@@ -225,6 +266,8 @@ async function reconstruct(
     debt.topicID !== debt.record.frame.topicID
   )
     throw new TypeError('Finish debt identity mismatch')
+  budget.begin()
+  budget.take()
   const saved = await reads.appFrame(key.incarnation, debt.id)
   const stored = saved.pending?.frame ?? saved.poison?.frame
   if (stored && !sameFrame(stored, debt.record.frame))
@@ -241,7 +284,7 @@ async function reconstruct(
   }
   if (saved.pending !== null || saved.poison !== null)
     targets.set(debt.topicID, targets.get(debt.topicID) ?? debt.record.frame.position)
-  const ready: Array<AppCompletionCoverage> = []
+  const ready: Array<FinishCapture<TAttachment>> = []
   let deferred: Extract<ReconstructedFinish, { kind: 'deferred' }> | undefined
   for (const [topicID, target] of targets) {
     const after = await reads.appCursor(key.incarnation, topicID)
@@ -253,13 +296,14 @@ async function reconstruct(
     )
       continue
     deferred ??= { kind: 'deferred', topicID, after, target, reason: 'prefix-unproven' }
-    for (const capture of captures) {
+    for (const witnessed of captures) {
+      const capture = witnessed.coverage
       if (
         !sameKey(capture.key, key) ||
         capture.topicID !== topicID ||
         capture.previous !== after ||
         capture.through === null ||
-        !current(capture)
+        !witnessed.current(capture)
       )
         continue
       const prefix: AppCompletionCoverage['prefix'] = []
@@ -273,7 +317,10 @@ async function reconstruct(
           compareLogPositions(frame.position, capture.through) > 0
         )
           break
-        const row = await reads.appFrame(key.incarnation, frame.id)
+        // Charge occurrences, as completion does; the debt row was already read in this turn.
+        const same = sameFrame(frame, debt.record.frame)
+        if (!same && !budget.take()) break
+        const row = same ? saved : await reads.appFrame(key.incarnation, frame.id)
         const identity = row.pending?.frame ?? row.poison?.frame
         if (identity && !sameFrame(identity, frame)) break
         if (row.pending !== null) break
@@ -286,16 +333,19 @@ async function reconstruct(
             done.topicID === frame.topicID &&
             done.position === frame.position)
         if (!terminal && !(member.state === 'dead' && row.poison !== null)) break
-        if (!current(capture)) break
+        if (!witnessed.current(capture)) break
         prefix.push({ ...copyStoredValue(member), state: terminal ? 'completed' : 'dead' })
         previous = frame.position
         if (frame.position === capture.through) break
       }
-      if (prefix.length > 0 && current(capture)) {
+      if (prefix.length > 0 && witnessed.current(capture)) {
         ready.push({
-          ...copyStoredValue(capture),
-          prefix,
-          through: prefix.at(-1)?.frame.position ?? null,
+          ...witnessed,
+          coverage: {
+            ...copyStoredValue(capture),
+            prefix,
+            through: prefix.at(-1)?.frame.position ?? null,
+          },
         })
         break
       }
@@ -305,19 +355,60 @@ async function reconstruct(
   if (deferred) return deferred
   return { kind: 'satisfied', writeVersion }
 }
+const READ_ATTEMPTS = 3
+async function reconstructCaptured<TTx extends GroupTransaction, TAttachment>(params: {
+  binding: object
+  capability: EntryCapability<TTx>
+  debt: FinishDebt
+  signal?: AbortSignal
+  beforeRead?: () => void
+  captures: ReadonlyArray<FinishCapture<TAttachment>>
+}): Promise<CapturedFinish<TAttachment>> {
+  const signal = 'signal' in params ? params.signal : params.capability.failureSignal
+  let last: CapturedFinish<TAttachment> | undefined
+  for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
+    const before = params.capability.writeVersion(params.debt.key.groupID)
+    last = await groupBatchFor(params.binding, params.debt.key.groupID).schedule({
+      source: JSON.stringify(['delivery-reconstruct', params.debt.id]),
+      kind: 'completion',
+      signal,
+      run: (budget) => {
+        params.beforeRead?.()
+        return params.capability.read(params.debt.key.groupID, (reads) =>
+          reconstruct(reads, params.debt, params.captures, before, budget),
+        )
+      },
+    })
+    if (before === params.capability.writeVersion(params.debt.key.groupID)) return last
+  }
+  if (last?.kind === 'deferred') return last
+  const required = params.debt.coverage.find((c) => c.through !== null)
+  return {
+    kind: 'deferred',
+    topicID: required?.topicID ?? params.debt.topicID,
+    after: null,
+    target: required?.through ?? params.debt.record.frame.position,
+    reason: 'prefix-unproven',
+  }
+}
 export async function reconstructFinishCoverage<TTx extends GroupTransaction>(params: {
   capability: EntryCapability<TTx>
   debt: FinishDebt
   captures: ReadonlyArray<AppCompletionCoverage>
   current: (capture: AppCompletionCoverage) => boolean
 }): Promise<ReconstructedFinish> {
-  for (;;) {
-    const before = params.capability.writeVersion(params.debt.key.groupID)
-    const result = await params.capability.read(params.debt.key.groupID, (reads) =>
-      reconstruct(reads, params.debt, params.captures, params.current, before),
-    )
-    if (before === params.capability.writeVersion(params.debt.key.groupID)) return result
-  }
+  const result = await reconstructCaptured({
+    ...params,
+    binding: entryClockOwner(params.capability),
+    captures: params.captures.map((coverage) => ({
+      attachment: null,
+      coverage,
+      current: params.current,
+    })),
+  })
+  return result.kind === 'ready'
+    ? { ...result, coverage: result.coverage.map((c) => c.coverage) }
+    : result
 }
 
 export function finishDebtForRecord(
@@ -378,37 +469,47 @@ function construct<TTx extends GroupTransaction>(
     failureSignal,
     snapshot: (protocol, known, read) =>
       registryDeliveryWork(delivery, async () => {
-        for (;;) {
+        for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
           const writeVersion = capability.writeVersion(key.groupID)
-          const result = await capability.read(key.groupID, async (reads) => {
-            const pending = await reads.pendingFrames(key.incarnation)
-            const present = new Set(pending.map((r) => r.frame.id))
-            const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
-            for (const id of known) {
-              if (present.has(id)) continue
-              const record = owner.record(id)
-              const done = record ? await reads.appFrameDone(key.incarnation, record.frame) : null
-              absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
-            }
-            return {
-              protocol,
-              read,
-              writeVersion,
-              pending: pending.filter((r) => r.frame.protocol === protocol),
-              absent,
-            }
-          })
-          for (const absent of result.absent) {
-            const debt = completionChecks.get(absent.id)
+          let records: Array<PendingAppFrame> | undefined
+          const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
+          let next = 0
+          do {
+            await groupBatchFor(binding, key.groupID).schedule({
+              source: JSON.stringify(['delivery-snapshot', key.incarnation, protocol]),
+              kind: 'completion',
+              signal: failureSignal,
+              run: (budget) => {
+                assertRegistryDelivery(delivery)
+                return capability.read(key.groupID, async (reads) => {
+                  budget.begin()
+                  if (records === undefined) {
+                    budget.take()
+                    records = await reads.pendingFrames(key.incarnation)
+                  }
+                  const present = new Set(records.map((record) => record.frame.id))
+                  while (next < known.length && budget.take()) {
+                    const id = known[next++]
+                    if (id === undefined) break
+                    if (present.has(id)) continue
+                    const record = owner.record(id)
+                    const done = record
+                      ? await reads.appFrameDone(key.incarnation, record.frame)
+                      : null
+                    absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
+                  }
+                })
+              },
+            })
+          } while (next < known.length && writeVersion === capability.writeVersion(key.groupID))
+          if (writeVersion !== capability.writeVersion(key.groupID)) continue
+          for (const missing of absent) {
+            const debt = completionChecks.get(missing.id)
             if (debt === undefined) continue
-            // Classifies a removed row; missing-ID completion does not retry coverage advancement.
-            await completionForEntry({ binding, capability, key, delivery }).complete([absent.id])
-            delivery.committed(
-              { key, ids: [absent.id], writeVersion: capability.writeVersion(key.groupID) },
-              [debt],
-            )
-            absent.outcome = 'delivered'
-            completionChecks.delete(absent.id)
+            // The authoritative absence read retains obligations; callback return supplies no proof.
+            delivery.committed({ key, ids: [missing.id], writeVersion }, [debt])
+            missing.outcome = 'delivered'
+            completionChecks.delete(missing.id)
           }
           for (const [id, debt] of completionChecks) {
             if (
@@ -417,8 +518,15 @@ function construct<TTx extends GroupTransaction>(
             )
               completionChecks.delete(id)
           }
-          if (writeVersion === capability.writeVersion(key.groupID)) return result
+          return {
+            protocol,
+            read,
+            writeVersion,
+            pending: (records ?? []).filter((record) => record.frame.protocol === protocol),
+            absent,
+          }
         }
+        throw new GroupStateConflictError('Delivery snapshot moved repeatedly')
       }),
     claim: (protocol, work) =>
       registryDeliveryWork(delivery, () =>
@@ -447,69 +555,83 @@ function construct<TTx extends GroupTransaction>(
         )
         await dispatcher(copyStoredValue(record))
         await completionForEntry({ binding, capability, key, delivery }).complete([id])
-        const debt = completionChecks.get(id)
-        if (debt !== undefined)
-          delivery.committed(
-            { key, ids: [id], writeVersion: capability.writeVersion(key.groupID) },
-            [debt],
-          )
       }),
     finish: (debt) =>
       registryDeliveryWork(delivery, async () => {
         if (!sameKey(debt.key, key)) throw new TypeError('Finish key mismatch')
+        const owned = new Map<Attachment, Set<string>>()
         for (;;) {
           assertRegistryDelivery(delivery)
           const revision = finishChanges.current()
-          const captures = capture()
-          const current = (c: AppCompletionCoverage) =>
-            captures.some(
-              ({ a, coverage }) =>
-                a.active &&
-                coverage.generation === c.generation &&
-                coverage.topicID === c.topicID &&
-                a.projection.coverage.current(c),
-            )
-          const result = await reconstructFinishCoverage({
+          const captures = capture().map(({ a, coverage }) => ({
+            attachment: a,
+            coverage,
+            current: (c: AppCompletionCoverage) => a.active && a.projection.coverage.current(c),
+          }))
+          for (const { attachment, coverage } of captures) {
+            const ids = owned.get(attachment) ?? new Set<string>()
+            for (const member of coverage.prefix)
+              if (member.frame.id === debt.id) ids.add(member.frame.id)
+            owned.set(attachment, ids)
+          }
+          const result = await reconstructCaptured({
+            binding,
             capability,
             debt,
-            captures: captures.map(({ coverage }) => coverage),
-            current,
+            captures,
+            signal: failureSignal,
+            beforeRead: () => assertRegistryDelivery(delivery),
           })
           if (result.kind === 'deferred') return { ...result, revision }
           if (result.kind === 'satisfied') {
-            for (const a of [...projections])
-              if (a.active) await track(a.started, () => a.projection.committed([debt.id]))
+            for (const [a, ids] of owned)
+              if (a.active && ids.size > 0)
+                await track(a.started, () => a.projection.committed([...ids]))
             completionChecks.delete(debt.id)
             return { kind: 'settled' }
           }
-          // Reuse completion's staging budget and transactional cursor/row rechecks.
-          const completion = completionForEntry({ binding, capability, key, delivery })
-          let consumed: Array<AppCompletionCoverage> = []
-          let available = true
-          const registration = bindAppCompletionCoverage(completion, {
-            capture: () => (available ? copyStoredValue([...result.coverage]) : []),
-            current,
-            committed(_ids, coverage) {
-              available = false
-              consumed = coverage
-            },
-          })
-          if (!registration) throw new TypeError('Missing finishing coverage binding')
-          try {
-            const root = registration.advance()
-            for (const { a } of captures) {
-              a.started.add(root)
-              void root.then(
-                () => a.started.delete(root),
-                () => a.started.delete(root),
-              )
-            }
-            await root
-          } finally {
-            registration.unbind()
+          // Each temporary completion registration owns exactly one projection's authority.
+          const grouped = new Map<Attachment, Array<FinishCapture<Attachment>>>()
+          for (const witnessed of result.coverage) {
+            const values = grouped.get(witnessed.attachment) ?? []
+            values.push(witnessed)
+            grouped.set(witnessed.attachment, values)
           }
-          for (const { a } of captures)
-            if (a.active) a.projection.coverage.committed([debt.id], consumed)
+          for (const [attachment, witnesses] of grouped) {
+            const coverage = witnesses.map((witnessed) => witnessed.coverage)
+            const completion = completionForEntry({ binding, capability, key, delivery })
+            let consumed: Array<AppCompletionCoverage> = []
+            let available = true
+            const registration = bindAppCompletionCoverage(completion, {
+              capture: () => (available ? copyStoredValue(coverage) : []),
+              current: (c) => witnesses[0]?.current(c) === true,
+              committed(_ids, committed) {
+                available = false
+                consumed = committed
+              },
+            })
+            if (!registration) throw new TypeError('Missing finishing coverage binding')
+            try {
+              const root = registration.advance()
+              attachment.started.add(root)
+              void root.then(
+                () => attachment.started.delete(root),
+                () => attachment.started.delete(root),
+              )
+              await root
+            } finally {
+              registration.unbind()
+            }
+            if (attachment.active && consumed.length > 0) {
+              const ids = [
+                ...new Set(consumed.flatMap((c) => c.prefix.map((member) => member.frame.id))),
+              ]
+              const completed = owned.get(attachment) ?? new Set<string>()
+              for (const id of ids) completed.add(id)
+              owned.set(attachment, completed)
+              attachment.projection.coverage.committed(ids, consumed)
+            }
+          }
         }
       }),
     finishRevision: () => finishChanges.current(),
@@ -568,23 +690,29 @@ function construct<TTx extends GroupTransaction>(
         )
           finishChanges.changed()
       }
-      a.unsubscribe = projection.subscribeFinishChanges(changed)
-      projections.add(a)
-      const registration = bindAppCompletionCoverage(
-        completionForEntry({ binding, capability, key, delivery }),
-        {
-          capture: (ids) => (a.active ? projection.coverage.capture(ids) : []),
-          current: (coverage) => a.active && projection.coverage.current(coverage),
-          committed: (ids, coverage) => {
-            if (a.active) projection.coverage.committed(ids, coverage)
+      try {
+        a.unsubscribe = projection.subscribeFinishChanges(changed)
+        projections.add(a)
+        const registration = bindAppCompletionCoverage(
+          completionForEntry({ binding, capability, key, delivery }),
+          {
+            capture: (ids) => (a.active ? projection.coverage.capture(ids) : []),
+            current: (coverage) => a.active && projection.coverage.current(coverage),
+            committed: (ids, coverage) => {
+              if (a.active) projection.coverage.committed(ids, coverage)
+            },
           },
-        },
-      )
-      if (!registration) throw new TypeError('Missing projection completion binding')
-      a.unbind = registration.unbind
-      projection.coverage.capture([])
-      changed()
-      return () => detach(a)
+        )
+        if (!registration) throw new TypeError('Missing projection completion binding')
+        a.unbind = registration.unbind
+        // Validate after subscribing; finishing recaptures instead of retaining this initial view.
+        projection.coverage.capture([])
+        changed()
+        return () => detach(a)
+      } catch (error) {
+        void detach(a).catch(() => {})
+        throw error
+      }
     },
     committed(proof, debts) {
       assertRegistryDelivery(delivery)
@@ -645,6 +773,7 @@ function construct<TTx extends GroupTransaction>(
     started,
     projections,
     detachBindings: new Set(),
+    completionChecks,
   })
   const fail = (error: unknown) => {
     owner.fail(error)
@@ -667,7 +796,7 @@ export function registryDeliveryForEntry<TTx extends GroupTransaction>(params: {
   const delivery = construct(params, slot)
   slot.current = delivery
   serviceOf(delivery).published = true
-  return Object.freeze(delivery)
+  return delivery
 }
 export function createRegistryOpenedBinding<TTx extends GroupTransaction>(params: {
   binding: object
@@ -733,7 +862,9 @@ export function publishRegistryOpenedBindings(params: {
   const s = serviceOf(params.replacement)
   if (s.binding !== params.binding || !sameKey(s.key, params.key) || s.slot !== slot)
     throw new TypeError('Replacement binding mismatch')
-  const candidates = [...slot.facades].map((pending) => ({
+  if (s.published || params.replacement.owner.isFailed())
+    throw new TypeError('Delivery replacement CAS requires an unpublished healthy service')
+  const candidates = liveRegistryOpenedFacades(params.binding, params.key).map((pending) => ({
     pending,
     binding: createRegistryOpenedBinding({
       ...params,
@@ -745,6 +876,7 @@ export function publishRegistryOpenedBindings(params: {
     throw new TypeError('Delivery replacement CAS failed')
   for (const detach of [...serviceOf(params.expected).detachBindings]) detach()
   slot.sources.clear()
+  slot.publication++
   slot.current = params.replacement
   s.published = true
   for (const candidate of candidates) bindOpenedDelivery(candidate.pending, candidate.binding)
@@ -783,22 +915,48 @@ export function replaceRegistryDeliveryForEntry<TTx extends GroupTransaction>(pa
     )
     for (const record of pending) replacement.owner.register(record)
     for (const record of params.expected.owner.snapshot().records) {
-      const debt = record.lifecycle.kind === 'active' ? record.lifecycle.finishDebt : null
-      if (!debt) continue
-      const saved = await params.capability.read(params.key.groupID, (reads) =>
-        reads.appFrame(params.key.incarnation, debt.id),
+      if (record.lifecycle.kind !== 'active') continue
+      const debt =
+        record.lifecycle.finishDebt ??
+        old.completionChecks.get(record.id) ??
+        finishDebtForRecord(record.record, [], params.expected.generation)
+      const saved = await params.capability.read(params.key.groupID, async (reads) => ({
+        ...(await reads.appFrame(params.key.incarnation, debt.id)),
+        done: await reads.appFrameDone(params.key.incarnation, debt.record.frame),
+      }))
+      if (
+        saved.done !== null &&
+        (saved.done.frameID !== debt.id ||
+          saved.done.topicID !== debt.topicID ||
+          saved.done.position !== debt.record.frame.position)
       )
+        throw new TypeError('Replacement receipt identity mismatch')
       const identity = saved.pending?.frame ?? saved.poison?.frame
       if (identity && !sameFrame(identity, debt.record.frame))
         throw new TypeError('Replacement debt identity mismatch')
       if (saved.pending !== null && !sameStoredValue(saved.pending, debt.record))
         throw new TypeError('Replacement debt record changed')
-      await reconstructFinishCoverage({
+      if (saved.pending !== null && record.lifecycle.finishDebt === null) continue
+      const reconstruction = await reconstructCaptured({
+        binding: params.binding,
         capability: params.capability,
         debt,
         captures: [],
-        current: () => false,
+        signal: replacement.failureSignal,
+        beforeRead: () => {
+          if (replacement.owner.isFailed())
+            throw new DeliveryGenerationRetiredError(params.key, replacement.generation)
+        },
       })
+      if (reconstruction.kind === 'satisfied') {
+        replacement.owner.removeCommitted({
+          key: params.key,
+          ids: [debt.id],
+          writeVersion: reconstruction.writeVersion,
+          reason: 'removed',
+        })
+        continue
+      }
       replacement.owner.completionCommitted(
         {
           key: params.key,

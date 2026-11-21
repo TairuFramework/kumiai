@@ -8,6 +8,7 @@ import {
   registerAppCompletionCoverage,
   sortPendingAppFrames,
 } from '@kumiai/rpc'
+import { getReporter } from '@sozai/log'
 
 import { groupDurableVersion } from './durable-clock.js'
 import {
@@ -31,6 +32,7 @@ import type {
 import {
   assertRegistryDelivery,
   assertRegistryDeliveryAuthority,
+  DeliveryGenerationRetiredError,
   finishDebtForRecord,
   installRegistryCompletionFactory,
   type RegistryDelivery,
@@ -92,11 +94,20 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
   capability: EntryCapability<TTx>
   binding: object
   key: GroupKey
-  delivery?: RegistryDelivery
+}): HandlerCompletion<TTx> {
+  return handlerCompletionForGeneration({ ...params, delivery: registryDeliveryForEntry(params) })
+}
+
+/** Internal generation injection never appears on the package's public completion factory. */
+export function handlerCompletionForGeneration<TTx extends GroupTransaction>(params: {
+  capability: EntryCapability<TTx>
+  binding: object
+  key: GroupKey
+  delivery: RegistryDelivery
 }): HandlerCompletion<TTx> {
   const { capability, binding } = params
   const key = { ...params.key }
-  const delivery = params.delivery ?? registryDeliveryForEntry(params)
+  const delivery = params.delivery
   const failureSignal = delivery.failureSignal
   assertRegistryDeliveryAuthority(delivery, params)
   const existing = services.get(delivery) as HandlerCompletion<TTx> | undefined
@@ -337,10 +348,25 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
         ]
       })
       // A resolved root proves the write before any fallible projection is notified.
-      delivery.committed(
-        { key, ids: [...staged.saved.keys()], writeVersion: capability.writeVersion(key.groupID) },
-        debts,
-      )
+      try {
+        delivery.committed(
+          {
+            key,
+            ids: [...staged.saved.keys()],
+            writeVersion: capability.writeVersion(key.groupID),
+          },
+          debts,
+        )
+      } catch (error) {
+        if (!(error instanceof DeliveryGenerationRetiredError)) throw error
+        // Report terminal health independently of an already proven completion.
+        try {
+          getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')(
+            'Completion committed after delivery retirement',
+            error,
+          )
+        } catch {}
+      }
       for (const registration of new Set(captures.map((item) => item.registration))) {
         if (registration.active)
           registration.source.committed(
@@ -549,4 +575,4 @@ export function handlerCompletionForEntry<TTx extends GroupTransaction>(params: 
   return completion
 }
 
-installRegistryCompletionFactory(handlerCompletionForEntry)
+installRegistryCompletionFactory(handlerCompletionForGeneration)

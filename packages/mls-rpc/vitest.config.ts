@@ -6,6 +6,7 @@ export default defineConfig({
     testTimeout: 30_000,
     hookTimeout: 30_000,
     execArgv: [
+      '--expose-gc',
       '--import',
       new URL('../../scripts/vitest-native-crypto.mjs', import.meta.url).pathname,
     ],

@@ -8,12 +8,18 @@ import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
-import { handlerCompletionForEntry } from '../src/handler-completion.js'
+import { entryClockOwner } from '../src/entry-capability.js'
+import { bindGroupBatchOptions, groupBatchFor } from '../src/group-batch-binding.js'
+import {
+  handlerCompletionForEntry,
+  handlerCompletionForGeneration,
+} from '../src/handler-completion.js'
 import { bindRegistryOpenedDelivery, prepareStoredOpened } from '../src/opened-delivery.js'
 import {
   createRegistryOpenedBinding,
   DeliveryGenerationRetiredError,
   type DeliveryProjection,
+  liveRegistryOpenedFacades,
   publishRegistryOpenedBindings,
   reconstructFinishCoverage,
   registryDeliveryAdapter,
@@ -95,7 +101,16 @@ function projection(f: Awaited<ReturnType<typeof setup>>) {
     generation: f.delivery.generation,
     coverage: {
       capture: () => structuredClone(captures),
-      current: () => current,
+      current: (coverage) =>
+        current &&
+        captures.some(
+          (published) =>
+            published.generation === coverage.generation &&
+            published.topicID === coverage.topicID &&
+            published.key.groupID === coverage.key.groupID &&
+            published.key.incarnation === coverage.key.incarnation &&
+            published.previous === coverage.previous,
+        ),
       committed: vi.fn(),
     },
     subscribeFinishChanges(listener) {
@@ -281,11 +296,23 @@ test.each(['projection', 'cursor'] as const)(
     })
     if (route === 'projection') p.publish([f.coverage])
     else {
-      await f.cursor('005')
-      f.delivery.committed(
-        { key: f.key, ids: [], writeVersion: f.capability.writeVersion(f.key.groupID) },
-        [],
-      )
+      const witness = orderedCoverage([f.record], ['completed'])
+      // The canonical root, rather than a manual proof hook, publishes the cursor revision.
+      const captured = witness.source.capture([]).map((c) => ({ ...c, previous: '001' }))
+      let available = true
+      const registration = bindAppCompletionCoverage(handlerCompletionForEntry(f), {
+        capture: () => (available ? captured : []),
+        current: () => true,
+        committed: () => {
+          available = false
+        },
+      })
+      if (!registration) throw new Error('Missing canonical registration')
+      try {
+        await registration.advance()
+      } finally {
+        registration.unbind()
+      }
     }
     expect(overtook).toBe(false)
     resume.resolve()
@@ -457,7 +484,7 @@ test('replacement joins protected claims, coalesces CAS and publishes complete i
     DeliveryGenerationRetiredError,
   )
   await expect(
-    handlerCompletionForEntry({ ...f, delivery: f.delivery }).complete([f.debt.id]),
+    handlerCompletionForGeneration({ ...f, delivery: f.delivery }).complete([f.debt.id]),
   ).rejects.toBeInstanceOf(DeliveryGenerationRetiredError)
   expect(oldRead).not.toHaveBeenCalled()
   expect(oldRun).not.toHaveBeenCalled()
@@ -849,4 +876,564 @@ test('replacement refuses a captured signal aborted during hydration even if the
     replaceRegistryDeliveryForEntry({ ...f, capability, expected: f.delivery }),
   ).rejects.toThrow('aborted')
   expect(registryDeliveryForEntry({ ...f, capability })).toBe(f.delivery)
+})
+
+test('a revoked capture cannot borrow currentness from another projection on the same topic', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('001')
+  const a = projection(f)
+  const b = projection(f)
+  a.publish([f.coverage])
+  b.publish([{ ...f.coverage, through: null, prefix: [] }])
+  const detachA = f.delivery.attachProjection(a.source)
+  const detachB = f.delivery.attachProjection(b.source)
+  const read = f.capability.read
+  let revoke = true
+  f.capability.read = (groupID, work) =>
+    read(groupID, async (reads) => {
+      if (revoke) {
+        revoke = false
+        a.source.revoke()
+      }
+      return await work(reads)
+    })
+  expect(await registryDeliveryAdapter(f.delivery).finish(f.debt)).toMatchObject({
+    kind: 'deferred',
+    after: '001',
+    target: '005',
+  })
+  expect(await f.capability.read(f.key.groupID, (r) => r.appCursor(1, 'chat'))).toBe('001')
+  expect(a.source.coverage.committed).not.toHaveBeenCalled()
+  await detachA()
+  await detachB()
+})
+
+test('finishing commits each projection once with only that projection’s consumed occurrences', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('001')
+  const a = projection(f)
+  const b = projection(f)
+  const six = { ...f.record, frame: { ...f.record.frame, id: 'six', position: '006' } }
+  const next = {
+    ...f.coverage,
+    previous: '005',
+    through: '006',
+    prefix: [{ frame: six.frame, state: 'completed' as const }],
+  }
+  a.publish([f.coverage, f.coverage])
+  b.publish([next])
+  a.source.coverage.committed = vi.fn(
+    (ids: Array<string>, coverage: Array<AppCompletionCoverage>) => {
+      expect(ids).toEqual(['five'])
+      expect(coverage.map((c) => c.through)).toEqual(['005'])
+      a.publish([])
+    },
+  )
+  b.source.coverage.committed = vi.fn(
+    (ids: Array<string>, coverage: Array<AppCompletionCoverage>) => {
+      expect(ids).toEqual(['six'])
+      expect(coverage.map((c) => c.through)).toEqual(['006'])
+      b.publish([])
+    },
+  )
+  const detachA = f.delivery.attachProjection(a.source)
+  const detachB = f.delivery.attachProjection(b.source)
+  expect(
+    await registryDeliveryAdapter(f.delivery).finish({ ...f.debt, coverage: [f.coverage, next] }),
+  ).toEqual({ kind: 'settled' })
+  expect(a.source.coverage.committed).toHaveBeenCalledOnce()
+  expect(b.source.coverage.committed).toHaveBeenCalledOnce()
+  expect(a.source.committed).toHaveBeenCalledExactlyOnceWith(['five'])
+  expect(b.source.committed).toHaveBeenCalledExactlyOnceWith(['six'])
+  await detachA()
+  await detachB()
+})
+
+async function assertReplacementHeld(read: ReturnType<typeof vi.fn>, ready: () => boolean) {
+  let observations = 0
+  await vi.waitFor(() => {
+    expect(
+      read,
+      'hydration must not run before protected ownership releases',
+    ).not.toHaveBeenCalled()
+    expect(ready(), 'replacement must remain pending behind the held root').toBe(false)
+    observations++
+    expect(observations).toBeGreaterThanOrEqual(3)
+  })
+}
+
+test.each(['executor', 'started', 'lane'] as const)(
+  'replacement waits for a hung %s ownership root',
+  async (kind) => {
+    const f = await setup()
+    const entered = defer<void>()
+    const gate = defer<void>()
+    let held: Promise<unknown>
+    if (kind === 'executor') {
+      const adapter = registryDeliveryAdapter(f.delivery)
+      const claim = adapter.claim
+      adapter.claim = async (protocol, work) => {
+        const value = await claim(protocol, work)
+        entered.resolve()
+        await gate.promise
+        return value
+      }
+      f.delivery.activate()
+      f.delivery.executor.request('chat', () => [])
+      held = entered.promise
+    } else if (kind === 'started') {
+      await f.plant([f.record])
+      held = handlerCompletionForEntry(f).transact([f.debt.id], async () => {
+        entered.resolve()
+        await gate.promise
+      })
+    } else
+      held = withRegistryProtocolClaim({
+        ...f,
+        protocol: 'chat',
+        work: async () => {
+          entered.resolve()
+          await gate.promise
+        },
+      })
+    await entered.promise
+    f.controller.abort(new Error('terminal'))
+    const newRead = vi.fn()
+    const capability = {
+      ...f.capability,
+      failureSignal: new AbortController().signal,
+      read: f.fixture.entry().read,
+    }
+    const read = capability.read
+    capability.read = (groupID, work) => {
+      newRead()
+      return read(groupID, work)
+    }
+    let ready = false
+    const replacement = replaceRegistryDeliveryForEntry({
+      ...f,
+      capability,
+      expected: f.delivery,
+    }).then((value) => {
+      ready = true
+      return value
+    })
+    try {
+      await assertReplacementHeld(newRead, () => ready)
+    } finally {
+      gate.resolve()
+    }
+    await held.catch(() => {})
+    await replacement
+    expect(newRead).toHaveBeenCalled()
+    expect(ready).toBe(true)
+  },
+)
+
+test('failed projection attachment unsubscribes and revokes before returning the error', async () => {
+  const f = await setup()
+  const p = projection(f)
+  const unsubscribe = vi.fn()
+  p.source.subscribeFinishChanges = () => unsubscribe
+  p.source.coverage.capture = () => {
+    throw new Error('capture failed')
+  }
+  expect(() => f.delivery.attachProjection(p.source)).toThrow('capture failed')
+  expect(unsubscribe).toHaveBeenCalledOnce()
+  expect(p.source.revoke).toHaveBeenCalledOnce()
+  p.source.coverage.capture = vi.fn(() => [])
+  await f.done()
+  await f.cursor('005')
+  await registryDeliveryAdapter(f.delivery).finish(f.debt)
+  expect(p.source.coverage.capture).not.toHaveBeenCalled()
+})
+
+test('legacy detach cannot remove the same source reattached after replacement', async () => {
+  const f = await setup()
+  const source = {
+    prepare: vi.fn(async () => ({ remaining: 0 })),
+    handoff: async () => {},
+    completed: async () => {},
+    deliver: async () => {},
+  }
+  const detach = f.legacy.attach(f.context, source)
+  f.controller.abort(new Error('terminal'))
+  await replaceRegistryDeliveryForEntry({
+    ...f,
+    expected: f.delivery,
+    capability: { ...f.capability, failureSignal: new AbortController().signal },
+  })
+  const fresh = openedDeliveryBinding(f.pending)
+  if (!fresh) throw new Error('Missing binding')
+  const clean = fresh.attach(f.context, source)
+  detach()
+  detach()
+  await prepareStoredOpened(f.binding, f.key)
+  expect(source.prepare).toHaveBeenCalledOnce()
+  clean()
+})
+
+test('a resolved missing-row completion does not itself publish a delivery proof', async () => {
+  const f = await setup()
+  f.delivery.activate()
+  f.delivery.owner.register(f.record)
+  f.delivery.setDispatcher(async () => {})
+  const proof = vi.spyOn(f.delivery.owner, 'completionCommitted')
+  await registryDeliveryAdapter(f.delivery).deliver(f.record)
+  expect(proof).not.toHaveBeenCalled()
+})
+
+test('a proven legacy completion survives service failure and still notifies its own registration', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  const source = orderedCoverage([f.record])
+  const committed = vi.spyOn(source.source, 'committed')
+  bindAppCompletionCoverage(handlerCompletionForEntry(f), source.source)
+  const run = f.capability.run
+  f.capability.run = async (request, prepare, work, effects) => {
+    const result = await run(request, prepare, work, effects)
+    f.controller.abort(new Error('late terminal'))
+    return result
+  }
+  await expect(handlerCompletionForEntry(f).complete([f.debt.id])).resolves.toBeUndefined()
+  expect(committed).toHaveBeenCalledOnce()
+  expect(f.delivery.owner.isFailed()).toBe(true)
+})
+
+test('replacement retains dispatch obligations after a proven removal races service failure', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  await f.cursor('001')
+  f.delivery.activate()
+  const p = projection(f)
+  p.publish([f.coverage])
+  f.delivery.attachProjection(p.source)
+  f.delivery.owner.register(f.record)
+  f.delivery.setDispatcher(async () => {
+    p.publish([])
+    await handlerCompletionForEntry(f).complete([f.debt.id])
+  })
+  const run = f.capability.run
+  f.capability.run = async (request, prepare, work, effects) => {
+    const value = await run(request, prepare, work, effects)
+    f.controller.abort(new Error('failed after commit'))
+    return value
+  }
+  await registryDeliveryAdapter(f.delivery)
+    .deliver(f.record)
+    .catch(() => {})
+  expect(await f.pending.list()).toEqual([])
+  const replacement = await replaceRegistryDeliveryForEntry({
+    ...f,
+    expected: f.delivery,
+    capability: { ...f.fixture.entry(), failureSignal: new AbortController().signal },
+  })
+  expect(replacement.owner.finishDebt(f.debt.id)?.coverage.map((c) => c.through)).toContain('005')
+  expect(replacement.owner.status(f.debt.id)?.lifecycle).toMatchObject({
+    kind: 'active',
+    phase: 'finishing',
+  })
+})
+
+test('reconstruction bounds prefix work and version retries under the batch budget', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('001')
+  bindGroupBatchOptions(entryClockOwner(f.capability), {
+    maxBatchFrames: 3,
+    maxBatchWorkMs: 60_000,
+  })
+  let turns = 0
+  let reads = 0
+  const read = f.capability.read
+  f.capability.read = async (groupID, work) => {
+    turns++
+    const value = await read(groupID, (r) =>
+      work({
+        ...r,
+        appFrame: async (...args) => {
+          reads++
+          if (reads > 9) throw new Error('unbounded reconstruction reads')
+          return r.appFrame(...args)
+        },
+      }),
+    )
+    await f.cursor('001')
+    return value
+  }
+  const result = await reconstructFinishCoverage({
+    ...f,
+    captures: Array.from({ length: 100 }, () => f.coverage),
+    current: () => true,
+  })
+  expect(result).toMatchObject({ kind: 'deferred' })
+  expect(reads).toBeLessThanOrEqual(9)
+  expect(turns).toBe(3)
+})
+
+test('closed facade graphs are collectible and the weak slot prunes to its live facade count', async () => {
+  const collect = global.gc
+  expect(collect).toBeTypeOf('function')
+  if (!collect) throw new Error('Facade ownership test requires --expose-gc')
+  const f = await setup()
+  function closedFacade() {
+    const pending = {
+      ...createPendingDrainDouble(),
+      list: async () => [],
+      complete: async () => {},
+    }
+    bindRegistryOpenedDelivery({ ...f, pending })
+    return new WeakRef(pending)
+  }
+  const references = Array.from({ length: 20 }, closedFacade)
+  for (let attempt = 0; attempt < 100; attempt++) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    collect()
+    if (references.every((reference) => reference.deref() === undefined)) break
+  }
+  expect(references.every((reference) => reference.deref() === undefined)).toBe(true)
+  expect(liveRegistryOpenedFacades(f.binding, f.key)).toEqual([f.pending])
+  expect(registryDeliverySlot(f.binding, f.key).facades.size).toBe(1)
+})
+
+test('snapshot retries are capped when durable versions keep moving', async () => {
+  const f = await setup()
+  const read = f.capability.read
+  let calls = 0
+  f.capability.read = async (groupID, work) => {
+    if (++calls > 3) throw new Error('unbounded snapshot reads')
+    const result = await read(groupID, work)
+    await f.cursor('001')
+    return result
+  }
+  await expect(registryDeliveryAdapter(f.delivery).snapshot('chat', [], 0)).rejects.toThrow(
+    'snapshot moved repeatedly',
+  )
+  expect(calls).toBe(3)
+})
+
+test('a reconstruction turn yields only a budgeted terminal prefix', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('001')
+  bindGroupBatchOptions(entryClockOwner(f.capability), {
+    maxBatchFrames: 3,
+    maxBatchWorkMs: 60_000,
+  })
+  const prefix = Array.from({ length: 100 }, (_, index) => ({
+    state: 'completed' as const,
+    frame: {
+      ...f.record.frame,
+      id: `record-${index}`,
+      position: String(index + 2).padStart(3, '0'),
+    },
+  }))
+  const coverage = { ...f.coverage, through: '101', prefix }
+  const result = await reconstructFinishCoverage({
+    ...f,
+    debt: { ...f.debt, coverage: [coverage] },
+    captures: [coverage],
+    current: () => true,
+  })
+  expect(result).toMatchObject({ kind: 'ready', coverage: [{ through: '003' }] })
+  if (result.kind !== 'ready') throw new Error('Missing bounded prefix')
+  expect(result.coverage[0]?.prefix).toHaveLength(2)
+})
+
+test('replacement discharges debt already satisfied by a proven durable cursor', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('005')
+  f.delivery.activate()
+  f.delivery.committed(
+    { key: f.key, ids: [f.debt.id], writeVersion: f.capability.writeVersion(f.key.groupID) },
+    [f.debt],
+  )
+  f.controller.abort(new Error('terminal'))
+  const replacement = await replaceRegistryDeliveryForEntry({
+    ...f,
+    expected: f.delivery,
+    capability: { ...f.fixture.entry(), failureSignal: new AbortController().signal },
+  })
+  expect(replacement.owner.finishDebt(f.debt.id)).toBeNull()
+  expect(replacement.owner.activeIDs('chat')).toEqual([])
+})
+
+test('projection doubles refuse foreign generations, cursors and keys and stay revoked', async () => {
+  const f = await setup()
+  const p = projection(f)
+  p.publish([f.coverage])
+  expect(p.source.coverage.current(f.coverage)).toBe(true)
+  expect(p.source.coverage.current({ ...f.coverage, generation: 44 })).toBe(false)
+  expect(p.source.coverage.current({ ...f.coverage, previous: '002' })).toBe(false)
+  expect(p.source.coverage.current({ ...f.coverage, key: { ...f.key, incarnation: 2 } })).toBe(
+    false,
+  )
+  p.source.revoke()
+  p.publish([f.coverage])
+  expect(p.source.coverage.current(f.coverage)).toBe(false)
+})
+
+test('replacement keeps an uncompleted durable row pending for a fresh dispatch', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  f.delivery.activate()
+  f.delivery.owner.register(f.record)
+  f.controller.abort(new Error('terminal'))
+  const replacement = await replaceRegistryDeliveryForEntry({
+    ...f,
+    expected: f.delivery,
+    capability: { ...f.fixture.entry(), failureSignal: new AbortController().signal },
+  })
+  expect(replacement.owner.status(f.debt.id)?.lifecycle).toMatchObject({
+    kind: 'active',
+    phase: 'pending',
+  })
+  expect(replacement.owner.finishDebt(f.debt.id)).toBeNull()
+})
+
+test('replacement refuses an absent record whose durable done receipt names another occurrence', async () => {
+  const f = await setup()
+  f.delivery.owner.register(f.record)
+  f.controller.abort(new Error('terminal'))
+  const capability = { ...f.fixture.entry(), failureSignal: new AbortController().signal }
+  const read = capability.read
+  capability.read = (groupID, work) =>
+    read(groupID, (reads) =>
+      work({
+        ...reads,
+        appFrameDone: async () => ({ frameID: 'foreign', topicID: 'chat', position: '005' }),
+      }),
+    )
+  await expect(
+    replaceRegistryDeliveryForEntry({ ...f, expected: f.delivery, capability }),
+  ).rejects.toThrow('receipt identity mismatch')
+  expect(registryDeliveryForEntry({ ...f, capability })).toBe(f.delivery)
+})
+
+test.each(['finish', 'snapshot'] as const)(
+  'queued %s reads cancel before provider admission when the captured signal aborts',
+  async (kind) => {
+    const f = await setup()
+    await f.done()
+    await f.cursor('001')
+    const scheduler = groupBatchFor(f.binding, f.key.groupID)
+    const entered = defer<void>()
+    const gate = defer<void>()
+    const control = scheduler.schedule({
+      source: 'held-control-root',
+      kind: 'control',
+      run: async () => {
+        entered.resolve()
+        await gate.promise
+      },
+    })
+    await entered.promise
+    const read = vi.spyOn(f.capability, 'read')
+    const scheduled = vi.spyOn(scheduler, 'schedule')
+    const adapter = registryDeliveryAdapter(f.delivery)
+    let settled = false
+    let outcome: unknown
+    const work = (
+      kind === 'finish' ? adapter.finish(f.debt) : adapter.snapshot('chat', [], 0)
+    ).then(
+      (value) => {
+        settled = true
+        outcome = value
+      },
+      (error: unknown) => {
+        settled = true
+        outcome = error
+      },
+    )
+    expect(scheduled).toHaveBeenCalledOnce()
+    const failure = new Error('captured generation cancelled')
+    f.controller.abort(failure)
+    try {
+      await vi.waitFor(() =>
+        expect(settled, 'queued reads must withdraw while the control root remains held').toBe(
+          true,
+        ),
+      )
+    } finally {
+      gate.resolve()
+    }
+    await control
+    await work
+    expect(outcome).toBe(failure)
+    expect(read).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['finish', 'snapshot'] as const)(
+  'queued %s reads recheck terminal generation health before calling the provider',
+  async (kind) => {
+    const f = await setup()
+    await f.done()
+    await f.cursor('001')
+    const scheduler = groupBatchFor(f.binding, f.key.groupID)
+    const entered = defer<void>()
+    const gate = defer<void>()
+    const control = scheduler.schedule({
+      source: 'held-control-root',
+      kind: 'control',
+      run: async () => {
+        entered.resolve()
+        await gate.promise
+      },
+    })
+    await entered.promise
+    const read = vi.spyOn(f.capability, 'read')
+    const scheduled = vi.spyOn(scheduler, 'schedule')
+    const adapter = registryDeliveryAdapter(f.delivery)
+    const work = (
+      kind === 'finish' ? adapter.finish(f.debt) : adapter.snapshot('chat', [], 0)
+    ).catch((error: unknown) => error)
+    expect(scheduled).toHaveBeenCalledOnce()
+    f.delivery.owner.fail(new Error('terminal generation'))
+    expect(f.controller.signal.aborted).toBe(false)
+    gate.resolve()
+    await control
+    expect(await work).toBeInstanceOf(DeliveryGenerationRetiredError)
+    expect(read).not.toHaveBeenCalled()
+  },
+)
+
+test.each(['satisfied', 'ready'] as const)(
+  'a one-frame reconstruction budget can establish %s for its own occurrence',
+  async (kind) => {
+    const f = await setup()
+    await f.done()
+    await f.cursor(kind === 'satisfied' ? '005' : '001')
+    bindGroupBatchOptions(entryClockOwner(f.capability), {
+      maxBatchFrames: 1,
+      maxBatchWorkMs: 60_000,
+    })
+    expect(
+      await reconstructFinishCoverage({ ...f, captures: [f.coverage], current: () => true }),
+    ).toMatchObject({ kind })
+  },
+)
+
+test('finishing acknowledges its completed record without acknowledging a captured pending successor', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('005')
+  const successor = { ...f.record, frame: { ...f.record.frame, id: 'seven', position: '007' } }
+  await f.plant([successor])
+  const p = projection(f)
+  p.publish([
+    {
+      ...f.coverage,
+      through: '007',
+      prefix: [...f.coverage.prefix, { frame: successor.frame, state: 'pending' }],
+    },
+  ])
+  const detach = f.delivery.attachProjection(p.source)
+  expect(await registryDeliveryAdapter(f.delivery).finish(f.debt)).toEqual({ kind: 'settled' })
+  expect(p.source.committed).toHaveBeenCalledExactlyOnceWith(['five'])
+  expect((await f.pending.list()).map((record) => record.frame.id)).toEqual(['seven'])
+  await detach()
 })

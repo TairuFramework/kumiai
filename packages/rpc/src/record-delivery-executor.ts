@@ -198,7 +198,12 @@ export function createDeliveryExecutor(params: {
     let delay = retry.finishInitialMs
     while (open()) {
       const token = owner.beginFinish(entry.id)
-      if (token === null) return
+      if (token === null) {
+        const current = owner.status(entry.id)?.lifecycle
+        if (!owner.isFailed() && current?.kind === 'active' && current.phase === 'finishing')
+          owner.fail(new Error('Finishing admission is already owned within the protocol claim'))
+        return
+      }
       admit(task, entry.id)
       const finishDebt = owner.finishDebt(entry.id)
       if (finishDebt === null) return
