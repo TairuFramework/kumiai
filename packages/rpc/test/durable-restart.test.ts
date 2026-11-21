@@ -471,7 +471,7 @@ describe('durable pending restoration', () => {
         payload: payload('saved'),
         senderDID: 'alice',
       },
-      { groupID: 'group', incarnation: 1 },
+      { groupID: 'memory-group', incarnation: 1 },
       'chat/posted',
       1,
     )

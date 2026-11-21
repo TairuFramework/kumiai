@@ -114,7 +114,7 @@ import {
   SendNotAdmissibleError,
 } from './errors.js'
 import { assertFrameFits } from './frame-size.js'
-import type { GroupTransaction } from './handler-completion.js'
+import type { GroupTransaction, HandlerCompletion } from './handler-completion.js'
 import { adaptBusHandlers, type BusHandlerMaps } from './handlers.js'
 import {
   decodeHandshakeFrame,
@@ -469,7 +469,9 @@ export function createGroupPeerWithControlWalk<
   const initialised = defer<void>()
   let initialisationComplete = false
   const openOnceInventory = createOpenOnceInventory()
-  const completion = input.completion
+  const openedBinding = openedDeliveryBinding(input.crypto.pending)
+  const completion =
+    (openedBinding?.completion as HandlerCompletion<TTx> | undefined) ?? input.completion
   const originalBatch = appBatch(input.crypto)
   const batch = originalBatch === undefined ? undefined : sourcePort(originalBatch)
   const originalControlBinding = input.mls == null ? undefined : controlBatch(input.mls)
@@ -483,8 +485,13 @@ export function createGroupPeerWithControlWalk<
             return originalControlBinding.run({ ...work, signal: terminalControlSignal() })
           },
         }
-  const openedBinding = openedDeliveryBinding(input.crypto.pending)
-  for (const key of [openedBinding?.key, batch?.key, controlBinding?.key, input.control?.key]) {
+  for (const key of [
+    input.completion.key,
+    openedBinding?.key,
+    batch?.key,
+    controlBinding?.key,
+    input.control?.key,
+  ]) {
     if (
       key !== undefined &&
       (key.groupID !== completion.key.groupID || key.incarnation !== completion.key.incarnation)
@@ -834,6 +841,25 @@ export function createGroupPeerWithControlWalk<
           owner: openedScope.owner,
           suppress: input.suppress,
         })
+  // Plaintext storage outlives source admission; bound reads stay on this captured generation.
+  const deliveryPending =
+    openedPending === undefined
+      ? undefined
+      : new Proxy(openedPending, {
+          get(target, field, receiver) {
+            if (openedBinding && field === 'list') return openedBinding.list
+            if (openedBinding && field === 'complete') return openedBinding.complete
+            return Reflect.get(target, field, receiver)
+          },
+        })
+  const laneCrypto =
+    deliveryPending === undefined
+      ? crypto
+      : new Proxy(crypto, {
+          get(target, field, receiver) {
+            return field === 'pending' ? deliveryPending : Reflect.get(target, field, receiver)
+          },
+        })
   const deliveryWalk = createDeliveryWalk()
   const appLane = createAppLane({
     skipOwnFrames: !suspendControl,
@@ -848,15 +874,15 @@ export function createGroupPeerWithControlWalk<
         : 'open'
     },
     mux,
-    crypto,
+    crypto: laneCrypto,
     localDID,
     protocols,
     eventHandlers: appEventHandlers,
     completion,
     batch,
     openedHandler,
-    claimOpened:
-      openedBinding === undefined ? undefined : (record, fn) => openedBinding.claim(record, fn),
+    deliveryOwner: openedBinding?.delivery?.owner,
+    deliveryExecutor: openedBinding?.delivery?.executor,
     openedFailureSignal: openedBinding?.failureSignal,
     retentionSeconds: appLogRetentionSeconds,
     anchor: () => anchor,
@@ -1040,10 +1066,16 @@ export function createGroupPeerWithControlWalk<
           prepare: () => prepareOpenedDrain(),
           handoff: () => appLane.handoffOpened(),
           completed: (id) => appLane.acknowledgeOpened(id),
-          stalled: appLane.deliveryStalled,
-          resumed: appLane.deliveryResumed,
+          coverage: appLane.completionCoverage,
+          subscribeFinishChanges: appLane.subscribeFinishChanges,
+          joinStarted: async () => {
+            await appLane.idle()
+          },
+          revoke: () => {},
+          eligible: appLane.eligible,
+          owns: appLane.owns,
           canDeliver: () => !disposed,
-          handler: openedHandler,
+          handler: { ...openedHandler, deliver: appLane.deliverSaved },
         })
   let pendingRestored = false
   let openedDrain: Promise<void> | undefined

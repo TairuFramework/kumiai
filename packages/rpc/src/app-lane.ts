@@ -3,13 +3,17 @@ import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { defer, getRetryDelay } from '@sozai/async'
+import { getRetryDelay } from '@sozai/async'
 import { fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type { Anchor } from './anchor.js'
 import { decodeAppAAD, encodeAppAAD } from './app-aad.js'
 import type { AppBatchBinding } from './app-batch.js'
-import { type AppCompletionCoverage, bindAppCompletionCoverage } from './app-completion-coverage.js'
+import {
+  type AppCompletionCoverage,
+  type AppCompletionCoverageSource,
+  bindAppCompletionCoverage,
+} from './app-completion-coverage.js'
 import type { AppCursorStore, AppWindowPruned } from './app-cursor.js'
 import { decodeAppEventPlaintext, RETAINED_EPOCHS_MAX } from './app-frame.js'
 import { createMonotoneClock } from './clock.js'
@@ -40,8 +44,15 @@ import type { GroupTransaction, HandlerCompletion } from './handler-completion.j
 import { type BusHandlerMaps, groupHandlerMetadata } from './handlers.js'
 import { notifyHost } from './host-notice.js'
 import { APP_OUTSTANDING_FETCHES_MAX, AppFetchBusyError, type HubMux } from './hub-mux.js'
+import { createLocalDeliveryAdapter } from './local-delivery-adapter.js'
 import { normaliseOpenedAppHandler, type OpenedAppHandler } from './opened-delivery.js'
 import { retentionOf } from './protocol.js'
+import {
+  createDeliveryExecutor,
+  createFinishChanges,
+  type DeliveryExecutor,
+} from './record-delivery-executor.js'
+import { createRecordDeliveryOwner, type RecordDeliveryOwner } from './record-delivery-owner.js'
 import { protocolTopic } from './topic.js'
 
 export { APP_OUTSTANDING_FETCHES_MAX } from './hub-mux.js'
@@ -139,6 +150,8 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
    * same door.
    */
   eventHandlers: Map<string, BusHandlerMaps['events']>
+  deliveryOwner?: RecordDeliveryOwner
+  deliveryExecutor?: DeliveryExecutor
   claimOpened?: (record: PendingAppFrame, fn: () => Promise<void>) => Promise<boolean>
   openedFailureSignal?: AbortSignal
   /** App-log retention the hub is asked to hold on every topic this lane pulls, in seconds. */
@@ -147,7 +160,7 @@ export type AppLaneParams<TTx extends GroupTransaction = GroupTransaction> = {
   onAppWindowPruned?: ((event: AppWindowPruned) => void | Promise<void>) | undefined
   onAppDeliveryStalled?: ((event: AppDeliveryStalled) => void) | undefined
   onAppDeliveryResumed?: ((event: AppDeliveryResumed) => void) | undefined
-  /** Queue worker starts outside the caller's synchronous frame; direct lanes start immediately. */
+  /** Queue live intake outside the caller's frame; preparation drives selected turns directly. */
   scheduleDelivery?: ((start: () => void) => void) | undefined
   /** Run autonomous drains outside the caller's commit queue. */
   scheduleDrain?: (drain: () => Promise<void>) => Promise<void>
@@ -192,6 +205,13 @@ export type RetentionDrainLane = {
 }
 
 export type AppLane = {
+  deliveryOwner: RecordDeliveryOwner
+  deliveryExecutor: DeliveryExecutor
+  completionCoverage: AppCompletionCoverageSource
+  subscribeFinishChanges(listener: () => void): () => void
+  deliverSaved(record: PendingAppFrame): Promise<void>
+  owns(record: PendingAppFrame): boolean
+  eligible(record: PendingAppFrame): boolean
   retentionDrain(): RetentionDrainLane
   deliveryWalk: () => DeliveryWalk
   /** Saved segments outside the active anchor window, including records awaiting completion. */
@@ -226,8 +246,6 @@ export type AppLane = {
   prepareOpenedDrain: () => Promise<{ remaining: number }>
   handoffOpened: () => Promise<void>
   acknowledgeOpened: (id: string) => Promise<void>
-  deliveryStalled: (record: PendingAppFrame, error: unknown) => void
-  deliveryResumed: (record: PendingAppFrame) => void
   /** Stop admitting cursor work from cold completion notices. */
   releaseOpened: () => void
   /** Stop queued retries and prevent new handler calls. */
@@ -327,16 +345,15 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const deliveryWalk = params.deliveryWalk
   let segmentGeneration = 0
   let openCancellation = new AbortController()
-  let stagedVersion = 0
   const pendingRecords: Array<PendingAppFrame> = []
   const restoredIDs = new Set<string>()
   const fixedWalkExemptIDs = new Set<string>()
   const pendingByID = new Map<string, PendingAppFrame>()
   const pendingByTopic = new Map<string, Set<PendingAppFrame>>()
   const addPendingRecord = (record: PendingAppFrame): void => {
+    deliveryOwner.register(record)
     pendingByID.set(record.frame.id, record)
     pendingRecords.push(record)
-    stagedVersion++
     let records = pendingByTopic.get(record.frame.topicID)
     if (records === undefined) {
       records = new Set()
@@ -352,7 +369,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (pending !== undefined) records?.delete(pending)
       if (records?.size === 0) pendingByTopic.delete(record.frame.topicID)
     }
-    if (pendingByID.delete(record.frame.id)) deliveryResumed(record)
+    pendingByID.delete(record.frame.id)
     restoredIDs.delete(record.frame.id)
     fixedWalkExemptIDs.delete(record.frame.id)
   }
@@ -371,14 +388,22 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const finishingRecords = new Set<Promise<void>>()
   const deliveringRecords = new Set<Promise<unknown>>()
   let openedFailure: unknown
-  const deliveryErrors = new Map<string, { error: unknown }>()
-  const deliveryError = () => openedFailure ?? deliveryErrors.values().next().value?.error
+  const deliveryOwner = params.deliveryOwner ?? createRecordDeliveryOwner(params.groupKey)
+  const finishChanges = createFinishChanges(0)
+  const finishListeners = new Set<() => void>()
+  const pendingOwnerNotices: Array<() => void> = []
+  const publishFinishChanges = () => {
+    finishChanges.changed()
+    for (const listener of [...finishListeners]) listener()
+  }
+  const deliveryError = () => deliveryOwner.failure()
   let deliveryHandedOff = false
   let openedReleased = false
   const openedWaiters = new Set<{ resolve(): void; reject(error: unknown): void }>()
   const notifyOpened = (): void => {
+    if (openedWaiters.size === 0) return
     if (
-      deliveryError() === undefined &&
+      deliveryError() == null &&
       (openedFrameIDs.size !== 0 ||
         pendingRecords.length !== 0 ||
         deliveringRecords.size !== 0 ||
@@ -386,7 +411,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     )
       return
     for (const waiter of openedWaiters) {
-      if (deliveryError() !== undefined) waiter.reject(deliveryError())
+      if (deliveryError() != null) waiter.reject(deliveryError()?.error)
       else waiter.resolve()
     }
     openedWaiters.clear()
@@ -494,27 +519,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     blockingFrames.set(key, event)
     notifyAppHost(onAppDeliveryStalled, { ...event, error })
   }
-  const deliveryStalled = (record: PendingAppFrame, error: unknown): void => {
-    const previous = deliveryErrors.get(record.frame.id)
-    deliveryErrors.set(record.frame.id, { error })
-    if (previous !== undefined && previous.error !== error)
-      blockingFrames.delete(
-        blockingKey(record.frame.topicID, record.frame.position, record.frame.id),
-      )
-    reportBlocked(
-      record.frame.protocol,
-      record.frame.topicID,
-      record.frame.position,
-      record.frame.id,
-      error instanceof Error ? error : new Error('App delivery failed', { cause: error }),
-      'delivery-failed',
-    )
-    notifyOpened()
-  }
-  const deliveryResumed = (record: PendingAppFrame): void => {
-    deliveryErrors.delete(record.frame.id)
-    resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
-  }
   const reportUnknown = (record: PendingAppFrame): void => {
     if (
       disposed ||
@@ -537,34 +541,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       ...event,
       error: new Error(`unknown app protocol: ${record.frame.protocol}`),
     })
-  }
-  const workers = new Map<
-    string,
-    {
-      running: boolean
-      failed: boolean
-      requested: boolean
-      retryNow: boolean
-      backoff: number
-      delayed: boolean
-      timer?: ReturnType<typeof setTimeout>
-    }
-  >()
-
-  const deliveryWorker = (name: string) => {
-    let worker = workers.get(name)
-    if (worker === undefined) {
-      worker = {
-        running: false,
-        failed: false,
-        requested: false,
-        retryNow: false,
-        backoff: 1000,
-        delayed: false,
-      }
-      workers.set(name, worker)
-    }
-    return worker
   }
 
   /** Read positions per topic. See {@link AppCursor}. */
@@ -639,9 +615,12 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           prefix,
         })
     }
+    const before = JSON.stringify([...coverage.values()])
     coverage = next
+    if (before !== JSON.stringify([...next.values()])) publishFinishChanges()
   }
-  let coverageBinding = bindAppCompletionCoverage(params.completion, {
+  let projectionActive = true
+  const completionCoverage: AppCompletionCoverageSource = {
     // Completion may own the group gate. Capture must never wait for the app mutex.
     capture: () =>
       [...coverage.values()].map((item) => ({
@@ -653,10 +632,32 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         })),
       })),
     current: (item) =>
+      projectionActive &&
       !openedReleased &&
       item.generation === segmentGeneration &&
       coverage.get(item.topicID)?.previous === item.previous,
     committed: (ids, consumed) => {
+      if (params.deliveryOwner === undefined) {
+        const debts = ids.flatMap((id) => {
+          const record = deliveryOwner.record(id)
+          return record
+            ? [
+                {
+                  key: params.groupKey,
+                  id,
+                  topicID: record.frame.topicID,
+                  record,
+                  coverage: [],
+                  sourceGeneration: null,
+                },
+              ]
+            : []
+        })
+        deliveryOwner.completionCommitted(
+          { key: params.groupKey, ids, writeVersion: deliveryOwner.version() },
+          debts,
+        )
+      }
       const completed = new Set(ids)
       // A held occurrence can hide completed successors from cursor coverage.
       for (const frames of segment.values()) {
@@ -677,6 +678,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
             ),
           })
       }
+      publishFinishChanges()
       void runAppLane(async () => {
         for (const record of [...pendingRecords]) {
           if (!completed.has(record.frame.id) && !completedIDs.has(record.frame.id)) continue
@@ -685,9 +687,14 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           resumeUnknown(record)
         }
         notifyOpened()
+        if (params.deliveryOwner === undefined) deliveryExecutor.retryNow()
       })
     },
-  })
+  }
+  let coverageBinding =
+    params.deliveryOwner === undefined
+      ? bindAppCompletionCoverage(params.completion, completionCoverage)
+      : undefined
 
   /**
    * The app lane's own mutex: everything that reads or writes {@link segment} and {@link cursors}
@@ -708,6 +715,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         return await fn()
       } finally {
         refreshCoverage()
+        if (!disposed && groupID() !== undefined)
+          for (const notify of pendingOwnerNotices.splice(0)) notify()
         // State and cursor writes settle before observers can re-enter this lane.
         // A reentrant reset can append more notices to this batch.
         for (let index = 0; index < notices.length; index++) notices[index]?.()
@@ -864,6 +873,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     registerDeliverySegments()
     const id = frameID(message.topicID, message.payload)
     if (
+      deliveryOwner.isSettled(id) ||
       openedFrameIDs.has(id) ||
       pendingByID.has(id) ||
       completedIDs.has(id) ||
@@ -1175,7 +1185,12 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
 
   // Unregistered adapters own durable proof. This prefix is deliberately volatile.
   const advanceCursor = (topicID: string, frames: Array<AppFrame>): void => {
-    if (coverageBinding !== undefined || segment.get(topicID) !== frames) return
+    if (
+      params.deliveryOwner !== undefined ||
+      coverageBinding !== undefined ||
+      segment.get(topicID) !== frames
+    )
+      return
     const cursor = cursors.get(topicID)
     if (cursor == null) return
     let passed = 0
@@ -1235,6 +1250,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (buffered !== undefined) completedIDs.add(record.frame.id)
       removePendingRecord(record)
       resumeUnknown(record)
+      resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
       if (buffered?.sealed.state === 'pending' && buffered.sealed.id === record.frame.id)
         buffered.sealed = { state: 'done' }
       const frames = segment.get(record.frame.topicID)
@@ -1242,204 +1258,288 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       notifyOpened()
     })
     if (advance) await coverageBinding?.advance()
-    deliveryResumed(record)
     await runAppLane(async () => {
       if (!disposed && !deliveryHandedOff && !openedOnly) expireTopics()
       notifyOpened()
     })
   }
 
-  const deliverRecord = async (
-    record: PendingAppFrame,
-    version: number | undefined,
-  ): Promise<boolean> => {
-    let admitted = false
-    const invoke = async () => {
-      // Claims can wait behind another owner's handler. Revalidate in its synchronous callback.
-      if (
-        !plaintextOnly &&
-        version !== deliveryWalk.version() &&
-        (blockedByEarlierSealed(record) || orderedRecords(record.frame.protocol)[0] !== record)
-      )
-        return
-      admitted = true
-      if (openedHandler === undefined) throw new TypeError('Opened handler required')
-      await openedHandler.deliver(record)
-      let delay = 100
-      for (;;) {
-        if (params.openedFailureSignal?.aborted) throw params.openedFailureSignal.reason
-        const finishing = finishRecord(record)
-        finishingRecords.add(finishing)
-        try {
-          await finishing
-          return
-        } catch (error) {
-          if (params.openedFailureSignal?.aborted) throw params.openedFailureSignal.reason
-          deliveryStalled(record, error)
-          // Completion already removed the durable row. Keep this claim until its
-          // remaining cursor/coverage work succeeds, including on the live lane.
-          await new Promise<void>((resolve, reject) => {
-            const signal = params.openedFailureSignal
-            const abort = () => {
-              clearTimeout(timer)
-              signal?.removeEventListener('abort', abort)
-              reject(signal?.reason)
-            }
-            const timer = setTimeout(() => {
-              signal?.removeEventListener('abort', abort)
-              resolve()
-            }, delay)
-            signal?.addEventListener('abort', abort, { once: true })
-          })
-          delay = getRetryDelay(
-            {
-              maxAttempts: 1,
-              backoff: { initialMs: delay, multiplier: 2, maxMs: 15000, jitter: false },
-            },
-            2,
-          )
-        } finally {
-          finishingRecords.delete(finishing)
-        }
-      }
+  const localAdapter =
+    crypto.pending === undefined
+      ? undefined
+      : createLocalDeliveryAdapter({
+          key: params.groupKey,
+          pending: crypto.pending,
+          completion: params.completion,
+          deliver: (record) => deliverSaved(record),
+          completedByDeliver: true,
+          isActive: () => !disposed,
+          claim:
+            params.claimOpened === undefined
+              ? undefined
+              : async (protocol, work) => {
+                  const record = orderedRecords(protocol)[0]
+                  if (!record) return work()
+                  let result: Awaited<ReturnType<typeof work>> | undefined
+                  let invoked = false
+                  await params.claimOpened?.(record, async () => {
+                    invoked = true
+                    result = await work()
+                  })
+                  if (!invoked) {
+                    if (
+                      (await crypto.pending?.list())?.some(
+                        (saved) => saved.frame.id === record.frame.id,
+                      )
+                    )
+                      throw new Error('Claim refused while record remains pending')
+                    return work()
+                  }
+                  return result as Awaited<ReturnType<typeof work>>
+                },
+          finish: async (debt) => {
+            await finishRecord(debt.record)
+            return { kind: 'settled' }
+          },
+          finishChanges,
+          writeVersion: () => deliveryOwner.version(),
+          failureSignal: params.openedFailureSignal,
+        })
+  const deliveryExecutor =
+    params.deliveryExecutor ??
+    createDeliveryExecutor({
+      owner: deliveryOwner,
+      adapter: localAdapter ?? {
+        snapshot: async (protocol, _known, read) => ({
+          protocol,
+          read,
+          writeVersion: read,
+          pending: [],
+          absent: [],
+        }),
+        claim: async (_protocol, work) => work(),
+        deliver: async () => {},
+        finish: async () => ({ kind: 'settled' }),
+        finishRevision: finishChanges.current,
+        waitForFinishChange: finishChanges.wait,
+      },
+      now,
+      retry: {
+        dispatchInitialMs: 1000,
+        dispatchMaxMs: 60_000,
+        finishInitialMs: 100,
+        finishMaxMs: 15_000,
+      },
+    })
+  const owns = (record: PendingAppFrame) =>
+    pendingByID.has(record.frame.id) || openedFrameIDs.has(record.frame.id)
+  const admissions = new Map<string, { version: number; ids: Set<string> }>()
+  const eligible = (record: PendingAppFrame) =>
+    !disposed &&
+    protocols[record.frame.protocol] !== undefined &&
+    owns(record) &&
+    (deliveryHandedOff ||
+      plaintextOnly ||
+      (admissions.get(record.frame.protocol)?.ids.has(record.frame.id) === true &&
+        !blockedByEarlierSealed(record) &&
+        (admissions.get(record.frame.protocol)?.version === deliveryWalk.version() ||
+          orderedRecords(record.frame.protocol)[0]?.frame.id === record.frame.id)))
+  const deliverSaved = (record: PendingAppFrame): Promise<void> => {
+    if (!openedHandler) return Promise.reject(new TypeError('Opened handler required'))
+    // Track source-body ownership before executor/claim wrappers: cleanup observes body exit,
+    // independent of the number of await layers around protocol-claim release.
+    let owned: Promise<void>
+    try {
+      owned = openedHandler.deliver(record)
+    } catch (error) {
+      owned = Promise.reject(error)
     }
-    if (params.claimOpened === undefined) await invoke()
-    else if (!(await params.claimOpened(record, invoke))) {
-      await finishRecord(record)
-      return true
-    }
-    return admitted
-  }
-
-  const deliveringProtocols = new Set<string>()
-  const dispatchRecord = (
-    record: PendingAppFrame,
-    version: number | undefined,
-  ): Promise<boolean> => {
-    const name = record.frame.protocol
-    if (
-      openedFailure !== undefined ||
-      deliveringProtocols.has(name) ||
-      pendingByID.get(record.frame.id) !== record
-    )
-      return Promise.resolve(false)
-    const delivery = deliverRecord(record, version)
-    deliveringProtocols.add(name)
-    deliveringRecords.add(delivery)
-    return delivery
-      .catch((error: unknown) => {
-        const worker = deliveryWorker(name)
-        worker.failed = true
-        deliveryStalled(record, error)
-        if (params.openedFailureSignal?.aborted) openedFailure = error
-        if (!worker.running) retryWorker(name)
-        return false
-      })
+    deliveringRecords.add(owned)
+    void owned
       .finally(() => {
-        deliveringProtocols.delete(name)
-        deliveringRecords.delete(delivery)
+        deliveringRecords.delete(owned)
         notifyOpened()
       })
+      .catch(() => {})
+    return owned
   }
-
+  const pendingStarts = new Map<string, ReturnType<typeof setTimeout>>()
+  const requestWorker = (name: string): boolean => {
+    if (disposed || deliveryHandedOff || crypto.pending === undefined) return false
+    const selected = orderedRecords(name).filter(
+      (record) => plaintextOnly || !blockedByEarlierSealed(record),
+    )
+    // Do not start discovery for a parked, unproven live selection. Existing finishing
+    // debt still gets a turn, including when its row no longer has a volatile index.
+    if (
+      selected.length === 0 &&
+      !deliveryOwner.activeIDs(name).some((id) => {
+        const work = deliveryOwner.status(id)?.lifecycle
+        return work?.kind === 'active' && work.phase === 'finishing'
+      })
+    )
+      return false
+    admissions.set(name, {
+      version: deliveryWalk.version(),
+      ids: new Set(selected.map((record) => record.frame.id)),
+    })
+    const request = () =>
+      deliveryExecutor.request(name, () =>
+        selected.map((record) => ({ id: record.frame.id, eligible: () => eligible(record) })),
+      )
+    // Intake already schedules this callback; executor.request queues its own asynchronous turn.
+    request()
+    return true
+  }
+  const cancelWorkerStarts = (): void => {
+    for (const timer of pendingStarts.values()) clearTimeout(timer)
+    pendingStarts.clear()
+  }
+  const scheduleWorker = (name: string, immediate = false): boolean => {
+    if (disposed || deliveryHandedOff || crypto.pending === undefined) return false
+    if (immediate) {
+      const timer = pendingStarts.get(name)
+      if (timer !== undefined) clearTimeout(timer)
+      pendingStarts.delete(name)
+      return requestWorker(name)
+    }
+    // Preserve the live intake yield. Claims, retry backoff and finishing belong to the executor.
+    if (!pendingStarts.has(name))
+      pendingStarts.set(
+        name,
+        setTimeout(() => {
+          pendingStarts.delete(name)
+          requestWorker(name)
+        }, 0),
+      )
+    return true
+  }
   const prepareOpenedDrain = async (): Promise<{ remaining: number }> => {
     for (let pass = 0; pass < APP_PREPARATION_MAX_PASSES; pass++) {
-      const version = stagedVersion
+      await runAppLane(async () => {})
+      if (deliveryError() != null) break
+      const before = pendingRecords.map((record) => record.frame.id).join('\0')
+      const names = new Set(pendingRecords.map((record) => record.frame.protocol))
+      const requested = [...names].filter((name) => scheduleWorker(name, true))
+      // Join selected turns and admitted bodies, never unrelated discovery or retry lifetime.
+      const turns = Promise.allSettled(requested.map((name) => deliveryExecutor.joinTurn(name)))
+      const health = deliveryOwner.join(deliveryExecutor.admitted())
+      await Promise.race([turns, health]).catch(() => {})
       await Promise.allSettled([...deliveringRecords, ...finishingRecords])
-      if (openedFailure !== undefined) break
-      let delivered = false
-      for (const name of new Set(pendingRecords.map((record) => record.frame.protocol))) {
-        if (protocols[name] == null || workers.get(name)?.failed) continue
-        for (const record of orderedRecords(name)) {
-          const admission = await runAppLane(async () => ({
-            blocked: blockedByEarlierSealed(record),
-            version: deliveryWalk.version(),
-          }))
-          if (admission.blocked || disposed || deliveryHandedOff) break
-          if (await dispatchRecord(record, admission.version)) delivered = true
-          else if (pendingByID.has(record.frame.id)) break
-        }
-      }
+      await runAppLane(async () => {})
       if (
-        !delivered &&
-        deliveringRecords.size === 0 &&
-        finishingRecords.size === 0 &&
-        stagedVersion === version
+        deliveryError() != null ||
+        before === pendingRecords.map((record) => record.frame.id).join('\0')
       )
         break
     }
     return { remaining: pendingRecords.length }
   }
-
-  const retryWorker = (name: string): void => {
-    if (openedFailure !== undefined) return
-    const worker = deliveryWorker(name)
-    if (worker.timer != null) {
-      clearTimeout(worker.timer)
-      worker.timer = undefined
+  const projectOwnerNotice = (event: import('./record-delivery-owner.js').DeliveryEvent) => {
+    const record = event.record
+    if (event.change === 'settled') {
+      void runAppLane(async () => {
+        removePendingRecord(record)
+        notifyOpened()
+      })
     }
-    const retry = worker.backoff
-    worker.backoff = getRetryDelay(
-      {
-        maxAttempts: 1,
-        backoff: { initialMs: worker.backoff, multiplier: 2, maxMs: 60_000, jitter: false },
-      },
-      2,
-    )
-    scheduleWorker(name, retry)
-  }
-
-  const scheduleWorker = (name: string, delay = 0): void => {
-    if (disposed || deliveryHandedOff || openedFailure !== undefined || crypto.pending == null)
+    if (disposed || event.change === 'settled') return
+    const address = groupID()
+    if (address === undefined) {
+      // Owner keys identify storage; host notices use the peer's initialized group address.
+      pendingOwnerNotices.push(() => projectOwnerNotice(event))
       return
-    const worker = deliveryWorker(name)
-    worker.requested = true
-    if (worker.running || worker.timer != null) return
-    worker.delayed = delay > 0
-    worker.timer = setTimeout(() => {
-      if (disposed || deliveryHandedOff) return
-      worker.timer = undefined
-      worker.running = true
-      worker.failed = false
-      worker.requested = false
-      void (async () => {
-        try {
-          while (!disposed && !deliveryHandedOff && openedFailure === undefined) {
-            const record = orderedRecords(name)[0]
-            if (record == null || protocols[record.frame.protocol] == null) break
-            const admission = plaintextOnly
-              ? { blocked: false, version: undefined }
-              : await runAppLane(async () => ({
-                  blocked: blockedByEarlierSealed(record),
-                  version: deliveryWalk.version(),
-                }))
-            if (admission.blocked || disposed || deliveryHandedOff) break
-            const delivery = dispatchRecord(record, admission.version)
-            try {
-              if (!(await delivery)) {
-                // Fetch/open progress already requests a worker wake. Do not spin on a refused claim.
-                break
-              }
-              worker.backoff = 1000
-            } finally {
-              notifyOpened()
-            }
-          }
-        } finally {
-          worker.running = false
-          if (worker.retryNow) {
-            worker.retryNow = false
-            scheduleWorker(name)
-          } else if (worker.failed) {
-            retryWorker(name)
-          } else if (worker.requested) {
-            scheduleWorker(name)
-          }
-        }
-      })()
-    }, delay)
+    }
+    const base = {
+      groupID: address,
+      protocol: record.frame.protocol,
+      topicID: record.frame.topicID,
+      position: record.frame.position,
+    }
+    if (event.change === 'stalled' || event.change === 'updated') {
+      const value = event.failure?.error
+      notifyAppHost(
+        onAppDeliveryStalled,
+        Object.freeze({
+          ...base,
+          reason: 'delivery-failed' as const,
+          error:
+            value instanceof Error ? value : new Error('App delivery failed', { cause: value }),
+        }),
+      )
+    } else if (event.change === 'resumed')
+      notifyAppHost(
+        onAppDeliveryResumed,
+        Object.freeze({ ...base, settlement: 'resumed' as const }),
+      )
   }
-
+  const projectDiscovery = (event: import('./record-delivery-owner.js').DeliveryDiscoveryEvent) => {
+    if (disposed || !event.record || (event.change === 'resumed' && event.recordFailure)) return
+    const address = groupID()
+    if (address === undefined) {
+      pendingOwnerNotices.push(() => projectDiscovery(event))
+      return
+    }
+    const record = event.record
+    const base = {
+      groupID: address,
+      protocol: record.frame.protocol,
+      topicID: record.frame.topicID,
+      position: record.frame.position,
+    }
+    if (event.failure !== null) {
+      const error = event.failure.error
+      notifyAppHost(
+        onAppDeliveryStalled,
+        Object.freeze({
+          ...base,
+          reason: 'delivery-failed' as const,
+          error:
+            error instanceof Error ? error : new Error('App delivery failed', { cause: error }),
+        }),
+      )
+    } else
+      notifyAppHost(
+        onAppDeliveryResumed,
+        Object.freeze({ ...base, settlement: 'resumed' as const }),
+      )
+  }
+  let replaying = true
+  const queued: Array<() => void> = []
+  const ownerObservation = deliveryOwner.subscribe((event) => {
+    if (replaying) queued.push(() => projectOwnerNotice(event))
+    else projectOwnerNotice(event)
+  })
+  const discoveryObservation = deliveryOwner.subscribeDiscovery((event) => {
+    if (replaying) queued.push(() => projectDiscovery(event))
+    else projectDiscovery(event)
+  })
+  for (const record of ownerObservation.snapshot.records) {
+    if (record.lifecycle.kind !== 'active') continue
+    if (record.lifecycle.failure !== null)
+      projectOwnerNotice({
+        revision: record.revision,
+        id: record.id,
+        record: record.record,
+        change: 'stalled',
+        failure: record.lifecycle.failure,
+      })
+    else {
+      const failure = ownerObservation.snapshot.discovery.find(
+        (d) => d.protocol === record.record.frame.protocol,
+      )?.failure
+      if (failure)
+        projectDiscovery({
+          revision: ownerObservation.snapshot.revision,
+          protocol: record.record.frame.protocol,
+          record: record.record,
+          change: 'stalled',
+          failure: { ...failure, fingerprint: '' },
+        })
+    }
+  }
+  while (queued.length > 0) queued.shift()?.()
+  replaying = false
   const retryDelivery = (topicID?: string): void => {
     if (disposed) return
     if (openedOnly) {
@@ -1494,7 +1594,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       )
     }
     const names = new Set([
-      ...workers.keys(),
+      ...deliveryOwner.protocols(),
       ...pendingRecords.map((record) => record.frame.protocol),
     ])
     for (const name of names) {
@@ -1506,15 +1606,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         )
       )
         continue
-      const worker = workers.get(name)
-      if (worker != null) {
-        worker.backoff = 1000
-        worker.retryNow = worker.running
-        if (worker.timer != null && worker.delayed) {
-          clearTimeout(worker.timer)
-          worker.timer = undefined
-        }
-      }
+      deliveryExecutor.retryNow(name)
       scheduleWorker(name)
     }
   }
@@ -2032,6 +2124,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
 
   const restoreRecords = (records: Array<PendingAppFrame>): void => {
     for (const record of records) {
+      deliveryOwner.register(record)
       openedFrameIDs.delete(record.frame.id)
       reportUnknown(record)
       if (!pendingRecords.some((item) => item.frame.id === record.frame.id)) {
@@ -2095,6 +2188,18 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   }
 
   return {
+    deliveryOwner,
+    deliveryExecutor,
+    completionCoverage,
+    subscribeFinishChanges(listener) {
+      finishListeners.add(listener)
+      return () => {
+        finishListeners.delete(listener)
+      }
+    },
+    deliverSaved,
+    owns,
+    eligible,
     retentionDrain: () => ({
       walk: { frontier: deliveryWalk.frontier, version: deliveryWalk.version },
       authority: () =>
@@ -2137,7 +2242,13 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         if (crypto.pending === undefined)
           throw new Error('Drain staging requires durable pending storage')
         const id = frameID(occurrence.topicID, occurrence.bytes)
-        if (pendingByID.has(id) || openedFrameIDs.has(id) || completedIDs.has(id)) return 'settled'
+        if (
+          deliveryOwner.isSettled(id) ||
+          pendingByID.has(id) ||
+          openedFrameIDs.has(id) ||
+          completedIDs.has(id)
+        )
+          return 'settled'
         if (obligation.segmentAnchorEpoch === null) throw new Error('Drain segment is unknown')
         const input: OpenAppInput = {
           frame: {
@@ -2306,20 +2417,44 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     stopOpening,
     releaseOpened: () => {
       openedReleased = true
+      ownerObservation.unsubscribe()
+      discoveryObservation.unsubscribe()
       coverageBinding?.unbind()
     },
-    deliveryStalled,
-    deliveryResumed,
     acknowledgeOpened: async (id) => {
+      if (params.deliveryOwner === undefined) {
+        const saved = deliveryOwner.record(id)
+        if (saved)
+          deliveryOwner.completionCommitted(
+            { key: params.groupKey, ids: [id], writeVersion: deliveryOwner.version() },
+            openedReleased
+              ? []
+              : [
+                  {
+                    key: params.groupKey,
+                    id,
+                    topicID: saved.frame.topicID,
+                    record: saved,
+                    coverage: [],
+                    sourceGeneration: null,
+                  },
+                ],
+          )
+        deliveryExecutor.retryNow()
+      }
       const record = pendingRecords.find((record) => record.frame.id === id)
       if (record === undefined && openedFrameIDs.delete(id)) {
         // A cold owner can prove completion while the live copy still cannot reload it.
         notifyOpened()
       }
       if (record !== undefined) {
-        if (openedReleased) {
+        if (openedReleased || (disposed && params.deliveryOwner === undefined)) {
+          // A disposed local projection has no executor root to finish an external proof.
+          if (params.deliveryOwner === undefined) {
+            const token = deliveryOwner.beginFinish(id)
+            if (token !== null) deliveryOwner.finishSucceeded(token)
+          }
           removePendingRecord(record)
-          deliveryResumed(record)
           notifyOpened()
           return
         }
@@ -2335,6 +2470,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     },
     handoffOpened: async () => {
       deliveryHandedOff = true
+      cancelWorkerStarts()
       stopOpening({ handoff: true })
       await Promise.allSettled([...pageDrains])
       while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])
@@ -2375,38 +2511,46 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           )
         }
       }
-      retryDelivery()
-      if (deliveryError() !== undefined) throw deliveryError()
-      if (
-        openedFrameIDs.size === 0 &&
-        pendingRecords.length === 0 &&
-        deliveringRecords.size === 0 &&
-        finishingRecords.size === 0
-      )
-        return
-      const { promise, resolve, reject } = defer<void>()
-      openedWaiters.add({ resolve, reject })
-      await promise
+      for (const protocol of new Set([
+        ...Object.keys(protocols),
+        ...pendingRecords.map((record) => record.frame.protocol),
+        ...deliveryOwner
+          .snapshot()
+          .records.filter((record) => record.lifecycle.kind === 'active')
+          .map((record) => record.record.frame.protocol),
+      ]))
+        scheduleWorker(protocol)
+      const ids = deliveryOwner
+        .snapshot()
+        .records.filter((r) => r.lifecycle.kind === 'active')
+        .map((r) => r.id)
+      const scope = deliveryOwner.scope(ids, Object.keys(protocols))
+      deliveryOwner.seal(scope)
+      await deliveryOwner.join(scope)
     },
     idle: async () => {
       await Promise.allSettled([...pageDrains])
-      if (openedFailure !== undefined) throw openedFailure
-      // Idle joins admitted work, not dormant records left for a replacement peer.
-      if (deliveringRecords.size === 0 && finishingRecords.size === 0) return
-      if (deliveryError() !== undefined) throw deliveryError()
-      while (deliveringRecords.size !== 0 || finishingRecords.size !== 0) {
-        const waiter = defer<void>()
-        openedWaiters.add(waiter)
-        try {
-          await Promise.race([
-            Promise.allSettled([...deliveringRecords, ...finishingRecords]),
-            waiter.promise,
-          ])
-        } finally {
-          openedWaiters.delete(waiter)
-        }
+      if (disposed) {
+        // Join bodies admitted by this source, preserving their errors. A local claim also
+        // finishes classification before its settlement facade closes; future turns are withdrawn.
+        const turns =
+          params.deliveryExecutor === undefined
+            ? deliveryOwner.protocols().map((protocol) => deliveryExecutor.joinTurn(protocol))
+            : []
+        await Promise.all([...deliveringRecords, ...finishingRecords, ...turns])
+        return
       }
-      if (deliveryError() !== undefined) throw deliveryError()
+      const scope = deliveryExecutor.admitted()
+      const snapshot = deliveryOwner.snapshot()
+      deliveryOwner.include(
+        scope,
+        snapshot.records
+          .filter((r) => r.lifecycle.kind === 'active' && r.lifecycle.failure !== null)
+          .map((r) => r.id),
+        snapshot.discovery.filter((d) => d.failure !== null).map((d) => d.protocol),
+      )
+      await deliveryOwner.join(scope)
+      await Promise.allSettled([...deliveringRecords, ...finishingRecords])
     },
     restore: async (records): Promise<void> => {
       await runAppLane(async () => {
@@ -2415,6 +2559,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     },
     dispose: (): void => {
       disposed = true
+      pendingOwnerNotices.length = 0
+      cancelWorkerStarts()
+      projectionActive = false
+      publishFinishChanges()
       stopObservingDelivery?.()
       for (const finish of openingPauses) finish()
       coverageBinding?.unbind()
@@ -2428,9 +2576,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       if (retryTimer != null) clearTimeout(retryTimer)
       if (continuationTimer != null) clearTimeout(continuationTimer)
       caughtUpTimes.clear()
-      for (const worker of workers.values()) {
-        if (worker.timer != null) clearTimeout(worker.timer)
-      }
     },
     reset: (): void => {
       const interrupted =

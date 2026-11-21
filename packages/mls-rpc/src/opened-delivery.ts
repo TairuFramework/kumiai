@@ -25,6 +25,8 @@ import type {
   PendingAppFrames,
 } from './persistence-types.js'
 import {
+  createRegistryOpenedBinding,
+  joinRegistryStoredDelivery,
   registerRegistryOpenedFacade,
   registryDeliveryForEntry,
   registryDeliverySlot,
@@ -39,6 +41,7 @@ type DeliveryState = {
   sources: Set<Parameters<OpenedDeliveryBinding['attach']>[1]>
   readonly context?: OpenedDeliveryContext
   drain?: Promise<void>
+  handler?: OpenedAppHandler<GroupTransaction>
   errors: Map<string, { error: unknown }>
   waiters: Set<(error: unknown) => void>
 }
@@ -93,9 +96,9 @@ function bindContext(state: DeliveryState, context: OpenedDeliveryContext): void
     throw new TypeError('Opened delivery requires the shared coordinator context')
   registryDeliverySlot(state.binding, state.key).context = context
 }
-function serial<T>(state: DeliveryState, protocol: string, fn: () => Promise<T>): Promise<T> {
-  // Preserve the legacy claim lifetime: an extra async join delays release past peer cleanup.
-  return withRegistryProtocolClaim({
+async function serial<T>(state: DeliveryState, protocol: string, fn: () => Promise<T>): Promise<T> {
+  // Lane cleanup joins completed dispatch ownership explicitly, including wrapped claims.
+  return await withRegistryProtocolClaim({
     binding: state.binding,
     key: state.key,
     protocol,
@@ -125,42 +128,13 @@ export function bindRegistryOpenedDelivery<TTx extends GroupTransaction>(params:
   capability: EntryCapability<TTx>
   key: GroupKey
   pending: PendingAppFrames
+  activate?: boolean
 }): void {
-  const key = { ...params.key }
-  const { capability } = params
-  const state = deliveryState(params.binding, key)
-  const binding: OpenedDeliveryBinding = {
-    key,
-    failureSignal: capability.failureSignal,
-    list: () => capability.read(key.groupID, (reads) => reads.pendingFrames(key.incarnation)),
-    complete: (id) =>
-      handlerCompletionForEntry({ capability, binding: params.binding, key }).complete([id]),
-    async claim(record, fn) {
-      return await serial(state, record.frame.protocol, async () => {
-        const saved = await capability.read(key.groupID, (reads) =>
-          reads.appFrame(key.incarnation, record.frame.id),
-        )
-        if (saved.pending === null) return false
-        await fn()
-        return true
-      })
-    },
-    attach(context, source) {
-      bindContext(state, context)
-      const slot = registryDeliverySlot(params.binding, key)
-      const publication = slot.publication
-      let attached = true
-      state.sources.add(source)
-      return () => {
-        if (attached) {
-          attached = false
-          if (slot.publication === publication) state.sources.delete(source)
-        }
-      }
-    },
-  }
-  registerRegistryOpenedFacade(params.binding, key, params.pending)
-  bindOpenedDelivery(params.pending, binding)
+  const delivery = registryDeliveryForEntry(params)
+  deliveryState(params.binding, params.key)
+  registerRegistryOpenedFacade(params.binding, params.key, params.pending)
+  bindOpenedDelivery(params.pending, createRegistryOpenedBinding({ ...params, delivery }))
+  if (params.activate && !delivery.owner.isFailed()) delivery.activate()
 }
 
 export async function prepareStoredOpened(binding: object, key: GroupKey): Promise<void> {
@@ -192,6 +166,64 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
 }): Promise<void> {
   const key = { ...params.key }
   const context = requireOpenedDeliveryContext(params.openedDeliveryContext)
+  assertOpenedDeliveryEntry(context, { key })
+  const capability = entryCapability(params.persistence)
+  const binding = coordinatorBinding(params.persistence)
+  if (!capability || !binding)
+    throw new GroupStateConflictError('Opened delivery requires registered entry capability')
+  capability.assertRoot()
+  const replacement = registryDeliverySlot(binding, key).replacement
+  if (replacement !== undefined) await replacement
+  const delivery = registryDeliveryForEntry({ binding, capability, key })
+  bindContext(deliveryState(binding, key), context)
+  const completion = handlerCompletionForEntry({ binding, capability, key })
+  const slot = registryDeliverySlot(binding, key)
+  slot.installDispatcher = (delivery, nextCapability) => {
+    const nextCompletion = handlerCompletionForGeneration({
+      capability: nextCapability as EntryCapability<TTx>,
+      binding,
+      key,
+      delivery,
+    })
+    const nextSupplied =
+      params.openedHandler?.({
+        key: { ...key },
+        completion: nextCompletion,
+        openedDeliveryContext: context,
+      }) ?? (typeof params.deliver === 'function' ? params.deliver : undefined)
+    if (nextSupplied !== undefined) {
+      const nextHandler = normaliseOpenedAppHandler({
+        deliver: nextSupplied,
+        completion: nextCompletion,
+        openedDeliveryContext: context,
+      })
+      delivery.setDispatcher((record) => nextHandler.deliver(record), true)
+    }
+  }
+  const supplied =
+    params.openedHandler?.({ key, completion, openedDeliveryContext: context }) ?? params.deliver
+  if (supplied !== undefined) {
+    const handler = normaliseOpenedAppHandler({
+      deliver: supplied,
+      completion,
+      openedDeliveryContext: context,
+    })
+    delivery.setDispatcher((record) => handler.deliver(record), true)
+  }
+  delivery.activate()
+  await handoffStoredOpened(binding, key)
+  return joinRegistryStoredDelivery(delivery)
+}
+
+async function _legacyJoinStoredOpened<TTx extends GroupTransaction>(params: {
+  persistence: GroupPersistence<TTx>
+  key: GroupKey
+  deliver?: OpenedAppHandler<TTx> | ((record: PendingAppFrame) => Promise<void>)
+  openedHandler?: OpenedAppHandlerResolver<TTx>
+  openedDeliveryContext: OpenedDeliveryContext
+}): Promise<void> {
+  const key = { ...params.key }
+  const context = requireOpenedDeliveryContext(params.openedDeliveryContext)
   const capability = entryCapability(params.persistence)
   const binding = coordinatorBinding(params.persistence)
   if (capability === null || binding === null)
@@ -213,6 +245,19 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
       state.waiters.delete(reject)
     }
   }
+  const completion = handlerCompletionForEntry({ capability, binding, key })
+  const supplied =
+    params.openedHandler?.({ key: { ...key }, completion, openedDeliveryContext: context }) ??
+    params.deliver
+  const joiningHandler =
+    supplied === undefined
+      ? undefined
+      : normaliseOpenedAppHandler({
+          deliver: supplied,
+          completion,
+          openedDeliveryContext: context,
+        })
+  if (joiningHandler !== undefined) state.handler ??= joiningHandler
   if (state.drain !== undefined) return await join()
   const report = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
   const stalled = (protocol: string, error: unknown, record?: PendingAppFrame) => {
@@ -237,41 +282,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
         } catch {}
       }
   }
-  const completion = handlerCompletionForEntry({ capability, binding, key })
-  const supplied =
-    params.openedHandler?.({ key: { ...key }, completion, openedDeliveryContext: context }) ??
-    params.deliver
-  const handler =
-    supplied === undefined
-      ? undefined
-      : normaliseOpenedAppHandler({
-          deliver: supplied,
-          completion,
-          openedDeliveryContext: context,
-        })
-  const slot = registryDeliverySlot(binding, key)
-  slot.installDispatcher = (delivery, nextCapability) => {
-    const nextCompletion = handlerCompletionForGeneration({
-      capability: nextCapability as EntryCapability<TTx>,
-      binding,
-      key,
-      delivery,
-    })
-    const nextSupplied =
-      params.openedHandler?.({
-        key: { ...key },
-        completion: nextCompletion,
-        openedDeliveryContext: context,
-      }) ?? (typeof params.deliver === 'function' ? params.deliver : undefined)
-    if (nextSupplied !== undefined) {
-      const nextHandler = normaliseOpenedAppHandler({
-        deliver: nextSupplied,
-        completion: nextCompletion,
-        openedDeliveryContext: context,
-      })
-      delivery.setDispatcher((record) => nextHandler.deliver(record))
-    }
-  }
+  const handler = state.handler
   if (handler !== undefined)
     registryDeliveryForEntry({ binding, capability, key }).setDispatcher((record) =>
       handler.deliver(record),
@@ -311,7 +322,7 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
               const source = [...state.sources].find((source) => source.canDeliver?.() !== false)
               const fallback = source?.handler ?? source?.deliver
               const dispatcher =
-                handler ??
+                state.handler ??
                 (fallback === undefined
                   ? undefined
                   : normaliseOpenedAppHandler({
@@ -320,14 +331,17 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
                       openedDeliveryContext: context,
                     }))
               if (dispatcher === undefined) {
+                state.errors.delete(protocol)
                 if (!waitingForHandler) {
                   waitingForHandler = true
+                  // Absence supersedes prior health without fabricating a source resume.
                   try {
                     report('Stored app delivery waiting for an opened handler')
                   } catch {}
                 }
                 return 'waiting-for-handler' as const
               }
+              if (waitingForHandler) delay = 100
               waitingForHandler = false
               await dispatcher.deliver(copyStoredValue(record))
               let completionDelay = 100
@@ -363,6 +377,13 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
             if (delivered === 'waiting-for-handler') {
               // Absence is not a failed delivery. Storage-only completion can satisfy this join.
               await pauseOpenedRetry(delay, capability.failureSignal)
+              delay = getRetryDelay(
+                {
+                  maxAttempts: 1,
+                  backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+                },
+                2,
+              )
               continue
             }
             if (!delivered) return
@@ -389,11 +410,13 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
   void work.then(
     () => {
       state.drain = undefined
+      state.handler = undefined
       state.errors.clear()
     },
     (error: unknown) => {
       for (const reject of state.waiters) reject(error)
       state.errors.clear()
+      state.handler = undefined
       state.drain = undefined
     },
   )

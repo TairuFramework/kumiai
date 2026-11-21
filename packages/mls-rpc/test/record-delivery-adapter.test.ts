@@ -1695,3 +1695,274 @@ test('a detached finishing projection cannot start a provider root after its joi
   expect(result).toMatchObject({ kind: 'deferred', target: '006' })
   await detachA()
 })
+
+test.each(['remove', 'reconcile', 'completion', 'proof-only', 'replacement'] as const)(
+  'carry M1 acknowledgement entries drain after repeated %s settlements',
+  async (route) => {
+    const f = await setup()
+    const p = projection(f)
+    const detach = f.delivery.attachProjection(p.source)
+    let owed: Map<unknown, unknown> | undefined
+    const set = Map.prototype.set
+    const writes = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+      this: Map<unknown, unknown>,
+      key: unknown,
+      value: unknown,
+    ) {
+      if (value instanceof Map || value instanceof Set) {
+        const members = [...value.keys()]
+        if (
+          members.some(
+            (a) =>
+              typeof a === 'object' && a !== null && 'projection' in a && a.projection === p.source,
+          )
+        )
+          owed = this
+      }
+      return set.call(this, key, value)
+    })
+    try {
+      for (let index = 0; index < (route === 'replacement' ? 1 : 20); index++) {
+        const record = {
+          ...f.record,
+          frame: {
+            ...f.record.frame,
+            id: `settled-${index}`,
+            position: `${index + 10}`.padStart(3, '0'),
+          },
+        }
+        await f.plant([record])
+        if (route !== 'proof-only') f.delivery.owner.register(record)
+        p.publish([
+          {
+            ...f.coverage,
+            previous: await f.capability.read(f.key.groupID, (r) => r.appCursor(1, 'chat')),
+            through: record.frame.position,
+            prefix: [{ frame: record.frame, state: 'pending' }],
+          },
+        ])
+        await handlerCompletionForEntry(f).complete([record.frame.id])
+        expect(owed).toBeDefined()
+        const proof = {
+          key: f.key,
+          ids: [record.frame.id],
+          writeVersion: f.capability.writeVersion(f.key.groupID),
+        }
+        if (route === 'replacement') {
+          f.controller.abort(new Error('replace acknowledgement owner'))
+          await replaceRegistryDeliveryForEntry({
+            ...f,
+            expected: f.delivery,
+            capability: { ...f.fixture.entry(), failureSignal: new AbortController().signal },
+          })
+        } else if (route === 'remove' || route === 'proof-only')
+          f.delivery.owner.removeCommitted({ ...proof, reason: 'removed' })
+        else if (route === 'completion') f.delivery.owner.completionCommitted(proof, [])
+        else
+          f.delivery.owner.reconcile({
+            protocol: 'chat',
+            read: f.delivery.owner.version(),
+            writeVersion: proof.writeVersion,
+            pending: [],
+            absent: [{ id: record.frame.id, outcome: 'removed' }],
+          })
+        expect(
+          owed?.size,
+          'settlement must drain acknowledgement ownership instead of growing it',
+        ).toBe(0)
+      }
+    } finally {
+      writes.mockRestore()
+      await detach()
+    }
+  },
+)
+
+test('dead-only cursor turns do not accumulate peer acknowledgement entries', async () => {
+  const f = await setup()
+  const p = projection(f)
+  const detach = f.delivery.attachProjection(p.source)
+  const retained = new Set<Map<unknown, unknown>>()
+  const set = Map.prototype.set
+  const writes = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+    this: Map<unknown, unknown>,
+    key: unknown,
+    value: unknown,
+  ) {
+    if (
+      value instanceof Set &&
+      [...value].some(
+        (a) =>
+          typeof a === 'object' && a !== null && 'projection' in a && a.projection === p.source,
+      )
+    )
+      retained.add(this)
+    return set.call(this, key, value)
+  })
+  try {
+    f.delivery.activate()
+    for (let index = 0; index < 20; index++) {
+      const record = {
+        ...f.record,
+        frame: {
+          ...f.record.frame,
+          id: `dead-only-${index}`,
+          position: `${index + 10}`.padStart(3, '0'),
+        },
+      }
+      await f.plant([record], true)
+      p.publish([
+        {
+          ...f.coverage,
+          previous: await f.capability.read(f.key.groupID, (reads) => reads.appCursor(1, 'chat')),
+          through: record.frame.position,
+          prefix: [{ frame: record.frame, state: 'dead' }],
+        },
+      ])
+      await vi.waitFor(async () =>
+        expect(await f.capability.read(f.key.groupID, (reads) => reads.appCursor(1, 'chat'))).toBe(
+          record.frame.position,
+        ),
+      )
+      expect(
+        [...retained].reduce((size, map) => size + map.size, 0),
+        'dead occurrences have no peer record acknowledgement debt',
+      ).toBe(0)
+    }
+    expect(p.source.committed).not.toHaveBeenCalled()
+  } finally {
+    writes.mockRestore()
+    await detach()
+    await f.fixture.close()
+  }
+})
+
+test('completed captures wait for record finishing instead of starting dead-prefix discovery', async () => {
+  const f = await setup()
+  await f.done()
+  f.delivery.activate()
+  const p = projection(f)
+  p.publish([f.coverage])
+  const request = vi.spyOn(f.delivery.executor, 'request').mockImplementation(() => {})
+  const detach = f.delivery.attachProjection(p.source)
+  try {
+    expect(
+      request,
+      'completed coverage belongs to its record finishing attempt',
+    ).not.toHaveBeenCalled()
+  } finally {
+    request.mockRestore()
+    await detach()
+    await f.fixture.close()
+  }
+})
+
+test('two dead-prefix projections adopt the durable cursor without retrying a stale previous cursor', async () => {
+  const f = await setup()
+  await f.plant([f.record], true)
+  await f.cursor('001')
+  const a = projection(f)
+  const b = projection(f)
+  const detachA = f.delivery.attachProjection(a.source)
+  const detachB = f.delivery.attachProjection(b.source)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const held = withRegistryProtocolClaim({
+    ...f,
+    protocol: 'chat',
+    work: async () => {
+      entered.resolve()
+      await release.promise
+    },
+  })
+  try {
+    await entered.promise
+    f.delivery.activate()
+    const dead = { ...f.coverage, prefix: [{ frame: f.record.frame, state: 'dead' as const }] }
+    a.publish([dead])
+    b.publish([dead])
+    release.resolve()
+    await held
+    await vi.waitFor(() => {
+      expect(a.source.coverage.committed).toHaveBeenCalledOnce()
+      expect(b.source.coverage.committed).toHaveBeenCalledOnce()
+    })
+    expect(await f.capability.read(f.key.groupID, (r) => r.appCursor(1, 'chat'))).toBe('005')
+    for (const p of [a, b]) {
+      expect(p.source.coverage.capture([])[0]?.prefix).toEqual([])
+      expect(p.source.committed).not.toHaveBeenCalled()
+    }
+  } finally {
+    release.resolve()
+    await held
+    await detachA()
+    await detachB()
+    await f.fixture.close()
+  }
+})
+
+test('dead-prefix maintenance cannot advance another protocol under its held claim', async () => {
+  const f = await setup()
+  const other = {
+    ...f.record,
+    frame: {
+      ...f.record.frame,
+      id: 'other-dead',
+      protocol: 'other',
+      topicID: 'other-topic',
+      position: '006',
+      procedure: 'other/posted',
+    },
+  }
+  await f.plant([f.record, other], true)
+  await f.cursor('001')
+  const p = projection(f)
+  const detach = f.delivery.attachProjection(p.source)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const held = withRegistryProtocolClaim({
+    ...f,
+    protocol: 'other',
+    work: async () => {
+      entered.resolve()
+      await release.promise
+    },
+  })
+  try {
+    await entered.promise
+    f.delivery.activate()
+    p.publish([
+      { ...f.coverage, prefix: [{ frame: f.record.frame, state: 'dead' }] },
+      {
+        ...f.coverage,
+        topicID: other.frame.topicID,
+        previous: null,
+        through: other.frame.position,
+        prefix: [{ frame: other.frame, state: 'dead' }],
+      },
+    ])
+    await vi.waitFor(async () =>
+      expect(await f.capability.read(f.key.groupID, (r) => r.appCursor(1, 'chat'))).toBe('005'),
+    )
+    expect(
+      await f.capability.read(f.key.groupID, (r) => r.appCursor(1, other.frame.topicID)),
+      'another protocol remains protected by its own claim',
+    ).toBeNull()
+    expect(p.source.coverage.committed).toHaveBeenCalledExactlyOnceWith(
+      [f.record.frame.id],
+      [expect.objectContaining({ topicID: 'chat' })],
+    )
+    release.resolve()
+    await held
+    await vi.waitFor(async () =>
+      expect(
+        await f.capability.read(f.key.groupID, (r) => r.appCursor(1, other.frame.topicID)),
+      ).toBe('006'),
+    )
+  } finally {
+    release.resolve()
+    await held
+    await detach()
+    await f.fixture.close()
+  }
+})

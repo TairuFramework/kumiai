@@ -499,3 +499,35 @@ test('preparation joins a transiently failing in-flight worker with allSettled',
   expect(calls).toBe(2)
   expect(f.rows.size).toBe(0)
 })
+
+test('preparation does not join an unrelated claim for an ineligible selection', async () => {
+  const entered = defer<void>()
+  const release = defer<void>()
+  const f = fixture({
+    claim: async (_record, work) => {
+      entered.resolve()
+      await release.promise
+      await work()
+      return true
+    },
+  })
+  await f.stage(await f.make(10))
+  f.lane.deliveryExecutor.request('chat', () => [])
+  await entered.promise
+  let prepared = false
+  const preparing = prepare(f).then((result) => {
+    prepared = true
+    return result
+  })
+  try {
+    await vi.waitFor(() =>
+      expect(prepared, 'unadmitted discovery must not park reversible preparation').toBe(true),
+    )
+    expect(await preparing).toEqual({ remaining: 1 })
+    expect(f.seen).toEqual([])
+    expect(f.rows.size).toBe(1)
+  } finally {
+    release.resolve()
+    await preparing
+  }
+})

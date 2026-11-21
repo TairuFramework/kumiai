@@ -11,20 +11,22 @@ import {
   createRecordDeliveryOwner,
   type DeliveryAdapter,
   type DeliveryExecutor,
+  DeliverySnapshotPending,
   type FinishChanges,
   type FinishDebt,
   type HandlerCompletion,
+  normaliseOpenedAppHandler,
   type OpenedDeliveryBinding,
   type OpenedDeliveryContext,
   type RecordDeliveryOwner,
   requireOpenedDeliveryContext,
 } from '@kumiai/rpc'
-import { defer, onAbort } from '@sozai/async'
+import { defer, getRetryDelay, onAbort } from '@sozai/async'
+import { getReporter } from '@sozai/log'
 
 import { type EntryCapability, type EntryReads, entryClockOwner } from './entry-capability.js'
 import { groupBatchFor } from './group-batch-binding.js'
 import { copyStoredValue, sameStoredValue } from './memory-incarnation-stores.js'
-import { GroupStateConflictError } from './persistence-errors.js'
 import type {
   GroupKey,
   GroupTransaction,
@@ -48,7 +50,7 @@ export type RegistryDelivery = {
   readonly failureSignal: AbortSignal | undefined
   readonly finishChanges: FinishChanges
   activate(): void
-  setDispatcher(deliver: (record: PendingAppFrame) => Promise<void>): void
+  setDispatcher(deliver: (record: PendingAppFrame) => Promise<void>, completes?: boolean): void
   attachProjection(projection: DeliveryProjection): () => Promise<void>
   committed(proof: CompletionProof, debts: ReadonlyArray<FinishDebt>): void
 }
@@ -116,11 +118,16 @@ type Service = {
   started: Set<Promise<unknown>>
   projections: Set<Attachment>
   detachBindings: Set<() => void>
+  requestStored(): Promise<void>
   completionChecks: Map<string, FinishDebt>
-  owedAcknowledgements: Map<string, Map<Attachment, Set<string>>>
+  owedAcknowledgements: Map<string, Set<Attachment>>
 }
 const slots = new WeakMap<object, Map<string, Slot>>()
 const services = new WeakMap<RegistryDelivery, Service>()
+const projectionOwnership = new WeakMap<DeliveryProjection, (record: PendingAppFrame) => boolean>()
+export function joinRegistryStoredDelivery(delivery: RegistryDelivery): Promise<void> {
+  return serviceOf(delivery).requestStored()
+}
 export function registryDeliverySlot(binding: object, key: GroupKey): Slot {
   let groups = slots.get(binding)
   if (!groups) {
@@ -455,29 +462,54 @@ function construct<TTx extends GroupTransaction>(
   const key = Object.freeze({ ...params.key })
   const failureSignal = capability.failureSignal
   const generation = ++slot.nextGeneration
-  const owner = createRecordDeliveryOwner(key)
+  const rawOwner = createRecordDeliveryOwner(key)
+  function pruneAcknowledgements(): void {
+    for (const id of owedAcknowledgements.keys())
+      if (rawOwner.isSettled(id)) owedAcknowledgements.delete(id)
+  }
+  const owner: RecordDeliveryOwner = {
+    ...rawOwner,
+    completionCommitted(...args) {
+      rawOwner.completionCommitted(...args)
+      pruneAcknowledgements()
+    },
+    removeCommitted(...args) {
+      rawOwner.removeCommitted(...args)
+      pruneAcknowledgements()
+    },
+    reconcile(...args) {
+      rawOwner.reconcile(...args)
+      pruneAcknowledgements()
+    },
+    finishSucceeded(...args) {
+      rawOwner.finishSucceeded(...args)
+      pruneAcknowledgements()
+    },
+  }
   const finishChanges = createFinishChanges(generation)
   let dispatcher: ((record: PendingAppFrame) => Promise<void>) | undefined
+  let dispatcherCompletes = false
   const projections = new Set<Attachment>()
   const started = new Set<Promise<unknown>>()
   // Keep data, never peer retry closures, until authoritative completion classification.
   const completionChecks = new Map<string, FinishDebt>()
-  // Empty sets retain captured ownership; only authoritative proof adds an acknowledgement ID.
-  const owedAcknowledgements = new Map<string, Map<Attachment, Set<string>>>()
-  function owe(id: string, a: Attachment, proven: boolean): void {
-    if (!a.active) return
-    const owners = owedAcknowledgements.get(id) ?? new Map<Attachment, Set<string>>()
-    const ids = owners.get(a) ?? new Set<string>()
-    if (proven) ids.add(id)
-    owners.set(a, ids)
+  // Ownership earns an acknowledgement only after this debt's reconstruction is satisfied.
+  const owedAcknowledgements = new Map<string, Set<Attachment>>()
+  function owe(id: string, a: Attachment): void {
+    if (!a.active || owner.isSettled(id)) return
+    const owners = owedAcknowledgements.get(id) ?? new Set<Attachment>()
+    owners.add(a)
     owedAcknowledgements.set(id, owners)
   }
   function consumedBy(a: Attachment, consumed: ReadonlyArray<AppCompletionCoverage>): void {
     for (const coverage of consumed) {
       if (coverage.through === null) continue
       for (const member of coverage.prefix)
-        if (compareLogPositions(member.frame.position, coverage.through) <= 0)
-          owe(member.frame.id, a, true)
+        if (
+          member.state !== 'dead' &&
+          compareLogPositions(member.frame.position, coverage.through) <= 0
+        )
+          owe(member.frame.id, a)
     }
   }
   const capture = () =>
@@ -488,43 +520,171 @@ function construct<TTx extends GroupTransaction>(
           .capture([])
           .map((coverage) => ({ a, coverage: copyStoredValue(coverage) })),
       )
+  const inventoryProtocol = 'kumiai/internal/delivery-inventory/v1'
+  let storedDelivery = false
+  let storedJoins = 0
+  const protocols = new Set<string>()
+  const inventories = new Set<ReturnType<RecordDeliveryOwner['scope']>>()
+  const waiting = new Map<string, number>()
+  const report = getReporter(['kumiai', 'mls-rpc'], '@kumiai/mls-rpc')
+  const hasHandler = () =>
+    dispatcher !== undefined || [...slot.sources].some((source) => source.canDeliver?.() !== false)
+  const candidatesForProtocol = (protocol: string) =>
+    owner.activeIDs(protocol).map((id) => ({
+      id,
+      eligible: () => {
+        const record = owner.record(id)
+        return (
+          record !== undefined &&
+          (dispatcher !== undefined ||
+            [...slot.sources].some(
+              (source) => source.canDeliver?.() !== false && source.eligible?.(record) !== false,
+            ))
+        )
+      },
+    }))
+  const inventory = (records: ReadonlyArray<PendingAppFrame>) => {
+    for (const record of owner.snapshot().records)
+      if (record.lifecycle.kind === 'active') protocols.add(record.record.frame.protocol)
+    for (const record of records) {
+      owner.register(record)
+      protocols.add(record.frame.protocol)
+    }
+    for (const scope of inventories) {
+      owner.include(
+        scope,
+        [...protocols].flatMap((protocol) => owner.activeIDs(protocol)),
+        [...protocols],
+      )
+      owner.seal(scope)
+    }
+    inventories.clear()
+    for (const protocol of protocols)
+      worker.request(protocol, () => candidatesForProtocol(protocol))
+  }
+  const admitRead = (protocol: string, take: (budget: BatchBudget) => void) =>
+    groupBatchFor(binding, key.groupID).schedule({
+      source: JSON.stringify(['delivery-snapshot', key.incarnation, protocol]),
+      kind: 'completion',
+      signal: failureSignal,
+      run: async (budget) => {
+        assertRegistryDelivery(delivery)
+        budget.begin()
+        take(budget)
+      },
+    })
+  const advanceDeadPrefixes = async (protocol: string) => {
+    for (const a of [...projections]) {
+      if (!a.active) continue
+      for (const captured of a.projection.coverage.capture([])) {
+        const head = captured.prefix[0]
+        if (
+          head?.frame.protocol !== protocol ||
+          head.state !== 'dead' ||
+          (owner.status(head.frame.id) !== undefined && !owner.isSettled(head.frame.id))
+        )
+          continue
+        const cursor = await track(a.started, async () => {
+          await admitRead(protocol, (budget) => {
+            budget.take()
+          })
+          assertRegistryDelivery(delivery)
+          if (!a.active) return undefined
+          return capability.read(key.groupID, (reads) =>
+            reads.appCursor(key.incarnation, captured.topicID),
+          )
+        })
+        if (cursor === undefined || !a.active || !a.projection.coverage.current(captured)) continue
+        if (cursor !== captured.previous) {
+          // Another projection may already have proved this prefix. Adopt only this capture's
+          // covered members instead of retrying a stale previous cursor forever.
+          if (
+            cursor !== null &&
+            (captured.previous === null || compareLogPositions(cursor, captured.previous) > 0)
+          ) {
+            const prefix = captured.prefix.filter(
+              (member) => compareLogPositions(member.frame.position, cursor) <= 0,
+            )
+            const through = prefix.at(-1)?.frame.position
+            if (through !== undefined) {
+              const consumed = { ...captured, prefix, through }
+              consumedBy(a, [consumed])
+              a.projection.coverage.committed([], [consumed])
+            }
+          }
+          continue
+        }
+        const version = capability.writeVersion(key.groupID)
+        let capturedOnce = false
+        let consumed = false
+        const registration = bindAppCompletionCoverage(
+          completionForEntry({ binding, capability, key, delivery }),
+          {
+            // One bounded canonical turn; a moved cursor is recaptured on a new executor turn.
+            capture: () => {
+              if (capturedOnce) return []
+              capturedOnce = true
+              return [copyStoredValue(captured)]
+            },
+            current: (coverage) => a.active && a.projection.coverage.current(coverage),
+            committed(ids, coverage) {
+              consumed = coverage.length > 0
+              consumedBy(a, coverage)
+              a.projection.coverage.committed(ids, coverage)
+            },
+          },
+        )
+        if (!registration) throw new TypeError('Missing dead-prefix completion binding')
+        try {
+          await track(a.started, () => registration.advance())
+        } finally {
+          registration.unbind()
+        }
+        if (!consumed && version !== capability.writeVersion(key.groupID))
+          throw new DeliverySnapshotPending()
+      }
+    }
+  }
   const adapter: DeliveryAdapter = {
     failureSignal,
     snapshot: (protocol, known, read) =>
       registryDeliveryWork(delivery, async () => {
+        // Admit immediately so cancellation and terminal-health guards protect the queued read.
+        await admitRead(protocol, (budget) => {
+          budget.take()
+        })
+        await advanceDeadPrefixes(protocol)
         for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
           const writeVersion = capability.writeVersion(key.groupID)
-          let records: Array<PendingAppFrame> | undefined
+          // Budget read admission, without holding the write scheduler across provider I/O.
+          // A suspended snapshot must not prevent an already admitted completion from committing.
+          if (attempt > 0)
+            await admitRead(protocol, (budget) => {
+              budget.take()
+            })
+          assertRegistryDelivery(delivery)
+          const records = await capability.read(key.groupID, (reads) =>
+            reads.pendingFrames(key.incarnation),
+          )
+          const present = new Set(records.map((record) => record.frame.id))
           const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
           let next = 0
-          do {
-            await groupBatchFor(binding, key.groupID).schedule({
-              source: JSON.stringify(['delivery-snapshot', key.incarnation, protocol]),
-              kind: 'completion',
-              signal: failureSignal,
-              run: (budget) => {
-                assertRegistryDelivery(delivery)
-                return capability.read(key.groupID, async (reads) => {
-                  budget.begin()
-                  if (records === undefined) {
-                    budget.take()
-                    records = await reads.pendingFrames(key.incarnation)
-                  }
-                  const present = new Set(records.map((record) => record.frame.id))
-                  while (next < known.length && budget.take()) {
-                    const id = known[next++]
-                    if (id === undefined) break
-                    if (present.has(id)) continue
-                    const record = owner.record(id)
-                    const done = record
-                      ? await reads.appFrameDone(key.incarnation, record.frame)
-                      : null
-                    absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
-                  }
-                })
-              },
+          while (next < known.length && writeVersion === capability.writeVersion(key.groupID)) {
+            const ids: Array<string> = []
+            await admitRead(protocol, (budget) => {
+              while (next < known.length && budget.take()) {
+                const id = known[next++]
+                if (id !== undefined && !present.has(id)) ids.push(id)
+              }
             })
-          } while (next < known.length && writeVersion === capability.writeVersion(key.groupID))
+            await capability.read(key.groupID, async (reads) => {
+              for (const id of ids) {
+                const record = owner.record(id)
+                const done = record ? await reads.appFrameDone(key.incarnation, record.frame) : null
+                absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
+              }
+            })
+          }
           if (writeVersion !== capability.writeVersion(key.groupID)) continue
           for (const missing of absent) {
             const debt = completionChecks.get(missing.id)
@@ -541,6 +701,8 @@ function construct<TTx extends GroupTransaction>(
             )
               completionChecks.delete(id)
           }
+          if (protocol === inventoryProtocol) inventory(records ?? [])
+          if (!hasHandler() && protocol !== inventoryProtocol) owner.waitingForHandler(protocol)
           return {
             protocol,
             read,
@@ -549,7 +711,7 @@ function construct<TTx extends GroupTransaction>(
             absent,
           }
         }
-        throw new GroupStateConflictError('Delivery snapshot moved repeatedly')
+        throw new DeliverySnapshotPending()
       }),
     claim: (protocol, work) =>
       registryDeliveryWork(delivery, () =>
@@ -566,12 +728,27 @@ function construct<TTx extends GroupTransaction>(
     deliver: (record) =>
       registryDeliveryWork(delivery, async () => {
         if (!sameKey(record.frame, key)) throw new TypeError('Delivery key mismatch')
-        if (!dispatcher) throw new Error('Missing opened delivery handler')
+        const source = [...slot.sources].find(
+          (source) => source.canDeliver?.() !== false && source.eligible?.(record) !== false,
+        )
+        const completes = dispatcher === undefined || dispatcherCompletes
+        const selected =
+          dispatcher ??
+          (source === undefined
+            ? undefined
+            : (saved: PendingAppFrame) =>
+                normaliseOpenedAppHandler({
+                  deliver: source.handler ?? source.deliver,
+                  completion: completionForEntry({ binding, capability, key, delivery }),
+                  openedDeliveryContext: slot.context as OpenedDeliveryContext,
+                }).deliver(saved))
+        if (!selected) throw new Error('Missing opened delivery handler')
+        for (const a of projections)
+          if (projectionOwnership.get(a.projection)?.(record)) owe(record.frame.id, a)
         const id = record.frame.id
         const captured = capture()
         for (const { a, coverage } of captured)
-          if (coverage.prefix.some((member) => sameFrame(member.frame, record.frame)))
-            owe(id, a, false)
+          if (coverage.prefix.some((member) => sameFrame(member.frame, record.frame))) owe(id, a)
         completionChecks.set(
           id,
           finishDebtForRecord(
@@ -580,8 +757,9 @@ function construct<TTx extends GroupTransaction>(
             generation,
           ),
         )
-        await dispatcher(copyStoredValue(record))
-        await completionForEntry({ binding, capability, key, delivery }).complete([id])
+        await selected(copyStoredValue(record))
+        if (!completes)
+          await completionForEntry({ binding, capability, key, delivery }).complete([id])
       }),
     finish: (debt) =>
       registryDeliveryWork(delivery, async () => {
@@ -596,7 +774,7 @@ function construct<TTx extends GroupTransaction>(
           }))
           for (const { attachment, coverage } of captures)
             if (coverage.prefix.some((member) => sameFrame(member.frame, debt.record.frame)))
-              owe(debt.id, attachment, false)
+              owe(debt.id, attachment)
           const result = await reconstructCaptured({
             binding,
             capability,
@@ -608,11 +786,10 @@ function construct<TTx extends GroupTransaction>(
           if (result.kind === 'deferred') return { ...result, revision }
           if (result.kind === 'satisfied') {
             const owed = owedAcknowledgements.get(debt.id)
-            for (const [a, ids] of owed ?? []) {
+            for (const a of owed ?? []) {
               if (!a.active) continue
               // Satisfaction proves this debt only, never another consumed record's acknowledgement.
-              ids.add(debt.id)
-              await track(a.started, () => a.projection.committed([...ids]))
+              await track(a.started, () => a.projection.committed([debt.id]))
               owed?.delete(a)
             }
             if (owed?.size === 0) owedAcknowledgements.delete(debt.id)
@@ -662,13 +839,43 @@ function construct<TTx extends GroupTransaction>(
           }
         }
       }),
+    dispatchRetry: () =>
+      storedDelivery ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 },
+    waitingDelay(protocol) {
+      if (
+        protocol === inventoryProtocol ||
+        owner.activeIDs(protocol).length === 0 ||
+        hasHandler()
+      ) {
+        waiting.delete(protocol)
+        return undefined
+      }
+      owner.waitingForHandler(protocol)
+      const delay = waiting.get(protocol) ?? 100
+      if (!waiting.has(protocol)) {
+        try {
+          report('Stored app delivery waiting for an opened handler')
+        } catch {}
+      }
+      waiting.set(
+        protocol,
+        getRetryDelay(
+          {
+            maxAttempts: 1,
+            backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false },
+          },
+          2,
+        ),
+      )
+      return delay
+    },
     finishRevision: () => finishChanges.current(),
     waitForFinishChange: (after, signal) => finishChanges.wait(after, signal),
   }
   const worker = createDeliveryExecutor({
     owner,
     adapter,
-    now: Date.now,
+    now: () => Date.now(),
     retry: {
       dispatchInitialMs: 100,
       dispatchMaxMs: 15_000,
@@ -678,8 +885,10 @@ function construct<TTx extends GroupTransaction>(
   })
   const executor: DeliveryExecutor = {
     ...worker,
-    request(protocol, candidates) {
-      if (serviceOf(delivery).active) worker.request(protocol, candidates)
+    request(protocol, _candidates) {
+      protocols.add(protocol)
+      if (serviceOf(delivery).active)
+        worker.request(protocol, () => candidatesForProtocol(protocol))
     },
   }
   const delivery: RegistryDelivery = {
@@ -692,12 +901,15 @@ function construct<TTx extends GroupTransaction>(
       assertRegistryDelivery(delivery)
       serviceOf(delivery).active = true
     },
-    setDispatcher(deliver) {
+    setDispatcher(deliver, completes = false) {
       // Bootstrap can install the private candidate before publication opens provider admission.
       const s = serviceOf(delivery)
       if (owner.isFailed() || (s.published && slot.current !== delivery))
         throw new DeliveryGenerationRetiredError(key, generation)
       dispatcher = deliver
+      dispatcherCompletes = completes
+      waiting.clear()
+      worker.retryNow()
     },
     attachProjection(projection) {
       assertRegistryDelivery(delivery)
@@ -715,8 +927,19 @@ function construct<TTx extends GroupTransaction>(
           a.active &&
           !owner.isFailed() &&
           (!serviceOf(delivery).published || slot.current === delivery)
-        )
+        ) {
           finishChanges.changed()
+          // Dead opened occurrences have cursor work even when no pending row was created.
+          // Request that protocol's existing executor; provider admission stays under its claim.
+          if (serviceOf(delivery).active)
+            for (const coverage of projection.coverage.capture([])) {
+              const head = coverage.prefix[0]
+              if (head !== undefined && head.state === 'dead')
+                executor.request(head.frame.protocol, () =>
+                  candidatesForProtocol(head.frame.protocol),
+                )
+            }
+        }
       }
       try {
         a.unsubscribe = projection.subscribeFinishChanges(changed)
@@ -728,7 +951,7 @@ function construct<TTx extends GroupTransaction>(
               if (!a.active) return []
               const captured = projection.coverage.capture(ids)
               for (const coverage of captured)
-                for (const member of coverage.prefix) owe(member.frame.id, a, false)
+                for (const member of coverage.prefix) owe(member.frame.id, a)
               return captured
             },
             current: (coverage) => a.active && projection.coverage.current(coverage),
@@ -764,9 +987,14 @@ function construct<TTx extends GroupTransaction>(
           if (debt && !obligations.some((d) => d.id === id))
             obligations.push({ ...debt, coverage: [...debt.coverage] })
         }
-        for (const id of proof.ids)
-          for (const a of owedAcknowledgements.get(id)?.keys() ?? []) owe(id, a, true)
+        for (const debt of obligations)
+          for (const a of projections)
+            if (projectionOwnership.get(a.projection)?.(debt.record)) owe(debt.id, a)
         owner.completionCommitted(proof, obligations)
+        for (const debt of obligations) {
+          protocols.add(debt.record.frame.protocol)
+          worker.retryNow(debt.record.frame.protocol)
+        }
       }
       finishChanges.changed()
     },
@@ -805,6 +1033,37 @@ function construct<TTx extends GroupTransaction>(
     })().then(done.resolve, done.reject)
     return done.promise
   }
+  function releaseStoredDispatcher(): void {
+    if (
+      !storedDelivery ||
+      owner.isFailed() ||
+      storedJoins !== 0 ||
+      inventories.size !== 0 ||
+      [...protocols].some((protocol) => owner.activeIDs(protocol).length !== 0)
+    )
+      return
+    if (owner.snapshot().discovery.some((entry) => entry.failure !== null)) return
+    // A completed drain releases its override; rejected health joins retain record/discovery debt.
+    dispatcher = undefined
+    dispatcherCompletes = false
+    storedDelivery = false
+    waiting.clear()
+    if (slot.current === delivery) slot.installDispatcher = undefined
+  }
+  const reportStall = (error: unknown): void => {
+    if (!serviceOf(delivery).active) return
+    try {
+      report('Stored app delivery stalled; retrying', error)
+    } catch {}
+  }
+  owner.subscribe((event) => {
+    if (event.change === 'settled') releaseStoredDispatcher()
+    if (event.failure !== null) reportStall(event.failure.error)
+  })
+  owner.subscribeDiscovery((event) => {
+    if (event.failure !== null) reportStall(event.failure.error)
+    else releaseStoredDispatcher()
+  })
   services.set(delivery, {
     binding,
     key,
@@ -816,6 +1075,27 @@ function construct<TTx extends GroupTransaction>(
     started,
     projections,
     detachBindings: new Set(),
+    requestStored() {
+      assertRegistryDelivery(delivery)
+      storedDelivery = true
+      const scope = owner.scope(
+        [...protocols].flatMap((protocol) => owner.activeIDs(protocol)),
+        [inventoryProtocol, ...protocols],
+      )
+      for (const protocol of protocols) if (!hasHandler()) owner.waitingForHandler(protocol)
+      inventories.add(scope)
+      worker.request(inventoryProtocol, () => [])
+      storedJoins++
+      const joining = owner.join(scope)
+      void joining
+        .finally(() => {
+          inventories.delete(scope)
+          storedJoins--
+          releaseStoredDispatcher()
+        })
+        .catch(() => {})
+      return joining
+    },
     completionChecks,
     owedAcknowledgements,
   })
@@ -858,6 +1138,7 @@ export function createRegistryOpenedBinding<TTx extends GroupTransaction>(params
     generation: delivery.generation,
     failureSignal: delivery.failureSignal,
     delivery: Object.freeze({ owner: delivery.owner, executor: delivery.executor }),
+    completion,
     list: () =>
       registryDeliveryWork(delivery, () =>
         capability.read(key.groupID, (reads) => reads.pendingFrames(key.incarnation)),
@@ -883,12 +1164,37 @@ export function createRegistryOpenedBinding<TTx extends GroupTransaction>(params
         throw new TypeError('Opened delivery requires the shared coordinator context')
       s.slot.context = context
       s.slot.sources.add(source)
+      let detachProjection: () => Promise<void>
+      try {
+        const projection: DeliveryProjection = {
+          generation: delivery.generation,
+          coverage: source.coverage ?? {
+            capture: () => [],
+            current: () => false,
+            committed: () => {},
+          },
+          subscribeFinishChanges: source.subscribeFinishChanges ?? (() => () => {}),
+          committed: async (ids) => {
+            for (const id of ids) await source.completed(id)
+          },
+          joinStarted: source.joinStarted ?? (async () => {}),
+          revoke: source.revoke ?? (() => {}),
+        }
+        projectionOwnership.set(projection, source.owns ?? (() => true))
+        detachProjection = delivery.attachProjection(projection)
+      } catch (error) {
+        s.slot.sources.delete(source)
+        throw error
+      }
+      delivery.executor.retryNow()
       let attached = true
       const detach = () => {
         if (attached) {
           attached = false
           s.detachBindings.delete(detach)
           s.slot.sources.delete(source)
+          void detachProjection().catch(() => {})
+          delivery.executor.retryNow()
         }
       }
       s.detachBindings.add(detach)
@@ -953,6 +1259,7 @@ export function replaceRegistryDeliveryForEntry<TTx extends GroupTransaction>(pa
     await join(old.started)
     await Promise.allSettled([...slot.lanes.values()])
     if (params.capability.failureSignal?.aborted) throw new TypeError('Replacement signal aborted')
+    old.owedAcknowledgements.clear()
     const replacement = construct(params, slot)
     candidate = replacement
     const fresh = serviceOf(replacement)

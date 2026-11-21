@@ -2,20 +2,10 @@
 '@kumiai/rpc': minor
 ---
 
-Prepare the 0.14 host migration with an internal authoritative record-delivery lifecycle owner and per-ID settlement tombstones.
-Keep existing host facades and production behaviour unchanged at this checkpoint.
+For the 0.14 breaking host migration, run standalone and registry-bound live and stored opened delivery through one authoritative record owner and shared executor implementation.
+Health joins expose delivery failures promptly while durable retries continue; volatile retry, reset, expiry and handoff actions cannot clear those failures.
+Completion retains finishing obligations after row removal, including commit-then-reject outcomes, until cursor coverage and projection acknowledgements settle under the same protocol claim.
 
-Add shared protocol execution and local completion adapters for the 0.14 breaking host migration.
-Finishing retains protocol ownership through retries and waits for published coverage revisions.
-Existing live and storage bindings remain unchanged at this checkpoint.
-
-Scope idle observations to admitted attempts and retain canonical completion proof across discovery failures.
-Add indexed scheduling queries that avoid copying settled history or payload bytes during execution.
-
-Retain finishing obligations when canonical completion commits and then rejects.
-Reconcile candidate state after same-turn finishing before admitting a successor.
-
-Add optional generation and owner/executor migration members to opened-delivery bindings for the 0.14 host migration.
-Use real local delivery services in binding fixtures while preserving key validation before registration.
-
-Fail terminally if finishing admission violates protocol ownership, and keep local binding doubles conservative while rows remain pending.
+Capture owner, executor, canonical completion, generation and failure signal together in opened-delivery bindings.
+Require explicit replacement of failed generations and reject mixed keys or contexts before registering work.
+Preserve completion ownership through disposal, transactional rollback and crash/restart replay; immutable owner notices replace legacy source health callbacks.

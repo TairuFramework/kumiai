@@ -419,6 +419,7 @@ export function createRegistryAppOpen<TTx extends GroupTransaction>(params: {
     },
   }
   bindRegistryOpenedDelivery({
+    activate: true,
     binding: params.binding,
     capability,
     key: owner.key,

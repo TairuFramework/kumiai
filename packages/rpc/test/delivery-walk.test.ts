@@ -35,7 +35,10 @@ afterEach(() => vi.useRealTimers())
 
 function fixture(
   options: {
+    deliveryOwner?: import('../src/record-delivery-owner.js').RecordDeliveryOwner
+    deliveryExecutor?: import('../src/record-delivery-executor.js').DeliveryExecutor
     onAnchorRead?: () => void
+    groupID?: () => string | undefined
     coverageAdvance?: () => Promise<void>
     captureCoverage?: (source: AppCompletionCoverageSource) => void
     safetyHold?: () => SafetyHold
@@ -124,7 +127,7 @@ function fixture(
       departing: () => departing,
       appliedEpoch: () => reader.epoch(),
       safetyHold: options.safetyHold,
-      groupID: () => key.groupID,
+      groupID: options.groupID ?? (() => key.groupID),
       scheduleDelivery: (start) => starts.push(start),
       // Tests drive each pull explicitly, including continuations.
       scheduleDrain: async () => {},
@@ -137,6 +140,8 @@ function fixture(
       },
     }),
     deliveryWalk: walk,
+    deliveryOwner: options.deliveryOwner,
+    deliveryExecutor: options.deliveryExecutor,
   }
   if (options.coverageAdvance !== undefined || options.captureCoverage !== undefined)
     registerAppCompletionCoverage(laneParams.completion, (source) => {
@@ -1255,3 +1260,180 @@ test('r1 cold completion: removing a previously failed record clears its error a
   await expect(f.lane.completeOpened()).resolves.toBeUndefined()
   expect(stalled).toHaveBeenCalledTimes(1)
 })
+
+test('task4 lane actions cannot clear authoritative delivery health', async () => {
+  const failure = new Error('persistent handler failure')
+  const resumed = vi.fn()
+  const f = fixture({
+    handler: async () => {
+      throw failure
+    },
+    onAppDeliveryResumed: resumed,
+  })
+  const record = await f.stage(await f.make(1))
+  f.lane.stopOpening({ committed: true })
+  await f.workers()
+  await expect(f.lane.idle()).rejects.toBe(failure)
+  f.lane.retryDelivery()
+  f.lane.reset()
+  f.setAnchor({ epoch: 40, secret: fakeEpochSecret(40, APP_TOPIC_LABEL) })
+  await f.lane.deliver()
+  await f.lane.handoffOpened()
+  expect(f.lane.deliveryOwner.status(record.frame.id)?.lifecycle).toMatchObject({
+    kind: 'active',
+    failure: { error: failure },
+  })
+  await expect(f.lane.idle()).rejects.toBe(failure)
+  expect(resumed).not.toHaveBeenCalled()
+})
+
+test('task4 owner notices preserve fingerprints latest errors reentrancy and late replay', async () => {
+  const notices: Array<AppDeliveryStalled> = []
+  let reenter: (() => void) | undefined
+  const f = fixture({
+    onAppDeliveryStalled: (notice) => {
+      expect(Object.isFrozen(notice)).toBe(true)
+      notices.push(notice)
+      const next = reenter
+      reenter = undefined
+      next?.()
+    },
+  })
+  const record = await f.stage(await f.make(1))
+  const owner = f.lane.deliveryOwner
+  const fail = (error: Error) => {
+    const token = owner.beginDispatch(record.frame.id, () => true)
+    if (!token) throw new Error('Missing test dispatch')
+    owner.attemptFailed(token, error, Date.now() + 1000)
+  }
+  const changed = new Error('second fingerprint')
+  reenter = () => fail(changed)
+  fail(new Error('first fingerprint'))
+  expect(notices.map((notice) => notice.error.message)).toEqual([
+    'first fingerprint',
+    'second fingerprint',
+  ])
+  const latest = new Error('second fingerprint')
+  fail(latest)
+  expect(notices).toHaveLength(2)
+  expect(owner.status(record.frame.id)?.lifecycle).toMatchObject({ failure: { error: latest } })
+  changed.message = 'third fingerprint'
+  fail(changed)
+  expect(notices).toHaveLength(3)
+  const late = vi.fn()
+  const replay = fixture({
+    deliveryOwner: owner,
+    deliveryExecutor: f.lane.deliveryExecutor,
+    onAppDeliveryStalled: late,
+  })
+  expect(replay.lane.deliveryOwner).toBe(owner)
+  expect(late).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ error: changed }))
+})
+
+test('task4 persistent live reads reject fresh health joins without cancelling retry ownership', async () => {
+  const handler = vi.fn(async () => {})
+  const f = fixture({ handler })
+  await f.stage(await f.make(1))
+  f.lane.stopOpening({ committed: true })
+  const failure = new Error('pending provider read unavailable')
+  const pending = f.reader.pending
+  if (!pending) throw new Error('Missing pending fixture')
+  const read = vi.spyOn(pending, 'list').mockRejectedValue(failure)
+  f.lane.retryDelivery()
+  await f.workers()
+  await expect(f.lane.idle()).rejects.toBe(failure)
+  await expect(f.lane.completeOpened()).rejects.toBe(failure)
+  expect(handler).not.toHaveBeenCalled()
+  read.mockRestore()
+  await vi.advanceTimersByTimeAsync(1000)
+  await f.lane.completeOpened()
+  expect(handler).toHaveBeenCalledTimes(1)
+  expect(f.rows.size).toBe(0)
+})
+
+test('task4 settled delivery survives index removal without reopening retained ciphertext', async () => {
+  const f = fixture()
+  const message = await f.make(1)
+  const record = await f.stage(message)
+  f.messages.set(f.topic(1), [message])
+  await f.lane.deliver()
+  await f.workers()
+  expect(f.lane.deliveryOwner.isSettled(record.frame.id)).toBe(true)
+  expect(f.lane.pendingRecords()).toEqual([])
+  expect(f.rows.size).toBe(0)
+  const opens = f.reader.starts.unwrap
+  const pending = f.reader.pending
+  if (!pending) throw new Error('Missing pending fixture')
+  const list = vi.spyOn(pending, 'list')
+  const obligation: Obligation = {
+    key: { groupID: 'delivery-walk', incarnation: 1 },
+    lifecycleGeneration: 1,
+    transition: 'retention-eviction',
+    protocol: 'chat',
+    segmentAnchorEpoch: 1,
+    topicID: message.topicID,
+    evicted: [1],
+    occurrences: new Map(),
+  }
+  expect(
+    await f.lane.retentionDrain().stage(obligation, {
+      topicID: message.topicID,
+      position: message.sequenceID,
+      bytes: message.payload,
+      epoch: 1,
+    }),
+  ).toBe('settled')
+  expect(list, 'settled owner evidence replaces the vanished pending index').not.toHaveBeenCalled()
+  expect(f.reader.starts.unwrap, 'delivered ciphertext must not reopen').toBe(opens)
+})
+
+test('live intake yields through its timer while preparation can drive the selected turn', async () => {
+  const handler = vi.fn(async () => {})
+  const f = fixture({ handler })
+  const first = await f.make(1)
+  await f.stage(first)
+  f.messages.set(f.topic(1), [first])
+  await f.lane.deliver()
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  f.lane.retryDelivery()
+  expect(
+    timers.mock.calls.some(([, delay]) => delay === 0),
+    'live intake must yield before handler admission',
+  ).toBe(true)
+  expect(handler).not.toHaveBeenCalled()
+  expect(await f.lane.prepareOpenedDrain()).toEqual({ remaining: 0 })
+  expect(handler).toHaveBeenCalledOnce()
+  await f.workers()
+  expect(handler).toHaveBeenCalledOnce()
+})
+
+test.each(['record', 'discovery'] as const)(
+  'owner notices wait for the peer group address instead of exposing its registry key: %s',
+  async (kind) => {
+    let address: string | undefined
+    const stalled = vi.fn()
+    const f = fixture({ groupID: () => address, onAppDeliveryStalled: stalled })
+    const record = await f.stage(await f.make(1))
+    if (kind === 'record') {
+      const token = f.lane.deliveryOwner.beginDispatch(record.frame.id, () => true)
+      if (!token) throw new Error('Missing dispatch attempt')
+      f.lane.deliveryOwner.attemptFailed(
+        token,
+        new Error('before source startup'),
+        Date.now() + 1000,
+      )
+    } else
+      f.lane.deliveryOwner.discoveryFailed(
+        'chat',
+        f.lane.deliveryOwner.version(),
+        new Error('before source startup'),
+      )
+    expect(
+      stalled,
+      'a registry key must not masquerade as the peer group address',
+    ).not.toHaveBeenCalled()
+    address = 'ready-group-address'
+    await f.lane.restore([])
+    expect(stalled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ groupID: address }))
+  },
+)

@@ -3,6 +3,7 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import {
   APP_TOPIC_LABEL,
   asLogPosition,
+  bindOpenedDelivery,
   commitTopic,
   controlBatch,
   createOpenedAppHandler,
@@ -2481,14 +2482,18 @@ for (const mode of ['real-mls', 'double'] as const) {
           if (binding === undefined) throw new Error('Missing opened binding')
           const attach = binding.attach
           const handedOff = vi.fn()
-          binding.attach = (context, source) =>
-            attach(context, {
-              ...source,
-              handoff: () => {
-                handedOff()
-                return source.handoff()
-              },
-            })
+          // Instrument the facade without mutating the immutable generation binding.
+          bindOpenedDelivery(access.pending, {
+            ...binding,
+            attach: (context, source) =>
+              attach(context, {
+                ...source,
+                handoff: () => {
+                  handedOff()
+                  return source.handoff()
+                },
+              }),
+          })
           let calls = 0
           running = await startLeaseRotationPeer({
             mode,

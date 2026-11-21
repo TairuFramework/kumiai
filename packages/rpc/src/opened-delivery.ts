@@ -3,6 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { SuppressConfig } from '@kumiai/broadcast'
 import { toUTF } from '@sozai/codec'
 
+import type { AppCompletionCoverageSource } from './app-completion-coverage.js'
 import { copyBytes } from './bytes.js'
 import type { GroupKey } from './control/types.js'
 import type { PendingAppFrame, PendingAppFrames } from './crypto.js'
@@ -89,6 +90,7 @@ export function requireOpenedDeliveryContext(
 export type OpenedDeliveryBinding = {
   generation?: number
   delivery?: { owner: RecordDeliveryOwner; executor: DeliveryExecutor }
+  completion?: HandlerCompletion<GroupTransaction>
   key: GroupKey
   failureSignal?: AbortSignal
   list(): Promise<Array<PendingAppFrame>>
@@ -101,6 +103,12 @@ export type OpenedDeliveryBinding = {
       prepare(): Promise<{ remaining: number }>
       handoff(): Promise<void>
       completed(id: string): Promise<void>
+      coverage?: AppCompletionCoverageSource
+      subscribeFinishChanges?(listener: () => void): () => void
+      joinStarted?(): Promise<void>
+      revoke?(): void
+      eligible?(record: PendingAppFrame): boolean
+      owns?(record: PendingAppFrame): boolean
       stalled?(record: PendingAppFrame, error: unknown): void
       resumed?(record: PendingAppFrame): void
       /** Withdraw fallback admission independently of in-flight completion tracking. */

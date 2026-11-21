@@ -683,3 +683,24 @@ test('settled status queries return distinct frozen lifecycle copies', () => {
   expect(Object.isFrozen(first?.lifecycle)).toBe(true)
   expect(Object.isFrozen(second?.lifecycle)).toBe(true)
 })
+
+test('waiting for a handler clears stale health but resumes its notice only at settlement', async () => {
+  const owner = createRecordDeliveryOwner(key)
+  owner.register(record())
+  const events: Array<DeliveryEvent> = []
+  owner.subscribe((event) => events.push(event))
+  owner.attemptFailed(dispatch(owner), new Error('old dispatcher'), 100)
+  owner.waitingForHandler('chat')
+  const scope = owner.scope(['one'], [])
+  owner.seal(scope)
+  const joining = owner.join(scope)
+  expect(state(owner).lifecycle).toMatchObject({ failure: null })
+  expect(events.map((event) => event.change)).toEqual(['stalled'])
+  committed(owner)
+  expect(events.map((event) => event.change)).toEqual(['stalled'])
+  const token = owner.beginFinish('one')
+  if (!token) throw new Error('Missing finish')
+  owner.finishSucceeded(token)
+  await joining
+  expect(events.map((event) => event.change)).toEqual(['stalled', 'resumed', 'settled'])
+})

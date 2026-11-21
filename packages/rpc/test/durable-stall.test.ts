@@ -882,6 +882,7 @@ describe('durable storage stall', () => {
       'chat/posted',
       1,
     )
+    const rows = new Map([[record.frame.id, record]])
     const protocols: Record<string, typeof chat> = {}
     const handlers: Record<string, Record<string, unknown>> = {}
     const handler = vi.fn()
@@ -902,9 +903,11 @@ describe('durable storage stall', () => {
           pending: {
             async persistOpened() {},
             async list() {
-              return [record]
+              return [...rows.values()]
             },
-            async complete() {},
+            async complete(id) {
+              rows.delete(id)
+            },
           },
         }),
         localDID: 'bob',

@@ -168,24 +168,29 @@ describe('opened delivery', () => {
     const entered = defer<void>()
     const completing = defer<void>()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob' })
+    let pending = true
     const complete = vi.fn(async () => {
       completing.resolve()
       await completion.promise
+      pending = false
     })
     crypto.pending = {
       ...createPendingDrainDouble(),
-      list: async () => [
-        completeTestRecord(
-          {
-            ...record,
-            frame: { ...record.frame, groupID: 'memory-group' },
-            payload: encodeEventFrame({ prc: 'chat/posted', data: { text: 'original' } }),
-          },
-          { groupID: 'memory-group', incarnation: 1 },
-          'chat/posted',
-          record.epoch,
-        ),
-      ],
+      list: async () =>
+        pending
+          ? [
+              completeTestRecord(
+                {
+                  ...record,
+                  frame: { ...record.frame, groupID: 'memory-group' },
+                  payload: encodeEventFrame({ prc: 'chat/posted', data: { text: 'original' } }),
+                },
+                { groupID: 'memory-group', incarnation: 1 },
+                'chat/posted',
+                record.epoch,
+              ),
+            ]
+          : [],
       complete,
     }
     const peer = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(88), {

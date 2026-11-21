@@ -2,6 +2,7 @@ import type { AppCompletionCoverage } from './app-completion-coverage.js'
 import { copyBytes } from './bytes.js'
 import type { GroupKey } from './control/types.js'
 import type { PendingAppFrame } from './crypto.js'
+import { compareLogPositions } from './cursor.js'
 
 export type DeliveryPhase = 'pending' | 'dispatching' | 'finishing'
 export type AttemptToken = Readonly<{ owner: number; id: string; attempt: number }>
@@ -66,6 +67,14 @@ export type DeliveryEvent = Readonly<{
   change: 'stalled' | 'updated' | 'resumed' | 'settled'
   failure: DeliveryFailure | null
 }>
+export type DeliveryDiscoveryEvent = Readonly<{
+  revision: number
+  protocol: string
+  record?: PendingAppFrame
+  change: 'stalled' | 'updated' | 'resumed'
+  failure: { error: unknown; fingerprint: string } | null
+  recordFailure?: boolean
+}>
 export type DeliverySnapshot = Readonly<{
   revision: number
   records: ReadonlyArray<RecordState>
@@ -88,9 +97,15 @@ export type RecordDeliveryOwner = {
   reconcile(snapshot: ProtocolSnapshot): void
   version(): number
   isFailed(): boolean
+  /** Includes proof-only tombstones without retaining a record payload. */
+  isSettled(id: string): boolean
+  waitingForHandler(protocol: string): void
   discoveryRead(protocol: string): number
   status(id: string): DeliveryRecordStatus | undefined
-  activeIDs(protocol: string): ReadonlyArray<string>
+  activeIDs(protocol: string, phase?: DeliveryPhase): ReadonlyArray<string>
+  /** Scheduling and health metadata never copy retained plaintext. */
+  protocols(): ReadonlyArray<string>
+  failure(): { error: unknown } | null
   /** Copy only the selected active record at the provider boundary. */
   record(id: string): PendingAppFrame | undefined
   finishDebt(id: string): FinishDebt | null
@@ -99,8 +114,12 @@ export type RecordDeliveryOwner = {
     snapshot: DeliverySnapshot
     unsubscribe(): void
   }
+  subscribeDiscovery(listener: (event: DeliveryDiscoveryEvent) => void): {
+    snapshot: DeliverySnapshot
+    unsubscribe(): void
+  }
   scope(ids: ReadonlyArray<string>, discoveryProtocols: ReadonlyArray<string>): DeliveryScope
-  include(scope: DeliveryScope, ids: ReadonlyArray<string>): void
+  include(scope: DeliveryScope, ids: ReadonlyArray<string>, protocols?: ReadonlyArray<string>): void
   seal(scope: DeliveryScope): void
   join(scope: DeliveryScope): Promise<void>
   fail(error: unknown): void
@@ -196,12 +215,27 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
   let publishing = false
   const records = new Map<string, DeliveryEntry>()
   const activeRecords = new Map<string, Set<string>>()
-  const discovery = new Map<string, DeliverySnapshot['discovery'][number]>()
+  const discovery = new Map<
+    string,
+    Omit<DeliverySnapshot['discovery'][number], 'failure'> & {
+      failure: { error: unknown; fingerprint: string } | null
+    }
+  >()
+  // Notice episodes survive a healthy read until the affected record really settles.
+  // This carries no error authority; scoped health still reads discovery and record lifecycle.
+  const discoveryNotices = new Map<string, string>()
+  // Availability may clear health, but its already published notice ends only at settlement.
+  const waitingNotices = new Set<string>()
   const protocolWrites = new Map<string, number>()
   const listeners = new Set<Subscription>()
+  type DiscoverySubscription = { listener(event: DeliveryDiscoveryEvent): void }
+  const discoveryListeners = new Set<DiscoverySubscription>()
   const scopes = new WeakMap<DeliveryScope, ScopeState>()
   const waiters = new Set<Waiter>()
-  const effects: Array<{ event: DeliveryEvent; listeners: Array<Subscription> }> = []
+  const effects: Array<
+    | { kind: 'record'; event: DeliveryEvent; listeners: Array<Subscription> }
+    | { kind: 'discovery'; event: DeliveryDiscoveryEvent; listeners: Array<DiscoverySubscription> }
+  > = []
 
   function assertKey(value: GroupKey): void {
     if (value.groupID !== ownedKey.groupID || value.incarnation !== ownedKey.incarnation) {
@@ -217,7 +251,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         [...discovery.values()].map((entry) =>
           Object.freeze({
             ...entry,
-            failure: entry.failure === null ? null : Object.freeze({ ...entry.failure }),
+            failure: entry.failure === null ? null : Object.freeze({ error: entry.failure.error }),
           }),
         ),
       ),
@@ -257,6 +291,24 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       while (effects.length > 0) {
         const effect = effects.shift()
         if (!effect) break
+        if (effect.kind === 'discovery') {
+          for (const listener of effect.listeners) {
+            if (!discoveryListeners.has(listener)) continue
+            try {
+              listener.listener(
+                Object.freeze({
+                  ...effect.event,
+                  ...(effect.event.record ? { record: copyRecord(effect.event.record) } : {}),
+                  failure:
+                    effect.event.failure === null
+                      ? null
+                      : Object.freeze({ ...effect.event.failure }),
+                }),
+              )
+            } catch {}
+          }
+          continue
+        }
         for (const listener of effect.listeners) {
           if (!listeners.has(listener)) continue
           // A host listener cannot interrupt delivery of already committed effects.
@@ -290,13 +342,35 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     const before = previous.lifecycle.kind === 'active' ? previous.lifecycle.failure : null
     const after = lifecycle.kind === 'active' ? lifecycle.failure : null
     const changes: Array<DeliveryEvent['change']> = []
-    if (before === null && after !== null) changes.push('stalled')
+    const waitingNotice = waitingNotices.has(previous.id)
+    if (before === null && after !== null) changes.push(waitingNotice ? 'updated' : 'stalled')
     else if (before !== null && after !== null && before.fingerprint !== after.fingerprint)
       changes.push('updated')
     else if (before !== null && after === null) changes.push('resumed')
-    if (lifecycle.kind === 'settled') changes.push('settled')
+    if (lifecycle.kind === 'settled') {
+      if (waitingNotice && before === null) changes.push('resumed')
+      waitingNotices.delete(previous.id)
+      const protocol = discoveryNotices.get(previous.id)
+      if (protocol !== undefined) {
+        discoveryNotices.delete(previous.id)
+        effects.push({
+          kind: 'discovery',
+          event: {
+            revision,
+            protocol,
+            record: previous.record,
+            change: 'resumed',
+            failure: null,
+            recordFailure: before !== null || waitingNotice,
+          },
+          listeners: [...discoveryListeners],
+        })
+      }
+      changes.push('settled')
+    }
     for (const change of changes) {
       effects.push({
+        kind: 'record',
         event: { revision, id: current.id, record: current.record, change, failure: after },
         listeners: [...listeners],
       })
@@ -491,8 +565,43 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     },
     discoveryFailed(protocol, read, error) {
       if (fatal !== null || read <= (discovery.get(protocol)?.read ?? -1)) return
-      discovery.set(protocol, { protocol, read, failure: { error } })
+      const previousFailure = discovery.get(protocol)?.failure
+      const fingerprint = deliveryFailureFingerprint('pending', error)
+      discovery.set(protocol, { protocol, read, failure: { error, fingerprint } })
       ++revision
+      if (previousFailure?.fingerprint !== fingerprint) {
+        let notified = false
+        for (const id of activeRecords.get(protocol) ?? []) {
+          const record = getRecord(id)
+          if (!record || record.revision > read || record.lifecycle.kind !== 'active') continue
+          const change =
+            discoveryNotices.has(id) || record.lifecycle.failure !== null ? 'updated' : 'stalled'
+          discoveryNotices.set(id, protocol)
+          notified = true
+          effects.push({
+            kind: 'discovery',
+            event: {
+              revision,
+              protocol,
+              record: record.record,
+              change,
+              failure: { error, fingerprint },
+            },
+            listeners: [...discoveryListeners],
+          })
+        }
+        if (!notified)
+          effects.push({
+            kind: 'discovery',
+            event: {
+              revision,
+              protocol,
+              change: previousFailure ? 'updated' : 'stalled',
+              failure: { error, fingerprint },
+            },
+            listeners: [...discoveryListeners],
+          })
+      }
       flush()
     },
     reconcile(input) {
@@ -507,6 +616,7 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         input.writeVersion < (protocolWrites.get(input.protocol) ?? -1)
       )
         return
+      const recovered = discovery.get(input.protocol)?.failure != null
       discovery.set(input.protocol, { protocol: input.protocol, read: input.read, failure: null })
       protocolWrites.set(input.protocol, input.writeVersion)
       const pending = new Set(input.pending.map((record) => record.frame.id))
@@ -527,10 +637,36 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       }
       for (const record of input.pending) register(record)
       ++revision
+      if (recovered)
+        effects.push({
+          kind: 'discovery',
+          // Metadata recovery is distinct from any affected record's final resume.
+          event: { revision, protocol: input.protocol, change: 'resumed', failure: null },
+          listeners: [...discoveryListeners],
+        })
       flush()
     },
     version: () => revision,
     isFailed: () => fatal !== null,
+    isSettled: (id) => records.get(id)?.lifecycle.kind === 'settled',
+    waitingForHandler(protocol) {
+      if (fatal !== null) return
+      for (const id of activeRecords.get(protocol) ?? []) {
+        const previous = getRecord(id)
+        if (previous?.lifecycle.kind !== 'active') continue
+        const work = previous.lifecycle
+        if (work.phase === 'finishing' || work.execution === 'running' || work.failure === null)
+          continue
+        // Availability is not recovery. Clear stale health without publishing a fabricated resume.
+        waitingNotices.add(id)
+        records.set(id, {
+          ...previous,
+          revision: ++revision,
+          lifecycle: { ...work, failure: null, nextRetryAt: null },
+        })
+      }
+      flush()
+    },
     discoveryRead: (protocol) => discovery.get(protocol)?.read ?? -1,
     status(id) {
       const state = getRecord(id)
@@ -554,7 +690,36 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         lifecycle: Object.freeze(lifecycle),
       })
     },
-    activeIDs: (protocol) => [...(activeRecords.get(protocol) ?? [])],
+    protocols: () => [...new Set([...activeRecords.keys(), ...discovery.keys()])],
+    failure() {
+      if (fatal !== null) return { ...fatal }
+      for (const ids of activeRecords.values())
+        for (const id of ids) {
+          const work = getRecord(id)?.lifecycle
+          if (work?.kind === 'active' && work.failure !== null) return { error: work.failure.error }
+        }
+      for (const entry of discovery.values())
+        if (entry.failure !== null) return { error: entry.failure.error }
+      return null
+    },
+    activeIDs: (protocol, phase) =>
+      [...(activeRecords.get(protocol) ?? [])]
+        .filter((id) => {
+          if (phase === undefined) return true
+          const work = getRecord(id)?.lifecycle
+          return work?.kind === 'active' && work.phase === phase
+        })
+        .sort((left, right) => {
+          // Read immutable active headers in place; scheduling never copies payloads or settled history.
+          const a = getRecord(left)?.record.frame
+          const b = getRecord(right)?.record.frame
+          if (!a || !b) return 0
+          return (
+            a.incarnation - b.incarnation ||
+            a.segment - b.segment ||
+            compareLogPositions(a.position, b.position)
+          )
+        }),
     record(id) {
       const state = getRecord(id)
       return state?.lifecycle.kind === 'active' ? copyRecord(state.record) : undefined
@@ -574,6 +739,16 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         },
       }
     },
+    subscribeDiscovery(listener) {
+      const subscription = { listener }
+      discoveryListeners.add(subscription)
+      return {
+        snapshot: snapshot(),
+        unsubscribe: () => {
+          discoveryListeners.delete(subscription)
+        },
+      }
+    },
     scope(ids, discoveryProtocols) {
       const scope = Object.freeze({ owner, scope: ++nextScope })
       scopes.set(scope, {
@@ -583,10 +758,11 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
       })
       return scope
     },
-    include(scope, ids) {
+    include(scope, ids, protocols = []) {
       const value = getScope(scope)
       if (value.sealed) throw new TypeError('Delivery scope sealed')
       for (const id of ids) value.ids.add(id)
+      for (const protocol of protocols) value.protocols.add(protocol)
       flush()
     },
     seal(scope) {

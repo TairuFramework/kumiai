@@ -34,6 +34,7 @@ import { GroupStateConflictError } from '../src/persistence-errors.js'
 import type { GroupKey, MemoryTransaction, PendingAppFrame } from '../src/persistence-types.js'
 import {
   registryDeliveryForEntry,
+  registryDeliverySlot,
   replaceRegistryDeliveryForEntry,
 } from '../src/record-delivery-adapter.js'
 import { registryRetirement } from '../src/registry/retirement.js'
@@ -1482,6 +1483,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       const entered = defer<void>()
       const release = defer<void>()
       let refuse = true
+      const failure = new Error('live handler refused')
       const running = await startLeaseRotationPeer({
         mode,
         fixture: env.fixture,
@@ -1490,34 +1492,41 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         handler: async () => {
           entered.resolve()
           await release.promise
-          if (refuse) throw new Error('live handler refused')
+          if (refuse) throw failure
         },
       })
       await entered.promise
       const coldRelease = defer<void>()
       const seen: Array<string> = []
-      const drain = env.drain(async (record) => {
+      // The shared executor revalidates the failed live attempt while the other protocol proceeds.
+      const deliver = async (record: RpcPendingAppFrame) => {
         seen.push(record.frame.id)
         if (record.frame.id === 'A4') await coldRelease.promise
-      })
+      }
+      const drain = env.drain(deliver).then(
+        () => null,
+        (error: unknown) => error,
+      )
       release.resolve()
       try {
         await vi.waitFor(
           async () => {
-            expect(seen).toEqual(['A4', 'B'])
+            expect(seen).toEqual(['B', 'A4'])
             expect(await env.pending()).toEqual(records.slice(0, 2))
           },
           { timeout: 25_000, message: 'live handoff retains the blocked protocol prefix' },
         )
-        await new Promise((resolve) => setTimeout(resolve, 50))
-        expect(seen).toEqual(['A4', 'B'])
+        // Live and stored health now observe the same failed owner, while retries keep running.
+        expect(await drain).toBe(failure)
+        await expect(env.drain(deliver)).rejects.toBe(failure)
+        expect(seen).toEqual(['B', 'A4'])
         expect(await env.pending()).toEqual(records.slice(0, 2))
       } finally {
         refuse = false
         coldRelease.resolve()
       }
-      await drain
-      expect(seen).toEqual(['A4', 'B', 'A5'])
+      await vi.waitFor(() => env.drain(deliver))
+      expect(seen).toEqual(['B', 'A4', 'A5'])
       running.owner.dispose()
       await running.owner.drained()
       await env.fixture.close()
@@ -2072,9 +2081,12 @@ for (const fault of ['dispatch', 'source completion'] as const) {
     })
     const stalled = vi.fn()
     const resumed = vi.fn()
+    const notices = binding.delivery?.owner.subscribe((event) => {
+      if (event.change === 'stalled' || event.change === 'updated')
+        stalled(event.record, event.failure?.error)
+      if (event.change === 'resumed') resumed(event.record)
+    })
     const detach = binding.attach(env.context, {
-      stalled,
-      resumed,
       prepare: async () => ({ remaining: 0 }),
       handoff: async () => {},
       deliver,
@@ -2092,6 +2104,23 @@ for (const fault of ['dispatch', 'source completion'] as const) {
       ])
       expect(outcome).toBe(failure)
       expect(stalled).toHaveBeenCalledWith(saved, failure)
+      await expect(env.drain(deliver)).rejects.toBe(failure)
+      expect(binding.delivery?.executor).toBe(
+        registryDeliveryForEntry({
+          binding: coordinatorBinding(env.fixture.device.groups) as object,
+          capability: env.capability,
+          key: env.key,
+        }).executor,
+      )
+      if (fault === 'source completion') {
+        expect(await env.pending()).toEqual([])
+        expect(binding.delivery?.owner.status(saved.frame.id)?.lifecycle).toMatchObject({
+          kind: 'active',
+          phase: 'finishing',
+          failure: { error: failure },
+        })
+        expect(resumed).not.toHaveBeenCalled()
+      }
       blocked = false
       await vi.waitFor(
         async () => {
@@ -2100,13 +2129,30 @@ for (const fault of ['dispatch', 'source completion'] as const) {
         { timeout: 3000 },
       )
       expect(await env.pending()).toEqual([])
-      expect(resumed).toHaveBeenCalledWith(saved)
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(saved)
       if (fault === 'source completion') expect(deliver).toHaveBeenCalledTimes(1)
     } finally {
       blocked = false
       await joining
-      await env.drain(deliver)
+      const old = binding.delivery
+      if (old?.owner.isFailed()) {
+        const coordinator = coordinatorBinding(env.fixture.device.groups)
+        if (coordinator)
+          await replaceRegistryDeliveryForEntry({
+            binding: coordinator,
+            capability: env.capability,
+            key: env.key,
+            expected: registryDeliveryForEntry({
+              binding: coordinator,
+              capability: env.capability,
+              key: env.key,
+            }),
+            context: env.context,
+          })
+      }
+      await vi.waitFor(() => env.drain(deliver), { timeout: 3000 })
       detach()
+      notices?.unsubscribe()
       await env.fixture.close()
     }
   })
@@ -2133,20 +2179,26 @@ test('r1 stored attribution: failures after resume never name the completed reco
     return read(...args)
   }
   const stalled = vi.fn()
-  const resumed = vi.fn()
+  const settled = vi.fn()
   const deliver = async (record: PendingAppFrame) => {
     if (record.frame.id === second.frame.id && !recover) throw recordFailure
   }
+  const notices = binding.delivery?.owner.subscribe((event) => {
+    if (event.change === 'stalled' || event.change === 'updated')
+      stalled(event.record, event.failure?.error)
+    if (event.change === 'settled') {
+      settled(event.record)
+      if (event.record.frame.id === first.frame.id) failRead = true
+    }
+  })
+  const discovery = binding.delivery?.owner.subscribeDiscovery((event) => {
+    if (event.record && event.failure) stalled(event.record, event.failure.error)
+  })
   const detach = binding.attach(env.context, {
     prepare: async () => ({ remaining: 0 }),
     handoff: async () => {},
     deliver,
     completed: async () => {},
-    stalled,
-    resumed: (record) => {
-      resumed(record)
-      if (record.frame.id === first.frame.id) failRead = true
-    },
   })
   const joining = env.drain(deliver).then(
     () => null,
@@ -2157,7 +2209,7 @@ test('r1 stored attribution: failures after resume never name the completed reco
     await vi.waitFor(() => expect(stalled).toHaveBeenCalledWith(second, recordFailure))
     expect(stalled.mock.calls.every(([record]) => record.frame.id === second.frame.id)).toBe(true)
     expect(
-      resumed.mock.calls.filter(([record]) => record.frame.id === first.frame.id),
+      settled.mock.calls.filter(([record]) => record.frame.id === first.frame.id),
     ).toHaveLength(1)
     recover = true
     await vi.waitFor(() => env.drain(deliver), { timeout: 3000 })
@@ -2166,14 +2218,19 @@ test('r1 stored attribution: failures after resume never name the completed reco
     recover = true
     env.capability.read = read
     detach()
+    notices?.unsubscribe()
+    discovery?.unsubscribe()
     await vi.waitFor(() => env.drain(deliver), { timeout: 3000 })
     await env.fixture.close()
   }
 })
 
-test('r1 minor 3: a cancelled worker drops errors before a new join', async () => {
+test('r1 minor 3: a cancelled worker is replaced with a fresh generation and projection', async () => {
   const env = await setup('double', false, 'peer factory')
   await env.plant([env.record('cancelled-run')])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const oldBinding = openedDeliveryBinding(access.pending)
+  if (!oldBinding?.delivery) throw new Error('Missing generation binding')
   const originalSignal = env.capability.failureSignal
   const stop = new AbortController()
   env.capability.failureSignal = stop.signal
@@ -2182,26 +2239,60 @@ test('r1 minor 3: a cancelled worker drops errors before a new join', async () =
   const deliver = async () => {
     if (!recover) throw failure
   }
+  let detach = oldBinding.attach(env.context, {
+    prepare: async () => ({ remaining: 0 }),
+    handoff: async () => {},
+    deliver,
+    completed: async () => {},
+  })
   try {
     await expect(env.drain(deliver)).rejects.toBe(failure)
     stop.abort(new Error('worker cancelled'))
+    // Bootstrap captured the original signal: cancellation terminates this owner explicitly.
+    oldBinding.delivery.owner.fail(stop.signal.reason)
     env.capability.failureSignal = originalSignal
     const binding = coordinatorBinding(env.fixture.device.groups)
     if (binding === null) throw new Error('Missing binding')
     const expected = registryDeliveryForEntry({ binding, capability: env.capability, key: env.key })
-    await replaceRegistryDeliveryForEntry({
+    const replacement = await replaceRegistryDeliveryForEntry({
       binding,
       capability: env.capability,
       key: env.key,
       expected,
       context: env.context,
     })
+    const fresh = openedDeliveryBinding(access.pending)
+    if (!fresh?.completion) throw new Error('Missing replacement completion')
+    expect(fresh).not.toBe(oldBinding)
+    expect(fresh.generation).toBe(replacement.generation)
+    expect(fresh.failureSignal).toBe(originalSignal)
+    expect(oldBinding.delivery.owner.isFailed()).toBe(true)
+    const handler = normaliseOpenedAppHandler({
+      deliver,
+      completion: fresh.completion,
+      openedDeliveryContext: env.context,
+    })
+    detach()
+    detach = fresh.attach(env.context, {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      handler,
+      completed: async () => {},
+    })
     recover = true
-    await expect(env.drain(deliver)).resolves.toBeUndefined()
+    await expect(
+      drainStoredOpened({
+        persistence: env.fixture.device.groups,
+        key: env.key,
+        deliver: handler,
+        openedDeliveryContext: env.context,
+      }),
+    ).resolves.toBeUndefined()
     expect(await env.pending()).toEqual([])
   } finally {
     recover = true
     env.capability.failureSignal = originalSignal
+    detach()
     await vi.waitFor(() => env.drain(deliver))
     await env.fixture.close()
   }
@@ -2244,3 +2335,468 @@ test('an absent handler reports waiting and storage-only completion satisfies th
     await env.fixture.close()
   }
 })
+
+test('carry M2 missing-handler transition clears an earlier stall for fresh joins', async () => {
+  const env = await setup('double', false, 'peer factory')
+  const record = env.record('stale-handler-error')
+  await env.plant([record])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (!binding) throw new Error('Missing binding')
+  const failure = new Error('old handler failed')
+  const resumed = vi.fn()
+  const notices = binding.delivery?.owner.subscribe((event) => {
+    if (event.change === 'resumed') resumed(event.record)
+  })
+  const detach = binding.attach(env.context, {
+    prepare: async () => ({ remaining: 1 }),
+    handoff: async () => {},
+    completed: async () => {},
+    deliver: async () => {
+      throw failure
+    },
+  })
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  let second: Promise<void> | undefined
+  try {
+    await expect(env.fixture.registry.drainOpened(env.key)).rejects.toBe(failure)
+    detach()
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenCalledWith(
+        '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+      ),
+    )
+    let settled = false
+    let error: unknown
+    second = env.fixture.registry.drainOpened(env.key).then(
+      () => {
+        settled = true
+      },
+      (e: unknown) => {
+        error = e
+      },
+    )
+    let observations = 0
+    await vi.waitFor(() => {
+      expect(error, 'waiting must replace the stale stall for new joins').toBeUndefined()
+      expect(settled).toBe(false)
+      expect(++observations).toBeGreaterThanOrEqual(3)
+    })
+    expect(resumed).not.toHaveBeenCalled()
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await second
+    expect(settled).toBe(true)
+    expect(resumed).toHaveBeenCalledExactlyOnceWith(record)
+  } finally {
+    detach()
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await second
+    report.mockRestore()
+    notices?.unsubscribe()
+    await env.fixture.close()
+  }
+})
+
+test('carry M4 a waiting run adopts a later joiner supplied handler', async () => {
+  const env = await setup('double', false, 'peer factory')
+  const record = env.record('adopt-handler')
+  await env.plant([record])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (!binding) throw new Error('Missing binding')
+  binding.attach(env.context, {
+    prepare: async () => ({ remaining: 1 }),
+    handoff: async () => {},
+    completed: async () => {},
+    deliver: async () => {},
+  })()
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const first = env.fixture.registry.drainOpened(env.key)
+  let second: Promise<void> | undefined
+  const deliver = vi.fn(async () => {})
+  try {
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenCalledWith(
+        '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+      ),
+    )
+    second = env.drain(deliver)
+    await vi.waitFor(
+      () =>
+        expect(deliver, 'a handler supplied by a joiner must be adopted').toHaveBeenCalledOnce(),
+      { timeout: 1500 },
+    )
+    await Promise.all([first, second])
+    expect(await env.pending()).toEqual([])
+  } finally {
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await Promise.allSettled([first, second])
+    report.mockRestore()
+    await env.fixture.close()
+  }
+})
+
+test('carry N2 waiting polls back off to fifteen seconds and reset on handler adoption', async () => {
+  const env = await setup('double', false, 'peer factory')
+  const record = env.record('waiting-backoff')
+  await env.plant([record])
+  vi.useFakeTimers()
+  const timers = vi.spyOn(globalThis, 'setTimeout')
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const first = joinStoredOpened({
+    persistence: env.fixture.device.groups,
+    key: env.key,
+    openedDeliveryContext: env.context,
+  }).catch((error: unknown) => error)
+  let second: Promise<unknown> | undefined
+  try {
+    await vi.waitFor(() => expect(report).toHaveBeenCalled())
+    await vi.advanceTimersByTimeAsync(60_000)
+    const delays = timers.mock.calls.map((args) => args[1])
+    expect(delays, 'waiting polls must back off rather than stay at 100ms').toEqual(
+      expect.arrayContaining([100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000]),
+    )
+    const from = timers.mock.calls.length
+    const failure = new Error('adopted handler failed once')
+    let calls = 0
+    second = env
+      .drain(async () => {
+        if (++calls === 1) throw failure
+      })
+      .catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(
+      timers.mock.calls.slice(from).map((args) => args[1]),
+      'dispatcher adoption resets the retry delay',
+    ).toContain(100)
+    expect(await first).toBe(failure)
+    expect(await second).toBe(failure)
+  } finally {
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await vi.advanceTimersByTimeAsync(15_000)
+    await Promise.allSettled([first, second])
+    timers.mockRestore()
+    report.mockRestore()
+    vi.useRealTimers()
+    await env.fixture.close()
+  }
+})
+
+test('task4 registry bootstrap publishes one generation before live or stored dispatch', async () => {
+  const env = await setup('double', true, 'peer factory')
+  try {
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const binding = openedDeliveryBinding(access.pending)
+    expect(
+      binding?.delivery,
+      'registry startup must publish the ready owner/executor binding',
+    ).toBeDefined()
+    expect(binding?.generation).toBeGreaterThan(0)
+    const service = registryDeliveryForEntry({
+      binding: coordinatorBinding(env.fixture.device.groups) as object,
+      capability: env.capability,
+      key: env.key,
+    })
+    expect(binding?.delivery?.owner).toBe(service.owner)
+    expect(binding?.delivery?.executor).toBe(service.executor)
+    expect(binding?.failureSignal).toBe(service.failureSignal)
+  } finally {
+    await env.fixture.close()
+  }
+})
+
+test('task4 bootstrap shares dispatch and finishing exclusion with a new live request', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const first = env.record('bootstrap-first', 'chat', 4, 'B')
+  const second = env.record('bootstrap-second', 'chat', 4, 'C')
+  await env.plant([first, second])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (!binding?.delivery) throw new Error('Missing shared service')
+  const slot = registryDeliverySlot(
+    coordinatorBinding(env.fixture.device.groups) as object,
+    env.key,
+  )
+  const admissions = vi.spyOn(slot.lanes, 'set')
+  const entered = defer<void>()
+  const dispatch = defer<void>()
+  const finishing = defer<void>()
+  const finish = defer<void>()
+  const live = vi.fn(async () => {})
+  const completed = vi.fn(async (id: string) => {
+    if (id === first.frame.id) {
+      finishing.resolve()
+      await finish.promise
+    }
+  })
+  const detach = binding.attach(env.context, {
+    prepare: async () => ({ remaining: 0 }),
+    handoff: async () => {},
+    deliver: live,
+    completed,
+  })
+  const cold = vi.fn(async (record: RpcPendingAppFrame) => {
+    if (record.frame.id === first.frame.id) {
+      entered.resolve()
+      await dispatch.promise
+    }
+  })
+  const drain = env.drain(cold)
+  void drain.catch(() => {})
+  let claim: Promise<boolean> | undefined
+  const duplicate = vi.fn(async () => {})
+  try {
+    await vi.waitFor(() => {
+      expect(
+        admissions.mock.calls.filter(([protocol]) => protocol === 'chat'),
+        'one unnested protocol admission at bootstrap',
+      ).toHaveLength(1)
+      expect(cold).toHaveBeenCalledTimes(1)
+    })
+    await entered.promise
+    binding.delivery.owner.register(second)
+    binding.delivery.executor.request('chat', () => [{ id: second.frame.id, eligible: () => true }])
+    claim = binding.claim(first, duplicate)
+    let observations = 0
+    const held = async () => {
+      observations = 0
+      await vi.waitFor(
+        () => {
+          expect(cold).toHaveBeenCalledTimes(1)
+          expect(live).not.toHaveBeenCalled()
+          expect(duplicate).not.toHaveBeenCalled()
+          expect(
+            ++observations,
+            'shared claim stays held across repeated observations',
+          ).toBeGreaterThanOrEqual(3)
+        },
+        { interval: 5 },
+      )
+    }
+    await held()
+    dispatch.resolve()
+    await finishing.promise
+    expect(binding.delivery.owner.status(first.frame.id)?.lifecycle).toMatchObject({
+      kind: 'active',
+      phase: 'finishing',
+      execution: 'running',
+    })
+    await held()
+    finish.resolve()
+    await drain
+    expect(await claim).toBe(false)
+    expect(cold.mock.calls.map(([record]) => record.frame.id)).toEqual([
+      first.frame.id,
+      second.frame.id,
+    ])
+    expect(completed.mock.calls.map(([id]) => id)).toEqual([first.frame.id, second.frame.id])
+    expect(await env.pending()).toEqual([])
+  } finally {
+    dispatch.resolve()
+    finish.resolve()
+    await drain.catch(() => {})
+    await claim?.catch(() => {})
+    detach()
+    admissions.mockRestore()
+    await env.fixture.close()
+  }
+})
+
+test('a completed storage override releases the next live delivery to its source handler', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const first = env.record('override-first', 'chat', 4, 'B')
+  const second = env.record('live-after-override', 'chat', 4, 'C')
+  const cold = vi.fn(async () => {})
+  const live = vi.fn(async () => {})
+  let detach: (() => void) | undefined
+  try {
+    await env.plant([first])
+    await env.drain(cold)
+    expect(cold).toHaveBeenCalledTimes(1)
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const binding = openedDeliveryBinding(access.pending)
+    if (!binding?.delivery) throw new Error('Missing delivery service')
+    detach = binding.attach(env.context, {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      deliver: live,
+      completed: async () => {},
+    })
+    await env.plant([second])
+    binding.delivery.owner.register(second)
+    binding.delivery.executor.request('chat', () => [{ id: second.frame.id, eligible: () => true }])
+    await vi.waitFor(() =>
+      expect(live, 'a completed override must release the live dispatcher').toHaveBeenCalledOnce(),
+    )
+    const scope = binding.delivery.owner.scope([second.frame.id], ['chat'])
+    binding.delivery.owner.seal(scope)
+    await binding.delivery.owner.join(scope)
+    expect(cold).toHaveBeenCalledTimes(1)
+    expect(await env.pending()).toEqual([])
+  } finally {
+    detach?.()
+    await env.drain(async () => {})
+    await env.fixture.close()
+  }
+})
+
+test('stored selection reorders an earlier record discovered after a live registration', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const earlier = env.record('earlier-discovered', 'chat', 4, 'B')
+  const later = env.record('later-live', 'chat', 5, 'C')
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (!binding?.delivery) throw new Error('Missing delivery service')
+  binding.delivery.owner.register(later)
+  binding.delivery.owner.register(earlier)
+  const seen: Array<string> = []
+  try {
+    await env.plant([later, earlier])
+    await env.drain(async (record) => {
+      seen.push(record.frame.id)
+    })
+    expect(seen, 'protocol order comes from frame order, not registration order').toEqual([
+      earlier.frame.id,
+      later.frame.id,
+    ])
+    expect(await env.pending()).toEqual([])
+  } finally {
+    await env.drain(async () => {})
+    await env.fixture.close()
+  }
+})
+
+test('a throwing projection attach removes its handler from the registry binding', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const record = env.record('failed-attachment')
+  await env.plant([record])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (!binding) throw new Error('Missing delivery binding')
+  const failure = new Error('projection capture refused')
+  const refused = vi.fn(async () => {})
+  expect(() =>
+    binding.attach(env.context, {
+      prepare: async () => ({ remaining: 1 }),
+      handoff: async () => {},
+      deliver: refused,
+      completed: async () => {},
+      coverage: {
+        capture: () => {
+          throw failure
+        },
+        current: () => false,
+        committed: () => {},
+      },
+    }),
+  ).toThrow(failure)
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const joining = env.fixture.registry.drainOpened(env.key)
+  void joining.catch(() => {})
+  try {
+    await vi.waitFor(() => {
+      expect(refused, 'a failed attachment must never become a dispatcher').not.toHaveBeenCalled()
+      expect(report).toHaveBeenCalledWith(
+        '[@kumiai/mls-rpc] Stored app delivery waiting for an opened handler',
+      )
+    })
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await joining
+    expect(refused).not.toHaveBeenCalled()
+    expect(await env.pending()).toEqual([])
+  } finally {
+    await createHandlerCompletion({
+      persistence: env.fixture.device.groups,
+      key: env.key,
+    }).complete([record.frame.id])
+    await joining.catch(() => {})
+    report.mockRestore()
+    await env.fixture.close()
+  }
+})
+
+test.each(['pending', 'empty'] as const)(
+  'initial %s snapshot failure preserves retry ownership until discovery recovers',
+  async (kind) => {
+    const env = await setup('double', true, 'peer factory')
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const binding = openedDeliveryBinding(access.pending)
+    if (!binding?.delivery) throw new Error('Missing delivery service')
+    const record = env.record('after-discovery-failure', 'chat', 4, 'B')
+    if (kind === 'pending') await env.plant([record])
+    expect(binding.delivery.owner.activeIDs('chat')).toEqual([])
+    const read = env.capability.read
+    const failure = new Error('initial snapshot unavailable')
+    let blocked = true
+    env.capability.read = async (...args) => {
+      if (blocked) throw failure
+      return read(...args)
+    }
+    const deliver = vi.fn(async () => {})
+    let detach: (() => void) | undefined
+    try {
+      await expect(env.drain(deliver)).rejects.toBe(failure)
+      await expect(env.drain(deliver)).rejects.toBe(failure)
+      expect(binding.delivery.owner.isFailed()).toBe(false)
+      blocked = false
+      if (kind === 'pending') {
+        await vi.waitFor(() =>
+          expect(
+            deliver,
+            'a failed initial inventory must retain its dispatcher',
+          ).toHaveBeenCalledOnce(),
+        )
+        await vi.waitFor(() =>
+          expect(binding.delivery?.owner.isSettled(record.frame.id)).toBe(true),
+        )
+      } else {
+        await vi.waitFor(() =>
+          expect(binding.delivery?.owner.snapshot().discovery).toEqual(
+            expect.arrayContaining([expect.objectContaining({ failure: null })]),
+          ),
+        )
+        const live = vi.fn(async () => {})
+        detach = binding.attach(env.context, {
+          prepare: async () => ({ remaining: 0 }),
+          handoff: async () => {},
+          deliver: live,
+          completed: async () => {},
+        })
+        await env.plant([record])
+        binding.delivery.owner.register(record)
+        binding.delivery.executor.request('chat', () => [
+          { id: record.frame.id, eligible: () => true },
+        ])
+        await vi.waitFor(() =>
+          expect(
+            live,
+            'a coherent empty inventory must release the completed override',
+          ).toHaveBeenCalledOnce(),
+        )
+        expect(deliver).not.toHaveBeenCalled()
+      }
+      await vi.waitFor(async () => expect(await env.pending()).toEqual([]))
+    } finally {
+      blocked = false
+      env.capability.read = read
+      detach?.()
+      await vi.waitFor(() => env.drain(async () => {}), { timeout: 3000 })
+      await env.fixture.close()
+    }
+  },
+)

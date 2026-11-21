@@ -555,3 +555,124 @@ test('r1 drained cleanup: rejecting idle still releases, detaches and closes set
     boundaryFactory.mockRestore()
   }
 })
+
+test('task4 standalone durable lanes expose one owner and executor', async () => {
+  const hub = new DurableFakeHub()
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'bob',
+    onReceiveEnded() {},
+  })
+  const lane = createAppLane(
+    testAppLaneParams({
+      groupKey: { groupID: 'single-owner', incarnation: 1 },
+      mux,
+      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending: pendingStore() }),
+      appliedEpoch: () => 1,
+      localDID: 'bob',
+      protocols: { chat },
+      eventHandlers: new Map(),
+      retentionSeconds: 60,
+      anchor: () => anchor,
+      groupID: () => 'single-owner',
+    }),
+  )
+  try {
+    expect(
+      Reflect.get(lane, 'deliveryOwner'),
+      'a standalone durable lane must use the shared owner',
+    ).toBeDefined()
+    expect(
+      Reflect.get(lane, 'deliveryExecutor'),
+      'a standalone durable lane must use the common executor',
+    ).toBeDefined()
+  } finally {
+    lane.dispose()
+    await lane.idle()
+    mux.dispose()
+  }
+})
+
+test('disposed local cleanup joins the claim wrapper after its source body has exited', async () => {
+  const key = { groupID: 'claim-release-order', incarnation: 1 }
+  const pending = pendingStore()
+  const leaving = defer<void>()
+  const releaseClaim = defer<void>()
+  const otherEntered = defer<void>()
+  const releaseOther = defer<void>()
+  const records = ['chat', 'other'].map((protocol, index) =>
+    completeTestRecord(
+      {
+        frame: {
+          ...key,
+          id: protocol,
+          protocol,
+          topicID: protocol,
+          segment: 1,
+          position: String(index + 1),
+        },
+        payload: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        senderDID: 'alice',
+      },
+      key,
+      'chat/posted',
+      1,
+    ),
+  )
+  for (const record of records) pending.rows.set(record.frame.id, record)
+  const lane = createAppLane(
+    testAppLaneParams({
+      groupKey: key,
+      mux: {
+        retainTopic() {},
+        async fetchTopic() {
+          return { messages: [], head: null, oldest: null }
+        },
+      } as never,
+      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+      appliedEpoch: () => 1,
+      localDID: 'bob',
+      protocols: { chat, other: chat },
+      retentionSeconds: 60,
+      anchor: () => anchor,
+      groupID: () => key.groupID,
+      claimOpened: async (record, work) => {
+        await work()
+        if (record.frame.protocol === 'chat') {
+          leaving.resolve()
+          await releaseClaim.promise
+        }
+        return true
+      },
+      deliver: async (record) => {
+        if (record.frame.protocol === 'other') {
+          otherEntered.resolve()
+          await releaseOther.promise
+        }
+      },
+    }),
+  )
+  try {
+    await lane.restore(records)
+    lane.stopOpening({ committed: true })
+    await Promise.all([leaving.promise, otherEntered.promise])
+    lane.dispose()
+    let settled = false
+    const cleanup = lane.idle().then(() => {
+      settled = true
+    })
+    releaseOther.resolve()
+    await vi.waitFor(() =>
+      expect(lane.deliveryOwner.status('other')?.lifecycle.kind).toBe('settled'),
+    )
+    expect(settled, 'the exited body still owns its unreleased local claim wrapper').toBe(false)
+    releaseClaim.resolve()
+    await cleanup
+  } finally {
+    releaseClaim.resolve()
+    releaseOther.resolve()
+    lane.dispose()
+    await lane.idle()
+  }
+})

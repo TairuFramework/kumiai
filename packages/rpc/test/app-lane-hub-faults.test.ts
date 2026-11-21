@@ -975,6 +975,7 @@ describe('app pulls against a faulty hub', () => {
         1,
       ),
     )
+    for (const record of records) f.rows.set(record.frame.id, record)
     await f.lane.restore(records)
     expect(f.lane.pendingRecords().map((record) => record.frame.position)).toEqual([
       '10',

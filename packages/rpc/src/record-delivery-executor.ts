@@ -26,19 +26,32 @@ export type FinishResult =
       reason: 'prefix-unproven'
       revision: FinishRevision
     }
+/** A bounded optimistic read lost its version fence; retry without publishing provider failure. */
+export class DeliverySnapshotPending extends Error {
+  constructor() {
+    super('Delivery snapshot moved repeatedly')
+    this.name = 'DeliverySnapshotPending'
+  }
+}
 export type DeliveryAdapter = {
+  /** Withdrawing a local projection stops new turns; an admitted claim finishes its turn. */
+  isActive?(): boolean
   snapshot(protocol: string, known: ReadonlyArray<string>, read: number): Promise<ProtocolSnapshot>
   claim<T>(protocol: string, work: () => Promise<T>): Promise<T>
   deliver(record: PendingAppFrame): Promise<void>
   finish(debt: FinishDebt): Promise<FinishResult>
   finishRevision(): FinishRevision
   waitForFinishChange(after: FinishRevision, signal: AbortSignal): Promise<FinishRevision>
+  waitingDelay?(protocol: string): number | undefined
+  dispatchRetry?(protocol: string): { initialMs: number; maxMs: number }
   readonly failureSignal?: AbortSignal
 }
 export type DeliveryCandidate = Readonly<{ id: string; eligible: () => boolean }>
 export type DeliveryExecutor = {
   request(protocol: string, candidates: () => ReadonlyArray<DeliveryCandidate>): void
   retryNow(protocol?: string): void
+  /** Joins one requested protocol turn, excluding subsequent retry delays. */
+  joinTurn(protocol: string): Promise<void>
   admitted(): DeliveryScope
   joinOwnership(scope: DeliveryScope): Promise<void>
   transfer(scope: DeliveryScope, detachProjection: () => Promise<void>): Promise<void>
@@ -98,6 +111,7 @@ type ProtocolTask = {
   expedite: boolean
   wake: (() => void) | null
   admitted: Set<string>
+  turnWaiters: Set<() => void>
 }
 
 export function createDeliveryExecutor(params: {
@@ -130,7 +144,7 @@ export function createDeliveryExecutor(params: {
     return !lifetime.signal.aborted
   }
   function active(protocol: string): Array<DeliveryRecordStatus> {
-    return owner.activeIDs(protocol).flatMap((id) => {
+    return owner.activeIDs(protocol, 'finishing').flatMap((id) => {
       const status = owner.status(id)
       return status === undefined ? [] : [status]
     })
@@ -228,10 +242,23 @@ export function createDeliveryExecutor(params: {
     }
   }
   async function run(protocol: string, task: ProtocolTask): Promise<void> {
-    let dispatchDelay = retry.dispatchInitialMs
-    let discoveryDelay = retry.dispatchInitialMs
+    let policy = adapter.dispatchRetry?.(protocol) ?? {
+      initialMs: retry.dispatchInitialMs,
+      maxMs: retry.dispatchMaxMs,
+    }
+    let dispatchDelay = policy.initialMs
+    let discoveryDelay = policy.initialMs
+    function refreshPolicy(): void {
+      const next = adapter.dispatchRetry?.(protocol)
+      if (!next || (next.initialMs === policy.initialMs && next.maxMs === policy.maxMs)) return
+      policy = next
+      dispatchDelay = next.initialMs
+      discoveryDelay = next.initialMs
+    }
     while (open()) {
       task.rerun = false
+      if (adapter.isActive?.() === false) return
+      refreshPolicy()
       let retryAt: number | null = null
       let read = owner.version()
       try {
@@ -239,7 +266,7 @@ export function createDeliveryExecutor(params: {
           if (!open()) return
           read = owner.version()
           await reconcile(protocol)
-          discoveryDelay = retry.dispatchInitialMs
+          discoveryDelay = policy.initialMs
           if (!open()) return
           let freshVersion = owner.version()
           // Finishing debt precedes candidate selection, even after its row vanished.
@@ -249,7 +276,10 @@ export function createDeliveryExecutor(params: {
               freshVersion = -1
             }
           }
-          for (const candidate of task.candidates()) {
+          const candidates = task.candidates()
+          for (let selected = 0; selected < candidates.length; selected++) {
+            const candidate = candidates[selected]
+            if (!candidate) continue
             if (!open()) return
             for (;;) {
               if (!open()) return
@@ -301,49 +331,68 @@ export function createDeliveryExecutor(params: {
                 read = owner.version()
                 await reconcile(protocol, failure === null ? entry.id : undefined)
                 freshVersion = owner.version()
-                discoveryDelay = retry.dispatchInitialMs
+                discoveryDelay = policy.initialMs
                 break
               } catch (error) {
-                owner.discoveryFailed(protocol, read, error)
+                if (!(error instanceof DeliverySnapshotPending))
+                  owner.discoveryFailed(protocol, read, error)
                 await pause(task, discoveryDelay)
-                discoveryDelay = Math.min(retry.dispatchMaxMs, discoveryDelay * 2)
+                discoveryDelay = Math.min(policy.maxMs, discoveryDelay * 2)
               }
             }
             if (!open()) return
             const current = owner.status(entry.id)
             if (!current || current.lifecycle.kind === 'settled') {
               task.admitted.delete(entry.id)
-              dispatchDelay = retry.dispatchInitialMs
-              continue
+              dispatchDelay = policy.initialMs
+              task.rerun = true
+              return
             }
             if (current.lifecycle.kind === 'active' && current.lifecycle.phase === 'finishing') {
               if (failure !== null)
                 owner.attemptFailed(token, failure.error, now() + retry.finishInitialMs)
               await finish(current, task)
               freshVersion = -1
-              dispatchDelay = retry.dispatchInitialMs
-            } else {
-              const error = failure?.error ?? new Error('Delivery completion remains pending')
-              owner.attemptFailed(
-                token,
-                failure === null ? error : failure.error,
-                now() + dispatchDelay,
-              )
-              retryAt = now() + dispatchDelay
-              dispatchDelay = Math.min(retry.dispatchMaxMs, dispatchDelay * 2)
+              dispatchDelay = policy.initialMs
+              task.rerun = true
               return
             }
+            refreshPolicy()
+            const error = failure?.error ?? new Error('Delivery completion remains pending')
+            owner.attemptFailed(
+              token,
+              failure === null ? error : failure.error,
+              now() + dispatchDelay,
+            )
+            if (task.expedite) {
+              // A dispatcher replacement requested during this attempt gets one immediate
+              // admission under the same claim, with a fresh token and eligibility check.
+              freshVersion = owner.version()
+              selected--
+              continue
+            }
+            retryAt = now() + dispatchDelay
+            dispatchDelay = Math.min(policy.maxMs, dispatchDelay * 2)
+            return
           }
         })
       } catch (error) {
         if (!open()) return
-        owner.discoveryFailed(protocol, read, error)
+        if (!(error instanceof DeliverySnapshotPending))
+          owner.discoveryFailed(protocol, read, error)
         retryAt = now() + discoveryDelay
-        discoveryDelay = Math.min(retry.dispatchMaxMs, discoveryDelay * 2)
+        discoveryDelay = Math.min(policy.maxMs, discoveryDelay * 2)
       }
+      for (const resolve of task.turnWaiters) resolve()
+      task.turnWaiters.clear()
       if (!open()) return
-      if (retryAt !== null) await pause(task, retryAt - now())
-      else if (!task.rerun) return
+      if (retryAt !== null) {
+        if (!task.expedite) await pause(task, retryAt - now())
+      } else if (!task.rerun) {
+        const delay = adapter.waitingDelay?.(protocol)
+        if (delay === undefined) return
+        await pause(task, delay)
+      }
     }
   }
   function start(protocol: string, task: ProtocolTask): void {
@@ -357,6 +406,10 @@ export function createDeliveryExecutor(params: {
           if (owner.status(id)?.lifecycle.kind !== 'active') task.admitted.delete(id)
         }
         if (task.rerun && open()) start(protocol, task)
+        else {
+          for (const resolve of task.turnWaiters) resolve()
+          task.turnWaiters.clear()
+        }
       })
       .catch((error: unknown) => {
         task.promise = null
@@ -380,6 +433,7 @@ export function createDeliveryExecutor(params: {
           expedite: false,
           wake: null,
           admitted: new Set(),
+          turnWaiters: new Set(),
         }
         tasks.set(protocol, task)
       }
@@ -395,6 +449,11 @@ export function createDeliveryExecutor(params: {
         task.rerun = true
         start(name, task)
       }
+    },
+    joinTurn(protocol) {
+      const task = tasks.get(protocol)
+      if (!task?.promise) return Promise.resolve()
+      return new Promise((resolve) => task.turnWaiters.add(resolve))
     },
     admitted() {
       const roots = [...tasks.values()].filter((task) => task.promise !== null)

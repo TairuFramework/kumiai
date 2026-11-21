@@ -8,6 +8,7 @@ import {
   createDeliveryExecutor,
   createFinishChanges,
   type DeliveryAdapter,
+  DeliverySnapshotPending,
   type FinishResult,
 } from '../src/record-delivery-executor.js'
 import { createRecordDeliveryOwner, type DeliveryEvent } from '../src/record-delivery-owner.js'
@@ -1045,5 +1046,53 @@ test('a finishing entry settled after the protocol scan does not fail its owner'
     expect(f.owner.isFailed()).toBe(false)
   } finally {
     f.failure.abort(new Error('test complete'))
+  }
+})
+
+test('a bounded optimistic snapshot retry waits without publishing a provider failure', async () => {
+  const f = fixture()
+  vi.mocked(f.adapter.snapshot).mockRejectedValueOnce(new DeliverySnapshotPending())
+  f.request()
+  await vi.advanceTimersByTimeAsync(0)
+  const scope = f.executor.admitted()
+  let settled = false
+  const joining = f.owner.join(scope).then(() => {
+    settled = true
+  })
+  expect(f.owner.snapshot().discovery).toEqual([])
+  expect(f.adapter.deliver).not.toHaveBeenCalled()
+  expect(settled).toBe(false)
+  await vi.advanceTimersByTimeAsync(100)
+  await joining
+  expect(f.adapter.deliver).toHaveBeenCalledTimes(1)
+  expect(settled).toBe(true)
+})
+
+test('a withdrawn local projection ends its backoff without another provider read', async () => {
+  const f = fixture()
+  let active = true
+  f.adapter.isActive = () => active
+  const failure = new Error('source body failed before disposal')
+  vi.mocked(f.adapter.deliver).mockRejectedValue(failure)
+  try {
+    f.request()
+    await vi.waitFor(() => expect(f.state()).toMatchObject({ execution: 'backoff' }))
+    const reads = vi.mocked(f.adapter.snapshot).mock.calls.length
+    active = false
+    let joined = false
+    const ownership = f.executor.joinOwnership(f.executor.admitted()).then(() => {
+      joined = true
+    })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(
+      f.adapter.snapshot,
+      'withdrawal must prevent another provider admission',
+    ).toHaveBeenCalledTimes(reads)
+    await vi.waitFor(() => expect(joined).toBe(true))
+    await ownership
+    expect(f.state()).toMatchObject({ kind: 'active', failure: { error: failure } })
+    expect(f.rows.has('one')).toBe(true)
+  } finally {
+    f.failure.abort(new Error('witness ended'))
   }
 })

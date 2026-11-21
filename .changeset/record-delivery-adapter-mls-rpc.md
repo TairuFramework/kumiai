@@ -2,15 +2,11 @@
 '@kumiai/mls-rpc': minor
 ---
 
-Prepare inactive capability-backed delivery services and immutable generation-bound bindings for the 0.14 breaking host migration.
-Share protocol claims with legacy delivery and reconstruct cursor finishing from current coverage and durable evidence.
-Require explicit failed-generation replacement, joining protected work before publishing fresh facades.
-Both legacy production delivery paths remain active at this checkpoint.
+For the 0.14 breaking host migration, activate one generation-bound delivery service for registry live and stored dispatch.
+Share canonical completion, stable protocol claims, cursor reconstruction and per-record projection acknowledgements across both facades.
+Failed health joins reject promptly while admitted durable retries continue; a later join rejoins the same work.
+A missing opened handler waits with a host diagnostic, adopts a later handler and can settle through storage-only completion.
 
-Scope finishing witnesses and commit notifications to their originating projection.
-Bound reconstruction reads, retain absent-row obligations during replacement, and weakly track opened facades.
-Preserve successful legacy completion outcomes when terminal delivery health races the proven commit.
-
-Retain peer acknowledgements per finishing debt after coverage consumption and across deferred or rejected finish calls.
-Keep missing-handler drains waiting with a host diagnostic while real handler failures still reject observers.
-Preserve legacy claim-release timing and recheck late claims before replacement publication.
+Require explicit failed-generation replacement, joining protected work before publishing fresh bindings.
+Retain absent-row finishing obligations, scope captures and consumed coverage to their originating projection, and bound reconstruction reads and retries.
+Drain acknowledgement entries when their record settles or its generation is replaced, and weakly track opened facades so closed peers are collectible.

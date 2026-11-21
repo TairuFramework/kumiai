@@ -11,10 +11,13 @@ export function createLocalDeliveryAdapter(params: {
   pending: PendingAppFrames
   completion: HandlerCompletion<GroupTransaction>
   deliver(record: PendingAppFrame): Promise<void>
+  completedByDeliver?: boolean
+  claim?<T>(protocol: string, work: () => Promise<T>): Promise<T>
   finish(debt: FinishDebt): Promise<FinishResult>
   finishChanges: FinishChanges
   writeVersion(): number
   failureSignal?: AbortSignal
+  isActive?: () => boolean
 }): DeliveryAdapter {
   const { key, completion, pending, finishChanges } = params
   if (completion.key.groupID !== key.groupID || completion.key.incarnation !== key.incarnation)
@@ -23,6 +26,7 @@ export function createLocalDeliveryAdapter(params: {
   const completed = new Set<string>()
   const completionChecks = new Map<string, string>()
   return {
+    isActive: params.isActive,
     async snapshot(protocol, known, read) {
       const writeVersion = params.writeVersion()
       const records = await pending.list()
@@ -53,13 +57,14 @@ export function createLocalDeliveryAdapter(params: {
           })),
       }
     },
-    claim: (protocol, work) => claims.run(protocol, work),
+    claim: (protocol, work) =>
+      params.claim ? params.claim(protocol, work) : claims.run(protocol, work),
     async deliver(record) {
       if (record.frame.groupID !== key.groupID || record.frame.incarnation !== key.incarnation)
         throw new TypeError('Local delivery record key mismatch')
       try {
         await params.deliver(record)
-        await completion.complete([record.frame.id])
+        if (!params.completedByDeliver) await completion.complete([record.frame.id])
         completed.add(record.frame.id)
       } catch (error) {
         // Either promise may reject after committing the pending-row removal.
