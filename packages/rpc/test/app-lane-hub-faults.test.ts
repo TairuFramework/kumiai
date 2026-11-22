@@ -1058,7 +1058,14 @@ test.each([false, true])(
 test.each([false, true])(
   'one kick drains 1001 retained frames across pull budgets, durable=%s',
   async (durable) => {
-    const f = fixture({ durable })
+    const delivered = defer<void>()
+    let handled = 0
+    const f = fixture({
+      durable,
+      handler: () => {
+        if (++handled === 1001) delivered.resolve()
+      },
+    })
     const messages = await Promise.all(
       Array.from({ length: 1001 }, async (_, i) =>
         entry(position(i + 1), await f.sealed(String(i + 1))),
@@ -1076,7 +1083,10 @@ test.each([false, true])(
       ),
     )
     f.lane.kick()
-    await vi.waitFor(() => expect(f.seen).toHaveLength(1001), { timeout: 5000 })
+    // Observe the last handler under the unchanged test budget; CPU load must not be
+    // mistaken for a pull stopping at a page boundary.
+    await delivered.promise
+    await f.lane.idle()
     expect(f.cursor.stored(topicID)).toBeNull()
     expect(f.seen).toHaveLength(1001)
     expect(perPull.size).toBeGreaterThan(2)

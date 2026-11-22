@@ -1722,11 +1722,17 @@ test('full reconstruction resumes from committed rows', async () => {
   const key = { groupID, incarnation: 1 }
   await joiner.send(groupID, 'reverse cursor control', 'reverse-cursor')
   await waitFor('both HTTP members committed their application cursors', async () => {
+    const published = (await inspect(joiner, 'joiner').groups.ports(key).outbox.events()).find(
+      (event) => event.kind === 'published',
+    )
+    if (published?.kind !== 'published') throw new Error('Missing reverse publication')
     for (const [member, name] of [
       [inviter, 'inviter'],
       [joiner, 'joiner'],
     ] as const) {
-      expect(await inspect(member, name).groups.ports(key).cursor.load(topicID)).not.toBeNull()
+      const cursor = await inspect(member, name).groups.ports(key).cursor.load(topicID)
+      expect(cursor).not.toBeNull()
+      if (member === inviter) expect(cursor).toBe(published.occurrence.position)
       expect(await member.outboxEntries(groupID)).toEqual([])
     }
     expect(inviter.received(groupID)).toContainEqual(
@@ -1813,5 +1819,42 @@ test('full reconstruction resumes from committed rows', async () => {
       expect.objectContaining({ id: 'reconstructed-1', text: 'after full reconstruction' }),
     ])
     expect(await sender.outboxEntries(groupID)).toEqual([])
+    const published = (await inspect(sender, 'inviter').groups.ports(key).outbox.events()).findLast(
+      (event) => event.kind === 'published',
+    )
+    if (published?.kind !== 'published') throw new Error('Missing reconstructed publication')
+    expect(await inspect(receiver, 'joiner').groups.ports(key).cursor.load(topicID)).toBe(
+      published.occurrence.position,
+    )
   })
 }, 110_000)
+
+test('HTTP disposal joins a held handler after its completion coverage is withdrawn', async () => {
+  const entered = defer<void>()
+  const release = defer<void>()
+  const { inviter, joiner } = await setup(
+    {},
+    {
+      beforePosted: async () => {
+        entered.resolve()
+        await release.promise
+      },
+    },
+  )
+  try {
+    await inviter.invite(groupID, joiner)
+    expect(await joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
+    await joiner.start(groupID)
+    await inviter.send(groupID, 'held during disposal', 'dispose-held')
+    await entered.promise
+    const closing = joiner.dispose()
+    release.resolve()
+    await closing
+    expect(joiner.received(groupID)).toEqual([
+      expect.objectContaining({ id: 'dispose-held', text: 'held during disposal' }),
+    ])
+    expect(joiner.rows().pending?.size ?? 0).toBe(0)
+  } finally {
+    release.resolve()
+  }
+})

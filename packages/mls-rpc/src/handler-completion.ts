@@ -124,6 +124,9 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
       if (!registration.active) continue
       for (const coverage of registration.source.capture([...ids])) {
         if (!sameKey(coverage.key, key)) continue
+        // A withdrawn live projection may remain attached while admitted roots drain.
+        // Recapturing it cannot restore authority and would retry forever without yielding.
+        if (!registration.source.current(coverage)) continue
         result.push({ registration, coverage: copyStoredValue(coverage) })
       }
     }

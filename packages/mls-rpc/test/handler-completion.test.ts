@@ -41,6 +41,33 @@ afterEach(() => vi.restoreAllMocks())
 for (const mode of ['real-mls', 'double'] as const)
   for (const supplied of [false, true]) {
     describe(`${mode}, ownership ${supplied}`, () => {
+      test('withdrawn coverage is omitted without a completion recapture loop', async () => {
+        const f = await completionFixture(mode, supplied)
+        try {
+          const record = f.record('withdrawn', '10')
+          await f.plant([record])
+          const coverage = orderedCoverage([record])
+          const capture = coverage.source.capture
+          let captures = 0
+          coverage.source.capture = (ids) => {
+            expect(
+              ++captures,
+              'withdrawn coverage must not spin through completion turns',
+            ).toBeLessThanOrEqual(3)
+            return capture(ids)
+          }
+          coverage.source.current = () => false
+          const committed = vi.spyOn(coverage.source, 'committed')
+          bind(f.completion, coverage)
+          await expect(f.completion.complete([record.frame.id])).resolves.toBeUndefined()
+          expect(await f.pending()).toEqual([])
+          expect(await f.cursor()).toBeNull()
+          expect(committed).not.toHaveBeenCalled()
+          expect(captures).toBeLessThanOrEqual(2)
+        } finally {
+          await f.fixture.close()
+        }
+      })
       test('one oversized complete call yields bounded proven prefixes', async () => {
         for (const cap of [64, 32]) {
           const f = await completionFixture(mode, supplied, cap)

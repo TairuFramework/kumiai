@@ -22,3 +22,5 @@ Keep requested-turn start guards direct and retain finishing-backoff precedence 
 For the 0.14 host migration, preserve restored-record classification on generation-bound opened sources.
 Allow completion-coverage advancement to observe its admitted prepare snapshot without changing existing no-argument callers.
 Pin every live delivery-executor backoff expression, including both stored and live retry bands.
+
+Observe the final retained-frame handler directly in the pull-budget regression, preserving the 1,001-frame assertion, four-fetch budget and existing test deadline under CPU contention.

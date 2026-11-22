@@ -32,3 +32,5 @@ Keep the stored retry band on restored plaintext and replacement-hydrated record
 Capture dead-prefix completion versions at admitted read entry and read the first budgeted receipt batch with its pending snapshot.
 Require memory provider snapshots and callback-entry write versions to describe the same committed data.
 Remove the unreachable legacy delivery worker and pin the live adapter retry arithmetic.
+
+Omit already withdrawn completion coverage during recapture, so disposal joins admitted handlers without an unbounded provider-read loop or the associated retained test allocations.

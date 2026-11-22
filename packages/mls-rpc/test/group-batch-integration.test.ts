@@ -705,7 +705,11 @@ for (const mode of ['real-mls', 'double'] as const)
         expect(await s.ports.outbox.list()).toMatchObject([{ lastAttempt: null }])
         const fetches = () =>
           s.fetch.mock.calls.filter(([request]) => request.topicID === topicID).length
-        const first = timers.shift()
+        // Other delivery workers also back off; select the control retry by its initial delay.
+        const first = timers.splice(
+          timers.findIndex((pending) => pending.delay === 1000),
+          1,
+        )[0]
         expect(first?.delay).toBe(1000)
         if (first === undefined) throw new Error('Missing bounded catch-up')
         const count = fetches()
@@ -1866,8 +1870,12 @@ for (const mode of ['real-mls', 'double'] as const)
             )
           ).poison,
         ).not.toBeNull()
+        // An explicit wake preserves the failed provider read's one-second backoff.
+        vi.useFakeTimers()
         s.peer.retryAppDelivery()
+        await vi.advanceTimersByTimeAsync(1000)
         await vi.waitFor(async () => expect(await s.ports.cursor.load(s.topicID)).toBe('10'))
+        vi.useRealTimers()
         expect(
           (
             await capability.read(s.key.groupID, (reads) =>
@@ -1877,6 +1885,7 @@ for (const mode of ['real-mls', 'double'] as const)
         ).toBeNull()
       } finally {
         release.resolve()
+        vi.useRealTimers()
         await s.close()
       }
     })
@@ -1936,8 +1945,12 @@ for (const mode of ['real-mls', 'double'] as const)
             fault.disarm()
           } else expect(await s.ports.cursor.load(s.topicID)).toBe('3')
           expect(handler).not.toHaveBeenCalled()
+          // Retry wakes cannot bypass provider backoff, including a rowless completion failure.
+          vi.useFakeTimers()
           s.peer.retryAppDelivery()
+          await vi.advanceTimersByTimeAsync(1000)
           await vi.waitFor(async () => expect(await s.ports.cursor.load(s.topicID)).toBe('3'))
+          vi.useRealTimers()
           expect(
             opened,
             'cursor retry never reopens the classified dead prefix',
@@ -1964,6 +1977,7 @@ for (const mode of ['real-mls', 'double'] as const)
             await reopened.peer.drained()
           }
         } finally {
+          vi.useRealTimers()
           await s.close()
         }
       },
