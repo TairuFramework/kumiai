@@ -1,4 +1,5 @@
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import type { EvictionReport } from '../src/admission.js'
@@ -165,8 +166,8 @@ async function fixture() {
     coordinator,
     pending,
     isAdopted,
-    setUnreadable: () => {
-      unreadable = true
+    setUnreadable: (value = true) => {
+      unreadable = value
     },
     context,
     report,
@@ -443,24 +444,29 @@ test('give-up does not exempt a transition selected during its initial refresh',
   expect(f.coordinator.detail()?.transition).toBe('source-B')
 })
 
-test.each(['path', 'fromEpoch', 'toEpoch', 'removal', 'evicted'] as const)(
-  'refuses a contradictory %s for an active selection without retiring it',
-  async (field) => {
-    const f = await fixture()
-    const report = { ...f.report, evicted: [...f.report.evicted] }
-    if (field === 'path') report.path = 'own'
-    else if (field === 'removal') report.removal = !report.removal
-    else if (field === 'evicted') report.evicted.push(99)
-    else report[field]++
-    expect(() => f.context.admit(report)).toThrow(
-      'Contradictory app drain report for active selection',
-    )
-    expect(f.holds()).toBe(1)
-    const next = f.admit()
-    f.context.settled?.(next)
-    await f.resumed()
-  },
-)
+for (const entry of ['admit', 'yielded', 'retrySubmission'] as const) {
+  test.each(['path', 'fromEpoch', 'toEpoch', 'removal', 'evicted'] as const)(
+    `${entry} refuses a contradictory %s for an active selection without retiring it`,
+    async (field) => {
+      const f = await fixture()
+      const report = { ...f.report, evicted: [...f.report.evicted] }
+      if (field === 'path') report.path = 'own'
+      else if (field === 'removal') report.removal = !report.removal
+      else if (field === 'evicted') report.evicted.push(99)
+      else report[field]++
+      const call = () => {
+        if (entry === 'admit') f.context.admit(report)
+        else if (entry === 'yielded') f.coordinator.yielded(report)
+        else f.coordinator.retrySubmission(report, new Error('Original submission failure'))
+      }
+      expect(call).toThrow(new TypeError('Contradictory app drain report for active selection'))
+      expect(f.holds()).toBe(1)
+      const next = f.admit()
+      f.context.settled?.(next)
+      await f.resumed()
+    },
+  )
+}
 
 test('coverage completion leaves its operation quiescent without growing successful backoff', async () => {
   const create = vi.spyOn(operationModule, 'createDrainOperation')
@@ -577,4 +583,118 @@ test('proof generation refuses an old token even if the observed health value re
   f.context.settled?.(old)
   f.context.settled?.(fresh)
   await f.resumed()
+})
+
+async function gatedOperationFixture() {
+  const create = operationModule.createDrainOperation
+  const entered = defer<void>()
+  const release = defer<void>()
+  let gateNext = false
+  const capture = vi
+    .spyOn(operationModule, 'createDrainOperation')
+    .mockImplementation((params) => {
+      return create({
+        ...params,
+        run: async (handle) => {
+          if (gateNext) {
+            gateNext = false
+            entered.resolve()
+            await release.promise
+          }
+          await params.run(handle)
+        },
+      })
+    })
+  const f = await fixture()
+  const operation = capture.mock.results[0]?.value
+  if (operation === undefined) throw new Error('Missing selected operation')
+  return {
+    ...f,
+    operation,
+    entered,
+    release,
+    gate: () => {
+      gateNext = true
+    },
+  }
+}
+
+test.each(['waiting', 'yield'] as const)(
+  'grown backoff survives %s re-entry during a gated turn',
+  async (entry) => {
+    const f = await gatedOperationFixture()
+    try {
+      f.setUnreadable()
+      for (const delay of [0, 100, 200, 400, 800, 1600]) await vi.advanceTimersByTimeAsync(delay)
+      expect(f.operation.execution()).toMatchObject({ backoffMs: 6400, running: false })
+      f.gate()
+      await vi.advanceTimersByTimeAsync(3200)
+      await f.entered.promise
+      const attempts = f.operation.execution().attempts
+      expect(f.operation.execution()).toMatchObject({ backoffMs: 6400, running: true })
+      if (entry === 'yield') {
+        f.coordinator.yielded(f.report)
+        expect(f.operation.execution()).toMatchObject({ backoffMs: 6400, rerun: true })
+      } else {
+        f.setUnreadable(false)
+        let during: ReturnType<typeof f.operation.execution> | undefined
+        const stop = f.coordinator.onSettled(() => {
+          stop()
+          f.refuse()
+          during = f.operation.execution()
+        })
+        f.release.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(during).toMatchObject({ backoffMs: 6400, running: true, rerun: false })
+      }
+      f.release.resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(f.operation.execution()).toMatchObject({
+        running: false,
+        attempts: attempts + (entry === 'yield' ? 1 : 0),
+        nextRetryAt: Date.now() + 6400,
+        backoffMs: 12800,
+      })
+    } finally {
+      f.release.resolve()
+    }
+  },
+)
+
+test.each([true, false])(
+  'failed cancellation is terminal and non-throwing with keepDetail=%s',
+  async (keepDetail) => {
+    const f = await fixture()
+    const fatal = new Error('Terminal opened failure')
+    f.coordinator.retrySubmission(f.report, fatal)
+    f.coordinator.cancelRetry(f.report.transition, true)
+    expect(() => f.coordinator.cancelRetry(f.report.transition, keepDetail)).not.toThrow()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
+    expect(f.context.admit(f.report)).toBeNull()
+    await f.resumed()
+  },
+)
+
+test('a coverage backstop remains bounded while the same operation collects again', async () => {
+  const f = await gatedOperationFixture()
+  try {
+    await vi.advanceTimersByTimeAsync(100)
+    expect(f.coordinator.detail()).toBeNull()
+    expect(f.holds()).toBe(1)
+    f.setUnreadable()
+    f.gate()
+    f.coordinator.yielded(f.report)
+    await f.entered.promise
+    expect(f.operation.phase()).toBe('collecting')
+    expect(f.operation.execution().running).toBe(true)
+    await vi.advanceTimersByTimeAsync(199)
+    expect(f.holds()).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(f.operation.phase()).toBe('collecting')
+    expect(f.operation.execution().running).toBe(true)
+    await f.resumed()
+  } finally {
+    f.release.resolve()
+  }
 })

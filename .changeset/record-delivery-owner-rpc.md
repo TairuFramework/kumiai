@@ -44,4 +44,6 @@ For standalone peers, local delivery health also rejects drained().
 Custom RecordDeliveryOwner implementations must provide finishStopped to release deferred finishing execution without clearing debt, failure or retry metadata.
 
 For the 0.14 host migration, stale drain admissions cannot validate or release a later transition's checkpoint protection.
-Reject contradictory reports for an active selection. Preserve fatal diagnostics after checkpoint suppression ends.
+Contradictory reports for an active selection throw TypeError from admission, yield and submission-retry entry points.
+`GroupPeer.appDrain()` retains the last fatal diagnostic after the peer or its drain coordinator is disposed.
+Keep the grown retry backoff when a drain re-enters waiting or receives a yield during a running turn.

@@ -45,12 +45,13 @@ export function createOperationLeases(params: {
       if (!active()) return 'ignored'
       const entry = token === null ? undefined : tokens.get(token)
       if (token !== null && (entry === undefined || entry.state.refused)) return 'ignored'
+      const yielding = retry !== undefined || entry?.state.retrySuppressed === true
+      if (!yielding) retry = { release: params.hold() }
       if (entry !== undefined) entry.state = Object.freeze({ ...entry.state, refused: true })
-      if (retry !== undefined || entry?.state.retrySuppressed) {
+      if (yielding) {
         releaseRetry()
         return 'yielded'
       }
-      retry = { release: params.hold() }
       return 'protected'
     },
     coverageReady: (backoffMs) => {
@@ -60,6 +61,7 @@ export function createOperationLeases(params: {
         releaseRetry()
         return
       }
+      // This lease's deadline remains bounded if the operation resumes collection.
       if (lease.timer !== undefined) return
       lease.timer = setTimeout(() => {
         if (active() && retry === lease) releaseRetry()

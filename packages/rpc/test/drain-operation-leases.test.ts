@@ -26,22 +26,24 @@ function fixture(owner = handle) {
   let holds = 0
   const counts: Array<number> = []
   const release = vi.fn()
+  const hold = vi.fn(() => {
+    counts.push(++holds)
+    let released = false
+    return () => {
+      if (released) throw new Error('Physical lease released twice')
+      released = true
+      counts.push(--holds)
+      release()
+    }
+  })
   const leases = createOperationLeases({
     handle: owner,
     active: (candidate) => active && candidate === owner,
-    hold: () => {
-      counts.push(++holds)
-      let released = false
-      return () => {
-        if (released) throw new Error('Physical lease released twice')
-        released = true
-        counts.push(--holds)
-        release()
-      }
-    },
+    hold,
   })
   return {
     leases,
+    hold,
     counts,
     release,
     holds: () => holds,
@@ -174,4 +176,23 @@ test('an immediate coverage bound releases an already armed retry backstop', () 
   f.leases.coverageReady(0)
   expect(f.holds()).toBe(0)
   expect(vi.getTimerCount()).toBe(0)
+})
+
+test('a failed physical retry hold leaves the token eligible for another refusal', () => {
+  const f = fixture()
+  const next = token()
+  f.leases.acquireToken(next)
+  const failure = new Error('Checkpoint hold failed')
+  f.hold.mockImplementationOnce(() => {
+    throw failure
+  })
+  expect(() => f.leases.refuse(next)).toThrow(failure)
+  expect(f.leases.tokenState(next)).toEqual({ retrySuppressed: false, refused: false })
+  expect(f.holds()).toBe(1)
+  expect(f.leases.refuse(next)).toBe('protected')
+  expect(f.leases.tokenState(next)?.refused).toBe(true)
+  expect(f.holds()).toBe(2)
+  f.leases.settleToken(next)
+  f.leases.close()
+  expect(f.holds()).toBe(0)
 })

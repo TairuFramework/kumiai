@@ -154,10 +154,7 @@ export function createDrainCoordinator(params: {
   const setWaiting = (value: boolean) => {
     const captured = owner
     if (captured === undefined || stalled()) return
-    const wasWaiting = waiting()
     captured.operation.transition(value ? 'collecting' : 'covered')
-    if (value && !wasWaiting && captured.operation.execution().running)
-      captured.operation.retryNow()
     if (!value) {
       captured.timer?.cancel()
       captured.timer = undefined
@@ -172,7 +169,8 @@ export function createDrainCoordinator(params: {
       (transition !== undefined && captured.operation.report.transition !== transition)
     )
       return
-    if (['closed', 'adopted', 'superseded'].includes(captured.operation.phase())) return
+    // A failed selection is terminal, including explicit requests to clear its detail.
+    if (['failed', 'closed', 'adopted', 'superseded'].includes(captured.operation.phase())) return
     captured.timer?.cancel()
     captured.timer = undefined
     captured.leases.coverageReady(0)
@@ -1146,7 +1144,7 @@ export function createDrainCoordinator(params: {
       if (disposed) return
       select(report)
       setWaiting(true)
-      if (running()) owner?.operation.retryNow()
+      if (running()) owner?.operation.requestRetry(0)
       if (owner?.timer === undefined) void run()
     },
     retrySubmission: (report, error) => {
