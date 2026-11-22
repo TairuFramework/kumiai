@@ -36,3 +36,5 @@ Remove the unreachable legacy delivery worker and pin the live adapter retry ari
 Omit already withdrawn completion coverage during recapture, so disposal joins admitted handlers without an unbounded provider-read loop or the associated retained test allocations.
 
 Recapture coverage withdrawn during effect-free completion apply. Roll back transactional effects when the exact admitted source disposes, stop that attempt without drain failure, and retain pending work for delivery after reconstruction.
+
+Scope stopped-completion signals to their staged records and delivery generation. Preserve GroupStateConflictError and transactional rollback when an admitted live peer loses completion coverage without disposing.

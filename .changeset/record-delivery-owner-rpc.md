@@ -26,3 +26,5 @@ Pin every live delivery-executor backoff expression, including both stored and l
 Observe the final retained-frame handler directly in the pull-budget regression, preserving the 1,001-frame assertion, four-fetch budget and existing test deadline under CPU contention.
 
 Add the attemptStopped owner transition and DeliveryAttemptStopped signal for rolled-back source disposal. Release admitted execution without fabricating completion or failure; source drainage joins its stopped body and later admission can deliver the retained row. Custom RecordDeliveryOwner implementations must supply attemptStopped; createRecordDeliveryOwner supplies it automatically.
+
+Require DeliveryAttemptStopped to carry a copied group key, record IDs and generation. Expose the executor's captured generation and accept a stop only for its named record when that candidate is no longer eligible; foreign or live-candidate stops remain observable failures.

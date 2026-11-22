@@ -26,6 +26,7 @@ import { defer } from '@sozai/async'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import type * as appLaneTypes from '../../rpc/lib/app-lane.js'
 import type * as bufferedControlTypes from '../../rpc/lib/buffered-control.js'
 import type { BufferedControlIntake } from '../../rpc/lib/buffered-control.js'
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -332,6 +333,111 @@ for (const mode of ['real-mls', 'double'] as const)
         }
       },
     )
+    test('live admitted source keeps mid-apply coverage loss as a failure and commits once on retry', async () => {
+      const laneModule = (await import(
+        new URL('../../rpc/lib/app-lane.js', import.meta.url).href
+      )) as typeof appLaneTypes
+      let captured: appLaneTypes.AppLane | undefined
+      const createLane = laneModule.createAppLane
+      const capture = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
+        captured = createLane(params)
+        return captured
+      })
+      let committed = 0
+      const s = await setup(mode, {
+        mode: 'transactional',
+        handle: async ({ tx }) => {
+          await writeSideRow(tx, 'live-withdrawal-effect', new Uint8Array([1]))
+          tx.onCommit(() => {
+            committed++
+          })
+        },
+      })
+      capture.mockRestore()
+      const lane = captured
+      const entered = defer<void>()
+      const release = defer<void>()
+      let held = false
+      try {
+        if (!lane || !s.groupCrypto.pending) throw new Error('Missing live lane')
+        const binding = openedDeliveryBinding(s.groupCrypto.pending)
+        if (!binding?.delivery) throw new Error('Missing adapter owner')
+        const failures: Array<unknown> = []
+        const observe = binding.delivery.owner.subscribe((event) => {
+          if (event.failure) failures.push(event.failure.error)
+        })
+        const capability = requireValue(entryCapability(s.f.device.groups))
+        const run = capability.run.bind(capability)
+        vi.spyOn(capability, 'run').mockImplementation((request, prepare, work, effects) =>
+          run(
+            request,
+            prepare,
+            work,
+            (stores, prepared, result) =>
+              effects?.(
+                {
+                  ...stores,
+                  incarnation(incarnation) {
+                    const rows = stores.incarnation(incarnation)
+                    return {
+                      ...rows,
+                      pending: {
+                        ...rows.pending,
+                        async complete(ids) {
+                          await rows.pending.complete(ids)
+                          if (!held && ids.length > 0) {
+                            held = true
+                            entered.resolve()
+                            await release.promise
+                          }
+                        },
+                      },
+                    }
+                  },
+                },
+                prepared,
+                result,
+              ) ?? Promise.resolve(),
+          ),
+        )
+        s.messages.set(s.topicID, [await s.seal('1')])
+        s.peer.retryAppDelivery()
+        await entered.promise
+        vi.useFakeTimers()
+        lane.reset()
+        release.resolve()
+        await vi.waitFor(() =>
+          expect(failures, 'live coverage withdrawal must record a failure').toHaveLength(1),
+        )
+        expect(failures[0]).toMatchObject({
+          name: 'GroupStateConflictError',
+          message: 'Coverage changed during completion effects',
+        })
+        expect(binding.delivery.owner.failure()?.error).toBe(failures[0])
+        expect(committed, 'withdrawn transactional effects must roll back').toBe(0)
+        expect(
+          Object.values(await s.f.inspectRows()).some((rows) => rows.has('live-withdrawal-effect')),
+        ).toBe(false)
+        expect(await s.group.access().pending.list()).toHaveLength(1)
+        s.peer.retryAppDelivery()
+        await vi.waitFor(() =>
+          expect(committed, 'retry must commit the transactional effect once').toBe(1),
+        )
+        await s.peer.prepareOpenedDrain()
+        expect(await s.group.access().pending.list()).toEqual([])
+        expect(binding.delivery.owner.failure()).toBeNull()
+        s.peer.retryAppDelivery()
+        await s.peer.prepareOpenedDrain()
+        expect(committed).toBe(1)
+        observe.unsubscribe()
+      } finally {
+        release.resolve()
+        vi.useRealTimers()
+        capture.mockRestore()
+        await s.close()
+      }
+    })
+
     test('explicit buffered prefix reconciliation waits for selected proof', async () => {
       const s = await setup(mode, async () => {})
       try {
@@ -747,8 +853,8 @@ for (const mode of ['real-mls', 'double'] as const)
     test('ahead claims schedule bounded catch-up and authenticated inspection before queued sends resume', async () => {
       const s = await setup(mode, async () => {})
       const capability = requireValue(entryCapability(s.f.device.groups))
-      const timers: Array<{ delay: number; callback: unknown; run(): void }> = []
-      const controlCallbacks = new Set<unknown>()
+      const timers: Array<{ delay: number; handle: ReturnType<typeof setTimeout>; run(): void }> =
+        []
       const schedule = globalThis.setTimeout
       const timer = vi
         .spyOn(globalThis, 'setTimeout')
@@ -761,10 +867,9 @@ for (const mode of ['real-mls', 'double'] as const)
           ) {
             capability.assertRoot()
             const handle = schedule(callback, 60_000, ...args)
-            if (new Error().stack?.includes('armAppPull')) controlCallbacks.add(callback)
             timers.push({
               delay,
-              callback,
+              handle,
               run: () => {
                 clearTimeout(handle)
                 callback(...args)
@@ -816,8 +921,10 @@ for (const mode of ['real-mls', 'double'] as const)
         expect(await s.ports.outbox.list()).toMatchObject([{ lastAttempt: null }])
         const fetches = () =>
           s.fetch.mock.calls.filter(([request]) => request.topicID === topicID).length
-        // Capture callbacks armed by the peer's control catch-up path, independently of delay.
-        const firstIndex = timers.findIndex((pending) => controlCallbacks.has(pending.callback))
+        // Read the handle armed by the code under test; unrelated timers have different handles.
+        const firstIndex = timers.findIndex(
+          (pending) => pending.handle === s.controlWalk.catchUpTimer(),
+        )
         expect(
           firstIndex,
           'capture the control retry despite an unrelated 1000 ms timer',
@@ -833,7 +940,8 @@ for (const mode of ['real-mls', 'double'] as const)
         await vi.waitFor(() =>
           expect(
             timers.some(
-              (pending) => controlCallbacks.has(pending.callback) && pending.delay === 2000,
+              (pending) =>
+                pending.handle === s.controlWalk.catchUpTimer() && pending.delay === 2000,
             ),
           ).toBe(true),
         )
@@ -841,12 +949,13 @@ for (const mode of ['real-mls', 'double'] as const)
           await vi.waitFor(() =>
             expect(
               timers.some(
-                (pending) => controlCallbacks.has(pending.callback) && pending.delay === delay,
+                (pending) =>
+                  pending.handle === s.controlWalk.catchUpTimer() && pending.delay === delay,
               ),
             ).toBe(true),
           )
           const index = timers.findIndex(
-            (pending) => controlCallbacks.has(pending.callback) && pending.delay === delay,
+            (pending) => pending.handle === s.controlWalk.catchUpTimer() && pending.delay === delay,
           )
           const retry = requireValue(timers.splice(index, 1)[0])
           const before = fetches()
@@ -856,7 +965,8 @@ for (const mode of ['real-mls', 'double'] as const)
         await vi.waitFor(() =>
           expect(
             timers.some(
-              (pending) => controlCallbacks.has(pending.callback) && pending.delay === 60000,
+              (pending) =>
+                pending.handle === s.controlWalk.catchUpTimer() && pending.delay === 60000,
             ),
           ).toBe(true),
         )
@@ -873,7 +983,7 @@ for (const mode of ['real-mls', 'double'] as const)
           },
         ])
         const next = timers.find(
-          (pending) => controlCallbacks.has(pending.callback) && pending.delay === 60000,
+          (pending) => pending.handle === s.controlWalk.catchUpTimer() && pending.delay === 60000,
         )
         if (next === undefined) throw new Error('Missing next catch-up')
         next.run()

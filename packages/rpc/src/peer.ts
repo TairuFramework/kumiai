@@ -375,6 +375,7 @@ export function createGroupPeerWithControlWalk<
     }): Promise<boolean>
     walkCommits(): Promise<boolean>
     head(): LogPosition | null
+    catchUpTimer(): ReturnType<typeof setTimeout> | undefined
     haltFork(evidence: GroupForkEvidence): Promise<void>
     safetyHold(): SafetyHold
     stepOperation(operationID?: string): Promise<Operation | null>
@@ -7724,6 +7725,7 @@ export function createGroupPeerWithControlWalk<
         })
       },
       head: () => commitLogHead,
+      catchUpTimer: () => appPullTimer,
     },
   }
 }

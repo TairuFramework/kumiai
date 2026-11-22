@@ -300,7 +300,11 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
               staged.records.map((record) => record.frame.id),
             )
           )
-            throw new DeliveryAttemptStopped()
+            throw new DeliveryAttemptStopped({
+              key,
+              ids: staged.records.map((record) => record.frame.id),
+              generation: delivery.generation,
+            })
           throw new GroupStateConflictError('Coverage changed during completion effects')
         }
     }

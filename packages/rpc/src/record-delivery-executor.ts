@@ -1,5 +1,6 @@
 import { defer, onAbort } from '@sozai/async'
 
+import type { GroupKey } from './control/types.js'
 import type { PendingAppFrame } from './crypto.js'
 import type {
   DeliveryRecordStatus,
@@ -11,9 +12,38 @@ import type {
 
 /** An admitted source stopped itself after its transactional effects rolled back. */
 export class DeliveryAttemptStopped extends Error {
-  constructor() {
+  #key: Readonly<GroupKey>
+  #ids: ReadonlyArray<string>
+  #generation: number
+
+  constructor(scope: { key: GroupKey; ids: ReadonlyArray<string>; generation: number }) {
     super('Delivery source stopped during completion')
     this.name = 'DeliveryAttemptStopped'
+    this.#key = Object.freeze({ ...scope.key })
+    this.#ids = Object.freeze([...scope.ids])
+    this.#generation = scope.generation
+  }
+
+  get key(): Readonly<GroupKey> {
+    return this.#key
+  }
+  get ids(): ReadonlyArray<string> {
+    return this.#ids
+  }
+  get generation(): number {
+    return this.#generation
+  }
+
+  names(
+    frame: Pick<PendingAppFrame['frame'], 'id' | 'groupID' | 'incarnation'>,
+    generation: number,
+  ): boolean {
+    return (
+      this.#key.groupID === frame.groupID &&
+      this.#key.incarnation === frame.incarnation &&
+      this.#ids.includes(frame.id) &&
+      this.#generation === generation
+    )
   }
 }
 
@@ -56,6 +86,7 @@ export type DeliveryAdapter = {
 }
 export type DeliveryCandidate = Readonly<{ id: string; eligible: () => boolean }>
 export type DeliveryExecutor = {
+  readonly generation: number
   request(protocol: string, candidates: () => ReadonlyArray<DeliveryCandidate>): void
   retryNow(protocol?: string): void
   /** Joins one requested protocol turn, excluding subsequent retry delays. */
@@ -175,6 +206,7 @@ export function createDeliveryExecutor(params: {
   }
 }): DeliveryExecutor {
   const { owner, adapter, now, retry } = params
+  const generation = adapter.finishRevision().generation
   const lifetime = new AbortController()
   const tasks = new Map<string, ProtocolTask>()
   const scopes = new WeakMap<DeliveryScope, Array<ProtocolTask>>()
@@ -408,7 +440,11 @@ export function createDeliveryExecutor(params: {
             try {
               await adapter.deliver(record)
             } catch (error) {
-              if (error instanceof DeliveryAttemptStopped) {
+              if (
+                error instanceof DeliveryAttemptStopped &&
+                error.names(record.frame, generation) &&
+                !candidate.eligible()
+              ) {
                 owner.attemptStopped(token)
                 task.admitted.delete(entry.id)
                 return
@@ -537,6 +573,7 @@ export function createDeliveryExecutor(params: {
       await Promise.all(roots.map((task) => task.promise))
   }
   return {
+    generation,
     request(protocol, candidates) {
       if (!open()) return
       let task = tasks.get(protocol)

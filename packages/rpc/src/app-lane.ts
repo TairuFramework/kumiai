@@ -1367,7 +1367,12 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     }
     // The executor still receives the stop; source drainage joins the rolled-back body cleanly.
     const owned = body.catch((error: unknown) => {
-      if (disposed && error instanceof DeliveryAttemptStopped) return
+      if (
+        disposed &&
+        error instanceof DeliveryAttemptStopped &&
+        error.names(record.frame, deliveryExecutor.generation)
+      )
+        return
       throw error
     })
     bodyProtocols.set(owned, record.frame.protocol)

@@ -89,13 +89,21 @@ function fixture(records = [record('one')]) {
 }
 afterEach(() => vi.useRealTimers())
 
+function stopped(scope: { key?: typeof key; ids?: Array<string>; generation?: number } = {}) {
+  return new DeliveryAttemptStopped({
+    key: scope.key ?? key,
+    ids: scope.ids ?? ['one'],
+    generation: scope.generation ?? 1,
+  })
+}
+
 describe('delivery executor', () => {
   test('a stopped rolled-back attempt releases ownership without failure and can be delivered later', async () => {
     const f = fixture()
     let available = true
     vi.mocked(f.adapter.deliver).mockImplementationOnce(async () => {
       available = false
-      throw new DeliveryAttemptStopped()
+      throw stopped()
     })
     f.request('chat', () => available)
     await until(() => {
@@ -112,6 +120,73 @@ describe('delivery executor', () => {
     expect(f.notices('stalled')).toBe(0)
     expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
   })
+
+  test.each([
+    {
+      name: 'host-thrown matching stop on a live candidate',
+      scope: {},
+      available: true,
+      nested: false,
+    },
+    { name: 'another record', scope: { ids: ['other'] }, available: false, nested: false },
+    {
+      name: 'another delivery generation',
+      scope: { generation: 2 },
+      available: false,
+      nested: false,
+    },
+    {
+      name: 'nested other-group transaction',
+      scope: { key: { groupID: 'nested-group', incarnation: 1 } },
+      available: false,
+      nested: true,
+    },
+    {
+      name: 'another incarnation',
+      scope: { key: { groupID: 'group', incarnation: 2 } },
+      available: false,
+      nested: false,
+    },
+  ])(
+    'a foreign or still-eligible stop is an ordinary failure: $name',
+    async ({ scope, available, nested }) => {
+      const f = fixture()
+      let eligible = true
+      const error = stopped(scope)
+      const nestedCompletion: HandlerCompletion<GroupTransaction> = {
+        key: scope.key ?? key,
+        complete: async () => {},
+        transact: async () => {
+          throw error
+        },
+      }
+      vi.mocked(f.adapter.deliver).mockImplementationOnce(async () => {
+        eligible = available
+        if (nested) await nestedCompletion.transact(['one'], async () => {})
+        else throw error
+      })
+      f.request('chat', () => eligible)
+      await f.executor.joinTurn('chat')
+      expect(
+        f.owner.failure()?.error,
+        'foreign or eligible stop must be observable, never silently parked',
+      ).toBe(error)
+      expect(f.state()).toMatchObject({
+        phase: 'dispatching',
+        execution: 'backoff',
+        failure: { error },
+      })
+      const observer = f.owner.scope(['one'], ['chat'])
+      f.owner.seal(observer)
+      await expect(f.owner.join(observer)).rejects.toBe(error)
+      expect(f.notices('stalled')).toBe(1)
+      eligible = true
+      f.executor.retryNow('chat')
+      f.request()
+      await until(() => f.state()?.kind === 'settled')
+      expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
+    },
+  )
 
   test('persistently failing protocol leaves another protocol progressing', async () => {
     const f = fixture([record('one', 'a'), record('two', 'b')])
