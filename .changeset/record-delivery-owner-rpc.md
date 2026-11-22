@@ -24,3 +24,5 @@ Allow completion-coverage advancement to observe its admitted prepare snapshot w
 Pin every live delivery-executor backoff expression, including both stored and live retry bands.
 
 Observe the final retained-frame handler directly in the pull-budget regression, preserving the 1,001-frame assertion, four-fetch budget and existing test deadline under CPU contention.
+
+Add the attemptStopped owner transition and DeliveryAttemptStopped signal for rolled-back source disposal. Release admitted execution without fabricating completion or failure; source drainage joins its stopped body and later admission can deliver the retained row. Custom RecordDeliveryOwner implementations must supply attemptStopped; createRecordDeliveryOwner supplies it automatically.

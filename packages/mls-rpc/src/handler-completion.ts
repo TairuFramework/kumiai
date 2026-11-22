@@ -3,6 +3,7 @@ import {
   type AppCompletionCoverageSource,
   type BatchBudget,
   bindDurableClock,
+  DeliveryAttemptStopped,
   type FinishDebt,
   type HandlerCompletion,
   registerAppCompletionCoverage,
@@ -38,6 +39,7 @@ import {
   isRegistryDeliveryActive,
   type RegistryDelivery,
   registryDeliveryForEntry,
+  registryDeliverySourceStopped,
   registryDeliveryWork,
 } from './record-delivery-adapter.js'
 
@@ -285,13 +287,22 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
     // Keep host invocation in the synchronous entry.callback scope, even without async context.
     requireCurrent(captures, sentinels)
     const rows = stores.incarnation(key.incarnation)
-    if (handle !== undefined && staged.records.length > 0)
-      await handle(stores.tx, copyStoredValue(staged.records))
-    // Withdrawal after effects start must roll back without reinvoking the host.
+    const invoked = handle !== undefined && staged.records.length > 0
+    if (invoked) await handle(stores.tx, copyStoredValue(staged.records))
     const check = () => {
+      if (!invoked) return requireCurrent(captures, sentinels)
+      // Effects must roll back; the exact admitted source can stop its own disposed attempt.
       for (const captured of captures)
-        if (!current(captured))
+        if (!current(captured)) {
+          if (
+            registryDeliverySourceStopped(
+              delivery,
+              staged.records.map((record) => record.frame.id),
+            )
+          )
+            throw new DeliveryAttemptStopped()
           throw new GroupStateConflictError('Coverage changed during completion effects')
+        }
     }
     check()
     for (const captured of captures) {

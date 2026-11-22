@@ -8,6 +8,7 @@ import {
   createDeliveryExecutor,
   createFinishChanges,
   type DeliveryAdapter,
+  DeliveryAttemptStopped,
   DeliverySnapshotPending,
   type FinishResult,
 } from '../src/record-delivery-executor.js'
@@ -89,6 +90,29 @@ function fixture(records = [record('one')]) {
 afterEach(() => vi.useRealTimers())
 
 describe('delivery executor', () => {
+  test('a stopped rolled-back attempt releases ownership without failure and can be delivered later', async () => {
+    const f = fixture()
+    let available = true
+    vi.mocked(f.adapter.deliver).mockImplementationOnce(async () => {
+      available = false
+      throw new DeliveryAttemptStopped()
+    })
+    f.request('chat', () => available)
+    await until(() => {
+      const state = f.state()
+      return state?.kind === 'active' && state.execution === 'ready'
+    })
+    await f.executor.joinTurn('chat')
+    expect(f.state()).toMatchObject({ phase: 'pending', execution: 'ready', failure: null })
+    expect(f.rows.size).toBe(1)
+    expect(f.notices('stalled')).toBe(0)
+    available = true
+    f.request()
+    await until(() => f.state()?.kind === 'settled')
+    expect(f.notices('stalled')).toBe(0)
+    expect(f.adapter.deliver).toHaveBeenCalledTimes(2)
+  })
+
   test('persistently failing protocol leaves another protocol progressing', async () => {
     const f = fixture([record('one', 'a'), record('two', 'b')])
     let broken = true

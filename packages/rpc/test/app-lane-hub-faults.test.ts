@@ -60,6 +60,80 @@ async function flush() {
   for (let i = 0; i < 40; i++) await Promise.resolve()
 }
 
+async function waitForRetainedDelivery(
+  delivered: Promise<void>,
+  count: () => number,
+  pulls: () => Array<number>,
+): Promise<void> {
+  const stalled = defer<never>()
+  let previous = count()
+  let idle = 0
+  const timer = setInterval(() => {
+    const current = count()
+    if (current !== previous) {
+      previous = current
+      idle = 0
+    } else if (++idle >= 10) {
+      stalled.reject(
+        new Error(
+          `Retained drain stalled: ${current}/1001 frames; fetches per pull: ${pulls().join(', ')}`,
+        ),
+      )
+    }
+  }, 100)
+  try {
+    await Promise.race([delivered, stalled.promise])
+  } finally {
+    clearInterval(timer)
+  }
+}
+
+test('retained drain stall detector reports the count after idle observations', async () => {
+  vi.useFakeTimers()
+  const delivered = defer<void>()
+  const outcome = waitForRetainedDelivery(
+    delivered.promise,
+    () => 400,
+    () => [4],
+  ).then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(await outcome).toMatchObject({
+    message: 'Retained drain stalled: 400/1001 frames; fetches per pull: 4',
+  })
+})
+
+test('retained drain stall detector resets on progress without a total duration cutoff', async () => {
+  vi.useFakeTimers()
+  const delivered = defer<void>()
+  let count = 0
+  let settled = false
+  const outcome = waitForRetainedDelivery(
+    delivered.promise,
+    () => count,
+    () => [4],
+  ).then(
+    () => {
+      settled = true
+      return undefined
+    },
+    (error: unknown) => {
+      settled = true
+      return error
+    },
+  )
+  for (let step = 0; step < 4; step++) {
+    await vi.advanceTimersByTimeAsync(900)
+    expect(settled, 'ongoing progress must retain its idle observation budget').toBe(false)
+    count += 200
+    await vi.advanceTimersByTimeAsync(100)
+  }
+  delivered.resolve()
+  expect(await outcome).toBeUndefined()
+})
+
 function fixture(
   options: {
     durable?: boolean
@@ -1085,7 +1159,11 @@ test.each([false, true])(
     f.lane.kick()
     // Observe the last handler under the unchanged test budget; CPU load must not be
     // mistaken for a pull stopping at a page boundary.
-    await delivered.promise
+    await waitForRetainedDelivery(
+      delivered.promise,
+      () => f.seen.length,
+      () => [...perPull.values()],
+    )
     await f.lane.idle()
     expect(f.cursor.stored(topicID)).toBeNull()
     expect(f.seen).toHaveLength(1001)

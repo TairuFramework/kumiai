@@ -68,6 +68,152 @@ for (const mode of ['real-mls', 'double'] as const)
           await f.fixture.close()
         }
       })
+      test.each(['transact', 'advance'] as const)(
+        'mid-stage withdrawal recaptures through run without spinning / %s',
+        async (kind) => {
+          const f = await completionFixture(mode, supplied)
+          try {
+            const record = f.record('mid-stage', '10')
+            await f.plant([record])
+            if (kind === 'advance') await f.completion.complete([record.frame.id])
+            const coverage = orderedCoverage(
+              [record],
+              [kind === 'advance' ? 'completed' : 'pending'],
+            )
+            let active = true
+            let captures = 0
+            const capture = coverage.source.capture
+            coverage.source.capture = (ids) => {
+              expect(++captures, 'run recapture must remain bounded').toBeLessThanOrEqual(3)
+              return capture(ids)
+            }
+            coverage.source.current = () => active
+            const registration = bind(f.completion, coverage)
+            const run = f.capability.run
+            let withdrew = false
+            f.capability.run = (request, prepare, work, effects) =>
+              run(
+                request,
+                (reads, closing) =>
+                  prepare(
+                    copyEntryReads(reads, {
+                      async appFrame(incarnation, id) {
+                        const saved = await reads.appFrame(incarnation, id)
+                        active = false
+                        withdrew = true
+                        return saved
+                      },
+                    }),
+                    closing,
+                  ),
+                work,
+                effects,
+              )
+            const effect = vi.fn(async () => {})
+            await expect(
+              kind === 'transact'
+                ? f.completion.transact([record.frame.id], effect)
+                : registration.advance(),
+            ).resolves.toBeUndefined()
+            expect(withdrew, 'withdraw inside an admitted stage').toBe(true)
+            expect(captures).toBeGreaterThanOrEqual(2)
+            expect(captures).toBeLessThanOrEqual(3)
+            expect(effect).toHaveBeenCalledTimes(kind === 'transact' ? 1 : 0)
+            expect(await f.pending()).toEqual([])
+            expect(await f.cursor()).toBeNull()
+          } finally {
+            await f.fixture.close()
+          }
+        },
+      )
+      test.each(['complete', 'empty-transact', 'advance'] as const)(
+        'effect-free mid-apply withdrawal rolls back and recaptures / %s',
+        async (kind) => {
+          const f = await completionFixture(mode, supplied)
+          const entered = defer<void>()
+          const release = defer<void>()
+          try {
+            const record = f.record('effect-free-apply', '10')
+            await f.plant([record], kind === 'empty-transact')
+            if (kind === 'advance') await f.completion.complete([record.frame.id])
+            const coverage = orderedCoverage(
+              [record],
+              [kind === 'complete' ? 'pending' : kind === 'advance' ? 'completed' : 'dead'],
+            )
+            let active = true
+            let captures = 0
+            const capture = coverage.source.capture
+            coverage.source.capture = (ids) => {
+              expect(++captures, 'mid-apply recapture must remain bounded').toBeLessThanOrEqual(3)
+              return capture(ids)
+            }
+            coverage.source.current = () => active
+            const registration = bind(f.completion, coverage)
+            const run = f.capability.run
+            let held = false
+            f.capability.run = (request, prepare, work, effects) =>
+              run(
+                request,
+                prepare,
+                work,
+                (stores, prepared, result) =>
+                  effects?.(
+                    {
+                      ...stores,
+                      incarnation(incarnation) {
+                        const rows = stores.incarnation(incarnation)
+                        return {
+                          ...rows,
+                          pending: {
+                            ...rows.pending,
+                            async complete(ids) {
+                              await rows.pending.complete(ids)
+                              if (!held) {
+                                held = true
+                                entered.resolve()
+                                await release.promise
+                              }
+                            },
+                          },
+                        }
+                      },
+                    },
+                    prepared,
+                    result,
+                  ) ?? Promise.resolve(),
+              )
+            const handle = vi.fn(async () => {})
+            const operation =
+              kind === 'complete'
+                ? f.completion.complete([record.frame.id])
+                : kind === 'empty-transact'
+                  ? f.completion.transact([record.frame.id], handle)
+                  : registration.advance()
+            const outcome = operation.then(
+              () => undefined,
+              (error: unknown) => error,
+            )
+            await entered.promise
+            active = false
+            release.resolve()
+            expect(await outcome, 'effect-free apply withdrawal must recapture').toBeUndefined()
+            expect(handle).not.toHaveBeenCalled()
+            expect(await f.pending()).toEqual([])
+            expect(
+              (
+                await f.capability.read(f.key.groupID, (reads) =>
+                  reads.appFrame(1, record.frame.id),
+                )
+              ).poison,
+            ).toBeNull()
+            expect(await f.cursor()).toBeNull()
+            expect(captures).toBeGreaterThanOrEqual(2)
+          } finally {
+            release.resolve()
+            await f.fixture.close()
+          }
+        },
+      )
       test('one oversized complete call yields bounded proven prefixes', async () => {
         for (const cap of [64, 32]) {
           const f = await completionFixture(mode, supplied, cap)
@@ -719,7 +865,6 @@ for (const mode of ['real-mls', 'double'] as const)
                   effects?.(phase === 'effects' ? wrap(stores) : stores, prepared, result) ??
                   Promise.resolve(),
               )
-            const before = await f.fixture.inspectRows()
             const result = f.completion.complete(['A']).then(
               () => null,
               (error: unknown) => error,
@@ -729,13 +874,8 @@ for (const mode of ['real-mls', 'double'] as const)
             release.resolve()
             const error = await result
             expect(await f.cursor()).toBe('000')
-            if (phase === 'effects') {
-              expect(error).toMatchObject({ name: 'GroupStateConflictError' })
-              expect(await f.fixture.inspectRows()).toEqual(before)
-            } else {
-              expect(error).toBeNull()
-              expect(await f.pending()).toEqual([])
-            }
+            expect(error, 'effect-free withdrawal must recapture even during apply').toBeNull()
+            expect(await f.pending()).toEqual([])
           } finally {
             release.resolve()
             await f.fixture.close()

@@ -50,6 +50,7 @@ import { retentionOf } from './protocol.js'
 import {
   createDeliveryExecutor,
   createFinishChanges,
+  DeliveryAttemptStopped,
   type DeliveryExecutor,
 } from './record-delivery-executor.js'
 import {
@@ -1358,12 +1359,17 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     if (!openedHandler) return Promise.reject(new TypeError('Opened handler required'))
     // Track source-body ownership before executor/claim wrappers: cleanup observes body exit,
     // independent of the number of await layers around protocol-claim release.
-    let owned: Promise<void>
+    let body: Promise<void>
     try {
-      owned = openedHandler.deliver(record)
+      body = openedHandler.deliver(record)
     } catch (error) {
-      owned = Promise.reject(error)
+      body = Promise.reject(error)
     }
+    // The executor still receives the stop; source drainage joins the rolled-back body cleanly.
+    const owned = body.catch((error: unknown) => {
+      if (disposed && error instanceof DeliveryAttemptStopped) return
+      throw error
+    })
     bodyProtocols.set(owned, record.frame.protocol)
     deliveringRecords.add(owned)
     void owned
@@ -1372,7 +1378,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         notifyOpened()
       })
       .catch(() => {})
-    return owned
+    return body
   }
   const pendingStarts = new Map<string, ReturnType<typeof setTimeout>>()
   const requestFinishing = (protocol: string): void => {

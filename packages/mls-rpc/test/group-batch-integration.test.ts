@@ -18,6 +18,7 @@ import {
   type GroupProcedureHandlers,
   HANDSHAKE_KIND,
   type LogHub,
+  openedDeliveryBinding,
   protocolTopic,
   type StrandObservation,
 } from '@kumiai/rpc'
@@ -225,6 +226,112 @@ async function setup(
 
 for (const mode of ['real-mls', 'double'] as const)
   describe(`retained batches / ${mode}`, () => {
+    test.each(['default', 'transactional'] as const)(
+      'own disposal during completion apply is clean and reopens exactly once / %s',
+      async (policy) => {
+        let committed = 0
+        const handler =
+          policy === 'transactional'
+            ? {
+                mode: 'transactional' as const,
+                handle: async ({ tx }: { tx: MemoryTransaction }) => {
+                  await writeSideRow(tx, 'mid-apply-delivery', new Uint8Array([1]))
+                  tx.onCommit(() => {
+                    committed++
+                  })
+                },
+              }
+            : async () => {
+                committed++
+              }
+        const s = await setup(mode, handler)
+        const entered = defer<void>()
+        const release = defer<void>()
+        let held = false
+        try {
+          const capability = entryCapability(s.f.device.groups)
+          if (!capability || !s.groupCrypto.pending) throw new Error('Missing completion entry')
+          const binding = openedDeliveryBinding(s.groupCrypto.pending)
+          if (!binding?.delivery) throw new Error('Missing delivery owner')
+          const failures: Array<unknown> = []
+          const subscription = binding.delivery.owner.subscribe((event) => {
+            if (event.failure !== null) failures.push(event.failure)
+          })
+          const run = capability.run.bind(capability)
+          vi.spyOn(capability, 'run').mockImplementation((request, prepare, work, effects) =>
+            run(request, prepare, work, async (stores, prepared, result) =>
+              effects?.(
+                {
+                  ...stores,
+                  incarnation(incarnation) {
+                    const rows = stores.incarnation(incarnation)
+                    return {
+                      ...rows,
+                      pending: {
+                        ...rows.pending,
+                        async complete(ids) {
+                          await rows.pending.complete(ids)
+                          if (!held && ids.length > 0) {
+                            held = true
+                            entered.resolve()
+                            await release.promise
+                          }
+                        },
+                      },
+                    }
+                  },
+                },
+                prepared,
+                result,
+              ),
+            ),
+          )
+          s.messages.set(s.topicID, [await s.seal('1')])
+          s.peer.retryAppDelivery()
+          await entered.promise
+          const closing = (async () => {
+            await s.peer.dispose()
+            await s.peer.drained()
+          })()
+          const outcome = closing.then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({ ok: false as const, error }),
+          )
+          release.resolve()
+          expect(await outcome, 'own disposal must resolve after mid-apply withdrawal').toEqual({
+            ok: true,
+          })
+          expect(failures, 'own disposal must not record a drain failure').toEqual([])
+          expect(binding.delivery.owner.failure()).toBeNull()
+          expect(committed).toBe(policy === 'transactional' ? 0 : 1)
+          expect(await s.group.access().pending.list()).toHaveLength(
+            policy === 'transactional' ? 1 : 0,
+          )
+          subscription.unsubscribe()
+          await s.group.reopen()
+          const reopened = await setup(mode, handler, ['chat'], s.group, s.messages)
+          try {
+            await vi.waitFor(() =>
+              expect(committed, 'exactly one committed delivery after reopen').toBe(1),
+            )
+            await reopened.peer.prepareOpenedDrain()
+            expect(await reopened.group.access().pending.list()).toEqual([])
+            await vi.waitFor(async () =>
+              expect(await reopened.ports.cursor.load(s.topicID)).toBe('1'),
+            )
+            reopened.peer.retryAppDelivery()
+            await reopened.peer.prepareOpenedDrain()
+            expect(committed).toBe(1)
+          } finally {
+            await reopened.peer.dispose()
+            await reopened.peer.drained()
+          }
+        } finally {
+          release.resolve()
+          await s.close().catch(() => {})
+        }
+      },
+    )
     test('explicit buffered prefix reconciliation waits for selected proof', async () => {
       const s = await setup(mode, async () => {})
       try {
@@ -640,7 +747,8 @@ for (const mode of ['real-mls', 'double'] as const)
     test('ahead claims schedule bounded catch-up and authenticated inspection before queued sends resume', async () => {
       const s = await setup(mode, async () => {})
       const capability = requireValue(entryCapability(s.f.device.groups))
-      const timers: Array<{ delay: number; run(): void }> = []
+      const timers: Array<{ delay: number; callback: unknown; run(): void }> = []
+      const controlCallbacks = new Set<unknown>()
       const schedule = globalThis.setTimeout
       const timer = vi
         .spyOn(globalThis, 'setTimeout')
@@ -653,8 +761,10 @@ for (const mode of ['real-mls', 'double'] as const)
           ) {
             capability.assertRoot()
             const handle = schedule(callback, 60_000, ...args)
+            if (new Error().stack?.includes('armAppPull')) controlCallbacks.add(callback)
             timers.push({
               delay,
+              callback,
               run: () => {
                 clearTimeout(handle)
                 callback(...args)
@@ -664,6 +774,7 @@ for (const mode of ['real-mls', 'double'] as const)
           }
           return schedule(callback, delay, ...args)
         })
+      const unrelated = setTimeout(() => {}, 1000)
       try {
         const epoch = await s.mls.readEpoch()
         const valid = await s.group.prepareCommit()
@@ -705,11 +816,13 @@ for (const mode of ['real-mls', 'double'] as const)
         expect(await s.ports.outbox.list()).toMatchObject([{ lastAttempt: null }])
         const fetches = () =>
           s.fetch.mock.calls.filter(([request]) => request.topicID === topicID).length
-        // Other delivery workers also back off; select the control retry by its initial delay.
-        const first = timers.splice(
-          timers.findIndex((pending) => pending.delay === 1000),
-          1,
-        )[0]
+        // Capture callbacks armed by the peer's control catch-up path, independently of delay.
+        const firstIndex = timers.findIndex((pending) => controlCallbacks.has(pending.callback))
+        expect(
+          firstIndex,
+          'capture the control retry despite an unrelated 1000 ms timer',
+        ).toBeGreaterThan(0)
+        const first = timers.splice(firstIndex, 1)[0]
         expect(first?.delay).toBe(1000)
         if (first === undefined) throw new Error('Missing bounded catch-up')
         const count = fetches()
@@ -717,18 +830,36 @@ for (const mode of ['real-mls', 'double'] as const)
         await vi.waitFor(() => expect(fetches()).toBeGreaterThan(count))
         await vi.waitFor(() => expect(inspection).toHaveBeenCalled())
         expect(await s.ports.outbox.list()).toMatchObject([{ lastAttempt: null }])
-        await vi.waitFor(() => expect(timers.some((pending) => pending.delay === 2000)).toBe(true))
+        await vi.waitFor(() =>
+          expect(
+            timers.some(
+              (pending) => controlCallbacks.has(pending.callback) && pending.delay === 2000,
+            ),
+          ).toBe(true),
+        )
         for (const delay of [2000, 4000, 8000, 16000, 32000, 60000]) {
           await vi.waitFor(() =>
-            expect(timers.some((pending) => pending.delay === delay)).toBe(true),
+            expect(
+              timers.some(
+                (pending) => controlCallbacks.has(pending.callback) && pending.delay === delay,
+              ),
+            ).toBe(true),
           )
-          const index = timers.findIndex((pending) => pending.delay === delay)
+          const index = timers.findIndex(
+            (pending) => controlCallbacks.has(pending.callback) && pending.delay === delay,
+          )
           const retry = requireValue(timers.splice(index, 1)[0])
           const before = fetches()
           retry.run()
           await vi.waitFor(() => expect(fetches()).toBeGreaterThan(before))
         }
-        await vi.waitFor(() => expect(timers.some((pending) => pending.delay === 60000)).toBe(true))
+        await vi.waitFor(() =>
+          expect(
+            timers.some(
+              (pending) => controlCallbacks.has(pending.callback) && pending.delay === 60000,
+            ),
+          ).toBe(true),
+        )
         expect(timers.every((pending) => pending.delay >= 1000 && pending.delay <= 60_000)).toBe(
           true,
         )
@@ -741,7 +872,9 @@ for (const mode of ['real-mls', 'double'] as const)
             }),
           },
         ])
-        const next = timers.find((pending) => pending.delay === 60000)
+        const next = timers.find(
+          (pending) => controlCallbacks.has(pending.callback) && pending.delay === 60000,
+        )
         if (next === undefined) throw new Error('Missing next catch-up')
         next.run()
         await vi.waitFor(async () =>
@@ -751,6 +884,7 @@ for (const mode of ['real-mls', 'double'] as const)
         expect((await s.ports.control.load()).controlHold).toBeNull()
         expect((await s.ports.control.load()).forkHalt).toBeNull()
       } finally {
+        clearTimeout(unrelated)
         timer.mockRestore()
         await s.close()
       }
@@ -1855,7 +1989,9 @@ for (const mode of ['real-mls', 'double'] as const)
           faultReady.resolve(s.f.armNextWorkFault('pending'))
           return result
         })
+        vi.useFakeTimers()
         s.peer.retryAppDelivery()
+        await vi.advanceTimersByTimeAsync(0)
         const fault = await faultReady.promise
         await fault.rejected
         const capability = entryCapability(s.f.device.groups)
@@ -1871,9 +2007,13 @@ for (const mode of ['real-mls', 'double'] as const)
           ).poison,
         ).not.toBeNull()
         // An explicit wake preserves the failed provider read's one-second backoff.
-        vi.useFakeTimers()
         s.peer.retryAppDelivery()
-        await vi.advanceTimersByTimeAsync(1000)
+        await vi.advanceTimersByTimeAsync(999)
+        expect(
+          await s.ports.cursor.load(s.topicID),
+          'explicit wake must preserve the full provider backoff',
+        ).toBeNull()
+        await vi.advanceTimersByTimeAsync(1)
         await vi.waitFor(async () => expect(await s.ports.cursor.load(s.topicID)).toBe('10'))
         vi.useRealTimers()
         expect(
@@ -1928,7 +2068,9 @@ for (const mode of ['real-mls', 'double'] as const)
                 ready.resolve(quantum === 'whole' ? s.f.armNextWorkFault('before-commit') : null)
               return result
             })
+          vi.useFakeTimers()
           s.peer.retryAppDelivery()
+          await vi.advanceTimersByTimeAsync(0)
           const fault = await ready.promise
           if (fault !== null) {
             await fault.mutationID
@@ -1946,9 +2088,14 @@ for (const mode of ['real-mls', 'double'] as const)
           } else expect(await s.ports.cursor.load(s.topicID)).toBe('3')
           expect(handler).not.toHaveBeenCalled()
           // Retry wakes cannot bypass provider backoff, including a rowless completion failure.
-          vi.useFakeTimers()
           s.peer.retryAppDelivery()
-          await vi.advanceTimersByTimeAsync(1000)
+          await vi.advanceTimersByTimeAsync(999)
+          if (fault !== null)
+            expect(
+              await s.ports.cursor.load(s.topicID),
+              'rowless retry must preserve the full provider backoff',
+            ).toBeNull()
+          await vi.advanceTimersByTimeAsync(1)
           await vi.waitFor(async () => expect(await s.ports.cursor.load(s.topicID)).toBe('3'))
           vi.useRealTimers()
           expect(

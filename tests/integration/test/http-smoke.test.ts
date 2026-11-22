@@ -55,7 +55,7 @@ function inspect(member: HttpMember, name: string) {
 
 async function setup(
   params: Parameters<typeof startHttpHub>[0] = {},
-  joinerOptions: Pick<Parameters<typeof createHttpMember>[0], 'beforePosted'> = {},
+  joinerOptions: Pick<Parameters<typeof createHttpMember>[0], 'beforePosted' | 'atRest'> = {},
 ) {
   const hub = await startHttpHub(params)
   const members: Array<HttpMember> = []
@@ -67,7 +67,7 @@ async function setup(
     name: string,
     identity?: OwnIdentity,
     rows?: ReturnType<HttpMember['rows']>,
-    options: Pick<Parameters<typeof createHttpMember>[0], 'beforePosted'> = {},
+    options: Pick<Parameters<typeof createHttpMember>[0], 'beforePosted' | 'atRest'> = {},
   ) {
     const created = await createHttpMember({ hub, name, identity, atRest, rows, ...options })
     members.push(created)
@@ -1854,6 +1854,68 @@ test('HTTP disposal joins a held handler after its completion coverage is withdr
       expect.objectContaining({ id: 'dispose-held', text: 'held during disposal' }),
     ])
     expect(joiner.rows().pending?.size ?? 0).toBe(0)
+  } finally {
+    release.resolve()
+  }
+})
+
+test('HTTP disposal during completion apply rolls back and reopens without duplicate delivery', async () => {
+  const entered = defer<void>()
+  const release = defer<void>()
+  const codec = createDeterministicAtRestCodec({ key: new Uint8Array(32).fill(13) })
+  const seal = codec.seal.bind(codec)
+  let armed = false
+  let held = false
+  codec.seal = async (bytes, aad) => {
+    const sealed = await seal(bytes, aad)
+    const address: Array<unknown> = JSON.parse(new TextDecoder().decode(aad))
+    if (armed && !held && address[3] === 'cursor') {
+      held = true
+      entered.resolve()
+      await release.promise
+    }
+    return sealed
+  }
+  const { inviter, joiner, member } = await setup(
+    {},
+    {
+      atRest: codec,
+      beforePosted: async () => {
+        armed = true
+      },
+    },
+  )
+  try {
+    await inviter.invite(groupID, joiner)
+    expect(await joiner.acceptWelcomes()).toEqual([{ groupID, incarnation: 1 }])
+    await joiner.start(groupID)
+    await inviter.send(groupID, 'mid-apply disposal', 'dispose-mid-apply')
+    await entered.promise
+    const closing = joiner.dispose().then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+    release.resolve()
+    expect(await closing, 'member disposal must join a withdrawn apply without rejecting').toEqual({
+      ok: true,
+    })
+    expect(joiner.rows().pending?.size ?? 0).toBe(0)
+    const reopened = await member('joiner', joiner.identity, joiner.rows())
+    await reopened.start(groupID)
+    const published = (
+      await inspect(inviter, 'inviter').groups.ports({ groupID, incarnation: 1 }).outbox.events()
+    ).find((event) => event.kind === 'published')
+    if (published?.kind !== 'published') throw new Error('Missing mid-apply publication')
+    await waitFor('done-marker reconstruction commits the cursor after disposal', async () => {
+      expect(
+        await inspect(reopened, 'joiner')
+          .groups.ports({ groupID, incarnation: 1 })
+          .cursor.load(published.occurrence.topicID),
+      ).toBe(published.occurrence.position)
+    })
+    expect([...joiner.received(groupID), ...reopened.received(groupID)]).toEqual([
+      expect.objectContaining({ id: 'dispose-mid-apply', text: 'mid-apply disposal' }),
+    ])
   } finally {
     release.resolve()
   }

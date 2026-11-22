@@ -396,6 +396,7 @@ export {
   createDeliveryExecutor,
   createFinishChanges,
   type DeliveryAdapter,
+  DeliveryAttemptStopped,
   type DeliveryCandidate,
   type DeliveryExecutor,
   DeliverySnapshotPending,

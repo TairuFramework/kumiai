@@ -34,3 +34,5 @@ Require memory provider snapshots and callback-entry write versions to describe 
 Remove the unreachable legacy delivery worker and pin the live adapter retry arithmetic.
 
 Omit already withdrawn completion coverage during recapture, so disposal joins admitted handlers without an unbounded provider-read loop or the associated retained test allocations.
+
+Recapture coverage withdrawn during effect-free completion apply. Roll back transactional effects when the exact admitted source disposes, stop that attempt without drain failure, and retain pending work for delivery after reconstruction.

@@ -9,6 +9,14 @@ import type {
   RecordDeliveryOwner,
 } from './record-delivery-owner.js'
 
+/** An admitted source stopped itself after its transactional effects rolled back. */
+export class DeliveryAttemptStopped extends Error {
+  constructor() {
+    super('Delivery source stopped during completion')
+    this.name = 'DeliveryAttemptStopped'
+  }
+}
+
 export type FinishRevision = Readonly<{ generation: number; version: number }>
 export type FinishChanges = {
   current(): FinishRevision
@@ -400,6 +408,11 @@ export function createDeliveryExecutor(params: {
             try {
               await adapter.deliver(record)
             } catch (error) {
+              if (error instanceof DeliveryAttemptStopped) {
+                owner.attemptStopped(token)
+                task.admitted.delete(entry.id)
+                return
+              }
               failure = { error }
             }
             if (!open()) return

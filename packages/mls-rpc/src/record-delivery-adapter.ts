@@ -121,11 +121,20 @@ type Service = {
   requestStored(): Promise<void>
   storedRecords: Set<string>
   completionChecks: Map<string, FinishDebt>
+  dispatchSources: Map<string, Parameters<OpenedDeliveryBinding['attach']>[1]>
   owedAcknowledgements: Map<string, Set<Attachment>>
 }
 const slots = new WeakMap<object, Map<string, Slot>>()
 const services = new WeakMap<RegistryDelivery, Service>()
 const projectionOwnership = new WeakMap<DeliveryProjection, (record: PendingAppFrame) => boolean>()
+/** Only the exact source admitted for these records can classify its own disposal. */
+export function registryDeliverySourceStopped(
+  delivery: RegistryDelivery,
+  ids: Array<string>,
+): boolean {
+  const sources = serviceOf(delivery).dispatchSources
+  return ids.length > 0 && ids.every((id) => sources.get(id)?.canDeliver?.() === false)
+}
 export function joinRegistryStoredDelivery(delivery: RegistryDelivery): Promise<void> {
   return serviceOf(delivery).requestStored()
 }
@@ -502,6 +511,7 @@ function construct<TTx extends GroupTransaction>(
   const started = new Set<Promise<unknown>>()
   // Keep data, never peer retry closures, until authoritative completion classification.
   const completionChecks = new Map<string, FinishDebt>()
+  const dispatchSources: Service['dispatchSources'] = new Map()
   // Ownership earns an acknowledgement only after this debt's reconstruction is satisfied.
   const owedAcknowledgements = new Map<string, Set<Attachment>>()
   function owe(id: string, a: Attachment): void {
@@ -821,9 +831,14 @@ function construct<TTx extends GroupTransaction>(
             generation,
           ),
         )
-        await selected(copyStoredValue(record))
-        if (!completes)
-          await completionForEntry({ binding, capability, key, delivery }).complete([id])
+        if (dispatcher === undefined && source !== undefined) dispatchSources.set(id, source)
+        try {
+          await selected(copyStoredValue(record))
+          if (!completes)
+            await completionForEntry({ binding, capability, key, delivery }).complete([id])
+        } finally {
+          dispatchSources.delete(id)
+        }
       }),
     finish: (debt) =>
       registryDeliveryWork(delivery, async () => {
@@ -1203,6 +1218,7 @@ function construct<TTx extends GroupTransaction>(
     },
     storedRecords,
     completionChecks,
+    dispatchSources,
     owedAcknowledgements,
   })
   const fail = (error: unknown) => {

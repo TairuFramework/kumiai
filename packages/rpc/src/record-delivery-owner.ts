@@ -88,6 +88,7 @@ export type RecordDeliveryOwner = {
   register(record: PendingAppFrame): void
   beginDispatch(id: string, eligible: () => boolean): AttemptToken | null
   beginFinish(id: string): AttemptToken | null
+  attemptStopped(token: AttemptToken): void
   attemptFailed(token: AttemptToken, error: unknown, nextRetryAt: number): void
   completionCommitted(proof: CompletionProof, debts: ReadonlyArray<FinishDebt>): void
   finishSucceeded(token: AttemptToken): void
@@ -492,6 +493,17 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     },
     beginFinish(id) {
       return begin(id, 'finishing', () => true)
+    },
+    attemptStopped(token) {
+      const current = currentAttempt(token)
+      if (current?.work.phase !== 'dispatching') return
+      replace(current.state, {
+        ...current.work,
+        phase: 'pending',
+        execution: 'ready',
+        nextRetryAt: null,
+      })
+      flush()
     },
     attemptFailed(token, error, nextRetryAt) {
       failed(token, error, nextRetryAt, false)
