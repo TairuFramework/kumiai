@@ -115,7 +115,7 @@ function isRecoveryVerdict(value: unknown): value is RecoveryVerdict {
   )
 }
 
-export type SealRecoveryVerdictParams = {
+export type SealRecoveryVerdictParams = YieldOptions & {
   group: GroupHandle
   identity: SigningIdentity
   /** The signed recovery request token being answered. */
@@ -125,7 +125,11 @@ export type SealRecoveryVerdictParams = {
 
 export async function sealRecoveryVerdict(params: SealRecoveryVerdictParams): Promise<Uint8Array> {
   const { group, identity, request, verdict } = params
-  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
+  const verified = await verifyRecoveryRequest({
+    token: request,
+    crypto: group.crypto,
+    yield: params.yield,
+  })
   if (
     normalizeDID(identity.id) !== normalizeDID(group.credential.id) ||
     !isRecoveryVerdict(verdict) ||
@@ -145,6 +149,7 @@ export async function sealRecoveryVerdict(params: SealRecoveryVerdictParams): Pr
     request,
     plaintext: utf8.encode(stringifyToken(token)),
     requireMember: false,
+    yield: params.yield,
   })
 }
 

@@ -1522,6 +1522,7 @@ for (const mode of ['real-mls', 'double'] as const) {
                       'terminal retries must be cancelled, not fired',
                     ).toBe(0)
                   }
+                  // Fetch-pending, fetch-failure and prepare-failure can close before arming a retry.
                   if (interruption === 'ahead' || interruption === 'fetch-backoff') {
                     expect(retryTimers.length).toBeGreaterThan(0)
                     expect(

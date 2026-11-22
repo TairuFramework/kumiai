@@ -385,3 +385,29 @@ test.each([...new Set(sites.map((site) => site.file))])(
     expect(expressions(source)).toHaveLength(sites.filter((site) => site.file === file).length)
   },
 )
+
+test.each([
+  { file: 'app-lane.ts', dispatchInitialMs: 1000, dispatchMaxMs: 60_000 },
+  {
+    file: '../../mls-rpc/src/record-delivery-adapter.ts',
+    dispatchInitialMs: 100,
+    dispatchMaxMs: 15_000,
+  },
+])(
+  'live executor configuration pins dispatch and finishing literals in $file',
+  ({ file, dispatchInitialMs, dispatchMaxMs }) => {
+    const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
+    const configs = [
+      ...source.matchAll(
+        /retry:\s*\{\s*dispatchInitialMs:\s*([\d_]+),\s*dispatchMaxMs:\s*([\d_]+),\s*finishInitialMs:\s*([\d_]+),\s*finishMaxMs:\s*([\d_]+),?\s*\}/g,
+      ),
+    ]
+    expect(configs).toHaveLength(1)
+    expect(configs[0]?.slice(1).map((value) => Number(value.replaceAll('_', '')))).toEqual([
+      dispatchInitialMs,
+      dispatchMaxMs,
+      100,
+      15_000,
+    ])
+  },
+)

@@ -12,6 +12,7 @@ import * as hostBoundaryModule from '../src/host-boundary.js'
 import { createHubMux } from '../src/hub-mux.js'
 import * as localAdapterModule from '../src/local-delivery-adapter.js'
 import { bindOpenedDelivery, type OpenedDeliveryBinding } from '../src/opened-delivery.js'
+import { DeliveryAttemptStopped } from '../src/record-delivery-executor.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
 import { testAppLaneParams } from './fixtures/app-lane.js'
@@ -783,5 +784,85 @@ test('r1 dispose without drain removes both shared owner subscriptions', async (
     watched.mockRestore()
     discovery.mockRestore()
     subscribe.mockRestore()
+  }
+})
+
+test('disposed lane idle and terminal drain retain a foreign-scope stopped-body rejection', async () => {
+  const key = { groupID: 'outer-group', incarnation: 1 }
+  const pending = pendingStore()
+  const record = completeTestRecord(
+    {
+      frame: {
+        ...key,
+        id: 'outer-record',
+        protocol: 'chat',
+        topicID: 'saved-chat',
+        segment: 1,
+        position: '001',
+      },
+      payload: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+      senderDID: 'alice',
+    },
+    key,
+    'chat/posted',
+    1,
+  )
+  pending.rows.set(record.frame.id, record)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const stop = new DeliveryAttemptStopped({
+    key: { ...key, groupID: 'nested-group' },
+    ids: [record.frame.id],
+    generation: 0,
+  })
+  const lane = createAppLane(
+    testAppLaneParams({
+      groupKey: key,
+      mux: {
+        retainTopic() {},
+        observeIngress() {
+          return () => {}
+        },
+        onAppFetchAvailable() {
+          return () => {}
+        },
+        async fetchTopic() {
+          return { messages: [], head: null, oldest: null }
+        },
+      } as never,
+      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+      appliedEpoch: () => 1,
+      localDID: 'bob',
+      protocols: { chat },
+      retentionSeconds: 60,
+      anchor: () => anchor,
+      groupID: () => key.groupID,
+      deliver: async () => {
+        entered.resolve()
+        await release.promise
+        throw stop
+      },
+    }),
+  )
+  try {
+    await lane.restore([record])
+    const drain = lane.completeOpened().then(
+      () => null,
+      (error: unknown) => error,
+    )
+    await entered.promise
+    lane.dispose()
+    const idle = lane.idle().then(
+      () => null,
+      (error: unknown) => error,
+    )
+    release.resolve()
+    expect(await idle, 'disposed source ownership must preserve a foreign stop').toBe(stop)
+    expect(await drain, 'terminal health must preserve a foreign stop').toBe(stop)
+    expect(pending.rows.has(record.frame.id)).toBe(true)
+  } finally {
+    release.resolve()
+    lane.dispose()
+    lane.releaseOpened()
   }
 })

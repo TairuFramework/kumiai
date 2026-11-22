@@ -28,3 +28,7 @@ Observe the final retained-frame handler directly in the pull-budget regression,
 Add the attemptStopped owner transition and DeliveryAttemptStopped signal for rolled-back source disposal. Release admitted execution without fabricating completion or failure; source drainage joins its stopped body and later admission can deliver the retained row. Custom RecordDeliveryOwner implementations must supply attemptStopped; createRecordDeliveryOwner supplies it automatically.
 
 Require DeliveryAttemptStopped to carry a copied group key, record IDs and generation. Expose the executor's captured generation and accept a stop only for its named record when that candidate is no longer eligible; foreign or live-candidate stops remain observable failures.
+
+For the 0.14 host migration, pass the failing record ID to optional delivery-adapter retry-policy selection.
+Retain that record’s exponential backoff across turns when an ineligible protocol head has a different retry policy.
+Pin live and registry executor retry literals and preserve foreign-scope stopped-body rejections during disposed-lane drainage.

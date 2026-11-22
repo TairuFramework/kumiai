@@ -120,6 +120,7 @@ type Service = {
   detachBindings: Set<() => void>
   requestStored(): Promise<void>
   storedRecords: Set<string>
+  inheritedLiveRecords: Set<string>
   completionChecks: Map<string, FinishDebt>
   dispatchSources: Map<string, Parameters<OpenedDeliveryBinding['attach']>[1]>
   owedAcknowledgements: Map<string, Set<Attachment>>
@@ -482,11 +483,17 @@ function construct<TTx extends GroupTransaction>(
     for (const id of owedAcknowledgements.keys())
       if (rawOwner.isSettled(id)) owedAcknowledgements.delete(id)
     for (const id of storedRecords) if (rawOwner.isSettled(id)) storedRecords.delete(id)
+    for (const id of inheritedLiveRecords)
+      if (rawOwner.isSettled(id)) inheritedLiveRecords.delete(id)
   }
   // Owner methods close over state and never use this or prototype members. Preserve that
   // contract here so these settlement hooks delegate to the same authoritative closure.
   const owner: RecordDeliveryOwner = {
     ...rawOwner,
+    register(record) {
+      classify(record)
+      rawOwner.register(record)
+    },
     completionCommitted(...args) {
       rawOwner.completionCommitted(...args)
       pruneAcknowledgements()
@@ -495,8 +502,9 @@ function construct<TTx extends GroupTransaction>(
       rawOwner.removeCommitted(...args)
       pruneAcknowledgements()
     },
-    reconcile(...args) {
-      rawOwner.reconcile(...args)
+    reconcile(snapshot) {
+      for (const record of snapshot.pending) classify(record, true)
+      rawOwner.reconcile(snapshot)
       pruneAcknowledgements()
     },
     finishSucceeded(...args) {
@@ -542,6 +550,20 @@ function construct<TTx extends GroupTransaction>(
   const inventoryProtocol = 'kumiai/internal/delivery-inventory/v1'
   let storedPolicy = false
   const storedRecords = new Set<string>()
+  const inheritedLiveRecords = new Set<string>()
+  function classify(record: PendingAppFrame, storedRow = false): void {
+    const id = record.frame.id
+    if (owner.isSettled(id) || inheritedLiveRecords.has(id) || storedRecords.has(id)) return
+    if (
+      [...slot.sources].some(
+        (source) => source.owns?.(record) !== false && source.restored?.(record) === true,
+      ) ||
+      (storedRow &&
+        owner.status(id) === undefined &&
+        ![...slot.sources].some((source) => source.owns?.(record) === true))
+    )
+      storedRecords.add(id)
+  }
   let storedSessionRequested = false
   let storedJoins = 0
   const protocols = new Set<string>()
@@ -580,13 +602,28 @@ function construct<TTx extends GroupTransaction>(
         return record !== undefined && dispatchable(record)
       },
     }))
-  const inventory = (records: ReadonlyArray<PendingAppFrame>) => {
-    for (const record of owner.snapshot().records)
-      if (record.lifecycle.kind === 'active') protocols.add(record.record.frame.protocol)
+  const inventory = (
+    records: ReadonlyArray<PendingAppFrame>,
+    read: number,
+    writeVersion: number,
+    absent: Array<{ id: string; outcome: 'delivered' | 'removed' }>,
+  ) => {
+    for (const protocol of owner.protocols())
+      if (protocol !== inventoryProtocol) protocols.add(protocol)
+    // Publish every row before settlement listeners can release the stored dispatcher.
     for (const record of records) {
+      classify(record, true)
       owner.register(record)
       protocols.add(record.frame.protocol)
     }
+    for (const protocol of protocols)
+      owner.reconcile({
+        protocol,
+        read,
+        writeVersion,
+        pending: records.filter((record) => record.frame.protocol === protocol),
+        absent: absent.filter(({ id }) => owner.status(id)?.protocol === protocol),
+      })
     for (const scope of inventories) {
       owner.include(
         scope,
@@ -692,101 +729,103 @@ function construct<TTx extends GroupTransaction>(
     failureSignal,
     snapshot: (protocol, known, read) =>
       registryDeliveryWork(delivery, async () => {
-        // Admit immediately so cancellation and terminal-health guards protect the queued read.
-        const admitSnapshot = () =>
-          admitRead(protocol, (budget) => {
-            budget.take()
+        const knownIDs = [
+          ...new Set([
+            ...known,
+            ...(protocol === inventoryProtocol
+              ? owner.protocols().flatMap((name) => owner.activeIDs(name))
+              : owner.activeIDs(protocol)),
+          ]),
+        ]
+        const needsReceipt = (id: string, present: Set<string>) => {
+          const lifecycle = owner.status(id)?.lifecycle
+          return (
+            !present.has(id) &&
+            lifecycle?.kind !== 'settled' &&
+            !(lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
+          )
+        }
+        const absentByID = new Map<string, 'delivered' | 'removed'>()
+        let records: Array<PendingAppFrame> = []
+        let writeVersion = -1
+        let next = 0
+        let first = true
+        do {
+          // Each receipt batch carries its own pending snapshot and admitted version. A write
+          // before the next root cannot invalidate all earlier progress and starve new rows.
+          const ids = await admitRead(protocol, (budget) => {
             const ids: Array<string> = []
-            for (const id of known) {
-              if (!budget.take()) break
-              ids.push(id)
+            while (next < knownIDs.length && budget.take()) {
+              const id = knownIDs[next++]
+              if (id !== undefined) ids.push(id)
             }
             return ids
           })
-        const firstIDs = await admitSnapshot()
-        await advanceDeadPrefixes(protocol)
-        for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
-          // Budget read admission, without holding the write scheduler across provider I/O.
-          // A suspended snapshot must not prevent an already admitted completion from committing.
-          const firstBatch = new Set(attempt === 0 ? firstIDs : await admitSnapshot())
-          assertRegistryDelivery(delivery)
-          const { records, writeVersion, absent } = await capability.read(
-            key.groupID,
-            async (reads) => {
-              // The first receipt batch shares the pending snapshot and its admitted version.
+          if (first) await advanceDeadPrefixes(protocol)
+          first = false
+          let accepted = false
+          for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
+            if (attempt > 0)
+              await admitRead(protocol, (budget) => {
+                budget.take()
+              })
+            assertRegistryDelivery(delivery)
+            const snapshot = await capability.read(key.groupID, async (reads) => {
               const writeVersion = capability.writeVersion(key.groupID)
               const records = await reads.pendingFrames(key.incarnation)
               const present = new Set(records.map((record) => record.frame.id))
               const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
-              for (const id of firstBatch) {
-                const lifecycle = owner.status(id)?.lifecycle
-                if (
-                  present.has(id) ||
-                  lifecycle?.kind === 'settled' ||
-                  (lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
-                )
-                  continue
+              for (const id of ids) {
+                if (!needsReceipt(id, present)) continue
                 const record = owner.record(id)
                 const done = record ? await reads.appFrameDone(key.incarnation, record.frame) : null
                 absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
               }
               return { records, writeVersion, absent }
-            },
-          )
+            })
+            assertRegistryDelivery(delivery)
+            if (snapshot.writeVersion !== capability.writeVersion(key.groupID)) continue
+            records = snapshot.records
+            writeVersion = snapshot.writeVersion
+            for (const { id, outcome } of snapshot.absent) absentByID.set(id, outcome)
+            accepted = true
+            break
+          }
+          if (!accepted) throw new DeliverySnapshotPending()
           const present = new Set(records.map((record) => record.frame.id))
-          // Present rows need no absence proof; finishing already holds canonical proof.
-          const missing = known.filter((id) => {
-            const lifecycle = owner.status(id)?.lifecycle
-            return (
-              !firstBatch.has(id) &&
-              !present.has(id) &&
-              !(lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
-            )
-          })
-          let next = 0
-          while (next < missing.length && writeVersion === capability.writeVersion(key.groupID)) {
-            const ids: Array<string> = []
-            await admitRead(protocol, (budget) => {
-              while (next < missing.length && budget.take()) {
-                const id = missing[next++]
-                if (id !== undefined) ids.push(id)
-              }
-            })
-            await capability.read(key.groupID, async (reads) => {
-              for (const id of ids) {
-                const record = owner.record(id)
-                const done = record ? await reads.appFrameDone(key.incarnation, record.frame) : null
-                absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
-              }
-            })
+          while (next < knownIDs.length) {
+            const id = knownIDs[next]
+            if (id !== undefined && needsReceipt(id, present)) break
+            next++
           }
-          if (writeVersion !== capability.writeVersion(key.groupID)) continue
-          for (const missing of absent) {
-            const debt = completionChecks.get(missing.id)
-            if (debt === undefined) continue
-            // The authoritative absence read retains obligations; callback return supplies no proof.
-            delivery.committed({ key, ids: [missing.id], writeVersion }, [debt])
-            missing.outcome = 'delivered'
-            completionChecks.delete(missing.id)
-          }
-          for (const [id, debt] of completionChecks) {
-            if (
-              debt.record.frame.protocol === protocol &&
-              owner.status(id)?.lifecycle.kind === 'settled'
-            )
-              completionChecks.delete(id)
-          }
-          if (protocol === inventoryProtocol) inventory(records ?? [])
-          if (!available(protocol) && protocol !== inventoryProtocol) markWaiting(protocol)
-          return {
-            protocol,
-            read,
-            writeVersion,
-            pending: (records ?? []).filter((record) => record.frame.protocol === protocol),
-            absent,
-          }
+        } while (next < knownIDs.length)
+        const present = new Set(records.map((record) => record.frame.id))
+        const absent = knownIDs.flatMap((id) =>
+          needsReceipt(id, present)
+            ? [{ id, outcome: absentByID.get(id) ?? ('removed' as const) }]
+            : [],
+        )
+        for (const missing of absent) {
+          const debt = completionChecks.get(missing.id)
+          if (debt === undefined || (owner.status(missing.id)?.revision ?? 0) > read) continue
+          // Absence discharges dispatch, never the retained finishing obligations.
+          delivery.committed({ key, ids: [missing.id], writeVersion }, [])
+          missing.outcome = 'delivered'
+          completionChecks.delete(missing.id)
         }
-        throw new DeliverySnapshotPending()
+        for (const [id, debt] of completionChecks) {
+          if (debt.record.frame.protocol === protocol && owner.isSettled(id))
+            completionChecks.delete(id)
+        }
+        if (protocol === inventoryProtocol) inventory(records, read, writeVersion, absent)
+        if (!available(protocol) && protocol !== inventoryProtocol) markWaiting(protocol)
+        return {
+          protocol,
+          read,
+          writeVersion,
+          pending: records.filter((record) => record.frame.protocol === protocol),
+          absent,
+        }
       }),
     claim: (protocol, work) =>
       registryDeliveryWork(delivery, () =>
@@ -918,25 +957,16 @@ function construct<TTx extends GroupTransaction>(
           }
         }
       }),
-    dispatchRetry(protocol) {
-      for (const id of owner.activeIDs(protocol)) {
-        if (storedRecords.has(id)) continue
-        const record = owner.record(id)
-        if (
-          record !== undefined &&
-          [...slot.sources].some(
-            (source) => source.owns?.(record) !== false && source.restored?.(record) === true,
-          )
-        )
-          storedRecords.add(id)
-      }
+    dispatchRetry(protocol, selectedID) {
       const ids = owner.activeIDs(protocol)
       const head =
+        selectedID ??
         ids.find((id) => {
           const work = owner.status(id)?.lifecycle
           return work?.kind === 'active' && work.phase !== 'finishing'
-        }) ?? ids[0]
-      const stored = storedPolicy || (head !== undefined && storedRecords.has(head))
+        }) ??
+        ids[0]
+      const stored = head === undefined ? storedPolicy : storedRecords.has(head)
       return stored ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 }
     },
     waitingDelay(protocol) {
@@ -1217,6 +1247,7 @@ function construct<TTx extends GroupTransaction>(
       return joining
     },
     storedRecords,
+    inheritedLiveRecords,
     completionChecks,
     dispatchSources,
     owedAcknowledgements,
@@ -1267,18 +1298,20 @@ export function createRegistryOpenedBinding<TTx extends GroupTransaction>(params
       ),
     complete: (id: string) => registryDeliveryWork(delivery, () => completion.complete([id])),
     claim: (record: PendingAppFrame, work: () => Promise<void>) =>
-      registryDeliveryAdapter(delivery).claim(record.frame.protocol, async () => {
-        if (!sameKey(record.frame, key)) throw new TypeError('Delivery key mismatch')
-        const saved = await capability.read(key.groupID, (reads) =>
-          reads.appFrame(key.incarnation, record.frame.id),
-        )
-        assertRegistryDelivery(delivery)
-        if (saved.pending === null) return false
-        if (!sameFrame(saved.pending.frame, record.frame))
-          throw new TypeError('Delivery occurrence mismatch')
-        await work()
-        return true
-      }),
+      registryDeliveryWork(delivery, () =>
+        registryDeliveryAdapter(delivery).claim(record.frame.protocol, async () => {
+          if (!sameKey(record.frame, key)) throw new TypeError('Delivery key mismatch')
+          const saved = await capability.read(key.groupID, (reads) =>
+            reads.appFrame(key.incarnation, record.frame.id),
+          )
+          assertRegistryDelivery(delivery)
+          if (saved.pending === null) return false
+          if (!sameFrame(saved.pending.frame, record.frame))
+            throw new TypeError('Delivery occurrence mismatch')
+          await work()
+          return true
+        }),
+      ),
     attach(context: OpenedDeliveryContext, source: Parameters<OpenedDeliveryBinding['attach']>[1]) {
       assertRegistryDelivery(delivery)
       requireOpenedDeliveryContext(context)
@@ -1288,6 +1321,13 @@ export function createRegistryOpenedBinding<TTx extends GroupTransaction>(params
       s.slot.sources.add(source)
       let detachProjection: () => Promise<void>
       try {
+        for (const protocol of delivery.owner.protocols())
+          for (const id of delivery.owner.activeIDs(protocol)) {
+            if (s.storedRecords.has(id) || s.inheritedLiveRecords.has(id)) continue
+            const record = delivery.owner.record(id)
+            if (record && source.owns?.(record) !== false && source.restored?.(record) === true)
+              s.storedRecords.add(id)
+          }
         const projection: DeliveryProjection = {
           generation: delivery.generation,
           coverage: source.coverage ?? {
@@ -1391,7 +1431,11 @@ export function replaceRegistryDeliveryForEntry<TTx extends GroupTransaction>(pa
       reads.pendingFrames(params.key.incarnation),
     )
     for (const record of pending) {
-      fresh.storedRecords.add(record.frame.id)
+      const id = record.frame.id
+      if (old.storedRecords.has(id)) fresh.storedRecords.add(id)
+      else if (params.expected.owner.status(id)?.lifecycle.kind === 'active')
+        fresh.inheritedLiveRecords.add(id)
+      else fresh.storedRecords.add(id)
       replacement.owner.register(record)
     }
     for (const record of params.expected.owner.snapshot().records) {

@@ -11,6 +11,7 @@ import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 afterEach(() => vi.restoreAllMocks())
 
 import { createGroup } from '../src/group.js'
+import * as Recovery from '../src/recovery.js'
 import {
   createRecoveryRequest,
   openSealedGroupInfo,
@@ -443,3 +444,35 @@ test('recovery eligibility uses attestedTreeTime over the known registry', async
   expect(await recoverySignerEligible(params)).toBe(false)
   expect(await recoverySignerEligible({ ...params, registry: known })).toBe(true)
 })
+
+test.each([false, true, undefined])(
+  'sealed verdict forwards yield=%s to request verification and sealing',
+  async (yieldPolicy) => {
+    const identity = randomIdentity()
+    const { group } = await createGroup({ identity, groupID: 'verdict-yield' })
+    const held = await createRecoveryRequest({
+      group,
+      identity,
+      requestID: 'verdict-yield-request',
+    })
+    const verify = vi.spyOn(Recovery, 'verifyRecoveryRequest')
+    const seal = vi.spyOn(Recovery, 'sealToRequest')
+    const params = {
+      group,
+      identity,
+      request: held.request,
+      yield: yieldPolicy,
+      verdict: {
+        groupID: group.groupID,
+        requestID: 'verdict-yield-request',
+        position: '1',
+        commitDigest: 'accepted',
+        verdict: 'superseded' as const,
+      },
+    }
+    const bytes = await sealRecoveryVerdict(params)
+    expect(bytes.length).toBeGreaterThan(0)
+    expect(verify.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ yield: yieldPolicy }))
+    expect(seal).toHaveBeenCalledWith(expect.objectContaining({ yield: yieldPolicy }))
+  },
+)

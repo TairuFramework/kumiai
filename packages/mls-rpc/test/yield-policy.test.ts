@@ -1,32 +1,34 @@
 import { nobleCrypto } from '@kokuin/crypto'
-import {
-  commitLedgerEntries,
-  ledgerEntryDigest,
-  MissingLedgerEntriesError,
-  restoreGroup,
-  signLedgerEntry,
-} from '@kumiai/mls'
 import type * as SozaiAsync from '@sozai/async'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 
-import { applyCommit } from '../src/apply-commit.js'
-import { createRealGroup } from './fixtures/real-group.js'
-
-const timers = vi.hoisted(() =>
-  vi.fn((callback: () => void) => {
-    setTimeout(callback, 0)
-  }),
-)
-vi.mock('@sozai/async', async (importOriginal) => {
-  const original = await importOriginal<typeof SozaiAsync>()
-  return {
-    ...original,
-    maybeYield: original.createYielder({ budgetMs: 0, schedule: timers }).maybeYield,
-  }
+const timers = vi.fn((callback: () => void) => {
+  setTimeout(callback, 0)
 })
 
 for (const policy of [{ yield: false }, {}, { yield: true }]) {
   test(`applyCommit yield=${policy.yield} preserves acceptance and resolver errors`, async () => {
+    vi.resetModules()
+    vi.doMock('@sozai/async', async () => {
+      const original = await vi.importActual<typeof SozaiAsync>('@sozai/async')
+      return {
+        ...original,
+        maybeYield: original.createYielder({ budgetMs: 0, schedule: timers }).maybeYield,
+      }
+    })
+    onTestFinished(() => {
+      vi.doUnmock('@sozai/async')
+      vi.resetModules()
+    })
+    const {
+      commitLedgerEntries,
+      ledgerEntryDigest,
+      MissingLedgerEntriesError,
+      restoreGroup,
+      signLedgerEntry,
+    } = await import('@kumiai/mls')
+    const { applyCommit } = await import('../src/apply-commit.js')
+    const { createRealGroup } = await import('./fixtures/real-group.js')
     const f = await createRealGroup(1, 'yield-policy')
     const self = f.members[0]
     if (self == null) throw new Error('Missing recipient')

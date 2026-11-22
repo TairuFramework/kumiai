@@ -38,3 +38,9 @@ Omit already withdrawn completion coverage during recapture, so disposal joins a
 Recapture coverage withdrawn during effect-free completion apply. Roll back transactional effects when the exact admitted source disposes, stop that attempt without drain failure, and retain pending work for delivery after reconstruction.
 
 Scope stopped-completion signals to their staged records and delivery generation. Preserve GroupStateConflictError and transactional rollback when an admitted live peer loses completion coverage without disposing.
+
+For the 0.14 host migration, reconcile every owner-active ID from successful inventory snapshots, including empty snapshots and unindexed successors.
+Keep each receipt batch consistent with its pending snapshot while writes continue, and retain finish debt when a row disappears between batches.
+Classify restored retry policy at registration or attachment, preserve stored and live provenance through replacement, and select retry cadence without copying payloads.
+Publish every pending facade with the replacement capability, completion, claim authority and healthy signal after protected old roots settle.
+Refuse retired claims before calling their delegates. Preserve foreign-group stopped-attempt errors through live delivery and disposed-source drainage.

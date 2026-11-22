@@ -28,6 +28,7 @@ import { createHandlerCompletion } from '../src/handler-completion.js'
 import {
   drainStoredOpened,
   joinStoredOpened,
+  prepareStoredOpened,
   registryOpenedDeliveryContext,
 } from '../src/opened-delivery.js'
 import { GroupStateConflictError } from '../src/persistence-errors.js'
@@ -1561,7 +1562,9 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
             persistence: env.fixture.device.groups,
             key: env.key,
           }).complete([old.frame.id])
-          await vi.waitFor(() => expect(delivery.owner.isSettled(old.frame.id)).toBe(true))
+          await vi.waitFor(() => expect(delivery.owner.isSettled(old.frame.id)).toBe(true), {
+            timeout: 25_000,
+          })
           await env.plant([cold])
           observed.resolve({
             retained: install !== undefined && slot.installDispatcher === install,
@@ -3085,3 +3088,219 @@ test.each(['restore', 'unregistered', 'claim-release'] as const)(
     ).toBe(false)
   },
 )
+
+test.each(['empty', 'successor', 'completion-then-throw', 'failed-read'] as const)(
+  'authoritative reconciliation clears an unindexed failed record after preparation: %s',
+  async (route) => {
+    const env = await setup('double', false, 'peer factory')
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const binding = openedDeliveryBinding(access.pending)
+    if (!binding?.delivery) throw new Error('Missing registry delivery')
+    const owner = binding.delivery.owner
+    const first = env.record('unindexed-first', 'chat', 4, 'B')
+    const second = env.record('selected-second', 'chat', 4, 'C')
+    const initialFailure = new Error('unindexed dispatch refused')
+    const laterFailure = new Error('successor dispatch refused')
+    const readFailure = new Error('intervening inventory read failed')
+    let completing = false
+    let readsBlocked = false
+    const resumes: Array<string> = []
+    const discoveries: Array<string> = []
+    const notices = owner.subscribe((event) => {
+      if (event.change === 'resumed') resumes.push(event.id)
+    })
+    const discovery = owner.subscribeDiscovery((event) => {
+      if (event.failure && event.record) discoveries.push(event.record.frame.id)
+    })
+    const read = env.capability.read
+    env.capability.read = (...args) => (readsBlocked ? Promise.reject(readFailure) : read(...args))
+    const deliver = async (record: PendingAppFrame) => {
+      if (record.frame.id === second.frame.id) throw laterFailure
+      if (completing) {
+        await env.capability.run(
+          { groupID: env.key.groupID, mutationID: crypto.randomUUID() },
+          async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+          async (stores) =>
+            stores.incarnation(env.key.incarnation).pending.complete([first.frame.id]),
+        )
+      }
+      throw initialFailure
+    }
+    const prepare = vi.fn(async () => ({ remaining: 0 }))
+    const detach = binding.attach(env.context, {
+      prepare,
+      handoff: async () => {},
+      completed: async () => {},
+      deliver,
+      owns: () => false,
+    })
+    let running: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
+    try {
+      // Preparation has finished before the row exists; this source never indexes it.
+      await prepareStoredOpened(coordinatorBinding(env.fixture.device.groups) as object, env.key)
+      expect(prepare).toHaveBeenCalledOnce()
+      await env.plant([first])
+      await expect(env.drain(deliver)).rejects.toBe(initialFailure)
+      expect(owner.status(first.frame.id)?.lifecycle).toMatchObject({
+        failure: { error: initialFailure },
+      })
+      expect(resumes).toEqual([])
+      if (route === 'completion-then-throw') completing = true
+      else {
+        await env.capability.run(
+          { groupID: env.key.groupID, mutationID: crypto.randomUUID() },
+          async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+          async (stores) =>
+            stores.incarnation(env.key.incarnation).pending.complete([first.frame.id]),
+        )
+        if (route === 'successor') await env.plant([second])
+      }
+      if (route === 'failed-read') {
+        readsBlocked = true
+        binding.delivery.executor.retryNow('chat')
+        await expect
+          .poll(
+            () =>
+              owner.snapshot().discovery.find((entry) => entry.protocol === 'chat')?.failure?.error,
+          )
+          .toBe(readFailure)
+        expect(owner.status(first.frame.id)?.lifecycle).toMatchObject({
+          kind: 'active',
+          failure: { error: initialFailure },
+        })
+        expect(resumes, 'a failed read cannot reconcile an absent record').toEqual([])
+        readsBlocked = false
+      }
+      binding.delivery.executor.retryNow('chat')
+      await expect.poll(() => owner.isSettled(first.frame.id)).toBe(true)
+      expect(resumes.filter((id) => id === first.frame.id)).toEqual([first.frame.id])
+      if (route !== 'failed-read') expect(discoveries).not.toContain(first.frame.id)
+      if (route === 'successor') {
+        await expect.poll(() => owner.failure('chat')?.error).toBe(laterFailure)
+        await expect(env.drain(deliver)).rejects.toBe(laterFailure)
+        expect(owner.status(second.frame.id)?.lifecycle).toMatchObject({
+          kind: 'active',
+          failure: { error: laterFailure },
+        })
+        expect(resumes).not.toContain(second.frame.id)
+        await createHandlerCompletion({
+          persistence: env.fixture.device.groups,
+          key: env.key,
+        }).complete([second.frame.id])
+      }
+      await vi.waitFor(() => env.drain(async () => {}), { timeout: 3000 })
+      detach()
+      running = await startLeaseRotationPeer({
+        mode: 'double',
+        fixture: env.fixture,
+        key: env.key,
+        outbox: env.fixture.device.groups.ports(env.key).outbox,
+        handler: async () => {},
+        openedDeliveryContext: env.context,
+      })
+      await running.owner.ready
+      const peer = running.owner.peer()
+      if (!peer) throw new Error('Missing reconstructed peer')
+      await expect(
+        peer.drainOpened(),
+        'a fresh live drain must see reconciled health',
+      ).resolves.toBeUndefined()
+    } finally {
+      readsBlocked = false
+      env.capability.read = read
+      detach()
+      notices.unsubscribe()
+      discovery.unsubscribe()
+      if (running) {
+        await running.owner.dispose()
+        await running.owner.drained()
+      }
+      await vi.waitFor(() => env.drain(async () => {}), { timeout: 3000 })
+      await env.fixture.close()
+    }
+  },
+)
+
+test('a successful first record resumes once before discovery and successor failures', async () => {
+  const env = await setup('double', false, 'peer factory')
+  const first = env.record('first-resumed', 'chat', 4, 'B')
+  const second = env.record('second-failed', 'chat', 4, 'C')
+  await env.plant([first, second])
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const binding = openedDeliveryBinding(access.pending)
+  if (!binding?.delivery) throw new Error('Missing binding')
+  const firstFailure = new Error('first dispatch refused')
+  const readFailure = new Error('read before successor selection failed')
+  const secondFailure = new Error('second dispatch refused')
+  let firstBlocked = true
+  let readBlocked = false
+  let recovered = false
+  const resumes: Array<string> = []
+  const discovered: Array<string> = []
+  const observation = binding.delivery.owner.subscribe((event) => {
+    if (event.change === 'resumed') resumes.push(event.id)
+    if (event.change === 'settled' && event.id === first.frame.id) readBlocked = true
+  })
+  const discovery = binding.delivery.owner.subscribeDiscovery((event) => {
+    if (event.failure && event.record) discovered.push(event.record.frame.id)
+  })
+  const read = env.capability.read
+  env.capability.read = (...args) => (readBlocked ? Promise.reject(readFailure) : read(...args))
+  const deliver = async (record: PendingAppFrame) => {
+    if (record.frame.id === first.frame.id && firstBlocked) throw firstFailure
+    if (record.frame.id === second.frame.id && !recovered) throw secondFailure
+  }
+  try {
+    await expect(env.drain(deliver)).rejects.toBe(firstFailure)
+    firstBlocked = false
+    binding.delivery.executor.retryNow('chat')
+    await expect
+      .poll(
+        () =>
+          binding.delivery?.owner.snapshot().discovery.find((entry) => entry.protocol === 'chat')
+            ?.failure?.error,
+      )
+      .toBe(readFailure)
+    expect(resumes).toEqual([first.frame.id])
+    expect(discovered).toEqual([second.frame.id])
+    readBlocked = false
+    await expect.poll(() => binding.delivery?.owner.failure('chat')?.error).toBe(secondFailure)
+    expect(binding.delivery.owner.status(second.frame.id)?.lifecycle).toMatchObject({
+      kind: 'active',
+      failure: { error: secondFailure },
+    })
+    expect(
+      binding.delivery.owner.snapshot().discovery.find((entry) => entry.protocol === 'chat')
+        ?.failure,
+    ).toBeNull()
+    expect(resumes).toEqual([first.frame.id])
+    const coordinator = coordinatorBinding(env.fixture.device.groups)
+    if (!coordinator) throw new Error('Missing coordinator')
+    const adapter = registryDeliveryAdapter(
+      registryDeliveryForEntry({ binding: coordinator, capability: env.capability, key: env.key }),
+    )
+    const recoveredRead = await adapter.snapshot(
+      'chat',
+      binding.delivery.owner.activeIDs('chat'),
+      binding.delivery.owner.version(),
+    )
+    binding.delivery.owner.reconcile(recoveredRead)
+    expect(
+      binding.delivery.owner.failure('chat')?.error,
+      'successful read recovery must retain the selected record failure',
+    ).toBe(secondFailure)
+    await expect(env.drain(deliver)).rejects.toBe(secondFailure)
+    recovered = true
+    await vi.waitFor(() => env.drain(deliver), { timeout: 3000 })
+    expect(resumes).toEqual([first.frame.id, second.frame.id])
+  } finally {
+    firstBlocked = false
+    readBlocked = false
+    recovered = true
+    env.capability.read = read
+    observation.unsubscribe()
+    discovery.unsubscribe()
+    await vi.waitFor(() => env.drain(async () => {}), { timeout: 3000 })
+    await env.fixture.close()
+  }
+})

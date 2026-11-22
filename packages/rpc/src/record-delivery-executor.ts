@@ -81,7 +81,7 @@ export type DeliveryAdapter = {
   finishRevision(): FinishRevision
   waitForFinishChange(after: FinishRevision, signal: AbortSignal): Promise<FinishRevision>
   waitingDelay?(protocol: string): number | undefined
-  dispatchRetry?(protocol: string): { initialMs: number; maxMs: number }
+  dispatchRetry?(protocol: string, selectedID?: string): { initialMs: number; maxMs: number }
   readonly failureSignal?: AbortSignal
 }
 export type DeliveryCandidate = Readonly<{ id: string; eligible: () => boolean }>
@@ -351,8 +351,9 @@ export function createDeliveryExecutor(params: {
     }
     let dispatchDelay = policy.initialMs
     let discoveryDelay = policy.initialMs
+    let retryID: string | undefined
     function refreshPolicy(schedule?: TurnSchedule): void {
-      const next = adapter.dispatchRetry?.(protocol)
+      const next = adapter.dispatchRetry?.(protocol, retryID)
       if (!next || (next.initialMs === policy.initialMs && next.maxMs === policy.maxMs)) return
       policy = next
       dispatchDelay = next.initialMs
@@ -367,6 +368,8 @@ export function createDeliveryExecutor(params: {
     while (open()) {
       task.rerun = false
       if (adapter.isActive?.() === false) return
+      if (retryID !== undefined && owner.status(retryID)?.lifecycle.kind !== 'active')
+        retryID = undefined
       refreshPolicy()
       let dispatchUntil: number | null = null
       let discoveryUntil: number | null = null
@@ -487,6 +490,7 @@ export function createDeliveryExecutor(params: {
               task.rerun = true
               return
             }
+            retryID = entry.id
             refreshPolicy()
             const error = failure?.error ?? new Error('Delivery completion remains pending')
             owner.attemptFailed(

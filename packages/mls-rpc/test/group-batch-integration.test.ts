@@ -10,6 +10,7 @@ import {
   type ControlBatchBinding,
   commitTopic,
   controlBatch,
+  DeliveryAttemptStopped,
   durableClockOf,
   encodeAppAAD,
   encodeCommitFrame,
@@ -2240,3 +2241,92 @@ for (const mode of ['real-mls', 'double'] as const)
       },
     )
   })
+
+test.each(['real-mls', 'double'] as const)(
+  'a real nested group stop remains a failure of the outer live candidate (%s)',
+  async (mode) => {
+    const lanes = await import('../../rpc/lib/app-lane.js')
+    const create = lanes.createAppLane
+    const stopped = defer<unknown>()
+    const entered = defer<void>()
+    const release = defer<void>()
+    let innerLane: appLaneTypes.AppLane | undefined
+    const capture = vi.spyOn(lanes, 'createAppLane').mockImplementation((params) => {
+      const lane = create(params)
+      innerLane = lane
+      const deliver = lane.deliverSaved
+      lane.deliverSaved = async (record) => {
+        try {
+          return await deliver(record)
+        } catch (error) {
+          stopped.resolve(error)
+          throw error
+        }
+      }
+      return lane
+    })
+    const inner = await setup(mode, {
+      mode: 'transactional',
+      handle: async ({ tx }) => {
+        await writeSideRow(tx, 'nested-stop-rolled-back', new Uint8Array([1]))
+        entered.resolve()
+        await release.promise
+      },
+    })
+    capture.mockRestore()
+    let innerDisposal: Promise<void> | undefined
+    const outer = await setup(mode, async () => {
+      inner.messages.set(inner.topicID, [await inner.seal('1')])
+      inner.peer.retryAppDelivery()
+      await entered.promise
+      const record = innerLane?.pendingRecords()[0]
+      if (!record || !innerLane) throw new Error('Missing nested admitted record')
+      innerDisposal = inner.peer.dispose()
+      await expect.poll(() => innerLane?.eligible(record)).toBe(false)
+      release.resolve()
+      throw await stopped.promise
+    })
+    try {
+      const binding = openedDeliveryBinding(requireValue(outer.groupCrypto.pending))
+      const innerBinding = openedDeliveryBinding(requireValue(inner.groupCrypto.pending))
+      if (!binding?.delivery || !innerBinding?.delivery) throw new Error('Missing nested owners')
+      outer.messages.set(outer.topicID, [await outer.seal('1')])
+      outer.peer.retryAppDelivery()
+      const stop = await stopped.promise
+      expect(stop).toBeInstanceOf(DeliveryAttemptStopped)
+      if (!(stop instanceof DeliveryAttemptStopped))
+        throw new Error('Missing actual completion stop')
+      expect(stop.key).toEqual(inner.key)
+      expect(stop.generation).toBe(innerBinding.generation)
+      expect(stop.ids).toEqual(
+        (await inner.group.access().pending.list()).map((record) => record.frame.id),
+      )
+      await expect.poll(() => binding.delivery?.owner.failure()?.error).toBe(stop)
+      const record = (await outer.group.access().pending.list())[0]
+      if (!record) throw new Error('Missing outer retained row')
+      expect(
+        stop.names(record.frame, requireValue(binding.generation)),
+        'the nested stop cannot name the outer entry',
+      ).toBe(false)
+      expect(binding.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
+        kind: 'active',
+        execution: 'backoff',
+        failure: { error: stop },
+      })
+      await expect(outer.peer.drainOpened()).rejects.toBe(stop)
+      expect(innerBinding.delivery.owner.failure()).toBeNull()
+      expect(
+        Object.values(await inner.f.inspectRows()).some((rows) =>
+          rows.has('nested-stop-rolled-back'),
+        ),
+      ).toBe(false)
+    } finally {
+      release.resolve()
+      capture.mockRestore()
+      await innerDisposal
+      // The foreign failure remains observable through teardown; the row is deliberately retained.
+      await outer.close().catch(() => {})
+      await inner.close()
+    }
+  },
+)

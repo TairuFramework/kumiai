@@ -1,9 +1,14 @@
 import {
+  APP_TOPIC_LABEL,
   type AppCompletionCoverage,
   bindAppCompletionCoverage,
   compareLogPositions,
   type FinishDebt,
+  type GroupCrypto,
+  normaliseOpenedAppHandler,
+  type OpenedDeliveryBinding,
   openedDeliveryBinding,
+  type PendingAppFrame,
 } from '@kumiai/rpc'
 import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { defer } from '@sozai/async'
@@ -20,6 +25,7 @@ import {
   createRegistryOpenedBinding,
   DeliveryGenerationRetiredError,
   type DeliveryProjection,
+  joinRegistryStoredDelivery,
   liveRegistryOpenedFacades,
   publishRegistryOpenedBindings,
   reconstructFinishCoverage,
@@ -32,9 +38,11 @@ import {
 import { completionFixture, orderedCoverage } from './fixtures/handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 
-async function setup() {
+async function setup(cap?: number) {
   const f = await completionFixture('double', true)
   const binding = {}
+  if (cap !== undefined)
+    bindGroupBatchOptions(binding, { maxBatchFrames: cap, maxBatchWorkMs: 1000 })
   const controller = new AbortController()
   const capability = { ...f.capability, failureSignal: controller.signal }
   const context = createAsyncLocalOwnershipContext()
@@ -405,7 +413,9 @@ test('legacy and inactive adapter claims serialize on one stable queue', async (
 
 test('replacement refuses healthy, wrong key/context and aborted signal, and lookup never resets failure', async () => {
   const f = await setup()
-  await expect(replaceRegistryDeliveryForEntry({ ...f, expected: f.delivery })).rejects.toThrow()
+  await expect(replaceRegistryDeliveryForEntry({ ...f, expected: f.delivery })).rejects.toThrow(
+    new TypeError('Delivery replacement refused'),
+  )
   f.controller.abort(new Error('terminal'))
   const healthy = { ...f.capability, failureSignal: new AbortController().signal }
   expect(registryDeliveryForEntry({ ...f, capability: healthy })).toBe(f.delivery)
@@ -416,7 +426,7 @@ test('replacement refuses healthy, wrong key/context and aborted signal, and loo
       key: { ...f.key, incarnation: 2 },
       expected: f.delivery,
     }),
-  ).rejects.toThrow()
+  ).rejects.toThrow(new TypeError('Delivery replacement refused'))
   await expect(
     replaceRegistryDeliveryForEntry({
       ...f,
@@ -424,8 +434,10 @@ test('replacement refuses healthy, wrong key/context and aborted signal, and loo
       context: createAsyncLocalOwnershipContext(),
       expected: f.delivery,
     }),
-  ).rejects.toThrow()
-  await expect(replaceRegistryDeliveryForEntry({ ...f, expected: f.delivery })).rejects.toThrow()
+  ).rejects.toThrow(new TypeError('Delivery replacement refused'))
+  await expect(replaceRegistryDeliveryForEntry({ ...f, expected: f.delivery })).rejects.toThrow(
+    new TypeError('Delivery replacement refused'),
+  )
   expect(f.delivery.owner.isFailed()).toBe(true)
 })
 
@@ -2221,8 +2233,9 @@ test.each(['restored source', 'replacement'] as const)(
     let delivery = f.delivery
     let detach = () => {}
     try {
-      if (route === 'restored source') detach = f.legacy.attach(f.context, source)
-      else {
+      // Establish stored provenance before failure, without consulting the retry selector.
+      detach = f.legacy.attach(f.context, source)
+      if (route === 'replacement') {
         f.controller.abort(new Error('replace stored record owner'))
         delivery = await replaceRegistryDeliveryForEntry({
           ...f,
@@ -2361,6 +2374,965 @@ test('dead-prefix advance rejects a write after its admitted read', async () => 
   } finally {
     queued.mockRestore()
     await detach()
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('later receipt batches make progress while each provider admission has another write', async () => {
+  const f = await setup(2)
+  const records = Array.from({ length: 7 }, (_, index) => ({
+    ...f.record,
+    frame: { ...f.record.frame, id: `missing-${index}`, position: `00${index}` },
+  }))
+  for (const record of records) f.delivery.owner.register(record)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const read = f.capability.read
+  let roots = 0
+  let writing = true
+  const reads = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+    if (writing) await f.cursor('001')
+    roots++
+    const result = await read(groupID, work)
+    if (roots === 2) {
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  })
+  const arriving = { ...f.record, frame: { ...f.record.frame, id: 'arriving', position: '009' } }
+  const snapshot = registryDeliveryAdapter(f.delivery).snapshot(
+    'chat',
+    records.map((r) => r.frame.id),
+    f.delivery.owner.version(),
+  )
+  try {
+    await entered.promise
+    await f.plant([arriving])
+    release.resolve()
+    const result = await snapshot
+    expect(writing, 'receipt progress cannot require writes to stop').toBe(true)
+    expect(result.pending, 'a write during a later receipt batch is discovered').toEqual([arriving])
+    f.delivery.owner.reconcile(result)
+    const delivered = vi.fn(async () => {})
+    f.delivery.setDispatcher(delivered)
+    f.delivery.activate()
+    f.delivery.executor.request('chat', () => [])
+    await expect.poll(() => f.delivery.owner.isSettled(arriving.frame.id)).toBe(true)
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(arriving)
+    expect(writing, 'delivery itself must progress under continued writes').toBe(true)
+  } finally {
+    writing = false
+    release.resolve()
+    await snapshot.catch(() => {})
+    reads.mockRestore()
+    f.controller.abort(new Error('witness ended'))
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('settled identities are excluded from every receipt batch', async () => {
+  const f = await setup(2)
+  const records = Array.from({ length: 6 }, (_, index) => ({
+    ...f.record,
+    frame: { ...f.record.frame, id: `settled-${index}`, position: `00${index}` },
+  }))
+  for (const record of records) f.delivery.owner.register(record)
+  f.delivery.owner.removeCommitted({
+    key: f.key,
+    ids: records.map((r) => r.frame.id),
+    writeVersion: 0,
+    reason: 'removed',
+  })
+  const receipts = vi.fn()
+  const read = f.capability.read
+  const reads = vi.spyOn(f.capability, 'read').mockImplementation((groupID, work) =>
+    read(groupID, (view) =>
+      work({
+        ...view,
+        appFrameDone: async (...args) => {
+          receipts(args[1].id)
+          return view.appFrameDone(...args)
+        },
+      }),
+    ),
+  )
+  try {
+    const result = await registryDeliveryAdapter(f.delivery).snapshot(
+      'chat',
+      records.map((r) => r.frame.id),
+      f.delivery.owner.version(),
+    )
+    expect(result.absent, 'a batch boundary cannot change settled identity exclusion').toEqual([])
+    expect(receipts).not.toHaveBeenCalled()
+  } finally {
+    reads.mockRestore()
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test.each(['register', 'attach'] as const)(
+  'restored policy is classified at %s and survives immediate detach',
+  async (when) => {
+    const f = await setup()
+    const source = {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      completed: async () => {},
+      deliver: async () => {},
+      owns: (record: typeof f.record) => record.frame.id === f.record.frame.id,
+      restored: (record: typeof f.record) => record.frame.id === f.record.frame.id,
+    }
+    if (when === 'attach') f.delivery.owner.register(f.record)
+    const detach = f.legacy.attach(f.context, source)
+    if (when === 'register') f.delivery.owner.register(f.record)
+    detach()
+    const copy = vi.spyOn(f.delivery.owner, 'record')
+    try {
+      expect(registryDeliveryAdapter(f.delivery).dispatchRetry?.('chat')).toEqual({
+        initialMs: 100,
+        maxMs: 15_000,
+      })
+      expect(copy, 'policy selection must not copy live plaintext').not.toHaveBeenCalled()
+    } finally {
+      copy.mockRestore()
+      f.detach()
+      await f.fixture.close()
+    }
+  },
+)
+
+test('live rows retain the live retry band when a replacement hydrates durable pending', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  f.delivery.owner.register(f.record)
+  f.controller.abort(new Error('live service ended'))
+  try {
+    const replacement = await replaceRegistryDeliveryForEntry({
+      ...f,
+      expected: f.delivery,
+      capability: { ...f.capability, failureSignal: new AbortController().signal },
+    })
+    expect(
+      registryDeliveryAdapter(replacement).dispatchRetry?.('chat'),
+      'durability does not turn a live record into a restored record',
+    ).toEqual({ initialMs: 1000, maxMs: 60_000 })
+    const fresh = openedDeliveryBinding(f.pending)
+    if (!fresh) throw new Error('Missing replacement facade')
+    const detach = fresh.attach(f.context, {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      completed: async () => {},
+      deliver: async () => {},
+      owns: () => true,
+      restored: () => true,
+    })
+    expect(
+      registryDeliveryAdapter(replacement).dispatchRetry?.('chat'),
+      'restoring the replacement projection cannot reclassify a retained live row',
+    ).toEqual({ initialMs: 1000, maxMs: 60_000 })
+    detach()
+    const copy = vi.spyOn(replacement.owner, 'record')
+    registryDeliveryAdapter(replacement).dispatchRetry?.('chat')
+    expect(copy, 'live retry selection cannot clone payloads').not.toHaveBeenCalled()
+    copy.mockRestore()
+  } finally {
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test.each([true, false])(
+  'retry cadence belongs to the failing eligible record with stored head %s',
+  async (storedHead) => {
+    const f = await setup()
+    const later = {
+      ...f.record,
+      frame: { ...f.record.frame, id: 'eligible-successor', position: '007' },
+    }
+    await f.plant([f.record, later])
+    const failure = new Error('selected successor refused')
+    f.detach()
+    const detach = f.legacy.attach(f.context, {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      completed: async () => {},
+      deliver: async () => {
+        throw failure
+      },
+      owns: () => true,
+      eligible: (record) => record.frame.id === later.frame.id,
+      restored: (record) =>
+        storedHead ? record.frame.id === f.record.frame.id : record.frame.id === later.frame.id,
+    })
+    f.delivery.owner.register(f.record)
+    f.delivery.owner.register(later)
+    vi.useFakeTimers()
+    try {
+      f.delivery.activate()
+      f.delivery.executor.request('chat', () => [])
+      await expect
+        .poll(() => f.delivery.owner.status(later.frame.id)?.lifecycle, { interval: 0 })
+        .toMatchObject({ failure: { error: failure } })
+      const initial = storedHead ? 1000 : 100
+      expect(f.delivery.owner.status(later.frame.id)?.lifecycle).toMatchObject({
+        nextRetryAt: Date.now() + initial,
+      })
+      for (let attempt = 2; attempt <= 3; attempt++) {
+        await vi.advanceTimersByTimeAsync(initial * 2 ** (attempt - 2))
+        await expect
+          .poll(() => f.delivery.owner.status(later.frame.id)?.lifecycle, { interval: 0 })
+          .toMatchObject({ attempt, execution: 'backoff' })
+        expect(
+          f.delivery.owner.status(later.frame.id)?.lifecycle,
+          'a different head cannot reset the selected record backoff',
+        ).toMatchObject({ nextRetryAt: Date.now() + initial * 2 ** (attempt - 1) })
+      }
+      expect(f.delivery.owner.status(f.record.frame.id)?.lifecycle).toMatchObject({
+        attempt: 0,
+        failure: null,
+      })
+    } finally {
+      f.controller.abort(new Error('witness ended'))
+      vi.useRealTimers()
+      detach()
+      f.detach()
+      await f.fixture.close()
+    }
+  },
+)
+
+async function replaceProtectedService() {
+  const f = await setup()
+  const survivor = {
+    ...f.record,
+    frame: { ...f.record.frame, id: 'hydrated-survivor', protocol: 'independent' },
+  }
+  await f.plant([f.record, survivor])
+  const pending = { ...f.pending }
+  bindRegistryOpenedDelivery({ ...f, pending })
+  const old = [openedDeliveryBinding(f.pending), openedDeliveryBinding(pending)]
+  const primary = old[0]
+  if (!primary?.completion || !old[1]?.completion) throw new Error('Missing old completion')
+  const oldCompletion = primary.completion
+  const resumedA = vi.fn()
+  const noticesA = f.delivery.owner.subscribe((event) => {
+    if (event.change === 'resumed') resumedA(event.id)
+  })
+  const readA = vi.spyOn(f.capability, 'read')
+  const rootA = vi.spyOn(f.capability, 'run')
+  const claimA = vi.spyOn(registryDeliveryAdapter(f.delivery), 'claim')
+  const completeA = vi.spyOn(oldCompletion, 'complete')
+  const transactA = vi.spyOn(oldCompletion, 'transact')
+  const callbackA = vi.fn()
+  const attachmentA = vi.fn()
+  let staleNotification = () => {}
+  const sourceCallbacksA = {
+    prepare: vi.fn(async () => ({ remaining: 0 })),
+    handoff: vi.fn(async () => {}),
+    completed: vi.fn(async () => {}),
+    deliver: vi.fn(async () => {}),
+    joinStarted: vi.fn(async () => {}),
+    revoke: vi.fn(),
+  }
+  const unsubscribeA = vi.fn()
+  const detach = primary.attach(f.context, {
+    ...sourceCallbacksA,
+    subscribeFinishChanges(listener) {
+      attachmentA()
+      staleNotification = listener
+      return unsubscribeA
+    },
+  })
+  const entered = defer<void>()
+  const release = defer<void>()
+  const committed = f.delivery.committed
+  const obsoleteProof = () =>
+    committed(
+      {
+        key: f.key,
+        ids: [f.record.frame.id],
+        writeVersion: f.capability.writeVersion(f.key.groupID),
+      },
+      [f.debt],
+    )
+  f.delivery.activate()
+  f.delivery.owner.register(f.record)
+  const failed = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+  if (!failed) throw new Error('Missing old failure attempt')
+  const oldFailure = new Error('old record was already failing')
+  f.delivery.owner.attemptFailed(failed, oldFailure, 0)
+  const token = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+  if (!token) throw new Error('Missing admitted old attempt')
+  const root = primary.claim(f.record, () =>
+    oldCompletion.transact([f.record.frame.id], async () => {
+      callbackA()
+      entered.resolve()
+      await release.promise
+    }),
+  )
+  await entered.promise
+  const independentEntered = defer<void>()
+  const independentRelease = defer<void>()
+  const independent = withRegistryProtocolClaim({
+    ...f,
+    protocol: 'independent-root',
+    work: async () => {
+      independentEntered.resolve()
+      await independentRelease.promise
+    },
+  })
+  await independentEntered.promise
+  const terminal = new Error('capability A permanently aborted')
+  f.controller.abort(terminal)
+  const signalB = new AbortController().signal
+  const base = f.fixture.entry()
+  const capability = { ...base, failureSignal: signalB }
+  const readB = vi.spyOn(capability, 'read')
+  const rootB = vi.spyOn(capability, 'run')
+  let ready = false
+  const replacing = replaceRegistryDeliveryForEntry({ ...f, capability, expected: f.delivery })
+  const concurrent = replaceRegistryDeliveryForEntry({ ...f, capability, expected: f.delivery })
+  expect(concurrent, 'concurrent replacements coalesce on the same promise').toBe(replacing)
+  void replacing.then(() => {
+    ready = true
+  })
+  // A separate admitted protocol provides a scheduler barrier without a fixed sleep.
+  await withRegistryProtocolClaim({ ...f, protocol: 'independent-barrier', work: async () => {} })
+  expect(ready, 'replacement readiness must wait for the old protected root').toBe(false)
+  expect(readB, 'B cannot read before A settles').not.toHaveBeenCalled()
+  expect(rootB, 'B cannot start roots before A settles').not.toHaveBeenCalled()
+  release.resolve()
+  await root
+  expect(ready, 'the independent protocol claim must also remain excluded').toBe(false)
+  expect(readB, 'hydration waits for every admitted protocol claim').not.toHaveBeenCalled()
+  independentRelease.resolve()
+  await independent
+  const replacement = await replacing
+  expect(
+    replacement.owner.record(survivor.frame.id),
+    'publication includes newly hydrated rows',
+  ).toEqual(survivor)
+  const fresh = [openedDeliveryBinding(f.pending), openedDeliveryBinding(pending)]
+  for (const [index, binding] of fresh.entries()) {
+    expect(binding, `facade ${index} must be rebound`).not.toBe(old[index])
+    expect(binding?.generation).toBe(replacement.generation)
+    expect(binding?.failureSignal).toBe(signalB)
+    expect(binding?.failureSignal?.aborted).toBe(false)
+    expect(binding?.delivery?.owner).toBe(replacement.owner)
+    expect(old[index]?.failureSignal).toBe(f.controller.signal)
+    expect(old[index]?.failureSignal?.aborted).toBe(true)
+    expect(old[index]?.delivery?.owner.isFailed()).toBe(true)
+  }
+  expect(f.delivery.owner.failure()?.error).toBe(terminal)
+  expect(f.delivery.owner.status(f.record.frame.id)?.lifecycle).toMatchObject({
+    kind: 'active',
+    failure: { error: oldFailure },
+  })
+  expect(
+    resumedA,
+    'replacement cannot resume the terminal old failure episode',
+  ).not.toHaveBeenCalled()
+  const resumedB = vi.fn()
+  const noticesB = replacement.owner.subscribe((event) => {
+    if (event.change === 'resumed') resumedB(event.id)
+  })
+  for (const spy of [
+    readA,
+    rootA,
+    claimA,
+    completeA,
+    transactA,
+    callbackA,
+    attachmentA,
+    ...Object.values(sourceCallbacksA),
+    unsubscribeA,
+  ])
+    spy.mockClear()
+  const revision = replacement.owner.version()
+  const finishRevision = replacement.finishChanges.current()
+  const cursor = await f.groups.ports(f.key).cursor.load('chat')
+  const late = defer<void>()
+  const obsolete = late.promise.then(() => {
+    const error = new Error('obsolete A rejection')
+    f.delivery.owner.attemptFailed(token, error, 0)
+    expect(obsoleteProof).toThrow(DeliveryGenerationRetiredError)
+    staleNotification()
+  })
+  late.resolve()
+  await obsolete
+  expect(
+    replacement.owner.version(),
+    'obsolete proof cannot follow the mutable registry slot',
+  ).toBe(revision)
+  expect(
+    replacement.finishChanges.current(),
+    'obsolete notification cannot change B subscriptions',
+  ).toEqual(finishRevision)
+  expect(
+    await f.groups.ports(f.key).cursor.load('chat'),
+    'obsolete callback cannot change B cursor',
+  ).toBe(cursor)
+  const zeroOldCalls = () => {
+    for (const [name, spy] of Object.entries({
+      readA,
+      rootA,
+      claimA,
+      completeA,
+      transactA,
+      resumedA,
+      callbackA,
+      attachmentA,
+      ...sourceCallbacksA,
+      unsubscribeA,
+    }))
+      expect(spy, `${name} must stay zero after publication`).not.toHaveBeenCalled()
+  }
+  if (!fresh[0]?.completion) throw new Error('Missing fresh completion')
+  await fresh[0].completion.complete([survivor.frame.id])
+  await expect.poll(() => replacement.owner.isSettled(survivor.frame.id)).toBe(true)
+  await replacement.executor.joinOwnership(replacement.executor.admitted())
+  zeroOldCalls()
+  return {
+    ...f,
+    old: old as Array<OpenedDeliveryBinding>,
+    fresh: fresh as Array<OpenedDeliveryBinding>,
+    replacement,
+    capability,
+    readB,
+    rootB,
+    zeroOldCalls,
+    notifyA: staleNotification,
+    async close() {
+      noticesA.unsubscribe()
+      noticesB.unsubscribe()
+      detach()
+      f.detach()
+      await f.fixture.close()
+    },
+  }
+}
+
+test.each(['list', 'complete', 'claim', 'attach'] as const)(
+  'replacement publishes fresh %s authority for every registered facade',
+  async (method) => {
+    const f = await replaceProtectedService()
+    const callbacks = vi.fn(async () => {})
+    const attachments = vi.fn()
+    const source = {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      completed: async () => {},
+      deliver: async () => {},
+      subscribeFinishChanges: () => {
+        attachments()
+        return () => {}
+      },
+    }
+    try {
+      for (const [index, binding] of f.fresh.entries()) {
+        await f.replacement.executor.joinOwnership(f.replacement.executor.admitted())
+        const record = {
+          ...f.record,
+          frame: { ...f.record.frame, id: `facade-${index}`, position: `01${index}` },
+        }
+        await f.plant([record])
+        f.readB.mockClear()
+        f.rootB.mockClear()
+        if (method === 'list') {
+          await expect(binding.list(), `facade ${index} list must use B`).resolves.toEqual(
+            expect.arrayContaining([record]),
+          )
+          expect(f.readB).toHaveBeenCalled()
+        } else if (method === 'complete') {
+          await expect(
+            binding.complete(record.frame.id),
+            `facade ${index} completion must use B`,
+          ).resolves.toBeUndefined()
+          expect(f.rootB).toHaveBeenCalled()
+        } else if (method === 'claim') {
+          const entered = defer<void>()
+          const release = defer<void>()
+          const held = withRegistryProtocolClaim({
+            ...f,
+            protocol: 'chat',
+            work: async () => {
+              entered.resolve()
+              await release.promise
+            },
+          })
+          await entered.promise
+          const claiming = binding.claim(record, callbacks)
+          await withRegistryProtocolClaim({
+            ...f,
+            protocol: 'separate-protocol',
+            work: async () => {},
+          })
+          expect(
+            f.readB,
+            'the fresh facade must retain the shared protocol claim queue',
+          ).not.toHaveBeenCalled()
+          expect(callbacks).toHaveBeenCalledTimes(index)
+          release.resolve()
+          await held
+          await expect(claiming, `facade ${index} claim must use B`).resolves.toBe(true)
+          expect(f.readB).toHaveBeenCalled()
+          expect(callbacks).toHaveBeenCalledTimes(index + 1)
+        } else {
+          let detach: (() => void) | undefined
+          expect(() => {
+            detach = binding.attach(f.context, source)
+          }, `facade ${index} attachment must use B`).not.toThrow()
+          expect(attachments).toHaveBeenCalledTimes(index + 1)
+          if (!detach) throw new Error('Missing replacement attachment')
+          detach()
+        }
+      }
+      for (const binding of f.old) {
+        if (method === 'attach')
+          expect(() => binding.attach(f.context, source)).toThrow(DeliveryGenerationRetiredError)
+        else if (method === 'claim')
+          await expect(binding.claim(f.record, callbacks)).rejects.toBeInstanceOf(
+            DeliveryGenerationRetiredError,
+          )
+        else if (method === 'complete')
+          await expect(binding.complete(f.record.frame.id)).rejects.toBeInstanceOf(
+            DeliveryGenerationRetiredError,
+          )
+        else await expect(binding.list()).rejects.toBeInstanceOf(DeliveryGenerationRetiredError)
+      }
+      expect(callbacks).toHaveBeenCalledTimes(method === 'claim' ? 2 : 0)
+      expect(attachments).toHaveBeenCalledTimes(method === 'attach' ? 2 : 0)
+      f.zeroOldCalls()
+    } finally {
+      await f.close()
+    }
+  },
+)
+
+test.each([0, 1])(
+  'a reconstructed lane prepares and drains using only its replacement completion and signal (facade %s)',
+  async (facade) => {
+    const f = await replaceProtectedService()
+    const { createAppLane } = await import('../../rpc/lib/app-lane.js')
+    const { createDeliveryWalk } = await import('../../rpc/lib/delivery-walk.js')
+    const { createFakeCrypto } = (await import(
+      new URL('../../rpc/test/fixtures/fake-crypto.ts', import.meta.url).href
+    )) as {
+      createFakeCrypto(params: {
+        epoch: number
+        localDID: string
+        pending: {
+          persistOpened(state: Uint8Array, record: PendingAppFrame): Promise<void>
+          list(): Promise<Array<PendingAppFrame>>
+          complete(id: string): Promise<void>
+        }
+      }): GroupCrypto
+    }
+    const binding = f.fresh[facade]
+    if (!binding?.completion) throw new Error('Missing rebound completion')
+    const completion = binding.completion
+    const delivered = vi.fn(async () => {})
+    const record = {
+      ...f.record,
+      frame: { ...f.record.frame, id: 'replacement-lane', topicID: 'saved-lane', position: '009' },
+    }
+    await f.plant([record])
+    const crypto = createFakeCrypto({
+      epoch: 1,
+      localDID: 'receiver',
+      pending: { persistOpened: async () => {}, list: binding.list, complete: binding.complete },
+    })
+    const anchor = await crypto.exportSecret({ label: APP_TOPIC_LABEL })
+    const handler = normaliseOpenedAppHandler({
+      completion,
+      openedDeliveryContext: f.context,
+      deliver: {
+        completion,
+        openedDeliveryContext: f.context,
+        deliver: (record) =>
+          completion.transact([record.frame.id], async () => {
+            await delivered()
+          }),
+      },
+    })
+    const attachments = vi.fn()
+    const unsubscribeB = vi.fn()
+    const lane = createAppLane({
+      deliveryWalk: createDeliveryWalk(),
+      groupKey: f.key,
+      mux: {
+        retainTopic() {},
+        observeIngress() {
+          return () => {}
+        },
+        onAppFetchAvailable() {
+          return () => {}
+        },
+        async fetchTopic() {
+          return { messages: [], head: null, oldest: null }
+        },
+      } as never,
+      crypto,
+      localDID: 'receiver',
+      protocols: { chat: { posted: { type: 'event', data: { type: 'object' } } } },
+      eventHandlers: new Map(),
+      retentionSeconds: 60,
+      appliedEpoch: () => 1,
+      anchor: () => anchor,
+      groupID: () => f.key.groupID,
+      appCursorStore: f.groups.ports(f.key).cursor,
+      completion,
+      openedHandler: handler,
+      claimOpened: binding.claim,
+      openedFailureSignal: binding.failureSignal,
+      deliveryOwner: f.replacement.owner,
+      deliveryExecutor: f.replacement.executor,
+    })
+    const projection = {
+      prepare: lane.prepareOpenedDrain,
+      handoff: lane.handoffOpened,
+      completed: lane.acknowledgeOpened,
+      coverage: lane.completionCoverage,
+      subscribeFinishChanges: lane.subscribeFinishChanges,
+      owns: lane.owns,
+      restored: lane.isRestored,
+      eligible: lane.eligible,
+      canDeliver: () => true,
+      joinStarted: lane.idle,
+      revoke: () => {},
+    }
+    const detach = binding.attach(f.context, {
+      ...projection,
+      handler,
+      subscribeFinishChanges(listener) {
+        attachments()
+        const unsubscribe = projection.subscribeFinishChanges(listener)
+        return () => {
+          unsubscribeB()
+          unsubscribe()
+        }
+      },
+    })
+    const retryError = new Error('B removal prepare failed')
+    const run = f.fixture.entry().run
+    let blocked = true
+    const failure = vi
+      .spyOn(f.capability, 'run')
+      .mockImplementation((...args) => (blocked ? Promise.reject(retryError) : run(...args)))
+    try {
+      await f.replacement.executor.joinOwnership(f.replacement.executor.admitted())
+      const slot = registryDeliverySlot(f.binding, f.key)
+      expect(slot.sources.size, 'the stale notification must face an attached B projection').toBe(1)
+      const sources = [...slot.sources]
+      const version = f.replacement.owner.version()
+      const revision = f.replacement.finishChanges.current()
+      const cursor = await f.groups.ports(f.key).cursor.load(record.frame.topicID)
+      const releaseNotice = defer<void>()
+      const notice = releaseNotice.promise.then(f.notifyA)
+      releaseNotice.resolve()
+      await notice
+      expect(f.replacement.owner.version(), 'stale A notification cannot change B state').toBe(
+        version,
+      )
+      expect(
+        f.replacement.finishChanges.current(),
+        'stale A notification cannot revise B coverage',
+      ).toEqual(revision)
+      expect([...slot.sources], 'stale A notification cannot change B source membership').toEqual(
+        sources,
+      )
+      expect(unsubscribeB, 'stale A notification cannot unsubscribe B').not.toHaveBeenCalled()
+      expect(attachments, 'stale A notification cannot reattach B').toHaveBeenCalledOnce()
+      expect(
+        await f.groups.ports(f.key).cursor.load(record.frame.topicID),
+        'stale A notification cannot change B cursor',
+      ).toBe(cursor)
+      f.zeroOldCalls()
+      await lane.restore([record])
+      await lane.prepareOpenedDrain()
+      await expect(lane.completeOpened()).rejects.toBe(retryError)
+      await expect.poll(() => f.replacement.owner.failure()?.error).toBe(retryError)
+      expect(
+        binding.failureSignal?.aborted,
+        'classification observes B, whose signal stays healthy',
+      ).toBe(false)
+      blocked = false
+      f.replacement.executor.retryNow('chat')
+      await vi.waitFor(() => lane.completeOpened(), { timeout: 3000 })
+      await lane.idle()
+      expect(delivered).toHaveBeenCalledTimes(1)
+      expect(attachments).toHaveBeenCalledOnce()
+      const scope = f.replacement.owner.scope([], ['chat'])
+      f.replacement.owner.seal(scope)
+      await expect(
+        f.replacement.owner.join(scope),
+        'a fresh live join is healthy',
+      ).resolves.toBeUndefined()
+      f.zeroOldCalls()
+      expect(f.readB).toHaveBeenCalled()
+      expect(f.rootB).toHaveBeenCalled()
+    } finally {
+      blocked = false
+      failure.mockRestore()
+      lane.dispose()
+      detach()
+      lane.releaseOpened()
+      await f.close()
+    }
+  },
+)
+
+test.each(['empty', 'successor'] as const)(
+  'successful inventory reconciles every unindexed active ID with a %s snapshot',
+  async (route) => {
+    const f = await setup()
+    const error = new Error('unindexed retained failure')
+    f.delivery.owner.register(f.record)
+    const token = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+    if (!token) throw new Error('Missing attempt')
+    f.delivery.owner.attemptFailed(token, error, 0)
+    const resumed = vi.fn()
+    const subscription = f.delivery.owner.subscribe((event) => {
+      if (event.change === 'resumed') resumed(event.id)
+    })
+    const successor = {
+      ...f.record,
+      frame: { ...f.record.frame, id: 'inventory-successor', position: '009' },
+    }
+    if (route === 'successor') await f.plant([successor])
+    try {
+      await registryDeliveryAdapter(f.delivery).snapshot(
+        'kumiai/internal/delivery-inventory/v1',
+        [],
+        f.delivery.owner.version(),
+      )
+      expect(
+        f.delivery.owner.isSettled(f.record.frame.id),
+        'the successful full snapshot reconciles absent owner IDs immediately',
+      ).toBe(true)
+      expect(resumed).toHaveBeenCalledExactlyOnceWith(f.record.frame.id)
+      if (route === 'successor')
+        expect(f.delivery.owner.record(successor.frame.id)).toEqual(successor)
+      expect(f.delivery.owner.failure()).toBeNull()
+    } finally {
+      subscription.unsubscribe()
+      f.detach()
+      await f.fixture.close()
+    }
+  },
+)
+
+test('a stale snapshot cannot reconcile a record registered and failed after its read', async () => {
+  const f = await setup()
+  try {
+    const adapter = registryDeliveryAdapter(f.delivery)
+    const before = await adapter.snapshot('chat', [], f.delivery.owner.version())
+    f.delivery.owner.register(f.record)
+    const attempt = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+    if (!attempt) throw new Error('Missing fresh attempt')
+    const failure = new Error('failure after the snapshot read')
+    f.delivery.owner.attemptFailed(attempt, failure, 1000)
+    f.delivery.owner.reconcile(before)
+    expect(f.delivery.owner.status(f.record.frame.id)?.lifecycle).toMatchObject({
+      kind: 'active',
+      failure: { error: failure },
+    })
+    await f.plant([f.record])
+    const after = await adapter.snapshot('chat', [f.record.frame.id], f.delivery.owner.version())
+    expect(after.read, 'successive reads carry increasing owner revisions').toBeGreaterThan(
+      before.read,
+    )
+    f.delivery.owner.reconcile(after)
+    expect(f.delivery.owner.failure()?.error, 'read recovery cannot clear a record failure').toBe(
+      failure,
+    )
+  } finally {
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('an empty inventory discharges dispatch without erasing removed-row finish debt', async () => {
+  const f = await setup()
+  await f.cursor('001')
+  const failure = new Error('removed row still owes coverage')
+  f.delivery.owner.completionCommitted(
+    { key: f.key, ids: [f.debt.id], writeVersion: f.capability.writeVersion(f.key.groupID) },
+    [f.debt],
+  )
+  const token = f.delivery.owner.beginFinish(f.debt.id)
+  if (!token) throw new Error('Missing finish attempt')
+  f.delivery.owner.finishFailed(token, failure, 100)
+  const resumed = vi.fn()
+  const observation = f.delivery.owner.subscribe((event) => {
+    if (event.change === 'resumed') resumed()
+  })
+  try {
+    await registryDeliveryAdapter(f.delivery).snapshot(
+      'kumiai/internal/delivery-inventory/v1',
+      [],
+      f.delivery.owner.version(),
+    )
+    expect(f.delivery.owner.status(f.debt.id)?.lifecycle).toMatchObject({
+      kind: 'active',
+      phase: 'finishing',
+      failure: { error: failure },
+    })
+    expect(f.delivery.owner.finishDebt(f.debt.id)).toEqual(f.debt)
+    expect(resumed).not.toHaveBeenCalled()
+  } finally {
+    observation.unsubscribe()
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('a row removed after its receipt batch retains captured finish debt in the final snapshot', async () => {
+  const f = await setup(2)
+  await f.plant([f.record])
+  await f.cursor('001')
+  const p = projection(f)
+  p.publish([f.coverage])
+  const detach = f.delivery.attachProjection(p.source)
+  const error = new Error('dispatch failed before external completion')
+  f.delivery.setDispatcher(async () => {
+    throw error
+  })
+  f.delivery.activate()
+  const records = [
+    f.record,
+    ...Array.from({ length: 5 }, (_, index) => ({
+      ...f.record,
+      frame: { ...f.record.frame, id: `receipt-suffix-${index}`, position: `01${index}` },
+    })),
+  ]
+  for (const record of records) f.delivery.owner.register(record)
+  const token = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+  if (!token) throw new Error('Missing dispatch attempt')
+  await expect(registryDeliveryAdapter(f.delivery).deliver(f.record)).rejects.toBe(error)
+  f.delivery.owner.attemptFailed(token, error, 1000)
+  await detach()
+  const entered = defer<void>()
+  const release = defer<void>()
+  const read = f.capability.read
+  let roots = 0
+  const reading = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+    const root = ++roots
+    const result = await read(groupID, work)
+    if (root === 2) {
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  })
+  const snapshot = registryDeliveryAdapter(f.delivery).snapshot(
+    'chat',
+    records.map((record) => record.frame.id),
+    f.delivery.owner.version(),
+  )
+  try {
+    await entered.promise
+    await f.capability.run(
+      { groupID: f.key.groupID, mutationID: crypto.randomUUID() },
+      async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+      async (stores) => stores.incarnation(1).pending.complete([f.record.frame.id]),
+    )
+    release.resolve()
+    f.delivery.owner.reconcile(await snapshot)
+    expect(
+      f.delivery.owner.status(f.record.frame.id)?.lifecycle,
+      'a later batch cannot erase an earlier row’s finish debt',
+    ).toMatchObject({ kind: 'active', phase: 'finishing', failure: { error } })
+    expect(
+      f.delivery.owner.finishDebt(f.record.frame.id)?.coverage.map((coverage) => coverage.through),
+    ).toEqual(['005'])
+    expect(await f.capability.read(f.key.groupID, (reads) => reads.appCursor(1, 'chat'))).toBe(
+      '001',
+    )
+  } finally {
+    release.resolve()
+    await snapshot.catch(() => {})
+    reading.mockRestore()
+    f.controller.abort(new Error('witness ended'))
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('a snapshot admitted before dispatch cannot publish completion from newer attempt data', async () => {
+  const f = await setup()
+  f.delivery.activate()
+  const failure = new Error('newer attempt failed')
+  f.delivery.setDispatcher(async () => {
+    throw failure
+  })
+  const entered = defer<void>()
+  const release = defer<void>()
+  const read = f.capability.read
+  const reading = vi.spyOn(f.capability, 'read').mockImplementationOnce(async (groupID, work) => {
+    const result = await read(groupID, work)
+    entered.resolve()
+    await release.promise
+    return result
+  })
+  const snapshot = registryDeliveryAdapter(f.delivery).snapshot(
+    'chat',
+    [f.record.frame.id],
+    f.delivery.owner.version(),
+  )
+  try {
+    await entered.promise
+    f.delivery.owner.register(f.record)
+    const token = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+    if (!token) throw new Error('Missing newer attempt')
+    await expect(registryDeliveryAdapter(f.delivery).deliver(f.record)).rejects.toBe(failure)
+    f.delivery.owner.attemptFailed(token, failure, 1000)
+    release.resolve()
+    f.delivery.owner.reconcile(await snapshot)
+    expect(
+      f.delivery.owner.status(f.record.frame.id)?.lifecycle,
+      'an older read cannot convert newer dispatch data to completion proof',
+    ).toMatchObject({ kind: 'active', phase: 'dispatching', failure: { error: failure } })
+    expect(f.delivery.owner.finishDebt(f.record.frame.id)).toBeNull()
+  } finally {
+    release.resolve()
+    await snapshot.catch(() => {})
+    reading.mockRestore()
+    f.controller.abort(new Error('witness ended'))
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('inventory keeps the stored dispatcher while another protocol is being discovered', async () => {
+  const f = await setup()
+  const cold = {
+    ...f.record,
+    frame: { ...f.record.frame, id: 'newly-discovered-other', protocol: 'other' },
+  }
+  await f.plant([cold])
+  f.delivery.owner.register(f.record)
+  const token = f.delivery.owner.beginDispatch(f.record.frame.id, () => true)
+  if (!token) throw new Error('Missing previous attempt')
+  const failure = new Error('previous protocol failed before inventory')
+  f.delivery.owner.attemptFailed(token, failure, 0)
+  const deliver = vi.fn(async () => {})
+  f.delivery.setDispatcher(deliver)
+  f.delivery.executor.request('chat', () => [])
+  f.delivery.activate()
+  try {
+    await expect(joinRegistryStoredDelivery(f.delivery)).rejects.toBe(failure)
+    await expect.poll(() => f.delivery.owner.isSettled(cold.frame.id)).toBe(true)
+    expect(
+      deliver,
+      'settling the old protocol cannot release a dispatcher owed by the same inventory',
+    ).toHaveBeenCalledExactlyOnceWith(cold)
+  } finally {
+    f.controller.abort(new Error('witness ended'))
     f.detach()
     await f.fixture.close()
   }

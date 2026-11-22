@@ -2,9 +2,9 @@ import { audienceConfirmation } from '@kokuin/capability'
 import { createRemove, epochHeads } from '@kokuin/controller'
 import { nobleCrypto } from '@kokuin/crypto'
 import { randomIdentity, stringifyToken } from '@kokuin/token'
-import type * as SozaiAsync from '@sozai/async'
+import * as SozaiAsync from '@sozai/async'
 import { encode, mlsMessageEncoder } from 'ts-mls'
-import { expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import * as GroupCommit from '../src/group-commit.js'
 import { commitInvite, commitLedgerEntries, createInvite } from '../src/group-commit.js'
@@ -40,18 +40,15 @@ import {
 } from './fixtures/lifecycle-pipeline.js'
 import { captureFixture, signedCapture } from './fixtures/recovery-capture.js'
 
-const timers = vi.hoisted(() =>
-  vi.fn((callback: () => void) => {
-    setTimeout(callback, 0)
-  }),
-)
-vi.mock('@sozai/async', async (importOriginal) => {
-  const original = await importOriginal<typeof SozaiAsync>()
-  return {
-    ...original,
-    maybeYield: original.createYielder({ budgetMs: 0, schedule: timers }).maybeYield,
-  }
+const timers = vi.fn((callback: () => void) => {
+  setTimeout(callback, 0)
 })
+beforeEach(() => {
+  vi.spyOn(SozaiAsync, 'maybeYield').mockImplementation(
+    SozaiAsync.createYielder({ budgetMs: 0, schedule: timers }).maybeYield,
+  )
+})
+afterEach(() => vi.restoreAllMocks())
 
 test('cold survivor proof verification preserves the per-call yield policy and build results', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)

@@ -747,6 +747,7 @@ export async function verifyRosterAbsence(
       sealed: evidence,
       requestID,
       ephemeralPrivateKey: requestKey,
+      yield: params.yield,
     })
     const reader = new Reader({ bytes: plaintext })
     const tokenBytes = reader.field()
