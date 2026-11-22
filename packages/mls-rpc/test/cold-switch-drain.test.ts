@@ -347,24 +347,41 @@ test('a durable write between cold-switch admission and submission refuses at ph
   const stop = observeSourceClosure(binding, closure)
   let attempts = 0
   const retry = defer<void>()
+  let retryEntered = false
+  const coordinator = registryRecoveryCoordinator(s.f.registry)
+  const resolve = coordinator.resolveRecoverySwitch.bind(coordinator)
+  const holdRetry = vi
+    .spyOn(coordinator, 'resolveRecoverySwitch')
+    .mockImplementation(async (...args) => {
+      if (failures.length > 0) {
+        retryEntered = true
+        await retry.promise
+      }
+      return resolve(...args)
+    })
   const quiesce = vi.spyOn(executor, 'quiesce').mockImplementation(async (...args) => {
-    if (++attempts > 1) await retry.promise
+    attempts++
     const lease = await acquire(...args)
     if (attempts === 1) await s.f.mutateMetadata(source, (metadata) => metadata)
     return lease
   })
   const owner = await s.start()
   try {
-    await vi.waitFor(() =>
-      expect(
-        owner.appDrain()?.lastError !== undefined || owner.installedKey().incarnation === 2,
-      ).toBe(true),
+    await vi.waitFor(
+      () => {
+        expect(
+          owner.appDrain()?.lastError !== undefined || owner.installedKey().incarnation === 2,
+        ).toBe(true)
+        expect(s.builds).toEqual([{ cold: true, suspended: true }])
+        expect(failures).toEqual([true])
+        const topics = owner.appDrain()?.topics
+        expect(topics?.length).toBeGreaterThan(0)
+        expect(topics?.every((topic) => topic.reason === 'fence-retry')).toBe(true)
+        // Park before a fresh drain report can replace the completed refusal diagnostics.
+        expect(retryEntered).toBe(true)
+      },
+      { timeout: 10000 },
     )
-    expect(s.builds).toEqual([{ cold: true, suspended: true }])
-    expect(failures).toEqual([true])
-    const topics = owner.appDrain()?.topics
-    expect(topics?.length).toBeGreaterThan(0)
-    expect(topics?.every((topic) => topic.reason === 'fence-retry')).toBe(true)
     const peer = s.peer()
     if (peer === undefined) throw new Error('Missing cold peer')
     expect(peer.status().kind).not.toBe('disposed')
@@ -380,12 +397,18 @@ test('a durable write between cold-switch admission and submission refuses at ph
     expect(closure).not.toHaveBeenCalled()
     expect(owner.installedKey()).toEqual(source)
     retry.resolve()
-    await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination), { timeout: 10000 })
-    expect(closure).toHaveBeenCalledTimes(1)
-    expect(new Set(s.calls.map((report) => report.transition)).size).toBe(1)
+    await vi.waitFor(
+      () => {
+        expect(owner.installedKey()).toEqual(destination)
+        expect(closure).toHaveBeenCalledTimes(1)
+        expect(new Set(s.calls.map((report) => report.transition)).size).toBe(1)
+      },
+      { timeout: 10000 },
+    )
   } finally {
     retry.resolve()
     quiesce.mockRestore()
+    holdRetry.mockRestore()
     stop()
     await close(s, owner)
   }

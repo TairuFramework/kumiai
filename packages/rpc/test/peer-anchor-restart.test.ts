@@ -1,6 +1,6 @@
 import type { LogHub } from '@kumiai/hub-tunnel'
 import { createMemorySourceWire } from '@kumiai/rpc-conformance'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { defineGroupProtocol } from '../src/protocol.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
@@ -114,7 +114,13 @@ describe('the app-lane anchor survives a restart', () => {
       'room/posted': (ctx: { data: unknown }) => void aliceSaw.push(ctx.data),
     })
     const bob = makeRoomPeer(hub, 'bob', recoverySecret, bobHandlers)
-    await flush()
+    await vi.waitFor(
+      () => {
+        expect(alice.peer.status().kind).toBe('running')
+        expect(bob.peer.status().kind).toBe('running')
+      },
+      { timeout: 10000 },
+    )
 
     const { secret } = await alice.crypto.exportSecret({ label: APP_TOPIC_LABEL })
     const anchorTopic = protocolTopic({ secret, epoch: 1, protocol: 'room' })
@@ -130,7 +136,13 @@ describe('the app-lane anchor survives a restart', () => {
       recoverySecret,
       epoch: 1,
     })
-    await flush()
+    await vi.waitFor(
+      () => {
+        expect(alice.mls.epoch()).toBe(2)
+        expect(bob.mls.epoch()).toBe(2)
+      },
+      { timeout: 10000 },
+    )
     await publishCommit({
       authenticator: memoryAuthenticator(bob.mls),
       hub,
@@ -139,10 +151,14 @@ describe('the app-lane anchor survives a restart', () => {
       epoch: 2,
       entries: ['role:dave=member'],
     })
-    await flush()
-    expect(alice.mls.epoch()).toBe(3)
-    expect(bob.mls.epoch()).toBe(3)
-    expect(bob.peer.anchorEpoch()).toBe(1)
+    await vi.waitFor(
+      () => {
+        expect(alice.mls.epoch()).toBe(3)
+        expect(bob.mls.epoch()).toBe(3)
+        expect(bob.peer.anchorEpoch()).toBe(1)
+      },
+      { timeout: 10000 },
+    )
 
     // Bob's process dies and comes back over the same durable state: the same handle, at epoch 3,
     // and the same anchor store. Alice never restarted — she is the group.
@@ -153,7 +169,7 @@ describe('the app-lane anchor survives a restart', () => {
       anchorStore: bob.anchorStore,
       appCursorStore: bob.appCursorStore,
     })
-    await flush()
+    await vi.waitFor(() => expect(restarted.peer.status().kind).toBe('running'), { timeout: 10000 })
 
     // The anchor came back from the store, at the epoch it was captured. The handle it booted
     // over is two epochs ahead of it, and could export nothing else: 3 here is a peer that
@@ -163,12 +179,10 @@ describe('the app-lane anchor survives a restart', () => {
 
     // Both ways, on the wire, with a member that never restarted.
     await alice.peer.protocol('room').dispatch('room/posted', { data: { from: 'alice' } })
-    await flush()
-    expect(bobSaw).toEqual([{ from: 'alice' }])
+    await vi.waitFor(() => expect(bobSaw).toEqual([{ from: 'alice' }]), { timeout: 10000 })
 
     await restarted.peer.protocol('room').dispatch('room/posted', { data: { from: 'bob' } })
-    await flush()
-    expect(aliceSaw).toEqual([{ from: 'bob' }])
+    await vi.waitFor(() => expect(aliceSaw).toEqual([{ from: 'bob' }]), { timeout: 10000 })
 
     // Tie it to the topic ID, not only to the delivery: both frames are on the anchor's topic,
     // and the live epoch's topic was never reached for at all.

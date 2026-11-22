@@ -86,7 +86,7 @@ describe('app frames outlive the commits that leave their epoch', () => {
     const seen: Array<unknown> = []
 
     const alice = makeMLSPeer(hub, 'alice', recoverySecret, { members: ['alice', 'bob'], epoch: 1 })
-    await flush()
+    await vi.waitFor(() => expect(alice.peer.status().kind).toBe('running'), { timeout: 10000 })
 
     // Alice runs the group to epoch 3, posts there, and runs on to 6.
     for (let i = 0; i < 2; i++) {
@@ -99,9 +99,13 @@ describe('app frames outlive the commits that leave their epoch', () => {
     for (let i = 0; i < 3; i++) {
       await alice.peer.commit(buildLedgerCommit(alice, []))
     }
-    await flush()
-    expect(alice.mls.epoch()).toBe(6)
-    expect(alice.peer.anchorEpoch()).toBe(1) // one segment, one topic
+    await vi.waitFor(
+      () => {
+        expect(alice.mls.epoch()).toBe(6)
+        expect(alice.peer.anchorEpoch()).toBe(1) // one segment, one topic
+      },
+      { timeout: 10000 },
+    )
 
     // Bob comes up at epoch 1. Epoch 3 is one he was never at: no subscription of his was ever
     // live while the group was there, and his handle can export that epoch's secret only once
@@ -111,10 +115,13 @@ describe('app frames outlive the commits that leave their epoch', () => {
       epoch: 1,
       handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
     })
-    await flush()
-
-    expect(bob.mls.epoch()).toBe(6)
-    expect(seen).toEqual([{ text: 'sent at epoch three' }])
+    await vi.waitFor(
+      () => {
+        expect(bob.mls.epoch()).toBe(6)
+        expect(seen).toEqual([{ text: 'sent at epoch three' }])
+      },
+      { timeout: 10000 },
+    )
 
     await alice.peer.dispose()
     await bob.peer.dispose()

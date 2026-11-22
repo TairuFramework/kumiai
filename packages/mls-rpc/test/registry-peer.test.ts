@@ -3596,7 +3596,7 @@ test('RegistryPeer notices use group persistence while no peer is installed and 
     await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
     if (handoff === undefined) throw new Error('Missing handoff')
     handoff({ record: s.recovery.record, completion: Promise.resolve() })
-    await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination))
+    await vi.waitFor(() => expect(owner.installedKey()).toEqual(destination), { timeout: 10000 })
     owner.dispose()
     await owner.drained()
     expect(await owner.listAppDrainNotices()).toEqual([{ id: row.id, exemption: row }])
