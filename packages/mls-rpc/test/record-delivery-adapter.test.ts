@@ -3056,7 +3056,7 @@ test.each([0, 1])(
       restored: lane.isRestored,
       eligible: lane.eligible,
       canDeliver: () => true,
-      joinStarted: lane.idle,
+      joinStarted: lane.joinOpenedOwnership,
       revoke: () => {},
     }
     const detach = binding.attach(f.context, {
@@ -3074,9 +3074,12 @@ test.each([0, 1])(
     const retryError = new Error('B removal prepare failed')
     const run = f.fixture.entry().run
     let blocked = true
-    const failure = vi
-      .spyOn(f.capability, 'run')
-      .mockImplementation((...args) => (blocked ? Promise.reject(retryError) : run(...args)))
+    let successfulRoots = 0
+    f.rootB.mockImplementation((...args) => {
+      if (blocked) return Promise.reject(retryError)
+      successfulRoots++
+      return run(...args)
+    })
     try {
       await f.replacement.executor.joinOwnership(f.replacement.executor.admitted())
       const slot = registryDeliverySlot(f.binding, f.key)
@@ -3128,10 +3131,11 @@ test.each([0, 1])(
       ).resolves.toBeUndefined()
       f.zeroOldCalls()
       expect(f.readB).toHaveBeenCalled()
+      expect(successfulRoots, 'B must execute a successful provider root').toBeGreaterThan(0)
       expect(f.rootB).toHaveBeenCalled()
     } finally {
       blocked = false
-      failure.mockRestore()
+      f.rootB.mockImplementation(run)
       lane.dispose()
       detach()
       lane.releaseOpened()
@@ -3548,6 +3552,50 @@ test('a one-unit snapshot budget admits its list and receipt in separate turns',
     scheduled.mockRestore()
     reading.mockRestore()
     f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('registry finishing retry deadlines double from one hundred milliseconds to fifteen seconds', async () => {
+  const f = await setup()
+  await f.done()
+  f.delivery.activate()
+  const owner = f.delivery.owner
+  owner.register(f.record)
+  owner.completionCommitted({ key: f.key, ids: [f.record.frame.id], writeVersion: 1 }, [f.debt])
+  const error = new Error('finishing provider refused')
+  const adapter = registryDeliveryAdapter(f.delivery)
+  const finish = vi.spyOn(adapter, 'finish').mockRejectedValue(error)
+  const deltas: Array<number> = []
+  const finishFailed = owner.finishFailed
+  const observation = vi.spyOn(owner, 'finishFailed').mockImplementation((...args) => {
+    finishFailed(...args)
+    const work = owner.status(args[0].id)?.lifecycle
+    if (work?.kind === 'active' && work.nextRetryAt !== null)
+      deltas.push(work.nextRetryAt - Date.now())
+  })
+  vi.useFakeTimers()
+  try {
+    f.delivery.executor.request('chat', () => [])
+    const expected = [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000]
+    for (let index = 0; index < expected.length; index++) {
+      await vi.waitFor(() => expect(deltas).toHaveLength(index + 1))
+      expect(deltas[index], 'registry executor must preserve the finishing retry band').toBe(
+        expected[index],
+      )
+      expect(owner.finishDebt(f.record.frame.id)?.id).toBe(f.record.frame.id)
+      if (index + 1 < expected.length) {
+        const work = owner.status(f.record.frame.id)?.lifecycle
+        if (work?.kind !== 'active' || work.nextRetryAt === null)
+          throw new Error('Missing deadline')
+        await vi.advanceTimersByTimeAsync(work.nextRetryAt - Date.now())
+      }
+    }
+  } finally {
+    observation.mockRestore()
+    f.controller.abort(new Error('witness ended'))
+    finish.mockRestore()
+    vi.useRealTimers()
     await f.fixture.close()
   }
 })

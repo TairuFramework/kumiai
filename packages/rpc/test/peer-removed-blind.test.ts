@@ -227,7 +227,7 @@ test.each([false, true])(
     const entered = defer<void>()
     const release = defer<void>()
     const finalised = defer<void>()
-    const alice = makeRoomPeer(hub, 'alice', secret, {})
+    const alice = makeRoomPeer(hub, 'alice', secret, { 'room/posted': async () => {} })
     const bob = makeRoomPeer(hub, 'bob', secret, {
       'room/posted': async () => {
         entered.resolve()

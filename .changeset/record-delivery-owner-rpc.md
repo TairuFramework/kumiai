@@ -28,3 +28,11 @@ Require DeliveryAttemptStopped to carry a copied group key, record IDs and gener
 
 For the 0.14 host migration, pass the failing record ID to optional delivery-adapter retry-policy selection.
 Retain that record’s exponential backoff across turns when an ineligible protocol head has a different retry policy.
+
+For the 0.14 breaking host migration, opened-delivery bindings require generation and delivery authority, and no longer accept source health callbacks.
+Custom executors must provide stopAdmission and terminalDrain. Binding detach callbacks may return a promise that joins protected projection work.
+Terminal drains seal after opening producers close and include dormant records. Each observation rejoins that scope and can succeed after recovery.
+Peer drainage stops local retry admission, joins protected calls, transfers registry finishing debt, and closes peer capabilities once.
+Repeated teardown calls preserve the first failure, including undefined or null, while ordinary health joins remain independent of ownership.
+
+Hosts must await drained() after dispose() to release completion coverage.

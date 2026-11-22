@@ -10,7 +10,7 @@ import { createAppLane } from '../src/app-lane.js'
 import { testAppLaneParams } from './fixtures/app-lane.js'
 import { completeTestRecord, createFakeCrypto } from './fixtures/fake-crypto.js'
 
-test('disposing without a drain releases the lane from the shared completion service', () => {
+test('disposed lanes retain completion coverage until opened ownership is released', async () => {
   const key = { groupID: 'disposed-lane', incarnation: 1 }
   const params = testAppLaneParams({
     groupKey: key,
@@ -36,15 +36,19 @@ test('disposing without a drain releases the lane from the shared completion ser
   const first = createAppLane(params)
   expect(registrations.size).toBe(1)
   first.dispose()
+  expect(registrations.size).toBe(1)
+  await first.joinOpenedOwnership()
+  first.releaseOpened()
   expect(registrations.size).toBe(0)
   const second = createAppLane(params)
   expect(registrations.size).toBe(1)
   second.dispose()
+  await second.joinOpenedOwnership()
   second.releaseOpened()
   expect(registrations.size).toBe(0)
 })
 
-test('an in-flight handler completes after disposal without advancing an unbound registration', async () => {
+test('an in-flight handler completes after disposal before its coverage registration is released', async () => {
   const key = { groupID: 'disposed-in-flight', incarnation: 1 }
   const record = completeTestRecord(
     {
@@ -109,12 +113,17 @@ test('an in-flight handler completes after disposal without advancing an unbound
     lane.retryDelivery()
     await entered.promise
     lane.dispose()
+    expect(active).toBe(true)
     release.resolve()
     await expect(lane.idle()).resolves.toBeUndefined()
     expect(records.size).toBe(0)
     expect(lane.pendingRecords()).toEqual([])
+    lane.releaseOpened()
+    expect(active).toBe(false)
   } finally {
     release.resolve()
     lane.dispose()
+    await lane.joinOpenedOwnership()
+    lane.releaseOpened()
   }
 })

@@ -3,10 +3,15 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import {
   APP_TOPIC_LABEL,
   asLogPosition,
+  bindDurableClock,
+  createGroupPeer,
   createOpenedAppHandler,
+  durableClockOf,
   encodeAppAAD,
   type GroupCrypto,
   type GroupHandlerMetadata,
+  type GroupPeerParams,
+  type GroupProtocolDefinition,
   type LogHub,
   type MailboxHub,
   normaliseOpenedAppHandler,
@@ -23,7 +28,11 @@ import { describe, expect, test, vi } from 'vitest'
 import type { createAppLane as CreateAppLane } from '../../rpc/lib/app-lane.js'
 import { createDeliveryWalk } from '../../rpc/lib/delivery-walk.js'
 import type { createHubMux as CreateHubMux } from '../../rpc/lib/hub-mux.js'
-import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
+import {
+  bindEntryCapability,
+  coordinatorBinding,
+  entryCapability,
+} from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import {
   drainStoredOpened,
@@ -32,7 +41,12 @@ import {
   registryOpenedDeliveryContext,
 } from '../src/opened-delivery.js'
 import { GroupStateConflictError } from '../src/persistence-errors.js'
-import type { GroupKey, MemoryTransaction, PendingAppFrame } from '../src/persistence-types.js'
+import type {
+  GroupKey,
+  GroupStores,
+  MemoryTransaction,
+  PendingAppFrame,
+} from '../src/persistence-types.js'
 import {
   registryDeliveryAdapter,
   registryDeliveryForEntry,
@@ -44,9 +58,11 @@ import { retireToSuccessor } from '../src/successor.js'
 import { preparedTransition } from './fixtures/closing.js'
 import { switchRecovery } from './fixtures/managed-recovery.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
+import { createRealGroup } from './fixtures/real-group.js'
 import { createRegistryFixture, registryFixtureForceOwnerMarker } from './fixtures/registry.js'
 import { startLeaseRotationPeer } from './fixtures/registry-lease-rotation.js'
 import { createFixtureRegistry } from './fixtures/registry-restoration.js'
+import { registryHandle } from './fixtures/registry-welcome.js'
 import { writeSideRow } from './fixtures/storage-persistence.js'
 
 const protocols = {
@@ -1533,7 +1549,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       } finally {
         subscription.unsubscribe()
         running.owner.dispose()
-        await running.owner.drained()
+        await expect(running.owner.drained()).rejects.toBe(failure)
         await env.fixture.close()
       }
     })
@@ -3071,13 +3087,14 @@ test.each(['restore', 'unregistered', 'claim-release'] as const)(
         .complete([row.frame.id])
         .catch(() => {})
       const binding = coordinatorBinding(env.fixture.device.groups)
+      const cleanupError = new Error('witness ended')
       if (binding)
         registryDeliveryForEntry({ binding, capability: env.capability, key: env.key }).owner.fail(
-          new Error('witness ended'),
+          cleanupError,
         )
       await joining?.catch(() => {})
       running.owner.dispose()
-      await running.owner.drained()
+      await expect(running.owner.drained()).rejects.toBe(cleanupError)
       capture.mockRestore()
       reports.mockRestore()
       await env.fixture.close()
@@ -3301,6 +3318,471 @@ test('a successful first record resumes once before discovery and successor fail
     observation.unsubscribe()
     discovery.unsubscribe()
     await vi.waitFor(() => env.drain(async () => {}), { timeout: 3000 })
+    await env.fixture.close()
+  }
+})
+
+test('overlapping stored joins release the second dispatcher after its failed handoff', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const record = env.record('overlap')
+  await env.plant([record])
+  const binding = coordinatorBinding(env.fixture.device.groups)
+  if (!binding) throw new Error('Missing binding')
+  const slot = registryDeliverySlot(binding, env.key)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const error = new Error('second handoff failed')
+  let handoffs = 0
+  const source = {
+    prepare: async () => ({ remaining: 0 }),
+    handoff: async () => {
+      if (++handoffs === 2) throw error
+    },
+    completed: async () => {},
+    deliver: async () => {},
+    canDeliver: () => false,
+  }
+  slot.sources.add(source)
+  const first = env.drain(async () => {
+    entered.resolve()
+    await release.promise
+  })
+  void first.catch(() => {})
+  try {
+    await entered.promise
+    await expect(env.drain(async () => {})).rejects.toBe(error)
+    release.resolve()
+    await first
+    expect(
+      slot.installDispatcher,
+      'the last stored join must release the replacement installer',
+    ).toBeUndefined()
+    const next = env.record('later-live')
+    await env.plant([next])
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const facade = openedDeliveryBinding(access.pending)
+    if (!facade) throw new Error('Missing facade')
+    const live = vi.fn(async () => {})
+    const detach = facade.attach(env.context, {
+      ...source,
+      handoff: async () => {},
+      canDeliver: () => true,
+      deliver: live,
+    })
+    try {
+      facade.delivery.owner.register(next)
+      facade.delivery.executor.request('chat', () => [{ id: next.frame.id, eligible: () => true }])
+      await expect.poll(() => live.mock.calls.length).toBe(1)
+      await facade.delivery.owner.join(facade.delivery.executor.admitted())
+    } finally {
+      await detach()
+    }
+  } finally {
+    release.resolve()
+    slot.sources.delete(source)
+    await first.catch(() => {})
+    await env.fixture.close()
+  }
+})
+
+test('peer disposal retains completion coverage through a held cursor save', async () => {
+  const groupID = crypto.randomUUID()
+  const context = createAsyncLocalOwnershipContext()
+  const group = await createRealGroup(1, groupID)
+  const local = group.members[0]
+  if (!local) throw new Error('Missing receiver')
+  const key = { groupID, incarnation: 1 }
+  const fixture = await createRegistryFixture({
+    mode: 'double',
+    groupID,
+    identity: local.identity,
+    setup: 'empty',
+    backgroundMaintenance: 'gated',
+    options: { resolveLedgerEntries: local.slot.resolve },
+    openedDeliveryContext: context,
+    ownershipContext: createAsyncLocalOwnershipContext(),
+  })
+  const options = fixture.environment.options ?? {}
+  await fixture.registry.seed(
+    await registryHandle({ mode: 'double', handle: local.handle, options }),
+    { packageUse: await fixture.packageUse() },
+  )
+  const sender = await registryHandle({
+    mode: 'double',
+    handle: group.committer.handle,
+    options: { ...options, resolveLedgerEntries: group.committer.slot.resolve },
+  })
+  const running = await startLeaseRotationPeer({
+    mode: 'double',
+    fixture,
+    key,
+    outbox: fixture.device.groups.ports(key).outbox,
+    openedDeliveryContext: context,
+  })
+  await running.owner.ready
+  const peer = running.owner.peer()
+  if (!peer) throw new Error('Missing peer')
+  const secret = await running.crypto.exportSecret({ label: APP_TOPIC_LABEL })
+  const topicID = protocolTopic({ ...secret, protocol: 'chat' })
+  const capability = entryCapability(fixture.device.groups)
+  if (!capability) throw new Error('Missing capability')
+  const entered = defer<void>()
+  const release = defer<void>()
+  const completionOutcome = defer<void>()
+  void completionOutcome.promise.catch(() => {})
+  let cursorRequest: object | undefined
+  const run = capability.run
+  capability.run = (request, prepare, work, effects) => {
+    const root = run(request, prepare, work, (stores, prepared, result) => {
+      const wrapped: GroupStores<MemoryTransaction> = {
+        ...stores,
+        incarnation(incarnation) {
+          const rows = stores.incarnation(incarnation)
+          return {
+            ...rows,
+            cursor: {
+              ...rows.cursor,
+              async save(topic, position) {
+                await rows.cursor.save(topic, position)
+                if (topic === topicID) {
+                  cursorRequest = request
+                  entered.resolve()
+                  await release.promise
+                }
+              },
+            },
+          }
+        },
+      }
+      return effects?.(wrapped, prepared, result) ?? Promise.resolve()
+    })
+    void root.then(
+      () => {
+        if (request === cursorRequest) completionOutcome.resolve()
+      },
+      (error: unknown) => {
+        if (request === cursorRequest) completionOutcome.reject(error)
+      },
+    )
+    return root
+  }
+  let teardown: Promise<void> | undefined
+  try {
+    const payload = await sender.encrypt({
+      plaintext: encodeEventFrame({ prc: 'posted', data: {} }),
+      aad: encodeAppAAD({ topicID, intent: 'log' }),
+    })
+    const published = await running.hub.publish({
+      topicID,
+      senderDID: group.committer.identity.id,
+      payload,
+      retain: 'log',
+    })
+    peer.retryAppDelivery(topicID)
+    await entered.promise
+    await peer.dispose()
+    let closed = false
+    teardown = peer.drained().then(() => {
+      closed = true
+    })
+    void teardown.catch(() => {})
+    await Promise.resolve()
+    expect(closed, 'held cursor save must retain peer completion ownership').toBe(false)
+    release.resolve()
+    await expect(
+      completionOutcome.promise,
+      'the admitted cursor-save root must commit without a coverage conflict',
+    ).resolves.toBeUndefined()
+    await expect(
+      teardown,
+      'disposal must not withdraw admitted completion coverage',
+    ).resolves.toBeUndefined()
+    expect(await capability.read(groupID, (reads) => reads.pendingFrames(1))).toEqual([])
+    expect(await fixture.device.groups.ports(key).cursor.load(topicID)).toBe(published.sequenceID)
+    await expect(peer.drained()).resolves.toBeUndefined()
+  } finally {
+    release.resolve()
+    capability.run = run
+    await teardown?.catch(() => {})
+    running.owner.dispose()
+    await running.owner.drained().catch(() => {})
+    await fixture.close()
+  }
+})
+
+test('peer teardown transfers failed finishing debt and closes before capability recovery', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const record = env.record('transferred-finish')
+  const laneModule = await import('../../rpc/lib/app-lane.js')
+  const hostModule = await import('../../rpc/lib/host-boundary.js')
+  const create = laneModule.createAppLane
+  const gate = defer<void>()
+  const entered = defer<void>()
+  const error = new Error('peer finishing projection unavailable')
+  const completed = vi.fn(async () => {
+    if (completed.mock.calls.length > 1) {
+      entered.resolve()
+      await gate.promise
+    }
+    throw error
+  })
+  const capture = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
+    const lane = create(params)
+    lane.acknowledgeOpened = completed
+    return lane
+  })
+  const boundaries: Array<ReturnType<typeof hostModule.createHostBoundary>> = []
+  const createBoundary = hostModule.createHostBoundary
+  const captureBoundary = vi.spyOn(hostModule, 'createHostBoundary').mockImplementation(() => {
+    const boundary = createBoundary()
+    vi.spyOn(boundary, 'close')
+    boundaries.push(boundary)
+    return boundary
+  })
+  const running = await startLeaseRotationPeer({
+    mode: 'double',
+    fixture: env.fixture,
+    key: env.key,
+    outbox: env.fixture.device.groups.ports(env.key).outbox,
+    openedDeliveryContext: env.context,
+  })
+  await running.owner.ready
+  await env.plant([record])
+  const peer = running.owner.peer()
+  if (!peer) throw new Error('Missing peer')
+  const access = await env.fixture.registry.access(env.key.groupID)
+  const facade = openedDeliveryBinding(access.pending)
+  if (!facade) throw new Error('Missing binding')
+  const reads = vi.spyOn(env.capability, 'read')
+  let teardown: Promise<void> | undefined
+  try {
+    await expect(peer.drainOpened()).rejects.toBe(error)
+    await entered.promise
+    await expect(peer.drainOpened()).rejects.toBe(error)
+    await peer.dispose()
+    await peer.dispose()
+    const settlement = boundaries[1]
+    if (!settlement) throw new Error('Missing settlement boundary')
+    teardown = peer.drained()
+    void teardown.catch(() => {})
+    expect(peer.drained()).toBe(teardown)
+    await Promise.resolve()
+    expect(
+      settlement.close,
+      'a protected finishing callback holds peer closure',
+    ).not.toHaveBeenCalled()
+    gate.resolve()
+    await expect(teardown).rejects.toBe(error)
+    await expect(peer.drained()).rejects.toBe(error)
+    expect(settlement.close).toHaveBeenCalledOnce()
+    const binding = coordinatorBinding(env.fixture.device.groups)
+    if (!binding) throw new Error('Missing coordinator')
+    expect(
+      registryDeliverySlot(binding, env.key).sources.size,
+      'transfer must detach the peer',
+    ).toBe(0)
+    expect(
+      facade.delivery.owner.finishDebt(record.frame.id)?.id,
+      'registry retains unfinished debt at peer closure',
+    ).toBe(record.frame.id)
+    reads.mockClear()
+    await vi.waitFor(() => {
+      expect(
+        completed,
+        'transferred debt must never retry the peer callback',
+      ).toHaveBeenCalledTimes(2)
+      expect(facade.delivery.owner.isSettled(record.frame.id)).toBe(true)
+    })
+    expect(
+      reads,
+      'registry debt finishes through the entry capability after close',
+    ).toHaveBeenCalled()
+    expect(completed, 'transferred debt must never retry the peer callback').toHaveBeenCalledTimes(
+      2,
+    )
+    expect(await env.pending()).toEqual([])
+    await expect(
+      peer.drainOpened(),
+      'a fresh sealed observation sees recovered health',
+    ).resolves.toBeUndefined()
+  } finally {
+    gate.resolve()
+    await teardown?.catch(() => {})
+    facade.delivery.owner.fail(new Error('witness ended'))
+    capture.mockRestore()
+    captureBoundary.mockRestore()
+    reads.mockRestore()
+    running.owner.dispose()
+    await running.owner.drained().catch((failure: unknown) => {
+      expect(failure).toBe(error)
+    })
+    await env.fixture.close()
+  }
+})
+
+test('a peer terminal drain uses the distinct healthy capability on a rebound pending facade', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const hostModule = await import('../../rpc/lib/host-boundary.js')
+  const wrap = hostModule.wrapPeerHost
+  let captured: GroupPeerParams<Record<string, GroupProtocolDefinition>> | undefined
+  const capture = vi.spyOn(hostModule, 'wrapPeerHost').mockImplementation((boundary, input) => {
+    captured = input as GroupPeerParams<Record<string, GroupProtocolDefinition>>
+    return wrap(boundary, input)
+  })
+  const delivered = vi.fn(async () => {})
+  const running = await startLeaseRotationPeer({
+    mode: 'double',
+    fixture: env.fixture,
+    key: env.key,
+    outbox: env.fixture.device.groups.ports(env.key).outbox,
+    openedDeliveryContext: env.context,
+    handler: delivered,
+  })
+  await running.owner.ready
+  const initialPeer = running.owner.peer()
+  if (!initialPeer || !captured) throw new Error('Missing peer construction')
+  await initialPeer.dispose()
+  await initialPeer.drained()
+  capture.mockRestore()
+  const peerParams = captured
+  const binding = coordinatorBinding(env.fixture.device.groups)
+  if (!binding || !peerParams.crypto.pending) throw new Error('Missing coordinator')
+  const initial = registryDeliveryForEntry({ binding, key: env.key, capability: env.capability })
+  initial.owner.fail(new Error('initial delivery generation retired'))
+  const stop = new AbortController()
+  const capabilityA = { ...env.capability, failureSignal: stop.signal }
+  const deliveryA = await replaceRegistryDeliveryForEntry({
+    binding,
+    key: env.key,
+    capability: capabilityA,
+    expected: initial,
+    context: env.context,
+  })
+  const old = openedDeliveryBinding(peerParams.crypto.pending)
+  if (!old) throw new Error('Missing A binding')
+  const readA = vi.spyOn(capabilityA, 'read')
+  const rootA = vi.spyOn(capabilityA, 'run')
+  stop.abort(new Error('A permanently unavailable'))
+  const capabilityB = { ...env.capability, failureSignal: new AbortController().signal }
+  const readB = vi.spyOn(capabilityB, 'read')
+  const rootB = vi.spyOn(capabilityB, 'run')
+  bindEntryCapability({
+    persistence: env.fixture.device.groups,
+    coordinatorBinding: binding,
+    capability: capabilityB,
+  })
+  const replacement = await replaceRegistryDeliveryForEntry({
+    binding,
+    key: env.key,
+    capability: capabilityB,
+    expected: deliveryA,
+    context: env.context,
+  })
+  const fresh = openedDeliveryBinding(peerParams.crypto.pending)
+  if (!fresh?.completion) throw new Error('Missing B completion')
+  expect(fresh).not.toBe(old)
+  expect(fresh.generation).toBe(replacement.generation)
+  expect(fresh.failureSignal).toBe(capabilityB.failureSignal)
+  expect(old.failureSignal?.aborted).toBe(true)
+  expect(old.delivery.owner.isFailed()).toBe(true)
+  readA.mockClear()
+  rootA.mockClear()
+  // Reused source callbacks keep their declared writer clock.
+  const clock = Reflect.get(peerParams.crypto, durableClockOf)
+  for (const callback of [peerParams.prepareBuild, peerParams.adopt])
+    if (callback !== undefined) bindDurableClock(clock, callback)
+  const peer = createGroupPeer({
+    ...peerParams,
+    hub: running.hub,
+    suspendControl: true,
+    completion: fresh.completion,
+  })
+  try {
+    const row = env.record('rebound-peer', 'chat', 4, 'B')
+    await capabilityB.run(
+      { groupID: env.key.groupID, mutationID: crypto.randomUUID() },
+      async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+      async (stores) => stores.incarnation(1).pending.put([row]),
+    )
+    await peer.drainOpened()
+    expect(delivered).toHaveBeenCalledOnce()
+    expect(readB).toHaveBeenCalled()
+    expect(rootB).toHaveBeenCalled()
+    expect(readA, 'rebound terminal drainage cannot read through A').not.toHaveBeenCalled()
+    expect(rootA, 'rebound terminal drainage cannot write through A').not.toHaveBeenCalled()
+    expect(fresh.delivery.owner.failure()).toBeNull()
+  } finally {
+    await peer.dispose()
+    await peer.drained()
+    readA.mockRestore()
+    rootA.mockRestore()
+    readB.mockRestore()
+    rootB.mockRestore()
+    running.owner.dispose()
+    await running.owner.drained()
+    await env.fixture.close()
+  }
+})
+
+test('an overlapping stored join retains its dispatcher until successful handoff registers its scope', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const record = env.record('first-session')
+  await env.plant([record])
+  const binding = coordinatorBinding(env.fixture.device.groups)
+  if (!binding) throw new Error('Missing coordinator')
+  const slot = registryDeliverySlot(binding, env.key)
+  const entered = defer<void>()
+  const releaseFirst = defer<void>()
+  const handoffEntered = defer<void>()
+  const releaseHandoff = defer<void>()
+  let handoffs = 0
+  const source = {
+    prepare: async () => ({ remaining: 0 }),
+    handoff: async () => {
+      if (++handoffs === 2) {
+        handoffEntered.resolve()
+        await releaseHandoff.promise
+      }
+    },
+    completed: async () => {},
+    deliver: async () => {},
+    canDeliver: () => false,
+  }
+  slot.sources.add(source)
+  const first = env.drain(async () => {
+    entered.resolve()
+    await releaseFirst.promise
+  })
+  void first.catch(() => {})
+  let second: Promise<void> | undefined
+  try {
+    await entered.promise
+    const cold = vi.fn(async () => {})
+    second = env.drain(cold)
+    void second.catch(() => {})
+    await handoffEntered.promise
+    const installer = slot.installDispatcher
+    releaseFirst.resolve()
+    await first
+    expect(
+      slot.installDispatcher,
+      'a pending handoff must retain the newly installed dispatcher',
+    ).toBe(installer)
+    expect(installer).toBeDefined()
+    const next = env.record('second-session')
+    await env.plant([next])
+    releaseHandoff.resolve()
+    await second
+    expect(cold).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ frame: next.frame }))
+    expect(slot.installDispatcher).toBeUndefined()
+  } finally {
+    releaseFirst.resolve()
+    releaseHandoff.resolve()
+    slot.sources.delete(source)
+    const delivery = registryDeliveryForEntry({ binding, capability: env.capability, key: env.key })
+    delivery.owner.fail(new Error('witness ended'))
+    await first.catch(() => {})
+    await second?.catch(() => {})
     await env.fixture.close()
   }
 })

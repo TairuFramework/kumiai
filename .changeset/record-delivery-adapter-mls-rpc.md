@@ -34,7 +34,8 @@ Require memory provider snapshots and callback-entry write versions to describe 
 
 Omit already withdrawn completion coverage during recapture, so disposal joins admitted handlers without an unbounded provider-read loop.
 
-Recapture coverage withdrawn during effect-free completion apply. Roll back transactional effects when the exact admitted source disposes, stop that attempt without drain failure, and retain pending work for delivery after reconstruction.
+Recapture coverage withdrawn during effect-free completion apply.
+A source disposal that rolls back an admitted completion stops that attempt without drain failure and retains pending work for reconstruction.
 
 Scope stopped-completion signals to their staged records and delivery generation. Preserve GroupStateConflictError and transactional rollback when an admitted live peer loses completion coverage without disposing.
 
@@ -48,3 +49,11 @@ During a stored delivery session, records that a live lane registered keep the l
 
 Read a durable receipt for every absent record, including records that complete between snapshot batches.
 Charge pending-list reads and every retry receipt read against the snapshot budget.
+
+For the 0.14 host migration, keep admitted completion coverage registered through disposal until protected roots settle.
+Transfer registry finishing debt before peer closure and recover through the captured entry capability without retrying detached peer callbacks.
+Release stored dispatchers after overlapping joins settle, including when a later join fails during handoff.
+
+Detect transactional self-disposal of captured live work independently of coverage lifetime.
+Its scoped stop rolls back callback effects and retains the saved row for later delivery.
+Already admitted restored plaintext keeps its completion authority.

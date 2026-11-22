@@ -88,8 +88,8 @@ export function requireOpenedDeliveryContext(
 
 /** A registry-bound pending facade hands admitted completion to its exact storage key. */
 export type OpenedDeliveryBinding = {
-  generation?: number
-  delivery?: { owner: RecordDeliveryOwner; executor: DeliveryExecutor }
+  generation: number
+  delivery: { owner: RecordDeliveryOwner; executor: DeliveryExecutor }
   completion?: HandlerCompletion<GroupTransaction>
   key: GroupKey
   failureSignal?: AbortSignal
@@ -111,15 +111,13 @@ export type OpenedDeliveryBinding = {
       owns?(record: PendingAppFrame): boolean
       /** Restored plaintext keeps the stored retry policy across source lifetimes. */
       restored?(record: PendingAppFrame): boolean
-      stalled?(record: PendingAppFrame, error: unknown): void
-      resumed?(record: PendingAppFrame): void
       /** Withdraw fallback admission independently of in-flight completion tracking. */
       canDeliver?(): boolean
     } & (
       | { handler: OpenedAppHandler<GroupTransaction>; deliver?: never }
       | { handler?: never; deliver(record: PendingAppFrame): Promise<void> }
     ),
-  ): () => void
+  ): () => void | Promise<void>
 }
 const bindings = new WeakMap<PendingAppFrames, OpenedDeliveryBinding>()
 export function bindOpenedDelivery(

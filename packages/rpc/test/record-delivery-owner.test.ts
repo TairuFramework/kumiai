@@ -704,3 +704,26 @@ test('waiting for a handler clears stale health but resumes its notice only at s
   await joining
   expect(events.map((event) => event.change)).toEqual(['stalled', 'resumed', 'settled'])
 })
+
+test.each([undefined, null, new Error('dispatch unavailable')])(
+  'fresh joins of one sealed terminal scope recover from arbitrary failure: %s',
+  async (error) => {
+    const owner = createRecordDeliveryOwner(key)
+    owner.register(record())
+    const scope = owner.scope(['one'], ['chat'])
+    owner.seal(scope)
+    let pending = true
+    const before = owner.join(scope).finally(() => {
+      pending = false
+    })
+    void before.catch(() => {})
+    await Promise.resolve()
+    expect(pending).toBe(true)
+    owner.attemptFailed(dispatch(owner), error, 100)
+    await expect(before).rejects.toBe(error)
+    await expect(owner.join(scope)).rejects.toBe(error)
+    owner.removeCommitted({ key, ids: ['one'], writeVersion: 2, reason: 'removed' })
+    await expect(owner.join(scope)).resolves.toBeUndefined()
+    expect(() => owner.include(scope, ['later'])).toThrow('Delivery scope sealed')
+  },
+)

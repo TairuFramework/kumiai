@@ -11,7 +11,9 @@ import {
 import { createDeliveryExecutor, createFinishChanges } from '../../src/record-delivery-executor.js'
 import { createRecordDeliveryOwner } from '../../src/record-delivery-owner.js'
 
-export function createDeliveryBinding(params: OpenedDeliveryBinding): OpenedDeliveryBinding {
+export function createDeliveryBinding(
+  params: Omit<OpenedDeliveryBinding, 'generation' | 'delivery'>,
+): OpenedDeliveryBinding {
   const key = Object.freeze({ ...params.key })
   const owner = createRecordDeliveryOwner(key)
   const sources = new Set<Parameters<OpenedDeliveryBinding['attach']>[1]>()
@@ -110,7 +112,7 @@ export function createDeliveryBinding(params: OpenedDeliveryBinding): OpenedDeli
           unsubscribe()
           source.revoke?.()
           changes.changed()
-          detach()
+          return detach()
         }
       } catch (error) {
         sources.delete(source)

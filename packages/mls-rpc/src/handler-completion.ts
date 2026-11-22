@@ -289,24 +289,15 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
     const rows = stores.incarnation(key.incarnation)
     const invoked = handle !== undefined && staged.records.length > 0
     if (invoked) await handle(stores.tx, copyStoredValue(staged.records))
+    const ids = staged.records.map((record) => record.frame.id)
     const check = () => {
       if (!invoked) return requireCurrent(captures, sentinels)
-      // Effects must roll back; the exact admitted source can stop its own disposed attempt.
+      // Transactional self-stop is independent of admitted coverage registration lifetime.
+      if (captures.length !== 0 && registryDeliverySourceStopped(delivery, ids))
+        throw new DeliveryAttemptStopped({ key, ids, generation: delivery.generation })
       for (const captured of captures)
-        if (!current(captured)) {
-          if (
-            registryDeliverySourceStopped(
-              delivery,
-              staged.records.map((record) => record.frame.id),
-            )
-          )
-            throw new DeliveryAttemptStopped({
-              key,
-              ids: staged.records.map((record) => record.frame.id),
-              generation: delivery.generation,
-            })
+        if (!current(captured))
           throw new GroupStateConflictError('Coverage changed during completion effects')
-        }
     }
     check()
     for (const captured of captures) {

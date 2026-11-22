@@ -386,14 +386,7 @@ test.each([...new Set(sites.map((site) => site.file))])(
   },
 )
 
-test.each([
-  { file: 'app-lane.ts', dispatchInitialMs: 1000, dispatchMaxMs: 60_000 },
-  {
-    file: '../../mls-rpc/src/record-delivery-adapter.ts',
-    dispatchInitialMs: 100,
-    dispatchMaxMs: 15_000,
-  },
-])(
+test.each([{ file: 'app-lane.ts', dispatchInitialMs: 1000, dispatchMaxMs: 60_000 }])(
   'live executor configuration pins dispatch and finishing literals in $file',
   ({ file, dispatchInitialMs, dispatchMaxMs }) => {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')

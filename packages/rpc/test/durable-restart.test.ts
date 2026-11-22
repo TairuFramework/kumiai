@@ -44,6 +44,7 @@ describe('durable pending restoration', () => {
         rows.delete(id)
       },
     }
+    const crashFailure = new Error('Host delivery unavailable before crash')
     const firstSeen: Array<string> = []
     const first = makeMLSPeer(hub, 'bob', recoverySecret, {
       members: ['alice', 'bob'],
@@ -53,7 +54,7 @@ describe('durable pending restoration', () => {
       openedDeliveryContext: {
         get: () => undefined,
         run: () => {
-          throw new Error('Host delivery unavailable before crash')
+          throw crashFailure
         },
       },
       handlers: {
@@ -112,7 +113,7 @@ describe('durable pending restoration', () => {
         expect((await first.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }]),
       )
       await first.peer.dispose()
-      await first.peer.drained()
+      await expect(first.peer.drained()).rejects.toBe(crashFailure)
       const terminal = await first.control.load()
       expect(terminal.applied).toMatchObject([{ epoch: 1, removed: true }])
       expect([...rows.values()]).toEqual([opened])
@@ -173,7 +174,7 @@ describe('durable pending restoration', () => {
       await second?.peer.dispose()
       await second?.peer.drained()
       await first.peer.dispose()
-      await first.peer.drained()
+      await expect(first.peer.drained()).rejects.toBe(crashFailure)
       vi.restoreAllMocks()
     }
   })

@@ -220,8 +220,11 @@ async function setup(
     seal,
     async close() {
       await peer.dispose()
-      await peer.drained()
-      await group.close()
+      try {
+        await peer.drained()
+      } finally {
+        await group.close()
+      }
     },
   }
 }
@@ -1606,6 +1609,7 @@ for (const mode of ['real-mls', 'double'] as const)
     })
 
     test('queued transactional A failures cannot roll back transactional B', async () => {
+      const failure = new Error('A always rejects')
       const callbacks: Array<string> = []
       const transactions = new Map<MemoryTransaction, Array<string>>()
       const s = await setup(
@@ -1618,7 +1622,7 @@ for (const mode of ['real-mls', 'double'] as const)
             transaction.push(frame.protocol)
             transactions.set(tx, transaction)
             await writeSideRow(tx, frame.protocol, new Uint8Array([7]))
-            if (frame.protocol === 'A') throw new Error('A always rejects')
+            if (frame.protocol === 'A') throw failure
           },
         },
         ['A', 'B'],
@@ -1667,7 +1671,7 @@ for (const mode of ['real-mls', 'double'] as const)
         for (const protocols of transactions.values()) expect(new Set(protocols).size).toBe(1)
       } finally {
         release.resolve()
-        await s.close()
+        await expect(s.close()).rejects.toBe(failure)
       }
     })
 

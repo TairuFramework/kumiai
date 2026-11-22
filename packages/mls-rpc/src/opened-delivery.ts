@@ -22,6 +22,7 @@ import type {
 } from './persistence-types.js'
 import {
   createRegistryOpenedBinding,
+  holdRegistryStoredDispatcher,
   joinRegistryStoredDelivery,
   registerRegistryOpenedFacade,
   registryDeliveryForEntry,
@@ -138,41 +139,46 @@ export async function joinStoredOpened<TTx extends GroupTransaction>(params: {
   bindContext(deliveryState(binding, key), context)
   const completion = handlerCompletionForEntry({ binding, capability, key })
   const slot = registryDeliverySlot(binding, key)
-  slot.installDispatcher = (delivery, nextCapability) => {
-    const nextCompletion = handlerCompletionForGeneration({
-      capability: nextCapability as EntryCapability<TTx>,
-      binding,
-      key,
-      delivery,
-    })
-    const nextSupplied =
-      params.openedHandler?.({
-        key: { ...key },
-        completion: nextCompletion,
-        openedDeliveryContext: context,
-      }) ?? (typeof params.deliver === 'function' ? params.deliver : undefined)
-    if (nextSupplied !== undefined) {
-      const nextHandler = normaliseOpenedAppHandler({
-        deliver: nextSupplied,
-        completion: nextCompletion,
+  const releaseDispatcher = holdRegistryStoredDispatcher(delivery)
+  try {
+    slot.installDispatcher = (delivery, nextCapability) => {
+      const nextCompletion = handlerCompletionForGeneration({
+        capability: nextCapability as EntryCapability<TTx>,
+        binding,
+        key,
+        delivery,
+      })
+      const nextSupplied =
+        params.openedHandler?.({
+          key: { ...key },
+          completion: nextCompletion,
+          openedDeliveryContext: context,
+        }) ?? (typeof params.deliver === 'function' ? params.deliver : undefined)
+      if (nextSupplied !== undefined) {
+        const nextHandler = normaliseOpenedAppHandler({
+          deliver: nextSupplied,
+          completion: nextCompletion,
+          openedDeliveryContext: context,
+        })
+        delivery.setDispatcher((record) => nextHandler.deliver(record), true)
+      }
+    }
+    const supplied =
+      params.openedHandler?.({ key, completion, openedDeliveryContext: context }) ?? params.deliver
+    if (supplied !== undefined) {
+      const handler = normaliseOpenedAppHandler({
+        deliver: supplied,
+        completion,
         openedDeliveryContext: context,
       })
-      delivery.setDispatcher((record) => nextHandler.deliver(record), true)
+      delivery.setDispatcher((record) => handler.deliver(record), true)
     }
+    delivery.activate()
+    await handoffStoredOpened(binding, key)
+    return joinRegistryStoredDelivery(delivery)
+  } finally {
+    releaseDispatcher()
   }
-  const supplied =
-    params.openedHandler?.({ key, completion, openedDeliveryContext: context }) ?? params.deliver
-  if (supplied !== undefined) {
-    const handler = normaliseOpenedAppHandler({
-      deliver: supplied,
-      completion,
-      openedDeliveryContext: context,
-    })
-    delivery.setDispatcher((record) => handler.deliver(record), true)
-  }
-  delivery.activate()
-  await handoffStoredOpened(binding, key)
-  return joinRegistryStoredDelivery(delivery)
 }
 
 const registryIngress = new WeakMap<object, Map<string, RetainedIngress>>()

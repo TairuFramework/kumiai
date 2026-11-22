@@ -102,6 +102,7 @@ type Slot = {
 type Attachment = {
   projection: DeliveryProjection
   active: boolean
+  retained: boolean
   unsubscribe(): void
   unbind(): void
   started: Set<Promise<unknown>>
@@ -117,7 +118,8 @@ type Service = {
   adapter: DeliveryAdapter
   started: Set<Promise<unknown>>
   projections: Set<Attachment>
-  detachBindings: Set<() => void>
+  detachBindings: Set<() => Promise<void>>
+  holdDispatcher(): () => void
   requestStored(): Promise<void>
   storedRecords: Set<string>
   inheritedLiveRecords: Set<string>
@@ -135,6 +137,9 @@ export function registryDeliverySourceStopped(
 ): boolean {
   const sources = serviceOf(delivery).dispatchSources
   return ids.length > 0 && ids.every((id) => sources.get(id)?.canDeliver?.() === false)
+}
+export function holdRegistryStoredDispatcher(delivery: RegistryDelivery): () => void {
+  return serviceOf(delivery).holdDispatcher()
 }
 export function joinRegistryStoredDelivery(delivery: RegistryDelivery): Promise<void> {
   return serviceOf(delivery).requestStored()
@@ -566,6 +571,7 @@ function construct<TTx extends GroupTransaction>(
   }
   let storedSessionRequested = false
   let storedJoins = 0
+  let storedHandoffs = 0
   const protocols = new Set<string>()
   const inventories = new Set<ReturnType<RecordDeliveryOwner['scope']>>()
   const waiting = new Map<string, { delay: number; reported: boolean; availableDelay?: number }>()
@@ -906,7 +912,7 @@ function construct<TTx extends GroupTransaction>(
           const captures = capture().map(({ a, coverage }) => ({
             attachment: a,
             coverage,
-            current: (c: AppCompletionCoverage) => a.active && a.projection.coverage.current(c),
+            current: (c: AppCompletionCoverage) => a.retained && a.projection.coverage.current(c),
           }))
           for (const { attachment, coverage } of captures)
             if (coverage.prefix.some((member) => sameFrame(member.frame, debt.record.frame)))
@@ -1064,7 +1070,6 @@ function construct<TTx extends GroupTransaction>(
       dispatcherCompletes = completes
       // A stored dispatcher is usable before handoff joins an already admitted live body.
       storedPolicy = true
-      storedSessionRequested = false
       waiting.clear()
       worker.retryNow()
     },
@@ -1075,6 +1080,7 @@ function construct<TTx extends GroupTransaction>(
       const a: Attachment = {
         projection,
         active: true,
+        retained: true,
         unsubscribe: () => {},
         unbind: () => {},
         started: new Set(),
@@ -1111,13 +1117,13 @@ function construct<TTx extends GroupTransaction>(
           completionForEntry({ binding, capability, key, delivery }),
           {
             capture: (ids) => {
-              if (!a.active) return []
+              if (!projections.has(a)) return []
               const captured = projection.coverage.capture(ids)
               for (const coverage of captured)
                 for (const member of coverage.prefix) owe(member.frame.id, a)
               return captured
             },
-            current: (coverage) => a.active && projection.coverage.current(coverage),
+            current: (coverage) => a.retained && projection.coverage.current(coverage),
             committed: (ids, coverage) => {
               if (a.active) {
                 consumedBy(a, coverage)
@@ -1175,8 +1181,6 @@ function construct<TTx extends GroupTransaction>(
       owners.delete(a)
       if (owners.size === 0) owedAcknowledgements.delete(id)
     }
-    a.unbind()
-    finishChanges.changed()
     let failure: { error: unknown } | null = null
     try {
       a.unsubscribe()
@@ -1188,13 +1192,18 @@ function construct<TTx extends GroupTransaction>(
     } catch (error) {
       failure ??= { error }
     }
+    finishChanges.changed()
     void (async () => {
-      await join(a.started)
+      // An admitted source completion can still own a captured cursor write.
       try {
         await a.projection.joinStarted()
       } catch (error) {
         failure ??= { error }
       }
+      await join(a.started)
+      a.retained = false
+      a.unbind()
+      finishChanges.changed()
       if (failure !== null) throw failure.error
     })().then(done.resolve, done.reject)
     return done.promise
@@ -1204,6 +1213,7 @@ function construct<TTx extends GroupTransaction>(
       !storedSessionRequested ||
       owner.isFailed() ||
       storedJoins !== 0 ||
+      storedHandoffs !== 0 ||
       inventories.size !== 0 ||
       [...protocols].some((protocol) => owner.activeIDs(protocol).length !== 0)
     )
@@ -1242,6 +1252,16 @@ function construct<TTx extends GroupTransaction>(
     started,
     projections,
     detachBindings: new Set(),
+    holdDispatcher() {
+      storedHandoffs++
+      let held = true
+      return () => {
+        if (!held) return
+        held = false
+        storedHandoffs--
+        releaseStoredDispatcher()
+      }
+    },
     requestStored() {
       assertRegistryDelivery(delivery)
       storedPolicy = true
@@ -1367,15 +1387,16 @@ export function createRegistryOpenedBinding<TTx extends GroupTransaction>(params
         throw error
       }
       delivery.executor.retryNow()
-      let attached = true
-      const detach = () => {
-        if (attached) {
-          attached = false
+      let detached: Promise<void> | undefined
+      const detach = (): Promise<void> => {
+        if (detached === undefined) {
           s.detachBindings.delete(detach)
           s.slot.sources.delete(source)
-          void detachProjection().catch(() => {})
+          detached = detachProjection()
+          void detached.catch(() => {})
           delivery.executor.retryNow()
         }
+        return detached
       }
       s.detachBindings.add(detach)
       return detach

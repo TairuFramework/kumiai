@@ -1354,3 +1354,214 @@ test('r3 switching to stored retry policy shortens discovery backoff without byp
     await f.executor.joinOwnership(f.executor.admitted())
   }
 })
+
+test.each([false, true])(
+  'admission shutdown preserves health and joins only protected work: %s',
+  async (protectedRoot) => {
+    const f = fixture()
+    const error = new Error('persistent dispatch failure')
+    const gate = defer<void>()
+    const entered = defer<void>()
+    vi.mocked(f.adapter.deliver).mockImplementation(async () => {
+      if (protectedRoot) {
+        entered.resolve()
+        await gate.promise
+      }
+      throw error
+    })
+    const fail = vi.spyOn(f.owner, 'fail')
+    try {
+      f.request()
+      if (protectedRoot) await entered.promise
+      else await f.executor.joinTurn('chat')
+      f.executor.stopAdmission()
+      const scope = f.executor.admitted()
+      let joined = false
+      const ownership = f.executor.joinOwnership(scope).then(() => {
+        joined = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(joined, 'a started protected root must keep shutdown pending').toBe(!protectedRoot)
+      gate.resolve()
+      await ownership
+      expect(fail, 'shutdown must preserve the owner lifetime').not.toHaveBeenCalled()
+      expect(f.owner.isFailed()).toBe(false)
+      expect(f.owner.failure()?.error, 'shutdown must retain dispatch health').toBe(error)
+      await expect(f.owner.join(scope)).rejects.toBe(error)
+      const detached = vi.fn(async () => {})
+      await f.executor.transfer(scope, detached)
+      expect(detached).toHaveBeenCalledOnce()
+      f.request()
+      f.executor.retryNow()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(
+        f.adapter.deliver,
+        'shutdown must prevent every subsequent retry',
+      ).toHaveBeenCalledTimes(1)
+      expect(f.rows.has('one')).toBe(true)
+    } finally {
+      gate.resolve()
+      f.failure.abort(new Error('witness ended'))
+    }
+  },
+)
+
+test('terminal scope covers dormant untasked and withdrawn rows while admitted scope excludes them', async () => {
+  const live = record('one')
+  const withdrawn = record('withdrawn')
+  const dormant = record('dormant', 'untasked')
+  const f = fixture([live, withdrawn, dormant])
+  f.owner.register(withdrawn)
+  f.owner.register(dormant)
+  const snapshot = vi.spyOn(f.owner, 'snapshot')
+  const gate = defer<void>()
+  const deliver = vi.mocked(f.adapter.deliver)
+  const original = deliver.getMockImplementation()
+  if (!original) throw new Error('Missing dispatch implementation')
+  deliver.mockImplementation(async (entry) => {
+    await gate.promise
+    await original(entry)
+  })
+  try {
+    f.request('chat', () => false)
+    await f.executor.joinTurn('chat')
+    f.executor.request('chat', () => [{ id: live.frame.id, eligible: () => true }])
+    await until(() => deliver.mock.calls.length === 1)
+    const admitted = f.executor.admitted()
+    const terminal = f.executor.terminalDrain()
+    expect(snapshot, 'terminal collection must use metadata queries').not.toHaveBeenCalled()
+    let drained = false
+    const draining = f.owner.join(terminal).then(() => {
+      drained = true
+    })
+    void draining.catch(() => {})
+    let admittedSettled = false
+    const joining = f.owner.join(admitted).then(() => {
+      admittedSettled = true
+    })
+    void joining.catch(() => {})
+    gate.resolve()
+    await vi.waitFor(() =>
+      expect(admittedSettled, 'admitted scope excludes dormant rows').toBe(true),
+    )
+    await joining
+    expect(drained, 'both dormant rows belong to terminal drain').toBe(false)
+    f.owner.removeCommitted({ key, ids: [withdrawn.frame.id], writeVersion: 2, reason: 'removed' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(drained, 'untasked dormant row still belongs to terminal drain').toBe(false)
+    f.owner.completionCommitted({ key, ids: [dormant.frame.id], writeVersion: 3 }, [])
+    await draining
+    expect(drained).toBe(true)
+    expect(deliver).toHaveBeenCalledTimes(1)
+  } finally {
+    gate.resolve()
+    f.failure.abort(new Error('witness ended'))
+  }
+})
+
+test('registry transfer detaches peer callbacks while finish debt remains retryable', async () => {
+  const f = fixture()
+  const error = new Error('cursor unavailable')
+  vi.mocked(f.adapter.finish).mockRejectedValue(error)
+  f.request()
+  await until(() => f.owner.failure()?.error === error)
+  const scope = f.executor.admitted()
+  const detached = vi.fn(async () => {})
+  const transferring = f.executor.transfer(scope, detached)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(
+    detached,
+    'transfer must withdraw callbacks without awaiting retry lifetime',
+  ).toHaveBeenCalledOnce()
+  await transferring
+  expect(f.owner.finishDebt('one')?.id).toBe('one')
+  expect(f.owner.isFailed()).toBe(false)
+  vi.mocked(f.adapter.finish).mockResolvedValue({ kind: 'settled' })
+  await vi.advanceTimersByTimeAsync(100)
+  await f.owner.join(scope)
+})
+
+test.each([false, true])(
+  'admission shutdown preserves finishing debt across a protected root: %s',
+  async (protectedRoot) => {
+    const f = fixture()
+    const error = new Error('finish unavailable')
+    const entered = defer<void>()
+    const gate = defer<void>()
+    const finish = vi.mocked(f.adapter.finish).mockImplementation(async () => {
+      if (protectedRoot && finish.mock.calls.length === 2) {
+        entered.resolve()
+        await gate.promise
+      }
+      throw error
+    })
+    try {
+      f.request()
+      await until(() => f.owner.failure()?.error === error)
+      if (protectedRoot) {
+        await vi.advanceTimersByTimeAsync(100)
+        await entered.promise
+      }
+      f.executor.stopAdmission()
+      const scope = f.executor.admitted()
+      const before = f.owner.finishDebt('one')
+      expect(before?.id).toBe('one')
+      let joined = false
+      const joining = f.executor.joinOwnership(scope).then(() => {
+        joined = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(joined, 'only a started protected finish call can hold shutdown').toBe(!protectedRoot)
+      expect(f.owner.failure()?.error).toBe(error)
+      gate.resolve()
+      await joining
+      expect(f.owner.finishDebt('one')).toEqual(before)
+      expect(f.owner.isFailed()).toBe(false)
+      await expect(f.owner.join(scope)).rejects.toBe(error)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(finish).toHaveBeenCalledTimes(protectedRoot ? 2 : 1)
+      expect(f.adapter.deliver).toHaveBeenCalledOnce()
+    } finally {
+      gate.resolve()
+      f.failure.abort(new Error('witness ended'))
+    }
+  },
+)
+
+test('a never-settling protected finish keeps ownership and transfer pending while health rejects', async () => {
+  const f = fixture()
+  const error = new Error('finish failed before the protected root')
+  const never = new Promise<FinishResult>(() => {})
+  const finish = vi
+    .mocked(f.adapter.finish)
+    .mockRejectedValueOnce(error)
+    .mockImplementation(() => never)
+  try {
+    f.request()
+    await until(() => f.owner.failure()?.error === error)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(finish).toHaveBeenCalledTimes(2)
+    const scope = f.executor.admitted()
+    f.executor.stopAdmission()
+    await expect(f.owner.join(scope)).rejects.toBe(error)
+    const detached = vi.fn(async () => {})
+    let settled = false
+    void Promise.all([f.executor.joinOwnership(scope), f.executor.transfer(scope, detached)]).then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(settled, 'terminal health cannot release a never-settling protected call').toBe(false)
+    expect(detached).not.toHaveBeenCalled()
+    expect(f.owner.isFailed()).toBe(false)
+    expect(f.owner.finishDebt('one')?.id).toBe('one')
+    expect(vi.getTimerCount(), 'shutdown must leave no retry or polling timer').toBe(0)
+    await expect(f.owner.join(scope)).rejects.toBe(error)
+  } finally {
+    f.failure.abort(new Error('witness ended'))
+  }
+})

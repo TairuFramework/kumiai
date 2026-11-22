@@ -481,82 +481,86 @@ describe('durable app lane hygiene', () => {
   })
 })
 
-test('r1 drained cleanup: rejecting idle still releases, detaches and closes settlement', async () => {
-  const failure = new Error('dispose-time coverage save failed')
-  const pending = pendingStore()
-  const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob', pending })
-  if (crypto.pending === undefined) throw new Error('Missing pending store')
-  const sources = new Set<Parameters<OpenedDeliveryBinding['attach']>[1]>()
-  const detached = vi.fn()
-  bindOpenedDelivery(
-    crypto.pending,
-    createDeliveryBinding({
-      key: { groupID: 'memory-group', incarnation: 1 },
-      list: async () => [],
-      complete: async () => {},
-      claim: async (_record, invoke) => {
-        await invoke()
-        return true
-      },
-      attach: (_context, source) => {
-        sources.add(source)
-        return () => {
-          detached()
-          sources.delete(source)
-        }
-      },
-    }),
-  )
-  const boundaries: Array<ReturnType<typeof hostBoundaryModule.createHostBoundary>> = []
-  const createBoundary = hostBoundaryModule.createHostBoundary
-  const boundaryFactory = vi
-    .spyOn(hostBoundaryModule, 'createHostBoundary')
-    .mockImplementation(() => {
-      const boundary = createBoundary()
-      vi.spyOn(boundary, 'close')
-      boundaries.push(boundary)
-      return boundary
+test.each([undefined, null, new Error('dispose-time coverage save failed')])(
+  'r1 drained cleanup: rejecting idle still releases, detaches and closes settlement: %s',
+  async (failure) => {
+    const pending = pendingStore()
+    const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob', pending })
+    if (crypto.pending === undefined) throw new Error('Missing pending store')
+    const sources = new Set<Parameters<OpenedDeliveryBinding['attach']>[1]>()
+    const detached = vi.fn()
+    bindOpenedDelivery(
+      crypto.pending,
+      createDeliveryBinding({
+        key: { groupID: 'memory-group', incarnation: 1 },
+        list: async () => [],
+        complete: async () => {},
+        claim: async (_record, invoke) => {
+          await invoke()
+          return true
+        },
+        attach: (_context, source) => {
+          sources.add(source)
+          return () => {
+            detached()
+            sources.delete(source)
+          }
+        },
+      }),
+    )
+    const boundaries: Array<ReturnType<typeof hostBoundaryModule.createHostBoundary>> = []
+    const createBoundary = hostBoundaryModule.createHostBoundary
+    const boundaryFactory = vi
+      .spyOn(hostBoundaryModule, 'createHostBoundary')
+      .mockImplementation(() => {
+        const boundary = createBoundary()
+        vi.spyOn(boundary, 'close')
+        boundaries.push(boundary)
+        return boundary
+      })
+    let lane: ReturnType<typeof createAppLane> | undefined
+    const create = appLaneModule.createAppLane
+    const factory = vi.spyOn(appLaneModule, 'createAppLane').mockImplementation((params) => {
+      lane = create(params)
+      return lane
     })
-  let lane: ReturnType<typeof createAppLane> | undefined
-  const create = appLaneModule.createAppLane
-  const factory = vi.spyOn(appLaneModule, 'createAppLane').mockImplementation((params) => {
-    lane = create(params)
-    return lane
-  })
-  const member = makeMLSPeer(new DurableFakeHub(), 'bob', new Uint8Array(32).fill(21), {
-    crypto,
-    handlers: { 'chat/posted': async () => {} },
-  })
-  try {
-    await member.peer.replay()
-    if (lane === undefined) throw new Error('Missing lane')
-    expect(sources.size).toBe(1)
-    const completed = vi.spyOn(lane, 'acknowledgeOpened')
-    const released = vi.spyOn(lane, 'releaseOpened')
-    const idle = vi
-      .spyOn(lane, 'idle')
-      .mockRejectedValue(new Error('cleanup idle also failed'))
-      .mockRejectedValueOnce(failure)
-    await member.peer.dispose()
-    await expect(member.peer.drained()).rejects.toBe(failure)
-    expect(released).toHaveBeenCalledTimes(1)
-    expect(detached).toHaveBeenCalledTimes(1)
-    const settlement = boundaries[1]
-    if (settlement === undefined) throw new Error('Missing settlement boundary')
-    expect(settlement.close).toHaveBeenCalledTimes(1)
-    expect(() => settlement.wrap(pending).list()).toThrow('Host boundary is closed')
-    // A later storage completion enumerates attached sources; the disposed peer is gone.
-    await Promise.all([...sources].map((source) => source.completed('completed-after-drain')))
-    expect(completed).not.toHaveBeenCalled()
-    idle.mockRestore()
-  } finally {
-    vi.restoreAllMocks()
-    await member.peer.dispose()
-    await member.peer.drained()
-    factory.mockRestore()
-    boundaryFactory.mockRestore()
-  }
-})
+    const member = makeMLSPeer(new DurableFakeHub(), 'bob', new Uint8Array(32).fill(21), {
+      crypto,
+      handlers: { 'chat/posted': async () => {} },
+    })
+    try {
+      await member.peer.replay()
+      if (lane === undefined) throw new Error('Missing lane')
+      expect(sources.size).toBe(1)
+      const completed = vi.spyOn(lane, 'acknowledgeOpened')
+      const released = vi.spyOn(lane, 'releaseOpened')
+      const idle = vi
+        .spyOn(lane, 'idle')
+        .mockRejectedValue(new Error('cleanup idle also failed'))
+        .mockRejectedValueOnce(failure)
+      await member.peer.dispose()
+      await expect(member.peer.drained()).rejects.toBe(failure)
+      await expect(member.peer.drained()).rejects.toBe(failure)
+      await member.peer.dispose()
+      expect(released).toHaveBeenCalledTimes(1)
+      expect(detached).toHaveBeenCalledTimes(1)
+      const settlement = boundaries[1]
+      if (settlement === undefined) throw new Error('Missing settlement boundary')
+      expect(settlement.close).toHaveBeenCalledTimes(1)
+      expect(() => settlement.wrap(pending).list()).toThrow('Host boundary is closed')
+      // A later storage completion enumerates attached sources; the disposed peer is gone.
+      await Promise.all([...sources].map((source) => source.completed('completed-after-drain')))
+      expect(completed).not.toHaveBeenCalled()
+      idle.mockRestore()
+    } finally {
+      vi.restoreAllMocks()
+      await member.peer.dispose()
+      await expect(member.peer.drained()).rejects.toBe(failure)
+      factory.mockRestore()
+      boundaryFactory.mockRestore()
+    }
+  },
+)
 
 test('task4 standalone durable lanes expose one owner and executor', async () => {
   const hub = new DurableFakeHub()
@@ -864,5 +868,204 @@ test('disposed lane idle and terminal drain retain a foreign-scope stopped-body 
     release.resolve()
     lane.dispose()
     lane.releaseOpened()
+  }
+})
+
+test('local teardown retains the first health failure while an admitted finishing root is held', async () => {
+  const pending = pendingStore()
+  const hub = new DurableFakeHub()
+  const gate = defer<void>()
+  const entered = defer<void>()
+  const error = new Error('local finish unavailable')
+  const createAdapter = localAdapterModule.createLocalDeliveryAdapter
+  let attempts = 0
+  const factory = vi
+    .spyOn(localAdapterModule, 'createLocalDeliveryAdapter')
+    .mockImplementation((params) =>
+      createAdapter({
+        ...params,
+        finish: async (debt) => {
+          attempts++
+          if (attempts === 1) throw error
+          entered.resolve()
+          await gate.promise
+          return params.finish(debt)
+        },
+      }),
+    )
+  let lane: ReturnType<typeof createAppLane> | undefined
+  const create = appLaneModule.createAppLane
+  const lanes = vi.spyOn(appLaneModule, 'createAppLane').mockImplementation((params) => {
+    lane = create(params)
+    return lane
+  })
+  const createBoundary = hostBoundaryModule.createHostBoundary
+  const boundaries: Array<ReturnType<typeof createBoundary>> = []
+  const boundaryFactory = vi
+    .spyOn(hostBoundaryModule, 'createHostBoundary')
+    .mockImplementation(() => {
+      const boundary = createBoundary()
+      vi.spyOn(boundary, 'close')
+      boundaries.push(boundary)
+      return boundary
+    })
+  const member = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(41), {
+    crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+    handlers: { 'chat/posted': async () => {} },
+  })
+  let teardown: Promise<void> | undefined
+  try {
+    await member.peer.replay()
+    const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+      aad,
+    })
+    await hub.publish({ topicID, senderDID: 'alice', payload, retain: 'log' })
+    member.peer.retryAppDelivery(topicID)
+    await entered.promise
+    if (!lane) throw new Error('Missing lane')
+    await expect(member.peer.drainOpened()).rejects.toBe(error)
+    const released = vi.spyOn(lane, 'releaseOpened')
+    await member.peer.dispose()
+    await member.peer.dispose()
+    const settlement = boundaries[1]
+    if (!settlement) throw new Error('Missing settlement boundary')
+    let settled = false
+    teardown = member.peer.drained()
+    const repeated = member.peer.drained()
+    expect(repeated).toBe(teardown)
+    void teardown.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      },
+    )
+    let observations = 0
+    await vi.waitFor(
+      () => {
+        expect(settled, 'health rejection cannot release an unresolved protected root').toBe(false)
+        expect(
+          settlement.close,
+          'the peer facade stays open until finishing ownership settles',
+        ).not.toHaveBeenCalled()
+        expect(++observations).toBeGreaterThanOrEqual(3)
+      },
+      { interval: 5 },
+    )
+    gate.resolve()
+    await expect(teardown).rejects.toBe(error)
+    await expect(repeated).rejects.toBe(error)
+    await expect(member.peer.drained()).rejects.toBe(error)
+    expect(released).toHaveBeenCalledOnce()
+    expect(settlement.close).toHaveBeenCalledOnce()
+    expect(attempts, 'local shutdown admits no finish retry').toBe(2)
+    expect(pending.rows.size).toBe(0)
+    await expect(
+      member.peer.drainOpened(),
+      'a sealed local observation must rejoin recovered health after facade closure',
+    ).resolves.toBeUndefined()
+  } finally {
+    gate.resolve()
+    await member.peer.dispose()
+    await teardown?.catch(() => {})
+    factory.mockRestore()
+    lanes.mockRestore()
+    boundaryFactory.mockRestore()
+  }
+})
+
+test('terminal drain seals only after outstanding opens register their saved records', async () => {
+  const hub = new DurableFakeHub()
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'bob',
+    onReceiveEnded() {},
+  })
+  const pending = pendingStore()
+  const saving = defer<void>()
+  const save = defer<void>()
+  const handling = defer<void>()
+  const handle = defer<void>()
+  const persist = pending.persistOpened
+  pending.persistOpened = async (state, record) => {
+    saving.resolve()
+    await save.promise
+    await persist(state, record)
+  }
+  const lane = createAppLane(
+    testAppLaneParams({
+      groupKey: { groupID: 'group', incarnation: 1 },
+      mux,
+      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+      appliedEpoch: () => 1,
+      localDID: 'bob',
+      protocols: { chat },
+      eventHandlers: new Map(),
+      retentionSeconds: 60,
+      anchor: () => anchor,
+      groupID: () => 'group',
+      deliver: async () => {
+        handling.resolve()
+        await handle.promise
+      },
+    }),
+  )
+  let opening: Promise<void> | undefined
+  let draining: Promise<void> | undefined
+  try {
+    const payload = await createFakeCrypto({ epoch: 1, localDID: 'alice' }).wrap({
+      bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+      aad,
+    })
+    await hub.publish({ topicID, senderDID: 'alice', payload, retain: 'log' })
+    opening = lane.deliver()
+    await saving.promise
+    let settled = false
+    draining = lane.completeOpened().then(() => {
+      settled = true
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    save.resolve()
+    await handling.promise
+    expect(settled, 'a late registered handler belongs to the sealed terminal scope').toBe(false)
+    expect(pending.rows.size).toBe(1)
+    handle.resolve()
+    await draining
+    await opening
+    expect(pending.rows.size).toBe(0)
+  } finally {
+    save.resolve()
+    handle.resolve()
+    await opening
+    await draining
+    lane.dispose()
+    lane.releaseOpened()
+    mux.dispose()
+  }
+})
+
+test('terminal preparation retries a failed read and reuses only successful preparation', async () => {
+  const f = await boundPeerWitness()
+  const error = new Error('pending preparation read unavailable')
+  try {
+    await f.member.peer.replay()
+    f.capturedRead.mockClear()
+    f.capturedRead.mockRejectedValueOnce(error)
+    await expect(f.member.peer.drainOpened()).rejects.toBe(error)
+    await expect(f.member.peer.drainOpened()).resolves.toBeUndefined()
+    await f.member.peer.dispose()
+    await f.member.peer.drained()
+    await expect(f.member.peer.drainOpened()).resolves.toBeUndefined()
+    expect(
+      f.capturedRead,
+      'sealed observations reuse the successful producer preparation',
+    ).toHaveBeenCalledTimes(2)
+  } finally {
+    await f.member.peer.dispose()
+    await f.member.peer.drained()
   }
 })

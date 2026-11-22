@@ -882,8 +882,8 @@ export function createGroupPeerWithControlWalk<
     completion,
     batch,
     openedHandler,
-    deliveryOwner: openedBinding?.delivery?.owner,
-    deliveryExecutor: openedBinding?.delivery?.executor,
+    deliveryOwner: openedBinding?.delivery.owner,
+    deliveryExecutor: openedBinding?.delivery.executor,
     openedFailureSignal: openedBinding?.failureSignal,
     retentionSeconds: appLogRetentionSeconds,
     anchor: () => anchor,
@@ -1069,9 +1069,7 @@ export function createGroupPeerWithControlWalk<
           completed: (id) => appLane.acknowledgeOpened(id),
           coverage: appLane.completionCoverage,
           subscribeFinishChanges: appLane.subscribeFinishChanges,
-          joinStarted: async () => {
-            await appLane.idle()
-          },
+          joinStarted: () => appLane.joinOpenedOwnership(),
           revoke: () => {},
           eligible: appLane.eligible,
           owns: appLane.owns,
@@ -1080,7 +1078,8 @@ export function createGroupPeerWithControlWalk<
           handler: { ...openedHandler, deliver: appLane.deliverSaved },
         })
   let pendingRestored = false
-  let openedDrain: Promise<void> | undefined
+  let openedTeardown: Promise<void> | undefined
+  let openedPreparation: Promise<void> | undefined
   const prepareOpenedDrain = async (): Promise<{ remaining: number }> => {
     assertOpenedDeliveryEntry(openedContext, openedScope)
     const records = await (openedBinding?.list() ?? openedPending?.list())
@@ -1093,20 +1092,21 @@ export function createGroupPeerWithControlWalk<
     } catch (error) {
       return Promise.reject(error)
     }
-    if (openedDrain !== undefined) return openedDrain
     appLane.stopOpening({ handoff: true })
     drainCoordinator.retryNow()
     for (const resolve of appPullWaiters) resolve()
     appPullWaiters.clear()
-    openedDrain = (async () => {
-      const records = await (openedBinding?.list() ?? openedPending?.list())
-      if (records !== undefined) await appLane.restore(records)
-      await appLane.completeOpened()
-    })()
-    void openedDrain.catch(() => {
-      openedDrain = undefined
-    })
-    return openedDrain
+    if (openedPreparation === undefined) {
+      const preparation = (async () => {
+        const records = await (openedBinding?.list() ?? openedPending?.list())
+        if (records !== undefined) await appLane.restore(records)
+      })()
+      openedPreparation = preparation
+      void preparation.catch(() => {
+        if (openedPreparation === preparation) openedPreparation = undefined
+      })
+    }
+    return openedPreparation.then(() => appLane.completeOpened())
   }
 
   let sealBarrier: Promise<void> | undefined
@@ -7494,14 +7494,15 @@ export function createGroupPeerWithControlWalk<
       }
       if (disposePromise == null)
         return Promise.reject(new Error('Call dispose() before drained()'))
-      return boundary.drained(disposePromise).then(async () => {
-        let failure: { error: unknown } | undefined
+      openedTeardown ??= (async () => {
+        let failure = appLane.deliveryOwner.failure() ?? undefined
+        const remember = (error: unknown) => {
+          failure ??= { error }
+        }
+        // Observe health independently. Ownership must settle even when this rejects immediately.
+        const health = appLane.idle().catch(remember)
         try {
-          try {
-            await appLane.idle()
-          } catch (error) {
-            failure = { error }
-          }
+          await boundary.drained(disposePromise)
           await commitTail
           await internalDrain
           await Promise.allSettled([
@@ -7510,24 +7511,39 @@ export function createGroupPeerWithControlWalk<
           ])
           await logDelivery?.drained()
         } catch (error) {
-          failure ??= { error }
-        } finally {
-          appLane.releaseOpened()
-          try {
-            await appLane.idle()
-          } catch (error) {
-            failure ??= { error }
-          } finally {
-            // Successful opened waiters still observe later cold completions. Failed
-            // joins must detach now, even when a cached opened drain is pending.
-            if (failure !== undefined || openedDrain === undefined) detachOpened?.()
-            else if (detachOpened !== undefined) void openedDrain.then(detachOpened, detachOpened)
-            settlementBoundary.close()
-            await settlementBoundary.drained(Promise.resolve())
-          }
+          remember(error)
         }
+        try {
+          await appLane.joinOpenedOwnership()
+        } catch (error) {
+          remember(error)
+        }
+        try {
+          if (openedBinding !== undefined) {
+            await openedBinding.delivery.executor.transfer(
+              openedBinding.delivery.executor.admitted(),
+              async () => {
+                await detachOpened?.()
+              },
+            )
+          } else await detachOpened?.()
+          await appLane.transferOpened()
+        } catch (error) {
+          remember(error)
+        }
+        // A safe transfer has removed all peer callbacks, including retries of registry debt.
+        failure ??= appLane.deliveryOwner.failure() ?? undefined
+        appLane.releaseOpened()
+        settlementBoundary.close()
+        try {
+          await settlementBoundary.drained(Promise.resolve())
+        } catch (error) {
+          remember(error)
+        }
+        await health
         if (failure !== undefined) throw failure.error
-      })
+      })()
+      return openedTeardown
     },
     dispose: () => {
       try {

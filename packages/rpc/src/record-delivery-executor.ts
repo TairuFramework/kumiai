@@ -91,6 +91,8 @@ export type DeliveryExecutor = {
   retryNow(protocol?: string): void
   /** Joins one requested protocol turn, excluding subsequent retry delays. */
   joinTurn(protocol: string): Promise<void>
+  stopAdmission(): void
+  terminalDrain(): DeliveryScope
   admitted(): DeliveryScope
   joinOwnership(scope: DeliveryScope): Promise<void>
   transfer(scope: DeliveryScope, detachProjection: () => Promise<void>): Promise<void>
@@ -191,6 +193,7 @@ type ProtocolTask = {
   expedite: boolean
   wake: (() => void) | null
   admitted: Set<string>
+  protected: Set<Promise<unknown>>
   turnWaiters: Set<() => void>
 }
 
@@ -208,6 +211,9 @@ export function createDeliveryExecutor(params: {
   const { owner, adapter, now, retry } = params
   const generation = adapter.finishRevision().generation
   const lifetime = new AbortController()
+  const admission = new AbortController()
+  const waits = admission.signal
+  onAbort(lifetime.signal, () => admission.abort(lifetime.signal.reason))
   const tasks = new Map<string, ProtocolTask>()
   const scopes = new WeakMap<DeliveryScope, Array<ProtocolTask>>()
   const observations = new Set<{ scope: DeliveryScope; roots: Set<ProtocolTask> }>()
@@ -220,9 +226,12 @@ export function createDeliveryExecutor(params: {
   const terminal = owner.scope([], [])
   void owner.join(terminal).catch((error: unknown) => lifetime.abort(error))
 
-  function open(): boolean {
+  function alive(): boolean {
     if (owner.isFailed() && !lifetime.signal.aborted) lifetime.abort()
     return !lifetime.signal.aborted
+  }
+  function open(): boolean {
+    return !admission.signal.aborted && alive()
   }
   function active(protocol: string): Array<DeliveryRecordStatus> {
     return owner.activeIDs(protocol, 'finishing').flatMap((id) => {
@@ -274,13 +283,22 @@ export function createDeliveryExecutor(params: {
       if (observation.roots.has(task)) owner.include(observation.scope, [id])
     }
   }
+  function protect<T>(task: ProtocolTask, work: () => Promise<T>): Promise<T> {
+    const root = work()
+    task.protected.add(root)
+    void root.then(
+      () => task.protected.delete(root),
+      () => task.protected.delete(root),
+    )
+    return root
+  }
   async function pause(task: ProtocolTask, delay: number): Promise<void> {
     if (!open()) return
     const ready = defer<void>()
     const wake = () => ready.resolve()
     task.wake = wake
     const timer = setTimeout(wake, Math.max(0, delay))
-    const unsubscribe = onAbort(lifetime.signal, wake)
+    const unsubscribe = onAbort(waits, wake)
     try {
       await ready.promise
     } finally {
@@ -311,9 +329,15 @@ export function createDeliveryExecutor(params: {
     }
     return false
   }
-  async function finish(entry: DeliveryRecordStatus, task: ProtocolTask): Promise<void> {
+  async function finish(
+    entry: DeliveryRecordStatus,
+    task: ProtocolTask,
+    started = false,
+  ): Promise<void> {
     let delay = retry.finishInitialMs
-    while (open()) {
+    let continuing = started
+    while (open() || (continuing && alive())) {
+      continuing = false
       const token = owner.beginFinish(entry.id)
       if (token === null) {
         const current = owner.status(entry.id)?.lifecycle
@@ -325,11 +349,11 @@ export function createDeliveryExecutor(params: {
       const finishDebt = owner.finishDebt(entry.id)
       if (finishDebt === null) return
       try {
-        let result = await adapter.finish(finishDebt)
+        let result = await protect(task, () => adapter.finish(finishDebt))
         while (result.kind === 'deferred' && open()) {
-          await adapter.waitForFinishChange(result.revision, lifetime.signal)
+          await adapter.waitForFinishChange(result.revision, waits)
           if (!open()) return
-          result = await adapter.finish(finishDebt)
+          result = await protect(task, () => adapter.finish(finishDebt))
         }
         if (result.kind === 'settled') {
           owner.finishSucceeded(token)
@@ -337,7 +361,7 @@ export function createDeliveryExecutor(params: {
         }
         return
       } catch (error) {
-        if (!open()) return
+        if (!alive() || (admission.signal.aborted && error === admission.signal.reason)) return
         owner.finishFailed(token, error, now() + delay)
         await waitForTurn(task, { finishUntil: now() + delay })
         delay = Math.min(retry.finishMaxMs, delay * 2)
@@ -441,7 +465,7 @@ export function createDeliveryExecutor(params: {
             if (!record) return
             let failure: { error: unknown } | null = null
             try {
-              await adapter.deliver(record)
+              await protect(task, () => adapter.deliver(record))
             } catch (error) {
               if (
                 error instanceof DeliveryAttemptStopped &&
@@ -454,9 +478,9 @@ export function createDeliveryExecutor(params: {
               }
               failure = { error }
             }
-            if (!open()) return
+            if (!alive()) return
             // Resolve committed completion before classifying a handler rejection.
-            while (open()) {
+            while (alive()) {
               try {
                 read = owner.version()
                 await reconcile(protocol, failure === null ? entry.id : undefined)
@@ -466,6 +490,7 @@ export function createDeliveryExecutor(params: {
               } catch (error) {
                 if (!(error instanceof DeliverySnapshotPending))
                   owner.discoveryFailed(protocol, read, error)
+                if (!open()) return
                 await waitForTurn(task, {
                   discoveryUntil: now() + discoveryDelay,
                   refresh: refreshPolicy,
@@ -473,7 +498,7 @@ export function createDeliveryExecutor(params: {
                 discoveryDelay = Math.min(policy.maxMs, discoveryDelay * 2)
               }
             }
-            if (!open()) return
+            if (!alive()) return
             const current = owner.status(entry.id)
             if (!current || current.lifecycle.kind === 'settled') {
               task.admitted.delete(entry.id)
@@ -484,7 +509,7 @@ export function createDeliveryExecutor(params: {
             if (current.lifecycle.kind === 'active' && current.lifecycle.phase === 'finishing') {
               if (failure !== null)
                 owner.attemptFailed(token, failure.error, now() + retry.finishInitialMs)
-              await finish(current, task)
+              await finish(current, task, true)
               freshVersion = -1
               dispatchDelay = policy.initialMs
               task.rerun = true
@@ -578,6 +603,18 @@ export function createDeliveryExecutor(params: {
   }
   return {
     generation,
+    stopAdmission() {
+      admission.abort(new Error('Delivery admission stopped'))
+    },
+    terminalDrain() {
+      const protocols = owner.protocols()
+      const scope = owner.scope(
+        protocols.flatMap((protocol) => owner.activeIDs(protocol)),
+        protocols,
+      )
+      owner.seal(scope)
+      return scope
+    },
     request(protocol, candidates) {
       if (!open()) return
       let task = tasks.get(protocol)
@@ -589,6 +626,7 @@ export function createDeliveryExecutor(params: {
           expedite: false,
           wake: null,
           admitted: new Set(),
+          protected: new Set(),
           turnWaiters: new Set(),
         }
         tasks.set(protocol, task)
@@ -598,6 +636,7 @@ export function createDeliveryExecutor(params: {
       start(protocol, task)
     },
     retryNow(protocol) {
+      if (!open()) return
       for (const [name, task] of tasks) {
         if (protocol !== undefined && protocol !== name) continue
         task.expedite = true
@@ -639,7 +678,8 @@ export function createDeliveryExecutor(params: {
     async transfer(scope, detachProjection) {
       const roots = scopes.get(scope)
       if (!roots) throw new TypeError('Executor scope mismatch')
-      await joinRoots(roots)
+      await Promise.allSettled(roots.flatMap((task) => [...task.protected]))
+      // The registry retains retry ownership; detachment joins only peer-bound roots.
       await detachProjection()
     },
   }

@@ -27,13 +27,21 @@ import {
 const secret = new Uint8Array(32).fill(0xc3)
 const reasons = ['fork-halted', 'recovery-unavailable'] as const
 const peers: Array<TestPeer> = []
+const expectedDrainErrors = new WeakMap<TestPeer, Error>()
 const evidenceReads = new WeakMap<TestPeer, ReturnType<typeof vi.fn>>()
 
 afterEach(async () => {
   const created = peers.splice(0)
   try {
     await Promise.all(created.map(({ peer }) => peer.dispose()))
-    await Promise.all(created.map(({ peer }) => peer.drained()))
+    await Promise.all(
+      created.map((member) => {
+        const failure = expectedDrainErrors.get(member)
+        return failure === undefined
+          ? member.peer.drained()
+          : expect(member.peer.drained()).rejects.toBe(failure)
+      }),
+    )
   } finally {
     vi.useRealTimers()
     vi.restoreAllMocks()
@@ -465,8 +473,9 @@ test.each(reasons.flatMap((reason) => [false, true].map((restart) => [reason, re
       },
     })
     let available = false
+    const handlerFailure = new Error('handler unavailable')
     const handler = vi.fn(async () => {
-      if (!available) throw new Error('handler unavailable')
+      if (!available) throw handlerFailure
     })
     const member = makePeer(hub, {
       crypto,
@@ -477,7 +486,8 @@ test.each(reasons.flatMap((reason) => [false, true].map((restart) => [reason, re
     await vi.waitFor(() => expect(handler).toHaveBeenCalled())
     if (restart) {
       await member.peer.dispose()
-      await member.peer.drained()
+      expectedDrainErrors.set(member, handlerFailure)
+      await expect(member.peer.drained()).rejects.toBe(handlerFailure)
     }
     await persist(member.control, reason)
     if (!restart) latchPeerSafety(member, reason)

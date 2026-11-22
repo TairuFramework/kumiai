@@ -57,6 +57,7 @@ import {
   createRecordDeliveryOwner,
   type DeliveryDiscoveryEvent,
   type DeliveryEvent,
+  type DeliveryScope,
   type RecordDeliveryOwner,
 } from './record-delivery-owner.js'
 import { protocolTopic } from './topic.js'
@@ -247,6 +248,8 @@ export type AppLane = {
   idle: () => Promise<void>
   /** Await all restored plaintext handlers and their durable completions. */
   completeOpened: () => Promise<void>
+  joinOpenedOwnership: () => Promise<void>
+  transferOpened: () => Promise<void>
   /** Stop pulls and opens. Unproven source closure preserves delivery-walk ordering. */
   stopOpening: (options?: { committed?: boolean; handoff?: boolean }) => void
   /** Deliver eligible saved records in bounded passes; failures and unfinished work remain pending. */
@@ -395,7 +398,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
   const finishingRecords = new Set<Promise<void>>()
   const deliveringRecords = new Set<Promise<unknown>>()
   const bodyProtocols = new WeakMap<Promise<unknown>, string>()
-  let openedFailure: unknown
   const deliveryOwner = params.deliveryOwner ?? createRecordDeliveryOwner(params.groupKey)
   const finishChanges = createFinishChanges(0)
   const finishListeners = new Set<() => void>()
@@ -404,26 +406,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     finishChanges.changed()
     for (const listener of [...finishListeners]) listener()
   }
-  const deliveryError = () => deliveryOwner.failure()
   let deliveryHandedOff = false
   let openedReleased = false
-  const openedWaiters = new Set<{ resolve(): void; reject(error: unknown): void }>()
-  const notifyOpened = (): void => {
-    if (openedWaiters.size === 0) return
-    if (
-      deliveryError() == null &&
-      (openedFrameIDs.size !== 0 ||
-        pendingRecords.length !== 0 ||
-        deliveringRecords.size !== 0 ||
-        finishingRecords.size !== 0)
-    )
-      return
-    for (const waiter of openedWaiters) {
-      if (deliveryError() != null) waiter.reject(deliveryError()?.error)
-      else waiter.resolve()
-    }
-    openedWaiters.clear()
-  }
   const pulls = new Map<AbortController, number>()
   const reportedPruned = new Map<string, Set<string>>()
   const blockingFrames = new Map<string, AppDeliveryResumed>()
@@ -694,7 +678,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           resumeBlocked(record.frame.topicID, record.frame.position, record.frame.id)
           resumeUnknown(record)
         }
-        notifyOpened()
         if (params.deliveryOwner === undefined)
           for (const protocol of deliveryOwner.protocols())
             if (deliveryOwner.activeIDs(protocol, 'finishing').length > 0)
@@ -1266,12 +1249,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         buffered.sealed = { state: 'done' }
       const frames = segment.get(record.frame.topicID)
       if (frames !== undefined) await advanceCursor(record.frame.topicID, frames)
-      notifyOpened()
     })
     if (advance) await coverageBinding?.advance()
     await runAppLane(async () => {
       if (!disposed && !deliveryHandedOff && !openedOnly) expireTopics()
-      notifyOpened()
     })
   }
 
@@ -1380,7 +1361,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     void owned
       .finally(() => {
         deliveringRecords.delete(owned)
-        notifyOpened()
       })
       .catch(() => {})
     return body
@@ -1482,7 +1462,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     if (event.change === 'settled') {
       void runAppLane(async () => {
         removePendingRecord(record)
-        notifyOpened()
       })
     }
     if (disposed || event.change === 'settled') return
@@ -2231,6 +2210,32 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     retryDelivery()
   }
 
+  let openingClosed: Promise<void> | undefined
+  let terminalScope: DeliveryScope | undefined
+  const closeOpening = (): Promise<void> => {
+    if (openingClosed === undefined) {
+      stopOpening({ committed: true })
+      openingClosed = (async () => {
+        await Promise.allSettled([...pageDrains])
+        while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])
+        await runAppLane(async () => {})
+      })()
+    }
+    return openingClosed
+  }
+  const joinOpenedOwnership = async (): Promise<void> => {
+    await closeOpening()
+    if (params.deliveryExecutor === undefined) deliveryExecutor.stopAdmission()
+    // Body roots preserve arbitrary thrown values without turning health into ownership.
+    const roots = Promise.allSettled([...deliveringRecords, ...finishingRecords])
+    if (params.deliveryExecutor === undefined)
+      await deliveryExecutor.joinOwnership(deliveryExecutor.admitted())
+    const results = await roots
+    await runAppLane(async () => {})
+    const failure = results.find((result) => result.status === 'rejected')
+    if (failure?.status === 'rejected') throw failure.reason
+  }
+
   return {
     deliveryOwner,
     deliveryExecutor,
@@ -2462,9 +2467,11 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     stopOpening,
     releaseOpened: () => {
       openedReleased = true
+      projectionActive = false
       ownerObservation.unsubscribe()
       discoveryObservation.unsubscribe()
       coverageBinding?.unbind()
+      coverageBinding = undefined
     },
     acknowledgeOpened: async (id) => {
       if (params.deliveryOwner === undefined) {
@@ -2489,10 +2496,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           if (deliveryOwner.activeIDs(protocol, 'finishing').length > 0) requestFinishing(protocol)
       }
       const record = pendingRecords.find((record) => record.frame.id === id)
-      if (record === undefined && openedFrameIDs.delete(id)) {
-        // A cold owner can prove completion while the live copy still cannot reload it.
-        notifyOpened()
-      }
+      // A cold owner can prove completion while the live copy still cannot reload it.
+      if (record === undefined) openedFrameIDs.delete(id)
       if (record !== undefined) {
         if (openedReleased || (disposed && params.deliveryOwner === undefined)) {
           // A disposed local projection has no executor root to finish an external proof.
@@ -2501,7 +2506,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
             if (token !== null) deliveryOwner.finishSucceeded(token)
           }
           removePendingRecord(record)
-          notifyOpened()
           return
         }
         const finishing = finishRecord(record, false)
@@ -2511,7 +2515,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           await finishing
         } finally {
           finishingRecords.delete(finishing)
-          notifyOpened()
         }
       }
     },
@@ -2522,15 +2525,15 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       await Promise.allSettled([...pageDrains])
       while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])
       await runAppLane(async () => {})
-      // Live claims already hold their protocol serialisation through completion.
-      if (openedFailure !== undefined) throw openedFailure
+    },
+    joinOpenedOwnership,
+    transferOpened: async () => {
+      await joinOpenedOwnership()
+      projectionActive = false
+      publishFinishChanges()
     },
     completeOpened: async () => {
-      stopOpening({ committed: true })
-      await Promise.allSettled([...pageDrains])
-      // An open can have committed plaintext before returning its record to the lane.
-      while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])
-      await runAppLane(async () => {})
+      await closeOpening()
       let delay = 100
       while (openedFrameIDs.size !== 0) {
         try {
@@ -2543,8 +2546,6 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           })
         } catch (error) {
           if (params.openedFailureSignal?.aborted) {
-            openedFailure = error
-            notifyOpened()
             throw error
           }
           // Saved plaintext must survive reload faults and disposal without another open or pull.
@@ -2558,28 +2559,16 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           )
         }
       }
-      for (const protocol of new Set([
-        ...Object.keys(protocols),
-        ...pendingRecords.map((record) => record.frame.protocol),
-        ...deliveryOwner
-          .snapshot()
-          .records.filter((record) => record.lifecycle.kind === 'active')
-          .map((record) => record.record.frame.protocol),
-      ]))
-        scheduleWorker(protocol)
-      const ids = deliveryOwner
-        .snapshot()
-        .records.filter((r) => r.lifecycle.kind === 'active')
-        .map((r) => r.id)
-      const scope = deliveryOwner.scope(ids, Object.keys(protocols))
-      deliveryOwner.seal(scope)
-      await deliveryOwner.join(scope)
+      if (terminalScope === undefined) {
+        for (const protocol of new Set([...Object.keys(protocols), ...deliveryOwner.protocols()]))
+          scheduleWorker(protocol)
+        terminalScope = deliveryExecutor.terminalDrain()
+      }
+      await deliveryOwner.join(terminalScope)
     },
     idle: async () => {
       await Promise.allSettled([...pageDrains])
       if (disposed) {
-        // Join bodies admitted by this source, preserving their errors. A local claim also
-        // finishes classification before its settlement facade closes; future turns are withdrawn.
         const turns =
           params.deliveryExecutor === undefined
             ? deliveryOwner.protocols().map((protocol) => deliveryExecutor.joinTurn(protocol))
@@ -2588,13 +2577,16 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         return
       }
       const scope = deliveryExecutor.admitted()
-      const snapshot = deliveryOwner.snapshot()
+      const protocols = deliveryOwner.protocols()
       deliveryOwner.include(
         scope,
-        snapshot.records
-          .filter((r) => r.lifecycle.kind === 'active' && r.lifecycle.failure !== null)
-          .map((r) => r.id),
-        snapshot.discovery.filter((d) => d.failure !== null).map((d) => d.protocol),
+        protocols.flatMap((protocol) =>
+          deliveryOwner.activeIDs(protocol).filter((id) => {
+            const work = deliveryOwner.status(id)?.lifecycle
+            return work?.kind === 'active' && work.failure !== null
+          }),
+        ),
+        protocols.filter((protocol) => deliveryOwner.failure(protocol) !== null),
       )
       await deliveryOwner.join(scope)
       await Promise.allSettled([...deliveringRecords, ...finishingRecords])
@@ -2610,12 +2602,10 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       discoveryObservation.unsubscribe()
       pendingOwnerNotices.length = 0
       cancelWorkerStarts()
-      projectionActive = false
+      if (params.deliveryExecutor === undefined) deliveryExecutor.stopAdmission()
       publishFinishChanges()
       stopObservingDelivery?.()
       for (const finish of openingPauses) finish()
-      coverageBinding?.unbind()
-      coverageBinding = undefined
       cancelBusyRetry?.()
       cancelBusyRetry = undefined
       busyTopics.clear()
