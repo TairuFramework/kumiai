@@ -375,19 +375,24 @@ async function reconstructCaptured<TTx extends GroupTransaction, TAttachment>(pa
   const signal = 'signal' in params ? params.signal : params.capability.failureSignal
   let last: CapturedFinish<TAttachment> | undefined
   for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
-    const before = params.capability.writeVersion(params.debt.key.groupID)
-    last = await groupBatchFor(params.binding, params.debt.key.groupID).schedule({
+    const snapshot = await groupBatchFor(params.binding, params.debt.key.groupID).schedule({
       source: JSON.stringify(['delivery-reconstruct', params.debt.id]),
       kind: 'completion',
       signal,
       run: (budget) => {
         params.beforeRead?.()
-        return params.capability.read(params.debt.key.groupID, (reads) =>
-          reconstruct(reads, params.debt, params.captures, before, budget),
-        )
+        return params.capability.read(params.debt.key.groupID, async (reads) => {
+          const writeVersion = params.capability.writeVersion(params.debt.key.groupID)
+          return {
+            result: await reconstruct(reads, params.debt, params.captures, writeVersion, budget),
+            writeVersion,
+          }
+        })
       },
     })
-    if (before === params.capability.writeVersion(params.debt.key.groupID)) return last
+    last = snapshot.result
+    if (snapshot.writeVersion === params.capability.writeVersion(params.debt.key.groupID))
+      return last
   }
   if (last?.kind === 'deferred') return last
   const required = params.debt.coverage.find((c) => c.through !== null)
@@ -674,7 +679,6 @@ function construct<TTx extends GroupTransaction>(
         })
         await advanceDeadPrefixes(protocol)
         for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
-          const writeVersion = capability.writeVersion(key.groupID)
           // Budget read admission, without holding the write scheduler across provider I/O.
           // A suspended snapshot must not prevent an already admitted completion from committing.
           if (attempt > 0)
@@ -682,18 +686,27 @@ function construct<TTx extends GroupTransaction>(
               budget.take()
             })
           assertRegistryDelivery(delivery)
-          const records = await capability.read(key.groupID, (reads) =>
-            reads.pendingFrames(key.incarnation),
-          )
+          const { records, writeVersion } = await capability.read(key.groupID, async (reads) => {
+            // Capture after read admission, alongside the provider's authoritative snapshot.
+            const writeVersion = capability.writeVersion(key.groupID)
+            return { records: await reads.pendingFrames(key.incarnation), writeVersion }
+          })
           const present = new Set(records.map((record) => record.frame.id))
           const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
+          // Present rows need no absence proof; finishing already holds canonical proof.
+          const missing = known.filter((id) => {
+            const lifecycle = owner.status(id)?.lifecycle
+            return (
+              !present.has(id) && !(lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
+            )
+          })
           let next = 0
-          while (next < known.length && writeVersion === capability.writeVersion(key.groupID)) {
+          while (next < missing.length && writeVersion === capability.writeVersion(key.groupID)) {
             const ids: Array<string> = []
             await admitRead(protocol, (budget) => {
-              while (next < known.length && budget.take()) {
-                const id = known[next++]
-                if (id !== undefined && !present.has(id)) ids.push(id)
+              while (next < missing.length && budget.take()) {
+                const id = missing[next++]
+                if (id !== undefined) ids.push(id)
               }
             })
             await capability.read(key.groupID, async (reads) => {

@@ -234,6 +234,16 @@ const sites = [
     formula: 'Math.min(delay * 2, 15000)',
     expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
   },
+  {
+    file: 'opened-delivery.ts',
+    site: 2,
+    binding: 'delay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    formula: 'Math.min(delay * 2, 15000)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+  },
 ]
 
 test.each(sites)('$file arithmetic site $site (cap $cap)', (site) => {

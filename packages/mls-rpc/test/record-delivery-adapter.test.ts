@@ -1248,6 +1248,96 @@ test('closed facade graphs are collectible and the weak slot prunes to its live 
   expect(registryDeliverySlot(f.binding, f.key).facades.size).toBe(1)
 })
 
+test('reconstruction fences start at provider read admission, after queued writes', async () => {
+  const f = await setup()
+  await f.done()
+  await f.cursor('005')
+  const read = f.capability.read
+  const reads = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+    await f.cursor('005')
+    return read(groupID, work)
+  })
+  try {
+    const result = await reconstructFinishCoverage({
+      capability: f.capability,
+      debt: f.debt,
+      captures: [],
+      current: () => false,
+    })
+    expect(result, 'queued writes must not turn a satisfied finishing proof into a wait').toEqual({
+      kind: 'satisfied',
+      writeVersion: f.capability.writeVersion(f.key.groupID),
+    })
+    expect(reads).toHaveBeenCalledTimes(1)
+  } finally {
+    reads.mockRestore()
+    f.detach()
+  }
+})
+
+test('snapshot fences start at provider read admission, after queued writes', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  const read = f.capability.read
+  const reads = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+    await f.cursor('001')
+    return read(groupID, work)
+  })
+  try {
+    await expect(
+      registryDeliveryAdapter(f.delivery).snapshot('chat', [], 0),
+      'writes queued before read admission cannot invalidate the snapshot',
+    ).resolves.toMatchObject({ pending: [f.record] })
+    expect(reads).toHaveBeenCalledTimes(1)
+  } finally {
+    reads.mockRestore()
+    f.detach()
+  }
+})
+
+test.each(['present', 'finishing'] as const)(
+  'snapshot does not rediscover an already %s record through another provider root',
+  async (state) => {
+    const f = await setup()
+    await f.plant([f.record])
+    f.delivery.owner.register(f.record)
+    if (state === 'finishing') {
+      await handlerCompletionForGeneration({ ...f, delivery: f.delivery }).complete([
+        f.record.frame.id,
+      ])
+      f.delivery.owner.completionCommitted(
+        {
+          key: f.key,
+          ids: [f.record.frame.id],
+          writeVersion: f.capability.writeVersion(f.key.groupID),
+        },
+        [f.debt],
+      )
+    }
+    const read = f.capability.read
+    const reads = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+      const result = await read(groupID, work)
+      if (reads.mock.calls.length > 1) await f.cursor('001')
+      return result
+    })
+    try {
+      await expect(
+        registryDeliveryAdapter(f.delivery).snapshot('chat', [f.record.frame.id], 0),
+        'one authoritative pending snapshot needs no redundant receipt root',
+      ).resolves.toMatchObject({ pending: state === 'present' ? [f.record] : [], absent: [] })
+      expect(reads).toHaveBeenCalledTimes(1)
+      if (state === 'finishing')
+        expect(f.delivery.owner.status(f.record.frame.id)?.lifecycle).toMatchObject({
+          kind: 'active',
+          phase: 'finishing',
+        })
+    } finally {
+      reads.mockRestore()
+      f.detach()
+    }
+  },
+)
+
 test('snapshot retries are capped when durable versions keep moving', async () => {
   const f = await setup()
   const read = f.capability.read

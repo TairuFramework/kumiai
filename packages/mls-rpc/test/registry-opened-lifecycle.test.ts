@@ -1896,12 +1896,14 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(decrypt).not.toHaveBeenCalled()
             expect(publish).not.toHaveBeenCalled()
             release.resolve()
-            await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2))
             await vi.waitFor(() =>
               expect(deleteError, 'throwing handler must reject the terminal delete').toEqual(
                 new Error('Handler remains blocked'),
               ),
             )
+            // The rejected join leaves the stored executor's 100 ms retry armed.
+            await vi.advanceTimersByTimeAsync(100)
+            await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2))
             await work
             // Startup interrupted before source attachment uses the reporter, as does restart.
             if (running !== undefined && interruption !== 'startup-continuation')

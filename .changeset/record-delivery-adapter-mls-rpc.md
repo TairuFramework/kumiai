@@ -23,3 +23,7 @@ Poll eligible undispatched work even if availability changed twice before waitin
 Adopt the stored retry policy when installing its dispatcher, before joining admitted live bodies; retain a real provider backoff during that transition.
 
 Retain a supplied stored dispatcher through live handoff until a stored join requests it; selecting the stored retry policy alone cannot release it. Back off available-but-undispatched polling from 100 ms to a one-second cap.
+
+Capture discovery and finishing version fences with the admitted provider snapshot, after queued writes.
+Avoid redundant receipt reads for present records and already proven finishing debt.
+Preserve strict retry backoff while replacement, cold-switch and frozen sources deliver their owned plaintext.
