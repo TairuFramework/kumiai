@@ -1671,7 +1671,7 @@ for (const mode of ['real-mls', 'double'] as const)
         for (const protocols of transactions.values()) expect(new Set(protocols).size).toBe(1)
       } finally {
         release.resolve()
-        await expect(s.close()).rejects.toBe(failure)
+        await expect(s.close()).resolves.toBeUndefined()
       }
     })
 

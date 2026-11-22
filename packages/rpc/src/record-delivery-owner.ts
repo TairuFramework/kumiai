@@ -91,6 +91,7 @@ export type RecordDeliveryOwner = {
   attemptStopped(token: AttemptToken): void
   attemptFailed(token: AttemptToken, error: unknown, nextRetryAt: number): void
   completionCommitted(proof: CompletionProof, debts: ReadonlyArray<FinishDebt>): void
+  finishStopped(token: AttemptToken): void
   finishSucceeded(token: AttemptToken): void
   finishFailed(token: AttemptToken, error: unknown, nextRetryAt: number): void
   removeCommitted(proof: RemovalProof): void
@@ -553,6 +554,12 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
           })
         } else settle(id, 'delivered')
       }
+      flush()
+    },
+    finishStopped(token) {
+      const current = currentAttempt(token)
+      if (current?.work.phase !== 'finishing') return
+      replace(current.state, { ...current.work, execution: 'ready' })
       flush()
     },
     finishSucceeded(token) {

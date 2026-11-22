@@ -7495,12 +7495,15 @@ export function createGroupPeerWithControlWalk<
       if (disposePromise == null)
         return Promise.reject(new Error('Call dispose() before drained()'))
       openedTeardown ??= (async () => {
-        let failure = appLane.deliveryOwner.failure() ?? undefined
+        const localDelivery = openedBinding === undefined
+        let failure: { error: unknown } | undefined = localDelivery
+          ? (appLane.deliveryOwner.failure() ?? undefined)
+          : undefined
         const remember = (error: unknown) => {
           failure ??= { error }
         }
         // Observe health independently. Ownership must settle even when this rejects immediately.
-        const health = appLane.idle().catch(remember)
+        const health = localDelivery ? appLane.idle().catch(remember) : Promise.resolve()
         try {
           await boundary.drained(disposePromise)
           await commitTail
@@ -7529,12 +7532,21 @@ export function createGroupPeerWithControlWalk<
           } else await detachOpened?.()
           await appLane.transferOpened()
         } catch (error) {
+          // A failed detach skips transferOpened; releaseOpened below still revokes the projection.
           remember(error)
         }
         // A safe transfer has removed all peer callbacks, including retries of registry debt.
-        failure ??= appLane.deliveryOwner.failure() ?? undefined
-        appLane.releaseOpened()
-        settlementBoundary.close()
+        if (localDelivery) failure ??= appLane.deliveryOwner.failure() ?? undefined
+        try {
+          appLane.releaseOpened()
+        } catch (error) {
+          remember(error)
+        }
+        try {
+          settlementBoundary.close()
+        } catch (error) {
+          remember(error)
+        }
         try {
           await settlementBoundary.drained(Promise.resolve())
         } catch (error) {

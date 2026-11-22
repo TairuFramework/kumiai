@@ -1565,3 +1565,70 @@ test('a never-settling protected finish keeps ownership and transfer pending whi
     f.failure.abort(new Error('witness ended'))
   }
 })
+
+test.each([false, true])(
+  'stopped deferred finishing releases its attempt for recovery: protected=%s',
+  async (protectedRoot) => {
+    const f = fixture()
+    const error = new Error('finish failed before coverage deferred')
+    const entered = defer<void>()
+    const gate = defer<void>()
+    const finish = vi
+      .mocked(f.adapter.finish)
+      .mockRejectedValueOnce(error)
+      .mockImplementation(async () => {
+        entered.resolve()
+        if (protectedRoot) await gate.promise
+        return {
+          kind: 'deferred',
+          topicID: 'topic',
+          after: null,
+          target: 'one',
+          reason: 'prefix-unproven',
+          revision: f.changes.current(),
+        }
+      })
+    const waiting = vi.spyOn(f.adapter, 'waitForFinishChange')
+    let recovery: ReturnType<typeof createDeliveryExecutor> | undefined
+    try {
+      f.request()
+      await until(() => f.owner.failure()?.error === error)
+      await vi.advanceTimersByTimeAsync(100)
+      await entered.promise
+      if (!protectedRoot) await until(() => waiting.mock.calls.length === 1)
+      const scope = f.executor.terminalDrain()
+      const before = f.owner.status('one')?.lifecycle
+      expect(before).toMatchObject({ phase: 'finishing', execution: 'running', failure: { error } })
+      const debt = f.owner.finishDebt('one')
+      f.executor.stopAdmission()
+      gate.resolve()
+      await f.executor.joinOwnership(f.executor.admitted())
+      expect(
+        f.owner.status('one')?.lifecycle,
+        'admission stop must release a deferred finishing token',
+      ).toEqual({ ...before, execution: 'ready' })
+      expect(f.owner.finishDebt('one')).toEqual(debt)
+      expect(f.owner.isFailed()).toBe(false)
+      await expect(f.owner.join(scope)).rejects.toBe(error)
+      finish.mockResolvedValue({ kind: 'settled' })
+      recovery = createDeliveryExecutor({
+        owner: f.owner,
+        adapter: f.adapter,
+        now: Date.now,
+        retry: {
+          dispatchInitialMs: 100,
+          dispatchMaxMs: 15000,
+          finishInitialMs: 100,
+          finishMaxMs: 15000,
+        },
+      })
+      recovery.request('chat', () => [])
+      await until(() => f.owner.isSettled('one'))
+      await expect(f.owner.join(scope)).resolves.toBeUndefined()
+    } finally {
+      gate.resolve()
+      recovery?.stopAdmission()
+      f.failure.abort(new Error('witness ended'))
+    }
+  },
+)

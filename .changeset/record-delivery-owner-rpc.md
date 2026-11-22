@@ -33,6 +33,11 @@ For the 0.14 breaking host migration, opened-delivery bindings require generatio
 Custom executors must provide stopAdmission and terminalDrain. Binding detach callbacks may return a promise that joins protected projection work.
 Terminal drains seal after opening producers close and include dormant records. Each observation rejoins that scope and can succeed after recovery.
 Peer drainage stops local retry admission, joins protected calls, transfers registry finishing debt, and closes peer capabilities once.
-Repeated teardown calls preserve the first failure, including undefined or null, while ordinary health joins remain independent of ownership.
+Repeated teardown calls preserve the first peer-owned failure, including undefined or null, while ordinary health joins remain independent of ownership.
 
 Hosts must await drained() after dispose() to release completion coverage.
+
+For registry-bound peers, drained() rejects only for this peer's body roots, ownership joins, detach or close failures.
+Registry-owned record and discovery health remains observable through the registry and cannot reject a successfully transferred peer's teardown.
+For standalone peers, local delivery health also rejects drained().
+Custom RecordDeliveryOwner implementations must provide finishStopped to release deferred finishing execution without clearing debt, failure or retry metadata.

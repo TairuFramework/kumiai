@@ -127,3 +127,31 @@ test('an in-flight handler completes after disposal before its coverage registra
     lane.releaseOpened()
   }
 })
+
+test('joining started ownership leaves a live lane open', async () => {
+  const key = { groupID: 'live-ownership-join', incarnation: 1 }
+  const lane = createAppLane(
+    testAppLaneParams({
+      groupKey: key,
+      mux: {} as never,
+      appliedEpoch: () => 1,
+      crypto: createFakeCrypto(),
+      localDID: 'bob',
+      protocols: {},
+      retentionSeconds: 60,
+      anchor: () => ({ epoch: 1, secret: new Uint8Array(32).fill(1) }),
+      groupID: () => key.groupID,
+    }),
+  )
+  try {
+    expect(lane.retentionDrain().authority()).toBe('open')
+    await lane.joinOpenedOwnership()
+    expect(lane.retentionDrain().authority(), 'a join cannot close live opening authority').toBe(
+      'open',
+    )
+  } finally {
+    lane.dispose()
+    await lane.joinOpenedOwnership()
+    lane.releaseOpened()
+  }
+})

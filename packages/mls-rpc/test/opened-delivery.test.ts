@@ -1549,7 +1549,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       } finally {
         subscription.unsubscribe()
         running.owner.dispose()
-        await expect(running.owner.drained()).rejects.toBe(failure)
+        await expect(running.owner.drained()).resolves.toBeUndefined()
         await env.fixture.close()
       }
     })
@@ -3094,7 +3094,7 @@ test.each(['restore', 'unregistered', 'claim-release'] as const)(
         )
       await joining?.catch(() => {})
       running.owner.dispose()
-      await expect(running.owner.drained()).rejects.toBe(cleanupError)
+      await expect(running.owner.drained()).resolves.toBeUndefined()
       capture.mockRestore()
       reports.mockRestore()
       await env.fixture.close()
@@ -3572,8 +3572,8 @@ test('peer teardown transfers failed finishing debt and closes before capability
       'a protected finishing callback holds peer closure',
     ).not.toHaveBeenCalled()
     gate.resolve()
-    await expect(teardown).rejects.toBe(error)
-    await expect(peer.drained()).rejects.toBe(error)
+    await expect(teardown).resolves.toBeUndefined()
+    await expect(peer.drained()).resolves.toBeUndefined()
     expect(settlement.close).toHaveBeenCalledOnce()
     const binding = coordinatorBinding(env.fixture.device.groups)
     if (!binding) throw new Error('Missing coordinator')
@@ -3613,9 +3613,7 @@ test('peer teardown transfers failed finishing debt and closes before capability
     captureBoundary.mockRestore()
     reads.mockRestore()
     running.owner.dispose()
-    await running.owner.drained().catch((failure: unknown) => {
-      expect(failure).toBe(error)
-    })
+    await running.owner.drained()
     await env.fixture.close()
   }
 })
@@ -3783,6 +3781,87 @@ test('an overlapping stored join retains its dispatcher until successful handoff
     delivery.owner.fail(new Error('witness ended'))
     await first.catch(() => {})
     await second?.catch(() => {})
+    await env.fixture.close()
+  }
+})
+
+test('registry peer stop releases backoff ownership and permits a later start while registry health persists', async () => {
+  const env = await setup('double', true, 'peer factory')
+  const record = env.record('stop-backoff')
+  const error = new Error('record handler unavailable')
+  let available = false
+  const handler = vi.fn(async () => {
+    if (!available) throw error
+  })
+  const running = await startLeaseRotationPeer({
+    mode: 'double',
+    fixture: env.fixture,
+    key: env.key,
+    outbox: env.fixture.device.groups.ports(env.key).outbox,
+    openedDeliveryContext: env.context,
+    handler,
+  })
+  let restarted: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
+  let attempt: ReturnType<ReturnType<typeof registryRetirement>['beginRetirement']> | undefined
+  try {
+    await running.owner.ready
+    await env.plant([record])
+    const peer = running.owner.peer()
+    if (peer === null) throw new Error('Missing source peer')
+    const access = await env.fixture.registry.access(env.key.groupID)
+    const facade = openedDeliveryBinding(access.pending)
+    if (facade === undefined) throw new Error('Missing binding')
+    await peer.replay()
+    await vi.waitFor(() =>
+      expect(facade.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
+        execution: 'backoff',
+        failure: { error },
+      }),
+    )
+    const health = facade.delivery.owner.scope([record.frame.id], ['chat'])
+    facade.delivery.owner.seal(health)
+    await expect(facade.delivery.owner.join(health)).rejects.toBe(error)
+    // Keep a registry dispatcher available while its failed record remains in backoff.
+    await expect(env.drain(handler)).rejects.toBe(error)
+    const drained = vi.spyOn(peer, 'drained')
+    attempt = registryRetirement(env.fixture.registry).beginRetirement(env.key)
+    await expect(
+      attempt.drain({ opened: false }),
+      'registry stop must not inherit shared record health',
+    ).resolves.toBeUndefined()
+    expect(running.owner.peer(), 'stopped peer must leave current').toBeNull()
+    expect(drained).toHaveBeenCalledOnce()
+    await expect(facade.delivery.owner.join(health)).rejects.toBe(error)
+    expect(facade.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
+      kind: 'active',
+      failure: { error },
+    })
+    attempt.settle('rolled-back')
+    running.owner.dispose()
+    await expect(running.owner.drained()).resolves.toBeUndefined()
+    expect(drained, 'stopped peer must leave the peers set').toHaveBeenCalledOnce()
+    available = true
+    restarted = await startLeaseRotationPeer({
+      mode: 'double',
+      fixture: env.fixture,
+      key: env.key,
+      outbox: env.fixture.device.groups.ports(env.key).outbox,
+      openedDeliveryContext: env.context,
+    })
+    await restarted.owner.ready
+    const replacement = restarted.owner.peer()
+    expect(replacement).not.toBeNull()
+    expect(replacement).not.toBe(peer)
+    await replacement?.replay()
+    await vi.waitFor(() => expect(facade.delivery.owner.isSettled(record.frame.id)).toBe(true))
+    await expect(facade.delivery.owner.join(health)).resolves.toBeUndefined()
+    expect(await env.pending()).toEqual([])
+  } finally {
+    attempt?.settle('rolled-back')
+    running.owner.dispose()
+    await running.owner.drained().catch(() => {})
+    restarted?.owner.dispose()
+    await restarted?.owner.drained()
     await env.fixture.close()
   }
 })

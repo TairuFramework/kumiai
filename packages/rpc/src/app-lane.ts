@@ -2212,9 +2212,9 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
 
   let openingClosed: Promise<void> | undefined
   let terminalScope: DeliveryScope | undefined
-  const closeOpening = (): Promise<void> => {
+  const closeOpening = (committed = true): Promise<void> => {
+    stopOpening({ committed })
     if (openingClosed === undefined) {
-      stopOpening({ committed: true })
       openingClosed = (async () => {
         await Promise.allSettled([...pageDrains])
         while (openingTurns.size > 0) await Promise.allSettled([...openingTurns])
@@ -2224,8 +2224,11 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     return openingClosed
   }
   const joinOpenedOwnership = async (): Promise<void> => {
-    await closeOpening()
-    if (params.deliveryExecutor === undefined) deliveryExecutor.stopAdmission()
+    // Registry detachment can join a live lane after its delivery generation fails.
+    if (disposed) {
+      await closeOpening(false)
+      if (params.deliveryExecutor === undefined) deliveryExecutor.stopAdmission()
+    }
     // Body roots preserve arbitrary thrown values without turning health into ownership.
     const roots = Promise.allSettled([...deliveringRecords, ...finishingRecords])
     if (params.deliveryExecutor === undefined)

@@ -482,7 +482,7 @@ describe('durable app lane hygiene', () => {
 })
 
 test.each([undefined, null, new Error('dispose-time coverage save failed')])(
-  'r1 drained cleanup: rejecting idle still releases, detaches and closes settlement: %s',
+  'rejecting ownership joins still release, detach and close settlement: %s',
   async (failure) => {
     const pending = pendingStore()
     const crypto = createFakeCrypto({ epoch: 1, localDID: 'bob', pending })
@@ -509,11 +509,13 @@ test.each([undefined, null, new Error('dispose-time coverage save failed')])(
       }),
     )
     const boundaries: Array<ReturnType<typeof hostBoundaryModule.createHostBoundary>> = []
+    const closeBoundaries: Array<() => void> = []
     const createBoundary = hostBoundaryModule.createHostBoundary
     const boundaryFactory = vi
       .spyOn(hostBoundaryModule, 'createHostBoundary')
       .mockImplementation(() => {
         const boundary = createBoundary()
+        closeBoundaries.push(boundary.close.bind(boundary))
         vi.spyOn(boundary, 'close')
         boundaries.push(boundary)
         return boundary
@@ -534,24 +536,30 @@ test.each([undefined, null, new Error('dispose-time coverage save failed')])(
       expect(sources.size).toBe(1)
       const completed = vi.spyOn(lane, 'acknowledgeOpened')
       const released = vi.spyOn(lane, 'releaseOpened')
-      const idle = vi
-        .spyOn(lane, 'idle')
-        .mockRejectedValue(new Error('cleanup idle also failed'))
+      const ownership = vi
+        .spyOn(lane, 'joinOpenedOwnership')
+        .mockRejectedValue(new Error('cleanup ownership also failed'))
         .mockRejectedValueOnce(failure)
+      const settlement = boundaries[1]
+      const close = closeBoundaries[1]
+      if (settlement === undefined || close === undefined)
+        throw new Error('Missing settlement boundary')
+      vi.mocked(settlement.close).mockImplementationOnce(() => {
+        close()
+        throw new Error('later close failed')
+      })
       await member.peer.dispose()
       await expect(member.peer.drained()).rejects.toBe(failure)
       await expect(member.peer.drained()).rejects.toBe(failure)
       await member.peer.dispose()
       expect(released).toHaveBeenCalledTimes(1)
       expect(detached).toHaveBeenCalledTimes(1)
-      const settlement = boundaries[1]
-      if (settlement === undefined) throw new Error('Missing settlement boundary')
       expect(settlement.close).toHaveBeenCalledTimes(1)
       expect(() => settlement.wrap(pending).list()).toThrow('Host boundary is closed')
       // A later storage completion enumerates attached sources; the disposed peer is gone.
       await Promise.all([...sources].map((source) => source.completed('completed-after-drain')))
       expect(completed).not.toHaveBeenCalled()
-      idle.mockRestore()
+      ownership.mockRestore()
     } finally {
       vi.restoreAllMocks()
       await member.peer.dispose()

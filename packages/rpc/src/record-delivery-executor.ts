@@ -352,16 +352,22 @@ export function createDeliveryExecutor(params: {
         let result = await protect(task, () => adapter.finish(finishDebt))
         while (result.kind === 'deferred' && open()) {
           await adapter.waitForFinishChange(result.revision, waits)
-          if (!open()) return
+          if (!open()) {
+            owner.finishStopped(token)
+            return
+          }
           result = await protect(task, () => adapter.finish(finishDebt))
         }
         if (result.kind === 'settled') {
           owner.finishSucceeded(token)
           if (owner.status(entry.id)?.lifecycle.kind === 'settled') task.admitted.delete(entry.id)
-        }
+        } else owner.finishStopped(token)
         return
       } catch (error) {
-        if (!alive() || (admission.signal.aborted && error === admission.signal.reason)) return
+        if (!alive() || (admission.signal.aborted && error === admission.signal.reason)) {
+          owner.finishStopped(token)
+          return
+        }
         owner.finishFailed(token, error, now() + delay)
         await waitForTurn(task, { finishUntil: now() + delay })
         delay = Math.min(retry.finishMaxMs, delay * 2)
@@ -679,7 +685,7 @@ export function createDeliveryExecutor(params: {
       const roots = scopes.get(scope)
       if (!roots) throw new TypeError('Executor scope mismatch')
       await Promise.allSettled(roots.flatMap((task) => [...task.protected]))
-      // The registry retains retry ownership; detachment joins only peer-bound roots.
+      // New registry calls can start after this snapshot; adapter detach is the peer-callback barrier.
       await detachProjection()
     },
   }

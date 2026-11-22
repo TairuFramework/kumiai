@@ -54,6 +54,5 @@ For the 0.14 host migration, keep admitted completion coverage registered throug
 Transfer registry finishing debt before peer closure and recover through the captured entry capability without retrying detached peer callbacks.
 Release stored dispatchers after overlapping joins settle, including when a later join fails during handoff.
 
-Detect transactional self-disposal of captured live work independently of coverage lifetime.
-Its scoped stop rolls back callback effects and retains the saved row for later delivery.
+Transactional self-disposal of captured live work rolls back callback effects and retains the saved row for later delivery.
 Already admitted restored plaintext keeps its completion authority.
