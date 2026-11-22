@@ -59,7 +59,7 @@ import {
   type RecoveryTrustInputs,
 } from './recovery-trust.js'
 import { foldControl } from './registry.js'
-import type { GroupOptions } from './types.js'
+import type { GroupOptions, YieldOptions } from './types.js'
 
 const utf8 = new TextEncoder()
 const text = new TextDecoder('utf-8', { fatal: true })
@@ -533,14 +533,16 @@ async function lineageForKey(
   return frames.map(({ body }) => ({ epoch: body.epoch, authHash: body.authHash }))
 }
 
-export async function verifyRecoveryLineage(params: {
-  trust: RecoveryTrustInputs
-  frames: Array<Uint8Array>
-  signerKeyHash: string
-  epoch: number
-  authHash: string
-  options?: GroupOptions
-}): Promise<Array<{ epoch: number; authHash: string }> | null> {
+export async function verifyRecoveryLineage(
+  params: YieldOptions & {
+    trust: RecoveryTrustInputs
+    frames: Array<Uint8Array>
+    signerKeyHash: string
+    epoch: number
+    authHash: string
+    options?: GroupOptions
+  },
+): Promise<Array<{ epoch: number; authHash: string }> | null> {
   const { trust } = params
   const leaves = trust.signerTree.filter(
     (node) =>
@@ -553,7 +555,7 @@ export async function verifyRecoveryLineage(params: {
   if (did === null) return null
   try {
     const group = await publicRecoveryGroup(trust, params.options ?? {})
-    await assertTrustedRecoverySigner(group, trust, did, signer.leaf.signaturePublicKey)
+    await assertTrustedRecoverySigner(group, trust, did, signer.leaf.signaturePublicKey, params)
     return await lineageForKey({
       ...params,
       crypto: group.crypto,
@@ -569,15 +571,17 @@ export async function verifyRecoveryLineage(params: {
 }
 
 /** A changed leaf never proves DID absence. A present DID with an obsolete incarnation can remain pending. */
-export async function sealRosterAbsenceReply(params: {
-  group: GroupHandle
-  identity: SigningIdentity
-  request: string
-  captureHead: string | null
-  /** Coordinator-owned retained installations only. Imported facts and notice summaries grant no disclosure authority. */
-  retainedRosterFacts: Array<Uint8Array>
-  lineage: Array<Uint8Array>
-}): Promise<Uint8Array | null> {
+export async function sealRosterAbsenceReply(
+  params: YieldOptions & {
+    group: GroupHandle
+    identity: SigningIdentity
+    request: string
+    captureHead: string | null
+    /** Coordinator-owned retained installations only. Imported facts and notice summaries grant no disclosure authority. */
+    retainedRosterFacts: Array<Uint8Array>
+    lineage: Array<Uint8Array>
+  },
+): Promise<Uint8Array | null> {
   const { group, identity, request, captureHead } = params
   if (normalizeDID(identity.id) !== normalizeDID(group.credential.id))
     throw new Error('Roster responder identity mismatch')
@@ -588,7 +592,11 @@ export async function sealRosterAbsenceReply(params: {
     throw new TypeError('Invalid capture head')
   let verified: Awaited<ReturnType<typeof verifyRecoveryRequest>>
   try {
-    verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
+    verified = await verifyRecoveryRequest({
+      token: request,
+      crypto: group.crypto,
+      yield: params.yield,
+    })
   } catch (error) {
     if (error instanceof RecoveryRequestError) return null
     throw error
@@ -658,6 +666,7 @@ export async function sealRosterAbsenceReply(params: {
   for (;;) {
     const lineage = encodeCheckpoints(frames)
     const signed = await identity.signToken({
+      yield: params.yield,
       payload: {
         type: ROSTER_TYPE,
         groupID: group.groupID,
@@ -686,6 +695,7 @@ export async function sealRosterAbsenceReply(params: {
         request,
         plaintext,
         requireMember: false,
+        yield: params.yield,
       })
       return sealed.length <= MAX_REPLY ? sealed : null
     }
@@ -716,19 +726,21 @@ function parseGroupInfo(bytes: Uint8Array): MlsGroupInfo {
   }
 }
 
-export async function verifyRosterAbsence(params: {
-  trust: RecoveryTrustInputs
-  requestID: string
-  requestKey: Uint8Array
-  evidence: Uint8Array
-  options: GroupOptions
-}): Promise<AuthenticatedRosterAbsence | null> {
+export async function verifyRosterAbsence(
+  params: YieldOptions & {
+    trust: RecoveryTrustInputs
+    requestID: string
+    requestKey: Uint8Array
+    evidence: Uint8Array
+    options: GroupOptions
+  },
+): Promise<AuthenticatedRosterAbsence | null> {
   const { trust, requestID, requestKey, evidence, options } = params
   if (requestKey.length !== 32) throw new Error('Invalid retained recovery request key length')
   if (evidence.length > MAX_REPLY) return null
   try {
     const group = await publicRecoveryGroup(trust, options)
-    await assertTrustedRecoveryOwner(group, trust)
+    await assertTrustedRecoveryOwner(group, trust, params)
     const plaintext = await openSealedReply({
       kind: ROSTER_REPLY,
       group,
@@ -747,7 +759,10 @@ export async function verifyRosterAbsence(params: {
     const groupInfo = reader.field()
     const ledgerBytes = reader.field()
     const lineageBytes = reader.take(plaintext.length - reader.offset)
-    const signed = await verifyRecoveryToken(token, group.context, group)
+    const signed = await verifyRecoveryToken(token, group.context, {
+      crypto: group.crypto,
+      yield: params.yield,
+    })
     if (!isVerifiedToken(signed)) return null
     const payload = signed.payload
     if (
@@ -764,6 +779,7 @@ export async function verifyRosterAbsence(params: {
       token: payload.request,
       requestKey,
       crypto: group.crypto,
+      yield: params.yield,
     })
     if (
       request.groupID !== trust.groupID ||
@@ -773,7 +789,13 @@ export async function verifyRosterAbsence(params: {
       request.comparisonEpoch === undefined
     )
       return null
-    await assertTrustedRecoverySigner(group, trust, signed.payload.iss, signed.verifiedPublicKey)
+    await assertTrustedRecoverySigner(
+      group,
+      trust,
+      signed.payload.iss,
+      signed.verifiedPublicKey,
+      params,
+    )
     if (
       payload.captureHead !== null &&
       (typeof payload.captureHead !== 'string' ||
@@ -844,7 +866,10 @@ export async function verifyRosterAbsence(params: {
       return null
     const entries = []
     for (const token of ledger) {
-      const verified = await verifyRecoveryToken<LedgerEntry>(token, group.context, group)
+      const verified = await verifyRecoveryToken<LedgerEntry>(token, group.context, {
+        crypto: group.crypto,
+        yield: params.yield,
+      })
       if (
         !isVerifiedToken(verified) ||
         verified.payload.groupID !== trust.groupID ||
@@ -864,12 +889,14 @@ export async function verifyRosterAbsence(params: {
       anchor: group.anchor,
       groupID: trust.groupID,
       crypto: group.crypto,
+      yield: params.yield,
     })
     await assertTrustedRecoverySigner(
       { ...group, signerTree: tree.tree },
       { ...trust, signerTree: tree.tree, registry: folded.registry },
       signer,
       signed.verifiedPublicKey,
+      params,
     )
     const epoch = Number(info.groupInfo.groupContext.epoch)
     if (!Number.isSafeInteger(epoch) || epoch < request.comparisonEpoch) return null

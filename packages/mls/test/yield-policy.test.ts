@@ -6,18 +6,27 @@ import type * as SozaiAsync from '@sozai/async'
 import { encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import * as GroupCommit from '../src/group-commit.js'
 import { commitInvite, commitLedgerEntries, createInvite } from '../src/group-commit.js'
 import { createGroup, restoreGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
+import * as GroupHandle from '../src/group-handle.js'
 import { CommitRejectedError, deriveGroup } from '../src/group-handle.js'
 import { exportGroupInfo } from '../src/group-info.js'
 import { inspectRecoveryGroupInfo } from '../src/group-info-inspection.js'
 import { renewLeaf, revokeWithProof } from '../src/group-lifecycle.js'
 import { removeMember } from '../src/group-membership.js'
+import { commitKeyRotation } from '../src/group-rotation.js'
 import { processWelcome } from '../src/group-welcome.js'
 import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
 import { publicMembershipFacts } from '../src/lifecycle.js'
 import { MissingLedgerEntriesError } from '../src/policy.js'
+import {
+  authenticateRecoveryReply,
+  createRecoveryRequestFromTrust,
+  openRecoveryVerdictFromTrust,
+} from '../src/recovery-trust.js'
+import { sealRecoveryVerdict } from '../src/recovery-verdict.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import {
   agent,
@@ -29,6 +38,7 @@ import {
   rawCommit,
   timedBinding,
 } from './fixtures/lifecycle-pipeline.js'
+import { captureFixture, signedCapture } from './fixtures/recovery-capture.js'
 
 const timers = vi.hoisted(() =>
   vi.fn((callback: () => void) => {
@@ -424,5 +434,73 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       }),
     ).toEqual({ members: [identity.id], ownPresent: true, lapsed: false })
     if (policy.yield === false) expect(timers).not.toHaveBeenCalled()
+  })
+}
+
+for (const policy of [{ yield: false }, {}, { yield: true }]) {
+  test(`key rotation preserves per-call yield=${policy.yield}`, async () => {
+    const { group } = await captureFixture()
+    const commit = vi.spyOn(GroupCommit, 'commitWithEntries')
+    const derive = vi.spyOn(GroupHandle, 'deriveGroup')
+    try {
+      timers.mockClear()
+      const result = await commitKeyRotation(group, policy)
+      expect(result.epoch).toBe(group.epoch + 1n)
+      expect(commit).toHaveBeenCalledWith(expect.objectContaining({ group, yield: policy.yield }))
+      expect(derive).toHaveBeenCalledWith(group, expect.anything(), policy)
+      if (policy.yield === false) expect(timers).not.toHaveBeenCalled()
+    } finally {
+      commit.mockRestore()
+      derive.mockRestore()
+    }
+  })
+
+  test(`retained recovery trust preserves per-call yield=${policy.yield}`, async () => {
+    const fixture = await captureFixture()
+    timers.mockClear()
+    const request = await createRecoveryRequestFromTrust({
+      trust: fixture.trust,
+      identity: fixture.identity,
+      requestID: 'yield-request',
+      ...policy,
+    })
+    expect(request.requestKey).toHaveLength(32)
+    expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
+    const sealed = await signedCapture({ fixture })
+    const verdict = await sealRecoveryVerdict({
+      group: fixture.group,
+      identity: fixture.identity,
+      request: fixture.held.request,
+      verdict: {
+        groupID: fixture.group.groupID,
+        requestID: 'capture',
+        position: 'head',
+        commitDigest: 'digest',
+        verdict: 'refused',
+        reason: 'policy',
+      },
+    })
+    const params = {
+      trust: fixture.trust,
+      sealed,
+      requestID: 'capture',
+      requestKey: fixture.held.requestKey,
+      options: { crypto: { ...nobleCrypto } },
+      ...policy,
+    }
+    timers.mockClear()
+    expect((await authenticateRecoveryReply(params))?.signer).toBe(fixture.identity.id)
+    expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
+    timers.mockClear()
+    expect(
+      (
+        await openRecoveryVerdictFromTrust({
+          ...params,
+          sealed: verdict,
+          options: { crypto: { ...nobleCrypto } },
+        })
+      ).signer,
+    ).toBe(fixture.identity.id)
+    expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
   })
 }

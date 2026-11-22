@@ -23,3 +23,6 @@ Breaking changes from 0.10:
   Adoptions require persistence, including `PendingRecovery.onAccepted(write)`.
 
 Capture committed write versions under the transaction lock, report ambiguity before proof and derive participating group views from device transactions. Release switch quiesce leases on ambiguity and support detached request guards.
+
+For the 0.14 host migration, wrap `commitKeyRotation` in a one-argument callback when passing it to access mutation or opening methods.
+Its new optional second argument carries `YieldOptions`; consume only the handle argument supplied by those methods.

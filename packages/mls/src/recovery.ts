@@ -35,6 +35,7 @@ import {
 } from './group.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
 import { ledgerEntryDigest } from './ledger.js'
+import type { YieldOptions } from './types.js'
 
 const utf8 = new TextEncoder()
 
@@ -380,7 +381,8 @@ function recoveryAAD(
 export type VerifyRecoveryRequestParams = {
   requestKey?: Uint8Array
   token: string
-} & CryptoOptions
+} & CryptoOptions &
+  YieldOptions
 
 /**
  * Verify a request token's signature and parse its payload. The requester DID is
@@ -471,7 +473,7 @@ export async function verifyRecoveryRequest({
   }
 }
 
-export type CreateRecoveryRequestParams = {
+export type CreateRecoveryRequestParams = YieldOptions & {
   /** The requester's own (possibly stale) handle: it names the group, and its
    *  ciphersuite is the HPKE the ephemeral keypair must be minted under. */
   group: Pick<GroupHandle, 'groupID' | 'credential' | 'context'> & CryptoOptions
@@ -519,6 +521,7 @@ export async function createRecoveryRequest(
   const ephemeralPrivateKey = await hpke.exportPrivateKey(keyPair.privateKey)
 
   const signed = await identity.signToken<RecoveryRequest>({
+    yield: params.yield,
     payload: {
       type: RECOVERY_REQUEST_TYPE,
       groupID: group.groupID,
@@ -545,7 +548,7 @@ export async function createRecoveryRequest(
  * Throws {@link RecoveryRequestError} for every refusal — see
  * {@link RecoveryRequestRejection}.
  */
-export type SealToRequestParams = {
+export type SealToRequestParams = YieldOptions & {
   kind: SealedReplyKind
   group: GroupHandle
   request: string
@@ -556,7 +559,11 @@ export type SealToRequestParams = {
 
 export async function sealToRequest(params: SealToRequestParams): Promise<Uint8Array> {
   const { kind, group, request, plaintext, requireMember = true } = params
-  const verified = await verifyRecoveryRequest({ token: request, crypto: group.crypto })
+  const verified = await verifyRecoveryRequest({
+    token: request,
+    crypto: group.crypto,
+    yield: params.yield,
+  })
 
   if (verified.groupID !== group.groupID) {
     throw new RecoveryRequestError({
@@ -774,7 +781,7 @@ async function sealGroupInfoReply(
   })
 }
 
-export type OpenSealedGroupInfoParams = {
+export type OpenSealedGroupInfoParams = YieldOptions & {
   /** The requester's own handle. Supplies the DID and group the AAD is rebuilt from
    *  — a caller has no DID to pass, so cannot open a reply for someone else. */
   group: GroupHandle
@@ -798,7 +805,7 @@ export type PublicRecoveryGroup = Pick<GroupHandle, 'groupID' | 'credential' | '
     signerTree: ClientState['ratchetTree']
   }
 
-type AssertResponderIsMemberParams = {
+type AssertResponderIsMemberParams = YieldOptions & {
   attestation: string
   group: PublicRecoveryGroup
   captured: boolean
@@ -830,12 +837,16 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
   const { attestation, group, requestID, groupInfo, ledger } = params
   let verified: Awaited<ReturnType<typeof verifyToken<ResponderAttestation>>>
   if (params.captured) {
-    verified = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context, group)
+    verified = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context, {
+      crypto: group.crypto,
+      yield: params.yield,
+    })
   } else
     try {
       verified = await verifyToken<ResponderAttestation>({
         token: attestation,
         crypto: group.crypto,
+        yield: params.yield,
       })
     } catch (cause) {
       // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
@@ -1099,6 +1110,7 @@ export async function openRecoveryGroupInfoFromPublic(
   const { signer, capture, responderKeyHash } = await assertResponderIsMember({
     captured,
     requireKnownSigner: captured,
+    yield: params.yield,
     attestation,
     group,
     requestID,
@@ -1108,7 +1120,10 @@ export async function openRecoveryGroupInfoFromPublic(
   assertGroupInfoBoundToGroup(groupInfo, group)
   let lineage: Array<Uint8Array> | undefined
   if (lineageBytes !== undefined) {
-    const token = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context, group)
+    const token = await verifyRecoveryToken<ResponderAttestation>(attestation, group.context, {
+      crypto: group.crypto,
+      yield: params.yield,
+    })
     if (
       !isVerifiedToken(token) ||
       token.payload.lineageDigest !== encodeMultibase(sha256(lineageBytes))
@@ -1301,13 +1316,14 @@ export async function openSealedLedger(params: OpenSealedLedgerParams): Promise<
 export async function verifyRecoveryToken<Payload extends Record<string, unknown>>(
   token: string,
   context: MlsContext,
-  options?: CryptoOptions,
+  options?: CryptoOptions & YieldOptions,
 ): Promise<VerifiedToken<Payload>> {
   let providerFailed = false
   let providerFailure: unknown
   try {
     return await verifyToken<Payload>({
       token,
+      yield: options?.yield,
       verifiers: {
         EdDSA: async ({ signature, message, publicKey }) => {
           const suite = Object.entries(ciphersuites).find(

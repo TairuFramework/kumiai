@@ -29,6 +29,7 @@ import {
   verifyRecoveryToken,
 } from './recovery.js'
 import type { DeviceRegistry } from './registry.js'
+import type { YieldOptions } from './types.js'
 
 export type RecoveryRefusalReason = 'binding' | 'lapse' | 'floor' | 'policy' | 'invalid'
 export type RecoveryVerdict = {
@@ -167,8 +168,11 @@ export async function openRecoveryVerdict(
   })
   const encoded = new TextDecoder().decode(plaintext)
   const token = params.retainedTrust
-    ? await verifyRecoveryToken(encoded, group.context, group)
-    : await verifyToken({ token: encoded, crypto: group.crypto })
+    ? await verifyRecoveryToken(encoded, group.context, {
+        crypto: group.crypto,
+        yield: params.yield,
+      })
+    : await verifyToken({ token: encoded, crypto: group.crypto, yield: params.yield })
   if (
     !isVerifiedToken(token) ||
     token.payload.type !== VERDICT_TYPE ||
@@ -200,7 +204,7 @@ export async function openRecoveryVerdict(
   return { signer: normalizeDID(token.payload.iss), verdict }
 }
 
-export type RecoverySignerEligibleParams = {
+export type RecoverySignerEligibleParams = YieldOptions & {
   group: GroupHandle
   registry: DeviceRegistry
   signer: string
@@ -213,6 +217,7 @@ export async function recoverySignerEligible(
 ): Promise<boolean> {
   return await recoverySignerEligibleFromPublic({
     crypto: params.group.crypto,
+    yield: params.yield,
     tree: params.group.state.ratchetTree,
     anchor: params.group.anchor,
     known: params.registry,
@@ -222,15 +227,17 @@ export async function recoverySignerEligible(
 }
 
 /** @internal Origin authority does not depend on the offered tree's surviving leaves. */
-export async function recoverySignerEligibleFromPublic(params: {
-  crypto?: CryptoProvider
-  tree: ClientState['ratchetTree']
-  anchor: GroupAnchor
-  known: DeviceRegistry
-  signer: string
-  now?: number
-}): Promise<boolean> {
-  const options = { crypto: params.crypto }
+export async function recoverySignerEligibleFromPublic(
+  params: YieldOptions & {
+    crypto?: CryptoProvider
+    tree: ClientState['ratchetTree']
+    anchor: GroupAnchor
+    known: DeviceRegistry
+    signer: string
+    now?: number
+  },
+): Promise<boolean> {
+  const options = { crypto: params.crypto, yield: params.yield }
   const { tree, anchor, known: registry, signer, now = Date.now() / 1000 } = params
   const controller = anchor.controller
   if (controller == null) return false

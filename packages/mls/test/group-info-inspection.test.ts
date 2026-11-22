@@ -11,9 +11,10 @@ import {
 } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import { deriveGroup } from '../src/group-handle.js'
 import * as mls from '../src/index.js'
 import { readRecoveryPublicTree, recoveryTreeHash } from '../src/recovery-absence.js'
-import { timedBinding } from './fixtures/lifecycle-pipeline.js'
+import { rawAdd, rawCommit, timedBinding } from './fixtures/lifecycle-pipeline.js'
 import { captureFixture } from './fixtures/recovery-capture.js'
 
 test.each([true, false])(
@@ -235,4 +236,39 @@ test('public GroupInfo inspection refuses a different group, signature, or repla
       credential: { ...params.credential, id: stranger.id },
     }),
   ).rejects.toThrow()
+})
+
+test('public recovery inspection refuses a leaf with a registry controller mismatch', async () => {
+  const fixture = await captureFixture({ standard: true })
+  const member = randomIdentity()
+  const added = await rawAdd(fixture.group, member)
+  const group = await deriveGroup(fixture.group, added.result.newState)
+  const token = await mls.signLedgerEntry({
+    identity: fixture.identity,
+    entry: {
+      type: mls.DEVICE_ENTRY_TYPE,
+      groupID: group.groupID,
+      subject: member.id,
+      value: { op: 'register', controller: randomIdentity().id },
+    },
+  })
+  // A member can sign inconsistent public input without passing the local lifecycle gate.
+  const committed = await rawCommit({ group, tokens: [token] })
+  const groupInfo = encode(mlsMessageEncoder, {
+    version: protocolVersions.mls10,
+    wireformat: wireformats.mls_group_info,
+    groupInfo: await createGroupInfoWithExternalPubAndRatchetTree(
+      committed.newState,
+      [],
+      group.context.cipherSuite,
+    ),
+  })
+  await expect(
+    mls.inspectRecoveryGroupInfo({
+      groupInfo,
+      identity: fixture.identity,
+      credential: group.credential,
+      ledgerEntries: [...group.ledgerTokens, token],
+    }),
+  ).rejects.toMatchObject({ reason: 'controller-mismatch' })
 })

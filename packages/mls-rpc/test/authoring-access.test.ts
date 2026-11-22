@@ -61,7 +61,7 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
         const control = await f.control().load()
         let saved: Uint8Array | undefined
         const attempt = async () => {
-          if (path === 'mutate') return f.access.mutate(commitKeyRotation)
+          if (path === 'mutate') return f.access.mutate((handle) => commitKeyRotation(handle))
           if (path === 'persist then author')
             return f.access.mutate(async (handle, persist) => {
               saved = encodeClientState(handle.state)
@@ -83,7 +83,9 @@ for (const kind of accessKinds.filter((kind) => kind !== 'registry')) {
               commitKeyRotation((await scope.refresh()).handle),
             )
           if (path === 'open')
-            return f.openAccess().open({ fn: commitKeyRotation, persistOpened: async () => {} })
+            return f
+              .openAccess()
+              .open({ fn: (handle) => commitKeyRotation(handle), persistOpened: async () => {} })
           if (path === 'prepare') {
             const candidate = await f.restoreStored(before.state)
             return f.access.replace(candidate, undefined, async (handle) => {

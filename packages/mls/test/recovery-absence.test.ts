@@ -8,6 +8,7 @@ import {
 } from '@kokuin/token'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { sha256 } from '@noble/hashes/sha2.js'
+import type * as SozaiAsync from '@sozai/async'
 import { fromB64U, toB64U } from '@sozai/codec'
 import {
   createGroupInfoWithExternalPubAndRatchetTree,
@@ -22,6 +23,7 @@ import { expect, test, vi } from 'vitest'
 
 import * as mls from '../src/index.js'
 import { openSealedReply, type SealedReplyKind, sealToRequest } from '../src/recovery.js'
+import * as Registry from '../src/registry.js'
 import { timedBinding } from './fixtures/lifecycle-pipeline.js'
 
 const utf8 = new TextEncoder()
@@ -1400,3 +1402,37 @@ test('roster absence authenticates requests with the configured verifier', async
   expect(await s.verify(evidence, { options: { crypto } })).toBeNull()
   expect(verify).toHaveBeenCalledWith(expect.objectContaining({ message: requestInput }))
 })
+
+const yieldTimers = vi.hoisted(() =>
+  vi.fn((callback: () => void) => {
+    setTimeout(callback, 0)
+  }),
+)
+vi.mock('@sozai/async', async (importOriginal) => {
+  const original = await importOriginal<typeof SozaiAsync>()
+  return {
+    ...original,
+    maybeYield: original.createYielder({ budgetMs: 0, schedule: yieldTimers }).maybeYield,
+  }
+})
+
+for (const policy of [{ yield: false }, {}, { yield: true }]) {
+  test(`roster absence preserves per-call yield=${policy.yield}`, async () => {
+    const s = await fixture()
+    yieldTimers.mockClear()
+    const evidence = await s.seal(policy)
+    expect(yieldTimers.mock.calls.length > 0).toBe(policy.yield !== false)
+    if (evidence === null) throw new Error('Missing absence evidence')
+    const fold = vi.spyOn(Registry, 'foldControl')
+    try {
+      yieldTimers.mockClear()
+      expect(
+        await s.verify(evidence, { options: { crypto: { ...nobleCrypto } }, ...policy }),
+      ).not.toBeNull()
+      expect(yieldTimers.mock.calls.length > 0).toBe(policy.yield !== false)
+      expect(fold).toHaveBeenCalledWith(expect.objectContaining({ yield: policy.yield }))
+    } finally {
+      fold.mockRestore()
+    }
+  })
+}

@@ -171,6 +171,7 @@ export async function inspectRecoveryGroupInfo(
     ledger: log,
   }
   await validatePublicWelcomeTree(group, undefined, {
+    registry: group.registry,
     stage: 'full',
     mode: 'rejudge',
     yield: params.yield,

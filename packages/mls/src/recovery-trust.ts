@@ -26,7 +26,7 @@ import {
   recoverySignerEligibleFromPublic,
 } from './recovery-verdict.js'
 import { type DeviceRegistry, denySetOf } from './registry.js'
-import type { GroupOptions } from './types.js'
+import type { GroupOptions, YieldOptions } from './types.js'
 
 export type RecoveryTrustInputs = {
   groupID: string
@@ -39,7 +39,7 @@ export type RecoveryTrustInputs = {
   ciphersuiteName: string
 }
 
-export type CreateRecoveryRequestFromTrustParams = {
+export type CreateRecoveryRequestFromTrustParams = YieldOptions & {
   trust: RecoveryTrustInputs
   identity: OwnIdentity
   requestID: string
@@ -48,7 +48,7 @@ export type CreateRecoveryRequestFromTrustParams = {
   options?: GroupOptions
 }
 
-export type AuthenticateRecoveryReplyParams = {
+export type AuthenticateRecoveryReplyParams = YieldOptions & {
   trust: RecoveryTrustInputs
   sealed: Uint8Array
   requestID: string
@@ -85,6 +85,7 @@ async function assertTrustedMember(
   group: PublicRecoveryGroup,
   trust: RecoveryTrustInputs,
   did: string,
+  options?: YieldOptions,
 ): Promise<void> {
   const member = recoveryLeafForDID(group.signerTree, did)
   if (member == null || !('identity' in member.credential))
@@ -101,6 +102,7 @@ async function assertTrustedMember(
   // Keep reader exceptions outside the credential verifier's rejection boundary.
   const denied = denySetOf(trust.registry)
   await verifyLeafCredential(member.credential, member.signaturePublicKey, {
+    yield: options?.yield,
     crypto: group.crypto,
     deviceDenySet: () => denied,
     judging: () => ({ registry: trust.registry, stage: 'full', mode: 'rejudge' }),
@@ -112,6 +114,7 @@ async function assertTrustedMember(
 export async function assertTrustedRecoveryOwner(
   group: PublicRecoveryGroup,
   trust: RecoveryTrustInputs,
+  options?: YieldOptions,
 ): Promise<void> {
   if (trust.registry.devices.get(normalizeDID(trust.credential.id))?.status === 'revoked')
     throw new SealedGroupInfoError({
@@ -130,7 +133,7 @@ export async function assertTrustedRecoveryOwner(
       reason: 'unauthenticated',
       message: 'Retained recovery owner binding does not match',
     })
-  await assertTrustedMember(group, trust, trust.credential.id)
+  await assertTrustedMember(group, trust, trust.credential.id, options)
 }
 
 export async function assertTrustedRecoverySigner(
@@ -138,6 +141,7 @@ export async function assertTrustedRecoverySigner(
   trust: RecoveryTrustInputs,
   signer: string,
   publicKey?: Uint8Array,
+  options?: YieldOptions,
 ): Promise<void> {
   let signerGroup = group
   if (publicKey !== undefined) {
@@ -162,11 +166,12 @@ export async function assertTrustedRecoverySigner(
       signerGroup = { ...group, signerTree }
     }
   }
-  await assertTrustedMember(signerGroup, trust, signer)
+  await assertTrustedMember(signerGroup, trust, signer, options)
   if (
     signerGroup.anchor.controller != null &&
     !(await recoverySignerEligibleFromPublic({
       crypto: signerGroup.crypto,
+      yield: options?.yield,
       tree: signerGroup.signerTree,
       anchor: signerGroup.anchor,
       known: trust.registry,
@@ -189,6 +194,7 @@ export async function createRecoveryRequestFromTrust(
     identity,
     requestID,
     comparisonEpoch: params.comparisonEpoch,
+    yield: params.yield,
   })
   return { request: held.request, requestKey: held.ephemeralPrivateKey }
 }
@@ -201,15 +207,16 @@ export async function authenticateRecoveryReply(
   if (requestKey.length !== 32) throw new Error('Invalid retained recovery request key length')
   try {
     const group = await publicRecoveryGroup(trust, options)
-    await assertTrustedRecoveryOwner(group, trust)
+    await assertTrustedRecoveryOwner(group, trust, params)
     const reply = await openRecoveryGroupInfoFromPublic({
       group,
       sealed,
       requestID,
       ephemeralPrivateKey: requestKey,
       captured: true,
+      yield: params.yield,
     })
-    await assertTrustedRecoverySigner(group, trust, reply.signer)
+    await assertTrustedRecoverySigner(group, trust, reply.signer, undefined, params)
     return reply
   } catch (error) {
     if (error instanceof SealedGroupInfoError || error instanceof LeafBindingError) return null
@@ -222,16 +229,17 @@ export async function openRecoveryVerdictFromTrust(
 ): Promise<OpenedRecoveryVerdict> {
   const { trust, sealed, requestID, requestKey, options } = params
   const group = await publicRecoveryGroup(trust, options)
-  await assertTrustedRecoveryOwner(group, trust)
+  await assertTrustedRecoveryOwner(group, trust, params)
   const opened = await openRecoveryVerdict({
     group,
     sealed,
     requestID,
     ephemeralPrivateKey: requestKey,
     retainedTrust: true,
+    yield: params.yield,
   })
   // Controller-less confirmations gain authority from the caller's candidate-derived tuple/tag check.
   if (group.anchor.controller != null || opened.verdict.verdict !== 'confirmed')
-    await assertTrustedRecoverySigner(group, trust, opened.signer)
+    await assertTrustedRecoverySigner(group, trust, opened.signer, undefined, params)
   return opened
 }
