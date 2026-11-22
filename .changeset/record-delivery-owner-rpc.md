@@ -17,13 +17,10 @@ Preserve a retry requested during an expedited attempt for a fresh protocol clai
 
 Decide each protocol turn with one scheduling policy: expedite only handler dispatch backoff; keep provider retries bounded across notifications while admitting newly proven finishing work.
 
-Keep requested-turn start guards direct and retain finishing-backoff precedence without a redundant finishing-debt hint.
+Retain finishing-backoff precedence.
 
 For the 0.14 host migration, preserve restored-record classification on generation-bound opened sources.
 Allow completion-coverage advancement to observe its admitted prepare snapshot without changing existing no-argument callers.
-Pin every live delivery-executor backoff expression, including both stored and live retry bands.
-
-Observe the final retained-frame handler directly in the pull-budget regression, preserving the 1,001-frame assertion, four-fetch budget and existing test deadline under CPU contention.
 
 Add the attemptStopped owner transition and DeliveryAttemptStopped signal for rolled-back source disposal. Release admitted execution without fabricating completion or failure; source drainage joins its stopped body and later admission can deliver the retained row. Custom RecordDeliveryOwner implementations must supply attemptStopped; createRecordDeliveryOwner supplies it automatically.
 
@@ -31,4 +28,3 @@ Require DeliveryAttemptStopped to carry a copied group key, record IDs and gener
 
 For the 0.14 host migration, pass the failing record ID to optional delivery-adapter retry-policy selection.
 Retain that record’s exponential backoff across turns when an ineligible protocol head has a different retry policy.
-Pin live and registry executor retry literals and preserve foreign-scope stopped-body rejections during disposed-lane drainage.

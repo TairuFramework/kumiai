@@ -2389,12 +2389,50 @@ test('later receipt batches make progress while each provider admission has anot
   const entered = defer<void>()
   const release = defer<void>()
   const read = f.capability.read
+  const scheduler = groupBatchFor(f.binding, f.key.groupID)
+  const schedule = scheduler.schedule.bind(scheduler)
+  let pendingSnapshot = false
+  let charged = 0
+  const budgets: Array<{ charged: number; lists: number; receipts: number }> = []
+  const admissions = vi.spyOn(scheduler, 'schedule').mockImplementation((work) =>
+    schedule({
+      ...work,
+      run: (budget) => {
+        if (!work.source.includes('delivery-snapshot')) return work.run(budget)
+        pendingSnapshot = true
+        return work.run({
+          ...budget,
+          take() {
+            const admitted = budget.take()
+            if (admitted) charged++
+            return admitted
+          },
+        })
+      },
+    }),
+  )
   let roots = 0
   let writing = true
   const reads = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
     if (writing) await f.cursor('001')
     roots++
-    const result = await read(groupID, work)
+    const batch = pendingSnapshot ? { charged, lists: 0, receipts: 0 } : undefined
+    pendingSnapshot = false
+    charged = 0
+    if (batch) budgets.push(batch)
+    const result = await read(groupID, (view) =>
+      work({
+        ...view,
+        pendingFrames: async (...args) => {
+          if (batch) batch.lists++
+          return view.pendingFrames(...args)
+        },
+        appFrameDone: async (...args) => {
+          if (batch) batch.receipts++
+          return view.appFrameDone(...args)
+        },
+      }),
+    )
     if (roots === 2) {
       entered.resolve()
       await release.promise
@@ -2414,6 +2452,21 @@ test('later receipt batches make progress while each provider admission has anot
     const result = await snapshot
     expect(writing, 'receipt progress cannot require writes to stop').toBe(true)
     expect(result.pending, 'a write during a later receipt batch is discovered').toEqual([arriving])
+    expect(budgets.length).toBeGreaterThan(2)
+    for (const [index, batch] of budgets.entries()) {
+      expect(batch.lists, `snapshot root ${index + 1} reads one pending list`).toBe(1)
+      expect(
+        batch.charged,
+        `snapshot root ${index + 1} charges its pending list and every receipt`,
+      ).toBe(batch.lists + batch.receipts)
+      expect(
+        batch.lists + batch.receipts,
+        `snapshot root ${index + 1} respects the two-unit budget`,
+      ).toBeLessThanOrEqual(2)
+    }
+    expect(budgets[1]?.receipts, 'the interrupted batch reads a receipt').toBe(1)
+    expect(budgets[2]?.receipts, 'the retried batch re-reads a charged receipt').toBe(1)
+    admissions.mockRestore()
     f.delivery.owner.reconcile(result)
     const delivered = vi.fn(async () => {})
     f.delivery.setDispatcher(delivered)
@@ -2427,6 +2480,7 @@ test('later receipt batches make progress while each provider admission has anot
     release.resolve()
     await snapshot.catch(() => {})
     reads.mockRestore()
+    admissions.mockRestore()
     f.controller.abort(new Error('witness ended'))
     f.detach()
     await f.fixture.close()
@@ -3333,6 +3387,166 @@ test('inventory keeps the stored dispatcher while another protocol is being disc
     ).toHaveBeenCalledExactlyOnceWith(cold)
   } finally {
     f.controller.abort(new Error('witness ended'))
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('a row present in an earlier receipt batch settles as delivered after its durable done receipt', async () => {
+  const f = await setup(2)
+  await f.plant([f.record])
+  const records = [
+    f.record,
+    ...Array.from({ length: 5 }, (_, index) => ({
+      ...f.record,
+      frame: { ...f.record.frame, id: `late-done-${index}`, position: `01${index}` },
+    })),
+  ]
+  for (const record of records) f.delivery.owner.register(record)
+  const entered = defer<void>()
+  const release = defer<void>()
+  const receipts = vi.fn()
+  const read = f.capability.read
+  let roots = 0
+  const reading = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+    const root = ++roots
+    const result = await read(groupID, (view) =>
+      work({
+        ...view,
+        appFrameDone: async (...args) => {
+          receipts(args[1].id)
+          return view.appFrameDone(...args)
+        },
+      }),
+    )
+    if (root === 2) {
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  })
+  const snapshot = registryDeliveryAdapter(f.delivery).snapshot(
+    'chat',
+    records.map((record) => record.frame.id),
+    f.delivery.owner.version(),
+  )
+  try {
+    await entered.promise
+    expect(receipts, 'the first batch saw the row present').not.toHaveBeenCalledWith(
+      f.record.frame.id,
+    )
+    const id = crypto.randomUUID()
+    const drop = {
+      frameID: f.record.frame.id,
+      topicID: f.record.frame.topicID,
+      position: f.record.frame.position,
+    }
+    await f.capability.run(
+      { groupID: f.key.groupID, mutationID: crypto.randomUUID() },
+      async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+      async (stores) => {
+        await stores.incarnation(1).pending.abandon({
+          drop,
+          notice: {
+            id,
+            exemption: {
+              id,
+              key: f.key,
+              transition: null,
+              cause: 'drop-frame',
+              at: 1,
+              scope: { kind: 'occurrence', ...drop },
+            },
+          },
+        })
+      },
+    )
+    expect(await read(f.key.groupID, (view) => view.appFrameDone(1, f.record.frame))).toEqual({
+      ...drop,
+      notice: {
+        id,
+        exemption: {
+          id,
+          key: f.key,
+          transition: null,
+          cause: 'drop-frame',
+          at: 1,
+          scope: { kind: 'occurrence', ...drop },
+        },
+      },
+    })
+    release.resolve()
+    const result = await snapshot
+    expect(result.absent).toContainEqual({ id: f.record.frame.id, outcome: 'delivered' })
+    expect(receipts, 'every late absence needs an accepted receipt read').toHaveBeenCalledWith(
+      f.record.frame.id,
+    )
+    f.delivery.owner.reconcile(result)
+    expect(f.delivery.owner.status(f.record.frame.id)?.lifecycle).toEqual({
+      kind: 'settled',
+      outcome: 'delivered',
+    })
+  } finally {
+    release.resolve()
+    await snapshot.catch(() => {})
+    reading.mockRestore()
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('a one-unit snapshot budget admits its list and receipt in separate turns', async () => {
+  const f = await setup(1)
+  f.delivery.owner.register(f.record)
+  const scheduler = groupBatchFor(f.binding, f.key.groupID)
+  const schedule = scheduler.schedule.bind(scheduler)
+  const charges: Array<number> = []
+  const scheduled = vi.spyOn(scheduler, 'schedule').mockImplementation((work) =>
+    schedule({
+      ...work,
+      run: (budget) => {
+        const index = charges.push(0) - 1
+        return work.run({
+          ...budget,
+          take() {
+            const granted = budget.take()
+            if (granted) charges[index] = (charges[index] ?? 0) + 1
+            return granted
+          },
+        })
+      },
+    }),
+  )
+  const read = f.capability.read
+  const receipts = vi.fn()
+  const reading = vi.spyOn(f.capability, 'read').mockImplementation((groupID, work) =>
+    read(groupID, (view) =>
+      work({
+        ...view,
+        appFrameDone: async (...args) => {
+          receipts(...args)
+          return view.appFrameDone(...args)
+        },
+      }),
+    ),
+  )
+  try {
+    await expect(
+      registryDeliveryAdapter(f.delivery).snapshot(
+        'chat',
+        [f.record.frame.id],
+        f.delivery.owner.version(),
+      ),
+    ).resolves.toMatchObject({
+      pending: [],
+      absent: [{ id: f.record.frame.id, outcome: 'removed' }],
+    })
+    expect(charges, 'both reads need a charged one-unit admission').toEqual([1, 1])
+    expect(reading).toHaveBeenCalledTimes(1)
+    expect(receipts).toHaveBeenCalledExactlyOnceWith(1, f.record.frame)
+  } finally {
+    scheduled.mockRestore()
+    reading.mockRestore()
     f.detach()
     await f.fixture.close()
   }

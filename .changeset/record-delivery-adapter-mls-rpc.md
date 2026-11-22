@@ -20,7 +20,7 @@ Keep an initial poll for eligible work awaiting dispatch, while preserving repor
 
 Poll eligible undispatched work even if availability changed twice before waiting registration, while retaining snapshot-time wake registration and host diagnostics.
 
-Adopt the stored retry policy when installing its dispatcher, before joining admitted live bodies; retain a real provider backoff during that transition.
+Retain provider backoff when installing a stored dispatcher before joining admitted live bodies.
 
 Retain a supplied stored dispatcher through live handoff until a stored join requests it; selecting the stored retry policy alone cannot release it. Back off available-but-undispatched polling from 100 ms to a one-second cap.
 
@@ -28,12 +28,11 @@ Capture discovery and finishing version fences with the admitted provider snapsh
 Avoid redundant receipt reads for present records and already proven finishing debt.
 Preserve strict retry backoff while replacement, cold-switch and frozen sources deliver their owned plaintext.
 
-Keep the stored retry band on restored plaintext and replacement-hydrated records, independently of dispatcher or source lifetime.
+Keep the stored retry band on restored plaintext, independently of dispatcher or source lifetime.
 Capture dead-prefix completion versions at admitted read entry and read the first budgeted receipt batch with its pending snapshot.
 Require memory provider snapshots and callback-entry write versions to describe the same committed data.
-Remove the unreachable legacy delivery worker and pin the live adapter retry arithmetic.
 
-Omit already withdrawn completion coverage during recapture, so disposal joins admitted handlers without an unbounded provider-read loop or the associated retained test allocations.
+Omit already withdrawn completion coverage during recapture, so disposal joins admitted handlers without an unbounded provider-read loop.
 
 Recapture coverage withdrawn during effect-free completion apply. Roll back transactional effects when the exact admitted source disposes, stop that attempt without drain failure, and retain pending work for delivery after reconstruction.
 
@@ -43,4 +42,9 @@ For the 0.14 host migration, reconcile every owner-active ID from successful inv
 Keep each receipt batch consistent with its pending snapshot while writes continue, and retain finish debt when a row disappears between batches.
 Classify restored retry policy at registration or attachment, preserve stored and live provenance through replacement, and select retry cadence without copying payloads.
 Publish every pending facade with the replacement capability, completion, claim authority and healthy signal after protected old roots settle.
-Refuse retired claims before calling their delegates. Preserve foreign-group stopped-attempt errors through live delivery and disposed-source drainage.
+Refuse retired claims before calling their delegates.
+
+During a stored delivery session, records that a live lane registered keep the live 1 s / 60 s retry band; only restored or stored-row records use 100 ms / 15 s.
+
+Read a durable receipt for every absent record, including records that complete between snapshot batches.
+Charge pending-list reads and every retry receipt read against the snapshot budget.

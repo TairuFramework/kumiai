@@ -739,36 +739,49 @@ function construct<TTx extends GroupTransaction>(
         ]
         const needsReceipt = (id: string, present: Set<string>) => {
           const lifecycle = owner.status(id)?.lifecycle
-          return (
-            !present.has(id) &&
-            lifecycle?.kind !== 'settled' &&
-            !(lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
-          )
+          return !present.has(id) && lifecycle?.kind === 'active' && lifecycle.phase !== 'finishing'
         }
         const absentByID = new Map<string, 'delivered' | 'removed'>()
         let records: Array<PendingAppFrame> = []
         let writeVersion = -1
+        const receiptIDs = [...knownIDs]
         let next = 0
         let first = true
-        do {
-          // Each receipt batch carries its own pending snapshot and admitted version. A write
-          // before the next root cannot invalidate all earlier progress and starve new rows.
+        const admitSnapshot = async (candidates: ReadonlyArray<string>) => {
           const ids = await admitRead(protocol, (budget) => {
+            budget.take() // Pending-list read.
             const ids: Array<string> = []
-            while (next < knownIDs.length && budget.take()) {
-              const id = knownIDs[next++]
-              if (id !== undefined) ids.push(id)
+            for (const id of candidates) {
+              if (!budget.take()) break
+              ids.push(id)
             }
             return ids
           })
+          if (ids.length > 0 || candidates.length === 0) return ids
+          // A one-unit budget needs another admission before the same provider snapshot.
+          return admitRead(protocol, (budget) => {
+            const ids: Array<string> = []
+            for (const id of candidates) {
+              if (!budget.take()) break
+              ids.push(id)
+            }
+            return ids
+          })
+        }
+        do {
+          // Each receipt batch carries its own pending snapshot and admitted version. A write
+          // before the next root cannot invalidate all earlier progress and starve new rows.
+          let ids = await admitSnapshot(receiptIDs.slice(next))
+          next += ids.length
           if (first) await advanceDeadPrefixes(protocol)
           first = false
           let accepted = false
           for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
-            if (attempt > 0)
-              await admitRead(protocol, (budget) => {
-                budget.take()
-              })
+            if (attempt > 0) {
+              const admitted = await admitSnapshot(ids)
+              receiptIDs.splice(next, 0, ...ids.slice(admitted.length))
+              ids = admitted
+            }
             assertRegistryDelivery(delivery)
             const snapshot = await capability.read(key.groupID, async (reads) => {
               const writeVersion = capability.writeVersion(key.groupID)
@@ -793,18 +806,23 @@ function construct<TTx extends GroupTransaction>(
           }
           if (!accepted) throw new DeliverySnapshotPending()
           const present = new Set(records.map((record) => record.frame.id))
-          while (next < knownIDs.length) {
-            const id = knownIDs[next]
+          while (next < receiptIDs.length) {
+            const id = receiptIDs[next]
             if (id !== undefined && needsReceipt(id, present)) break
             next++
           }
-        } while (next < knownIDs.length)
+          if (next === receiptIDs.length) {
+            // An earlier present row may have completed while a later batch was in flight.
+            receiptIDs.push(
+              ...knownIDs.filter((id) => needsReceipt(id, present) && !absentByID.has(id)),
+            )
+          }
+        } while (next < receiptIDs.length)
         const present = new Set(records.map((record) => record.frame.id))
-        const absent = knownIDs.flatMap((id) =>
-          needsReceipt(id, present)
-            ? [{ id, outcome: absentByID.get(id) ?? ('removed' as const) }]
-            : [],
-        )
+        const absent = knownIDs.flatMap((id) => {
+          const outcome = absentByID.get(id)
+          return needsReceipt(id, present) && outcome !== undefined ? [{ id, outcome }] : []
+        })
         for (const missing of absent) {
           const debt = completionChecks.get(missing.id)
           if (debt === undefined || (owner.status(missing.id)?.revision ?? 0) > read) continue
