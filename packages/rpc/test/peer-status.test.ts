@@ -105,7 +105,7 @@ test.each([true, false])(
     f.holder.add({ topicID: 'unobligated', logPosition: '001', bytes: new Uint8Array([1]) })
     expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
     f.coordinator.yielded(f.report)
-    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(0)
     expect(f.read('status')).toMatchObject({
       kind: 'pending-app-drain',
       attempts: 2,
@@ -174,6 +174,7 @@ test('repeated fence refusals with settled coverage retain exponential backoff',
     })
     expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
     f.coordinator.yielded(f.report)
+    await vi.advanceTimersByTimeAsync(0)
     expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + delay)
     await vi.advanceTimersByTimeAsync(delay)
     expect(f.read('appDrain')).toBeNull()
@@ -192,6 +193,7 @@ test('retryAppDelivery immediately retries a fence-retry hold', async () => {
   expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
   const authority = vi.spyOn(f.view, 'authority').mockReturnValue('held')
   f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
   authority.mockReturnValue('open')
   await f.member.peer.retryAppDelivery()

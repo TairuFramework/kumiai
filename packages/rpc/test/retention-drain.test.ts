@@ -1109,6 +1109,7 @@ test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce'
   await f.mux.dispose()
   vi.useFakeTimers()
   f.coordinator.yielded(f.report)
+  await vi.advanceTimersByTimeAsync(0)
   for (const delay of [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000]) {
     const before = f.coordinator.detail()?.attempts
     expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + delay)

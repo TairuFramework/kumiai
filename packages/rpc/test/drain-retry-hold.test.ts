@@ -6,9 +6,11 @@ import { giveUpAppDrain, sourceDrainAdmission } from '../src/app-drain-giveup.js
 import type { DrainAuthority } from '../src/app-lane.js'
 import type { CheckpointRecord } from '../src/checkpoint-types.js'
 import { createCheckpointWorker } from '../src/checkpoint-worker.js'
-import type { GroupCrypto } from '../src/crypto.js'
+import type { AppDrainExemption, GroupCrypto } from '../src/crypto.js'
 import * as coordinatorModule from '../src/drain-coordinator.js'
 import { createDrainCoordinator } from '../src/drain-coordinator.js'
+import * as operationModule from '../src/drain-operation.js'
+import type { GroupTransaction, TransactionWriteOutcome } from '../src/handler-completion.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { removalLifecycle } from '../src/removal.js'
 import { FakeHub } from './fixtures/fake-hub.js'
@@ -41,7 +43,10 @@ async function fixture() {
     onReceiveEnded() {},
   })
   let unreadable = false
-  const pending = { exemptions: async () => [], abandon: async (_input: unknown) => true }
+  const pending = {
+    exemptions: async (): Promise<Array<AppDrainExemption>> => [],
+    abandon: async (_input: unknown) => true,
+  }
   const isAdopted = vi.fn(async () => adopted)
   let authority: DrainAuthority = 'open'
   let adopted = false
@@ -369,6 +374,8 @@ test('fatal cancellation keeps its diagnostic while releasing checkpoint suppres
   expect(f.context.admit(f.report)).toBeNull()
   expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
   await f.resumed()
+  f.coordinator.dispose()
+  expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
 })
 
 test.each(['successor', 'skip'] as const)(
@@ -434,4 +441,140 @@ test('give-up does not exempt a transition selected during its initial refresh',
   await expect(givingUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
   expect(abandon).not.toHaveBeenCalled()
   expect(f.coordinator.detail()?.transition).toBe('source-B')
+})
+
+test.each(['path', 'fromEpoch', 'toEpoch', 'removal', 'evicted'] as const)(
+  'refuses a contradictory %s for an active selection without retiring it',
+  async (field) => {
+    const f = await fixture()
+    const report = { ...f.report, evicted: [...f.report.evicted] }
+    if (field === 'path') report.path = 'own'
+    else if (field === 'removal') report.removal = !report.removal
+    else if (field === 'evicted') report.evicted.push(99)
+    else report[field]++
+    expect(() => f.context.admit(report)).toThrow(
+      'Contradictory app drain report for active selection',
+    )
+    expect(f.holds()).toBe(1)
+    const next = f.admit()
+    f.context.settled?.(next)
+    await f.resumed()
+  },
+)
+
+test('coverage completion leaves its operation quiescent without growing successful backoff', async () => {
+  const create = vi.spyOn(operationModule, 'createDrainOperation')
+  const f = await fixture()
+  const operation = create.mock.results[0]?.value
+  if (operation === undefined) throw new Error('Missing selected operation')
+  await vi.advanceTimersByTimeAsync(100)
+  expect(operation.phase()).toBe('covered')
+  expect(operation.execution()).toMatchObject({ attempts: 2, nextRetryAt: null, backoffMs: 200 })
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(operation.execution()).toMatchObject({ attempts: 2, nextRetryAt: null, backoffMs: 200 })
+  await f.resumed()
+})
+
+test('recreating the same selection fences its old tokens and their releases', async () => {
+  const f = await fixture()
+  const old = f.admit()
+  const b = f.context.admit({ ...f.report, transition: 'B' })
+  if (b === null) throw new Error('Missing B token')
+  const fresh = f.admit()
+  expect(f.context.validate(old, f.fenceContext)).toBe(false)
+  f.context.settled?.(old)
+  f.context.settled?.(b)
+  expect(f.holds()).toBe(1)
+  expect(f.context.validate(fresh, f.fenceContext)).toBe(true)
+  f.context.settled?.(fresh)
+  await f.resumed()
+})
+
+test.each([
+  'participant',
+  'write-start',
+  'in-flight',
+  'rolled-back',
+  'ambiguous',
+  'regression',
+  'committed',
+] as const)('provider %s outcome gates token advancement', async (mode) => {
+  const f = await fixture()
+  const next = f.admit()
+  const start = next.durable.writeVersion
+  let outcome: TransactionWriteOutcome = { kind: 'pending' }
+  let listener = () => {}
+  const tx: GroupTransaction = {
+    providerID: 'test-provider',
+    groupID: next.key.groupID,
+    startWriteVersion: () => start + (mode === 'write-start' ? 1 : 0),
+    isRoot: () => mode !== 'participant',
+    writeOutcome: () => outcome,
+    onWriteOutcome: (callback) => {
+      listener = callback
+      return () => {}
+    },
+    onSubmit: () => {},
+    onCommit: () => {},
+    onRollback: () => {},
+  }
+  f.context.advanceExpected?.(next, tx)
+  if (mode === 'in-flight') {
+    expect(f.context.validate(next, f.fenceContext)).toBe(false)
+  } else {
+    outcome =
+      mode === 'rolled-back' || mode === 'ambiguous'
+        ? { kind: mode }
+        : { kind: 'committed', writeVersion: start + (mode === 'regression' ? -1 : 1) }
+    listener()
+    expect(next.durable.writeVersion).toBe(mode === 'committed' ? start + 1 : start)
+    expect(
+      f.context.validate(next, { startVersion: () => start + (mode === 'committed' ? 1 : 0) }),
+    ).toBe(mode === 'committed')
+  }
+  f.context.settled?.(next)
+  f.coordinator.dispose()
+  await f.resumed()
+})
+
+test.each(['freshness', 'existence'] as const)(
+  'exemption token rechecks durable %s',
+  async (guard) => {
+    const f = await fixture()
+    f.setUnreadable()
+    const row: AppDrainExemption = {
+      id: 'source-exemption',
+      key: f.report.key,
+      transition: f.report.transition,
+      scope: { kind: 'source', key: f.report.key },
+      cause: 'skip',
+      at: Date.now(),
+    }
+    const read = vi.spyOn(f.pending, 'exemptions').mockResolvedValue([row])
+    await f.coordinator.refreshExemptions()
+    const next = f.admit()
+    expect(next.basis).toBe('exemption')
+    expect(f.context.validate(next, { startVersion: () => next.durable.writeVersion })).toBe(true)
+    if (guard === 'freshness') f.foreignWrite()
+    else {
+      read.mockResolvedValue([])
+      await f.coordinator.refreshExemptions()
+    }
+    expect(f.context.validate(next, { startVersion: () => next.durable.writeVersion })).toBe(false)
+    f.context.settled?.(next)
+    f.coordinator.dispose()
+    await f.resumed()
+  },
+)
+
+test('proof generation refuses an old token even if the observed health value returns', async () => {
+  const f = await fixture()
+  const old = f.admit()
+  const health = vi.spyOn(f.mux, 'observationHealth').mockReturnValue(old.observationHealth + 1)
+  const fresh = f.admit()
+  health.mockRestore()
+  expect(f.context.validate(old, f.fenceContext)).toBe(false)
+  f.context.settled?.(old)
+  f.context.settled?.(fresh)
+  await f.resumed()
 })

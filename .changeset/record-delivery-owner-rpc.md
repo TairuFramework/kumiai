@@ -43,5 +43,5 @@ Registry-owned record and discovery health remains observable through the regist
 For standalone peers, local delivery health also rejects drained().
 Custom RecordDeliveryOwner implementations must provide finishStopped to release deferred finishing execution without clearing debt, failure or retry metadata.
 
-Prepare internal drain-operation ownership for the 0.14 host migration, with immutable reports, generation checks, monotonic frontiers and isolated retry state.
-Production coordinator selection and admission semantics remain unchanged.
+For the 0.14 host migration, stale drain admissions cannot validate or release a later transition's checkpoint protection.
+Reject contradictory reports for an active selection. Preserve fatal diagnostics after checkpoint suppression ends.

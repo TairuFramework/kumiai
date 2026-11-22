@@ -392,7 +392,7 @@ test('abandon on a recovery-only peer does not await ready', async () => {
 
 for (const path of ['received', 'replacement'] as const) {
   test(`already adopted ${path} transition settles before first give-up beyond the commit window`, async () => {
-    const f = await fixture()
+    const f = await fixture({ select: false })
     f.coordinator.yielded({ ...f.report, path, toEpoch: 2 })
     f.crypto.setEpoch(100)
     vi.spyOn(f.member.mls, 'readEpoch').mockResolvedValue(100)

@@ -358,3 +358,25 @@ test.each(['covered', 'exempted'] satisfies Array<DrainOperationPhase>)(
     expect(operation.detail()).not.toBeNull()
   },
 )
+
+test('concurrent observation of a running turn does not request new work', async () => {
+  const { operation, run } = fixture()
+  const gate = defer<void>()
+  run.mockImplementationOnce(() => gate.promise)
+  const turn = operation.runTurn()
+  await operation.runTurn()
+  expect(operation.execution().rerun).toBe(false)
+  gate.resolve()
+  await turn
+  expect(operation.execution().nextRetryAt).toBe(1_100)
+  expect(run).toHaveBeenCalledTimes(1)
+})
+
+test('successful coverage stops retries without growing backoff', async () => {
+  const { operation, run, wake } = fixture()
+  run.mockImplementationOnce(async () => operation.transition('covered'))
+  await operation.runTurn()
+  expect(operation.phase()).toBe('covered')
+  expect(operation.execution()).toMatchObject({ attempts: 1, backoffMs: 100, nextRetryAt: null })
+  expect(wake).not.toHaveBeenCalled()
+})
