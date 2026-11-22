@@ -37,7 +37,8 @@ Repeated teardown calls preserve the first peer-owned failure, including undefin
 
 Hosts must await drained() after dispose() to release completion coverage.
 
-For registry-bound peers, drained() rejects only for this peer's body roots, ownership joins, detach or close failures.
+For registry-bound peers, drained() rejects for peer-owned ownership-join, detach, release or close faults.
+Handler and finishing failures of bound delivery bodies remain registry-owned, including bodies still running when teardown starts.
 Registry-owned record and discovery health remains observable through the registry and cannot reject a successfully transferred peer's teardown.
 For standalone peers, local delivery health also rejects drained().
 Custom RecordDeliveryOwner implementations must provide finishStopped to release deferred finishing execution without clearing debt, failure or retry metadata.

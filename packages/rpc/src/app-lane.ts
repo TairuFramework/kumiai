@@ -2229,14 +2229,16 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
       await closeOpening(false)
       if (params.deliveryExecutor === undefined) deliveryExecutor.stopAdmission()
     }
-    // Body roots preserve arbitrary thrown values without turning health into ownership.
+    // Join protected bodies even when the registry owns their record failures.
     const roots = Promise.allSettled([...deliveringRecords, ...finishingRecords])
     if (params.deliveryExecutor === undefined)
       await deliveryExecutor.joinOwnership(deliveryExecutor.admitted())
     const results = await roots
     await runAppLane(async () => {})
-    const failure = results.find((result) => result.status === 'rejected')
-    if (failure?.status === 'rejected') throw failure.reason
+    if (params.deliveryExecutor === undefined) {
+      const failure = results.find((result) => result.status === 'rejected')
+      if (failure?.status === 'rejected') throw failure.reason
+    }
   }
 
   return {

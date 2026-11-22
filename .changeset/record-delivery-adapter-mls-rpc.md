@@ -56,3 +56,6 @@ Release stored dispatchers after overlapping joins settle, including when a late
 
 Transactional self-disposal of captured live work rolls back callback effects and retains the saved row for later delivery.
 Already admitted restored plaintext keeps its completion authority.
+
+For the 0.14 host migration, remove stopped peers from registry bookkeeping after dispose() and drained() settle, including failed teardown.
+Retain peer-owned teardown failures on registry-peer health without allowing a cached peer rejection to pin current or retained peers.

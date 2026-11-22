@@ -612,11 +612,18 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
     peerBuildTokens.delete(peer)
     schedulers.get(peer)?.stop()
     schedulers.delete(peer)
-    const results = await Promise.allSettled([peer.dispose(), peer.drained()])
-    const failed = results.find((result) => result.status === 'rejected')
-    if (failed?.status === 'rejected') throw failed.reason
+    const results = await Promise.allSettled([
+      toPromise(() => peer.dispose()),
+      toPromise(() => peer.drained()),
+    ])
     if (current === peer) current = null
     peers.delete(peer)
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed?.status === 'rejected') {
+      // Retain teardown health without stopping a newer peer installed during source cleanup.
+      failure ??= { error: failed.reason }
+      throw failed.reason
+    }
   }
   function rotationProducer(requested: GroupKey, mls: GroupMLS): RotationProducer {
     let scheduler: ReturnType<typeof createAutoRotationScheduler> | null = null

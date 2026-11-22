@@ -40,7 +40,7 @@ import {
   prepareStoredOpened,
   registryOpenedDeliveryContext,
 } from '../src/opened-delivery.js'
-import { GroupStateConflictError } from '../src/persistence-errors.js'
+import { GroupStateConflictError, RegistryRetireHookError } from '../src/persistence-errors.js'
 import type {
   GroupKey,
   GroupStores,
@@ -3785,13 +3785,158 @@ test('an overlapping stored join retains its dispatcher until successful handoff
   }
 })
 
-test('registry peer stop releases backoff ownership and permits a later start while registry health persists', async () => {
+test.each(['backoff', 'in-flight'] as const)(
+  'registry peer stop releases %s ownership and permits a later start while registry health persists',
+  async (phase) => {
+    const env = await setup('double', true, 'peer factory')
+    const record = env.record('stop-backoff')
+    const error = new Error('record handler unavailable')
+    const entered = defer<void>()
+    const release = defer<void>()
+    const laneModule = await import('../../rpc/lib/app-lane.js')
+    const createLane = laneModule.createAppLane
+    const lanes: Array<ReturnType<typeof createLane>> = []
+    const captureLane = vi.spyOn(laneModule, 'createAppLane').mockImplementation((params) => {
+      const lane = createLane(params)
+      lanes.push(lane)
+      return lane
+    })
+    let stored: Promise<void> | undefined
+    let available = false
+    const handler = vi.fn(async () => {
+      if (!available) {
+        entered.resolve()
+        if (phase === 'in-flight') await release.promise
+        throw error
+      }
+    })
+    const running = await startLeaseRotationPeer({
+      mode: 'double',
+      fixture: env.fixture,
+      key: env.key,
+      outbox: env.fixture.device.groups.ports(env.key).outbox,
+      openedDeliveryContext: env.context,
+      handler,
+    })
+    let restarted: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
+    let attempt: ReturnType<ReturnType<typeof registryRetirement>['beginRetirement']> | undefined
+    try {
+      await running.owner.ready
+      await env.plant([record])
+      const peer = running.owner.peer()
+      if (peer === null) throw new Error('Missing source peer')
+      const access = await env.fixture.registry.access(env.key.groupID)
+      const facade = openedDeliveryBinding(access.pending)
+      if (facade === undefined) throw new Error('Missing binding')
+      await peer.replay()
+      await entered.promise
+      if (phase === 'backoff')
+        await vi.waitFor(() =>
+          expect(facade.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
+            execution: 'backoff',
+            failure: { error },
+          }),
+        )
+      const health = facade.delivery.owner.scope([record.frame.id], ['chat'])
+      facade.delivery.owner.seal(health)
+      if (phase === 'backoff') await expect(facade.delivery.owner.join(health)).rejects.toBe(error)
+      // Retain a registry dispatcher while teardown releases the live source.
+      stored = env.drain(handler)
+      void stored.catch(() => {})
+      if (phase === 'backoff') await expect(stored).rejects.toBe(error)
+      const drained = vi.spyOn(peer, 'drained')
+      attempt = registryRetirement(env.fixture.registry).beginRetirement(env.key)
+      const lane = lanes[0]
+      if (lane === undefined) throw new Error('Missing lane')
+      const join = vi.spyOn(lane, 'joinOpenedOwnership')
+      const stopping = attempt.drain({ opened: false })
+      void stopping.catch(() => {})
+      let stopped = false
+      void stopping.then(
+        () => {
+          stopped = true
+        },
+        () => {
+          stopped = true
+        },
+      )
+      await vi.waitFor(() => expect(join).toHaveBeenCalled())
+      if (phase === 'in-flight')
+        expect(stopped, 'a running handler must retain teardown ownership').toBe(false)
+      release.resolve()
+      await expect(stored).rejects.toBe(error)
+      await expect(
+        stopping,
+        'registry stop must not inherit shared record health',
+      ).resolves.toBeUndefined()
+      expect(running.owner.peer(), 'stopped peer must leave current').toBeNull()
+      expect(drained).toHaveBeenCalledOnce()
+      await expect(
+        peer.drained(),
+        'bound record failure must not reject peer teardown',
+      ).resolves.toBeUndefined()
+      await expect(facade.delivery.owner.join(health)).rejects.toBe(error)
+      expect(facade.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
+        kind: 'active',
+        failure: { error },
+      })
+      attempt.settle('rolled-back')
+      // Registry disposal enumerates peers directly, without consulting cached stop promises.
+      const disposedAgain = vi.spyOn(peer, 'dispose')
+      running.owner.dispose()
+      await expect(running.owner.drained()).resolves.toBeUndefined()
+      expect(
+        disposedAgain,
+        'registry disposal must not enumerate a stopped peer',
+      ).not.toHaveBeenCalled()
+      available = true
+      restarted = await startLeaseRotationPeer({
+        mode: 'double',
+        fixture: env.fixture,
+        key: env.key,
+        outbox: env.fixture.device.groups.ports(env.key).outbox,
+        openedDeliveryContext: env.context,
+      })
+      await restarted.owner.ready
+      const replacement = restarted.owner.peer()
+      expect(replacement).not.toBeNull()
+      expect(replacement).not.toBe(peer)
+      await replacement?.replay()
+      await vi.waitFor(() => expect(facade.delivery.owner.isSettled(record.frame.id)).toBe(true))
+      await expect(facade.delivery.owner.join(health)).resolves.toBeUndefined()
+      expect(await env.pending()).toEqual([])
+    } finally {
+      release.resolve()
+      await stored?.catch(() => {})
+      attempt?.settle('rolled-back')
+      running.owner.dispose()
+      await running.owner.drained().catch(() => {})
+      restarted?.owner.dispose()
+      await restarted?.owner.drained()
+      captureLane.mockRestore()
+      await env.fixture.close()
+    }
+  },
+)
+
+test('registry peer stop clears bookkeeping and reports a peer-owned close failure', async () => {
   const env = await setup('double', true, 'peer factory')
-  const record = env.record('stop-backoff')
-  const error = new Error('record handler unavailable')
-  let available = false
-  const handler = vi.fn(async () => {
-    if (!available) throw error
+  const hostModule = await import('../../rpc/lib/host-boundary.js')
+  const createBoundary = hostModule.createHostBoundary
+  const closeFailure = new Error('peer settlement close failed')
+  const close = vi.fn()
+  let boundaryIndex = 0
+  const capture = vi.spyOn(hostModule, 'createHostBoundary').mockImplementation(() => {
+    const boundary = createBoundary()
+    if (boundaryIndex++ === 1) {
+      const original = boundary.close.bind(boundary)
+      vi.spyOn(boundary, 'close').mockImplementation(() => {
+        original()
+        close()
+        throw closeFailure
+      })
+    }
+    return boundary
   })
   const running = await startLeaseRotationPeer({
     mode: 'double',
@@ -3799,69 +3944,39 @@ test('registry peer stop releases backoff ownership and permits a later start wh
     key: env.key,
     outbox: env.fixture.device.groups.ports(env.key).outbox,
     openedDeliveryContext: env.context,
-    handler,
   })
-  let restarted: Awaited<ReturnType<typeof startLeaseRotationPeer>> | undefined
   let attempt: ReturnType<ReturnType<typeof registryRetirement>['beginRetirement']> | undefined
   try {
     await running.owner.ready
-    await env.plant([record])
     const peer = running.owner.peer()
     if (peer === null) throw new Error('Missing source peer')
-    const access = await env.fixture.registry.access(env.key.groupID)
-    const facade = openedDeliveryBinding(access.pending)
-    if (facade === undefined) throw new Error('Missing binding')
-    await peer.replay()
-    await vi.waitFor(() =>
-      expect(facade.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
-        execution: 'backoff',
-        failure: { error },
-      }),
-    )
-    const health = facade.delivery.owner.scope([record.frame.id], ['chat'])
-    facade.delivery.owner.seal(health)
-    await expect(facade.delivery.owner.join(health)).rejects.toBe(error)
-    // Keep a registry dispatcher available while its failed record remains in backoff.
-    await expect(env.drain(handler)).rejects.toBe(error)
-    const drained = vi.spyOn(peer, 'drained')
     attempt = registryRetirement(env.fixture.registry).beginRetirement(env.key)
-    await expect(
-      attempt.drain({ opened: false }),
-      'registry stop must not inherit shared record health',
-    ).resolves.toBeUndefined()
-    expect(running.owner.peer(), 'stopped peer must leave current').toBeNull()
-    expect(drained).toHaveBeenCalledOnce()
-    await expect(facade.delivery.owner.join(health)).rejects.toBe(error)
-    expect(facade.delivery.owner.status(record.frame.id)?.lifecycle).toMatchObject({
-      kind: 'active',
-      failure: { error },
-    })
-    attempt.settle('rolled-back')
+    const outcome: unknown = await attempt.drain({ opened: false }).catch((error: unknown) => error)
+    expect(outcome).toBeInstanceOf(RegistryRetireHookError)
+    if (!(outcome instanceof RegistryRetireHookError)) throw new Error('Missing retirement error')
+    expect(outcome.cause).toBeInstanceOf(AggregateError)
+    if (!(outcome.cause instanceof AggregateError))
+      throw new Error('Missing captured teardown errors')
+    expect(outcome.cause.errors).toEqual([closeFailure])
+    await expect(peer.drained()).rejects.toBe(closeFailure)
+    expect(running.owner.peer(), 'failed teardown must still clear current').toBeNull()
+    expect(close).toHaveBeenCalledOnce()
+    // Registry disposal enumerates peers directly, without consulting cached stop promises.
+    const disposedAgain = vi.spyOn(peer, 'dispose')
     running.owner.dispose()
-    await expect(running.owner.drained()).resolves.toBeUndefined()
-    expect(drained, 'stopped peer must leave the peers set').toHaveBeenCalledOnce()
-    available = true
-    restarted = await startLeaseRotationPeer({
-      mode: 'double',
-      fixture: env.fixture,
-      key: env.key,
-      outbox: env.fixture.device.groups.ports(env.key).outbox,
-      openedDeliveryContext: env.context,
-    })
-    await restarted.owner.ready
-    const replacement = restarted.owner.peer()
-    expect(replacement).not.toBeNull()
-    expect(replacement).not.toBe(peer)
-    await replacement?.replay()
-    await vi.waitFor(() => expect(facade.delivery.owner.isSettled(record.frame.id)).toBe(true))
-    await expect(facade.delivery.owner.join(health)).resolves.toBeUndefined()
-    expect(await env.pending()).toEqual([])
+    await expect(
+      running.owner.drained(),
+      'registry health retains the removed peer failure',
+    ).rejects.toBe(closeFailure)
+    expect(
+      disposedAgain,
+      'registry disposal must not enumerate a failed stopped peer',
+    ).not.toHaveBeenCalled()
   } finally {
     attempt?.settle('rolled-back')
     running.owner.dispose()
     await running.owner.drained().catch(() => {})
-    restarted?.owner.dispose()
-    await restarted?.owner.drained()
+    capture.mockRestore()
     await env.fixture.close()
   }
 })
