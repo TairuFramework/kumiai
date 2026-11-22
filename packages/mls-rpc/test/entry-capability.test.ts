@@ -457,3 +457,54 @@ for (const mode of ['real-mls', 'double'] as const) {
     },
   )
 }
+
+test.each(['before callback', 'during callback'] as const)(
+  'memory read snapshot and callback-entry version agree with a commit %s',
+  async (timing) => {
+    const f = await setup()
+    const groupID = 'entry-group'
+    const baseline = f.capability.writeVersion(groupID)
+    const entered = defer<void>()
+    const release = defer<void>()
+    const removeState = () =>
+      f.db.transact({ groupID, devicePackages: false }, async (tx) => {
+        tx.rows.state?.delete(JSON.stringify([groupID, 1, 'current']))
+      })
+    if (timing === 'before callback') await removeState()
+    const reading = f.capability.read(groupID, async (reads) => {
+      const version = f.capability.writeVersion(groupID)
+      entered.resolve()
+      await release.promise
+      return { version, state: await reads.state(1) }
+    })
+    try {
+      await entered.promise
+      if (timing === 'during callback') await removeState()
+      release.resolve()
+      const result = await reading
+      const committed = f.capability.writeVersion(groupID)
+      expect(committed, 'committed data and its version change atomically').toBeGreaterThan(
+        baseline,
+      )
+      if (timing === 'before callback') {
+        expect(result.version, 'a pre-callback commit is included in the captured version').toBe(
+          committed,
+        )
+        expect(result.state).toBeNull()
+      } else {
+        expect(result.version, 'the held callback retains its original snapshot version').toBe(
+          baseline,
+        )
+        expect(result.state, 'later writes cannot alter the callback snapshot').toMatchObject({
+          groupID,
+          incarnation: 1,
+        })
+        expect(committed).toBeGreaterThan(result.version)
+      }
+      expect(await f.capability.read(groupID, (reads) => reads.state(1))).toBeNull()
+    } finally {
+      release.resolve()
+      await reading
+    }
+  },
+)

@@ -109,6 +109,8 @@ export type OpenedDeliveryBinding = {
       revoke?(): void
       eligible?(record: PendingAppFrame): boolean
       owns?(record: PendingAppFrame): boolean
+      /** Restored plaintext keeps the stored retry policy across source lifetimes. */
+      restored?(record: PendingAppFrame): boolean
       stalled?(record: PendingAppFrame, error: unknown): void
       resumed?(record: PendingAppFrame): void
       /** Withdraw fallback admission independently of in-flight completion tracking. */

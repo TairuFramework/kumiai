@@ -18,3 +18,7 @@ Preserve a retry requested during an expedited attempt for a fresh protocol clai
 Decide each protocol turn with one scheduling policy: expedite only handler dispatch backoff; keep provider retries bounded across notifications while admitting newly proven finishing work.
 
 Keep requested-turn start guards direct and retain finishing-backoff precedence without a redundant finishing-debt hint.
+
+For the 0.14 host migration, preserve restored-record classification on generation-bound opened sources.
+Allow completion-coverage advancement to observe its admitted prepare snapshot without changing existing no-argument callers.
+Pin every live delivery-executor backoff expression, including both stored and live retry bands.

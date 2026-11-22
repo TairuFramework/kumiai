@@ -313,12 +313,14 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
     handle: ((tx: TTx, records: Array<PendingAppFrame>) => Promise<void>) | undefined,
     advance: boolean,
     sentinels: Sentinels,
+    onRead?: () => void,
   ): Promise<Staged | undefined> {
     try {
       assertRegistryDelivery(delivery)
       const staged = await capability.run(
         { groupID: key.groupID, mutationID: crypto.randomUUID() },
         async (reads) => {
+          onRead?.()
           const expected = await reads.lifetime()
           const value = await stage(
             reads,
@@ -393,6 +395,7 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
     handle?: (tx: TTx, records: Array<PendingAppFrame>) => Promise<void>,
     only?: Registration,
     advance = false,
+    onRead?: () => void,
   ): Promise<void> {
     let callback = handle
     let scheduledSource = sourceID
@@ -448,7 +451,8 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
           source: scheduledSource,
           kind: 'completion',
           signal: failureSignal,
-          run: (budget) => turn(remaining, captures, budget, callback, advancing, sentinels),
+          run: (budget) =>
+            turn(remaining, captures, budget, callback, advancing, sentinels, onRead),
         })
       } catch (error) {
         if (sentinels.moved === undefined || error !== sentinels.moved) throw error
@@ -557,14 +561,16 @@ export function handlerCompletionForGeneration<TTx extends GroupTransaction>(par
     const registration = { source, active: true }
     registrations.add(registration)
     return {
-      advance() {
+      advance(onRead) {
         assertRegistryDelivery(delivery)
         capability.assertRoot()
         if (!registration.active) throw new GroupStateConflictError('Completion coverage unbound')
         const captured = capture([], registration)
         return captured.length === 0
           ? Promise.resolve()
-          : registryDeliveryWork(delivery, () => run([], captured, undefined, registration, true))
+          : registryDeliveryWork(delivery, () =>
+              run([], captured, undefined, registration, true, onRead),
+            )
       },
       unbind() {
         registration.active = false

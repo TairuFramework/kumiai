@@ -108,6 +108,7 @@ export type FinaliseBatchResult =
   | { kind: 'settled'; consumed: number; results: Array<CertifiedFinalisationResult> }
 
 export type EntryCapability<TTx extends GroupTransaction> = {
+  /** Advances atomically with publication of the group's committed rows. */
   writeVersion(groupID: string): number
   assertRoot(): void
   command<T>(
@@ -131,6 +132,11 @@ export type EntryCapability<TTx extends GroupTransaction> = {
     prepare?: (observation: AccountedGroupObservation) => Promise<void>,
   ): () => void
 
+  /**
+   * Clone the snapshot and enter fn in the same synchronous turn, without an intervening await.
+   * writeVersion(groupID) captured synchronously at callback entry identifies that snapshot.
+   * Every reads operation observes that snapshot across awaits; later commits advance writeVersion.
+   */
   read<T>(groupID: string, fn: (reads: EntryReads) => Promise<T>): Promise<T>
   run<P, T>(
     // Null binds the ID supplied by prepare before any work write.

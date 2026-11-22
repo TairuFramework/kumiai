@@ -216,6 +216,7 @@ export type AppLane = {
   subscribeFinishChanges(listener: () => void): () => void
   deliverSaved(record: PendingAppFrame): Promise<void>
   owns(record: PendingAppFrame): boolean
+  isRestored(record: PendingAppFrame): boolean
   eligible(record: PendingAppFrame): boolean
   retentionDrain(): RetentionDrainLane
   deliveryWalk: () => DeliveryWalk
@@ -2231,6 +2232,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     },
     deliverSaved,
     owns,
+    isRestored: (record) => restoredIDs.has(record.frame.id),
     eligible,
     retentionDrain: () => ({
       walk: { frontier: deliveryWalk.frontier, version: deliveryWalk.version },

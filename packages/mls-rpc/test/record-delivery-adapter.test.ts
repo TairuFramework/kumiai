@@ -2203,3 +2203,165 @@ test('r5 available undispatched work backs off to a bounded one-second poll', as
     await f.fixture.close()
   }
 })
+
+test.each(['restored source', 'replacement'] as const)(
+  'stored record keeps its retry policy through %s',
+  async (route) => {
+    const f = await setup()
+    await f.plant([f.record])
+    f.delivery.owner.register(f.record)
+    const source = {
+      prepare: async () => ({ remaining: 0 }),
+      handoff: async () => {},
+      completed: async () => {},
+      deliver: async () => {},
+      owns: (record: typeof f.record) => record.frame.id === f.record.frame.id,
+      restored: (record: typeof f.record) => record.frame.id === f.record.frame.id,
+    }
+    let delivery = f.delivery
+    let detach = () => {}
+    try {
+      if (route === 'restored source') detach = f.legacy.attach(f.context, source)
+      else {
+        f.controller.abort(new Error('replace stored record owner'))
+        delivery = await replaceRegistryDeliveryForEntry({
+          ...f,
+          expected: f.delivery,
+          capability: { ...f.capability, failureSignal: new AbortController().signal },
+        })
+      }
+      const adapter = registryDeliveryAdapter(delivery)
+      expect(adapter.dispatchRetry?.('chat'), 'saved records use the stored retry band').toEqual({
+        initialMs: 100,
+        maxMs: 15_000,
+      })
+      detach()
+      expect(
+        adapter.dispatchRetry?.('chat'),
+        'detaching a projection cannot change record policy',
+      ).toEqual({ initialMs: 100, maxMs: 15_000 })
+      const live = {
+        ...f.record,
+        frame: { ...f.record.frame, id: 'fresh-live', protocol: 'other' },
+      }
+      delivery.owner.register(live)
+      expect(
+        adapter.dispatchRetry?.('other'),
+        'fresh live protocols retain their live retry band',
+      ).toEqual({ initialMs: 1000, maxMs: 60_000 })
+      const earlier = {
+        ...live,
+        frame: { ...live.frame, id: 'earlier-live', protocol: 'chat', position: '002' },
+      }
+      delivery.owner.register(earlier)
+      expect(
+        adapter.dispatchRetry?.('chat'),
+        'a stored successor cannot change the live head policy',
+      ).toEqual({ initialMs: 1000, maxMs: 60_000 })
+      delivery.owner.removeCommitted({
+        key: f.key,
+        ids: [earlier.frame.id],
+        writeVersion: f.capability.writeVersion(f.key.groupID),
+        reason: 'removed',
+      })
+      expect(adapter.dispatchRetry?.('chat'), 'the stored head retains its own retry band').toEqual(
+        { initialMs: 100, maxMs: 15_000 },
+      )
+    } finally {
+      detach()
+      f.detach()
+      await f.fixture.close()
+    }
+  },
+)
+
+test('dead-prefix advance fences start at its admitted completion read', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  await f.cursor('001')
+  const p = projection(f)
+  const detach = f.delivery.attachProjection(p.source)
+  p.publish([{ ...f.coverage, prefix: [{ frame: f.record.frame, state: 'dead' }] }])
+  const run = f.capability.run
+  const queued = vi.spyOn(f.capability, 'run').mockImplementationOnce(async (...args) => {
+    await run(
+      { groupID: f.key.groupID, mutationID: crypto.randomUUID() },
+      async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+      async (stores) => stores.incarnation(1).cursor.save('chat', '001'),
+    )
+    return run(...args)
+  })
+  try {
+    await expect(
+      registryDeliveryAdapter(f.delivery).snapshot('chat', [], 0),
+      'a queued write before a non-consuming advance must not cause discovery backoff',
+    ).resolves.toMatchObject({ pending: [f.record] })
+    expect(p.source.coverage.committed).not.toHaveBeenCalled()
+    expect(await f.pending.list()).toEqual([f.record])
+  } finally {
+    queued.mockRestore()
+    await detach()
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('first missing-record receipt batch shares the admitted pending snapshot', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  f.delivery.owner.register(f.record)
+  await handlerCompletionForGeneration({ ...f, delivery: f.delivery }).complete([f.record.frame.id])
+  const read = f.capability.read
+  const reads = vi.spyOn(f.capability, 'read').mockImplementation(async (groupID, work) => {
+    await f.cursor('001')
+    return read(groupID, work)
+  })
+  try {
+    await expect(
+      registryDeliveryAdapter(f.delivery).snapshot('chat', [f.record.frame.id], 0),
+      'one queued write per admission cannot starve a budgeted receipt proof',
+    ).resolves.toMatchObject({
+      pending: [],
+      absent: [{ id: f.record.frame.id, outcome: 'removed' }],
+    })
+    expect(reads).toHaveBeenCalledTimes(1)
+  } finally {
+    reads.mockRestore()
+    f.detach()
+    await f.fixture.close()
+  }
+})
+
+test('dead-prefix advance rejects a write after its admitted read', async () => {
+  const f = await setup()
+  await f.plant([f.record])
+  await f.cursor('001')
+  const p = projection(f)
+  const detach = f.delivery.attachProjection(p.source)
+  p.publish([{ ...f.coverage, prefix: [{ frame: f.record.frame, state: 'dead' }] }])
+  const run = f.capability.run
+  const queued = vi.spyOn(f.capability, 'run').mockImplementationOnce(async (...args) => {
+    try {
+      return await run(...args)
+    } finally {
+      await run(
+        { groupID: f.key.groupID, mutationID: crypto.randomUUID() },
+        async (reads) => ({ expected: await reads.lifetime(), value: undefined }),
+        async (stores) => stores.incarnation(1).cursor.save('chat', '001'),
+      )
+    }
+  })
+  try {
+    await expect(
+      registryDeliveryAdapter(f.delivery).snapshot('chat', [], 0),
+      'a post-read write must still invalidate a non-consuming advance',
+    ).rejects.toThrow('Delivery snapshot moved repeatedly')
+    expect(p.source.coverage.committed).not.toHaveBeenCalled()
+    expect(await f.pending.list()).toEqual([f.record])
+  } finally {
+    queued.mockRestore()
+    await detach()
+    f.detach()
+    await f.fixture.close()
+  }
+})

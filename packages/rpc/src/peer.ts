@@ -1074,6 +1074,7 @@ export function createGroupPeerWithControlWalk<
           revoke: () => {},
           eligible: appLane.eligible,
           owns: appLane.owns,
+          restored: appLane.isRestored,
           canDeliver: () => !disposed,
           handler: { ...openedHandler, deliver: appLane.deliverSaved },
         })

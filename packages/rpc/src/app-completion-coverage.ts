@@ -15,7 +15,11 @@ export type AppCompletionCoverageSource = {
   current(coverage: AppCompletionCoverage): boolean
   committed(ids: Array<string>, coverage: Array<AppCompletionCoverage>): void
 }
-export type AppCompletionCoverageBinding = { advance(): Promise<void>; unbind(): void }
+export type AppCompletionCoverageBinding = {
+  /** Observe each admitted prepare snapshot synchronously, before any read awaits. */
+  advance(onRead?: () => void): Promise<void>
+  unbind(): void
+}
 
 const registrations = new WeakMap<
   object,

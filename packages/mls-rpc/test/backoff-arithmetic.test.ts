@@ -215,32 +215,27 @@ const sites = [
     expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
   },
   {
-    file: 'opened-delivery.ts',
+    file: 'record-delivery-adapter.ts',
     site: 0,
-    binding: 'completionDelay',
+    binding: 'delay',
     initial: 100,
-    cap: 15000,
+    cap: 1000,
     counted: false,
-    formula: 'Math.min(completionDelay * 2, 15000)',
-    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+    expression: 'Math.min(1000, delay * 2)',
+    formula: 'Math.min(delay * 2, 1000)',
+    expected: [100, 200, 400, 800, 1000, 1000],
   },
   {
-    file: 'opened-delivery.ts',
+    file: 'record-delivery-adapter.ts',
     site: 1,
     binding: 'delay',
     initial: 100,
     cap: 15000,
     counted: false,
-    formula: 'Math.min(delay * 2, 15000)',
-    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
-  },
-  {
-    file: 'opened-delivery.ts',
-    site: 2,
-    binding: 'delay',
-    initial: 100,
-    cap: 15000,
-    counted: false,
+    expression: `getRetryDelay(
+      { maxAttempts: 1, backoff: { initialMs: delay, multiplier: 2, maxMs: 15_000, jitter: false }, },
+      2,
+    )`,
     formula: 'Math.min(delay * 2, 15000)',
     expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
   },
@@ -250,6 +245,8 @@ test.each(sites)('$file arithmetic site $site (cap $cap)', (site) => {
   const source = readFileSync(new URL(`../src/${site.file}`, import.meta.url), 'utf8')
   const expression = expressions(source)[site.site]
   if (expression === undefined) throw new Error('Missing backoff expression')
+  if (site.expression !== undefined)
+    expect(expression.replace(/\s/g, '')).toBe(site.expression.replace(/\s/g, ''))
   let value = site.initial
   for (const [attempt, expected] of site.expected.entries()) {
     const context: Record<string, unknown> = {
@@ -273,8 +270,6 @@ test.each([...new Set(sites.map((site) => site.file))])(
   '%s pins every retry expression',
   (file) => {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
-    expect([...source.matchAll(/getRetryDelay\(/g)]).toHaveLength(
-      sites.filter((site) => site.file === file).length,
-    )
+    expect(expressions(source)).toHaveLength(sites.filter((site) => site.file === file).length)
   },
 )

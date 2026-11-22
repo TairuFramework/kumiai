@@ -27,3 +27,8 @@ Retain a supplied stored dispatcher through live handoff until a stored join req
 Capture discovery and finishing version fences with the admitted provider snapshot, after queued writes.
 Avoid redundant receipt reads for present records and already proven finishing debt.
 Preserve strict retry backoff while replacement, cold-switch and frozen sources deliver their owned plaintext.
+
+Keep the stored retry band on restored plaintext and replacement-hydrated records, independently of dispatcher or source lifetime.
+Capture dead-prefix completion versions at admitted read entry and read the first budgeted receipt batch with its pending snapshot.
+Require memory provider snapshots and callback-entry write versions to describe the same committed data.
+Remove the unreachable legacy delivery worker and pin the live adapter retry arithmetic.

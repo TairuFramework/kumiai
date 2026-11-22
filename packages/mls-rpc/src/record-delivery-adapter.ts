@@ -119,6 +119,7 @@ type Service = {
   projections: Set<Attachment>
   detachBindings: Set<() => void>
   requestStored(): Promise<void>
+  storedRecords: Set<string>
   completionChecks: Map<string, FinishDebt>
   owedAcknowledgements: Map<string, Set<Attachment>>
 }
@@ -471,6 +472,7 @@ function construct<TTx extends GroupTransaction>(
   function pruneAcknowledgements(): void {
     for (const id of owedAcknowledgements.keys())
       if (rawOwner.isSettled(id)) owedAcknowledgements.delete(id)
+    for (const id of storedRecords) if (rawOwner.isSettled(id)) storedRecords.delete(id)
   }
   // Owner methods close over state and never use this or prototype members. Preserve that
   // contract here so these settlement hooks delegate to the same authoritative closure.
@@ -529,6 +531,7 @@ function construct<TTx extends GroupTransaction>(
       )
   const inventoryProtocol = 'kumiai/internal/delivery-inventory/v1'
   let storedPolicy = false
+  const storedRecords = new Set<string>()
   let storedSessionRequested = false
   let storedJoins = 0
   const protocols = new Set<string>()
@@ -586,7 +589,7 @@ function construct<TTx extends GroupTransaction>(
     for (const protocol of protocols)
       worker.request(protocol, () => candidatesForProtocol(protocol))
   }
-  const admitRead = (protocol: string, take: (budget: BatchBudget) => void) =>
+  const admitRead = <T>(protocol: string, take: (budget: BatchBudget) => T) =>
     groupBatchFor(binding, key.groupID).schedule({
       source: JSON.stringify(['delivery-snapshot', key.incarnation, protocol]),
       kind: 'completion',
@@ -594,7 +597,7 @@ function construct<TTx extends GroupTransaction>(
       run: async (budget) => {
         assertRegistryDelivery(delivery)
         budget.begin()
-        take(budget)
+        return take(budget)
       },
     })
   const advanceDeadPrefixes = async (protocol: string) => {
@@ -638,7 +641,7 @@ function construct<TTx extends GroupTransaction>(
           }
           continue
         }
-        const version = capability.writeVersion(key.groupID)
+        let version: number | undefined
         let capturedOnce = false
         let consumed = false
         const registration = bindAppCompletionCoverage(
@@ -660,10 +663,16 @@ function construct<TTx extends GroupTransaction>(
         )
         if (!registration) throw new TypeError('Missing dead-prefix completion binding')
         try {
-          await track(a.started, () => registration.advance())
+          await track(a.started, () =>
+            registration.advance(() => {
+              version = capability.writeVersion(key.groupID)
+            }),
+          )
         } finally {
           registration.unbind()
         }
+        if (version === undefined)
+          throw new TypeError('Dead-prefix completion did not observe an admitted read')
         if (!consumed && version !== capability.writeVersion(key.groupID))
           throw new DeliverySnapshotPending()
       }
@@ -674,30 +683,54 @@ function construct<TTx extends GroupTransaction>(
     snapshot: (protocol, known, read) =>
       registryDeliveryWork(delivery, async () => {
         // Admit immediately so cancellation and terminal-health guards protect the queued read.
-        await admitRead(protocol, (budget) => {
-          budget.take()
-        })
+        const admitSnapshot = () =>
+          admitRead(protocol, (budget) => {
+            budget.take()
+            const ids: Array<string> = []
+            for (const id of known) {
+              if (!budget.take()) break
+              ids.push(id)
+            }
+            return ids
+          })
+        const firstIDs = await admitSnapshot()
         await advanceDeadPrefixes(protocol)
         for (let attempt = 0; attempt < READ_ATTEMPTS; attempt++) {
           // Budget read admission, without holding the write scheduler across provider I/O.
           // A suspended snapshot must not prevent an already admitted completion from committing.
-          if (attempt > 0)
-            await admitRead(protocol, (budget) => {
-              budget.take()
-            })
+          const firstBatch = new Set(attempt === 0 ? firstIDs : await admitSnapshot())
           assertRegistryDelivery(delivery)
-          const { records, writeVersion } = await capability.read(key.groupID, async (reads) => {
-            // Capture after read admission, alongside the provider's authoritative snapshot.
-            const writeVersion = capability.writeVersion(key.groupID)
-            return { records: await reads.pendingFrames(key.incarnation), writeVersion }
-          })
+          const { records, writeVersion, absent } = await capability.read(
+            key.groupID,
+            async (reads) => {
+              // The first receipt batch shares the pending snapshot and its admitted version.
+              const writeVersion = capability.writeVersion(key.groupID)
+              const records = await reads.pendingFrames(key.incarnation)
+              const present = new Set(records.map((record) => record.frame.id))
+              const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
+              for (const id of firstBatch) {
+                const lifecycle = owner.status(id)?.lifecycle
+                if (
+                  present.has(id) ||
+                  lifecycle?.kind === 'settled' ||
+                  (lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
+                )
+                  continue
+                const record = owner.record(id)
+                const done = record ? await reads.appFrameDone(key.incarnation, record.frame) : null
+                absent.push({ id, outcome: done === null ? 'removed' : 'delivered' })
+              }
+              return { records, writeVersion, absent }
+            },
+          )
           const present = new Set(records.map((record) => record.frame.id))
-          const absent: Array<{ id: string; outcome: 'delivered' | 'removed' }> = []
           // Present rows need no absence proof; finishing already holds canonical proof.
           const missing = known.filter((id) => {
             const lifecycle = owner.status(id)?.lifecycle
             return (
-              !present.has(id) && !(lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
+              !firstBatch.has(id) &&
+              !present.has(id) &&
+              !(lifecycle?.kind === 'active' && lifecycle.phase === 'finishing')
             )
           })
           let next = 0
@@ -870,8 +903,27 @@ function construct<TTx extends GroupTransaction>(
           }
         }
       }),
-    dispatchRetry: () =>
-      storedPolicy ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 },
+    dispatchRetry(protocol) {
+      for (const id of owner.activeIDs(protocol)) {
+        if (storedRecords.has(id)) continue
+        const record = owner.record(id)
+        if (
+          record !== undefined &&
+          [...slot.sources].some(
+            (source) => source.owns?.(record) !== false && source.restored?.(record) === true,
+          )
+        )
+          storedRecords.add(id)
+      }
+      const ids = owner.activeIDs(protocol)
+      const head =
+        ids.find((id) => {
+          const work = owner.status(id)?.lifecycle
+          return work?.kind === 'active' && work.phase !== 'finishing'
+        }) ?? ids[0]
+      const stored = storedPolicy || (head !== undefined && storedRecords.has(head))
+      return stored ? { initialMs: 100, maxMs: 15_000 } : { initialMs: 1000, maxMs: 60_000 }
+    },
     waitingDelay(protocol) {
       const undispatched = owner.activeIDs(protocol).some((id) => {
         const work = owner.status(id)?.lifecycle
@@ -1149,6 +1201,7 @@ function construct<TTx extends GroupTransaction>(
         .catch(() => {})
       return joining
     },
+    storedRecords,
     completionChecks,
     owedAcknowledgements,
   })
@@ -1321,7 +1374,10 @@ export function replaceRegistryDeliveryForEntry<TTx extends GroupTransaction>(pa
     const pending = await params.capability.read(params.key.groupID, (reads) =>
       reads.pendingFrames(params.key.incarnation),
     )
-    for (const record of pending) replacement.owner.register(record)
+    for (const record of pending) {
+      fresh.storedRecords.add(record.frame.id)
+      replacement.owner.register(record)
+    }
     for (const record of params.expected.owner.snapshot().records) {
       if (record.lifecycle.kind !== 'active') continue
       const debt =

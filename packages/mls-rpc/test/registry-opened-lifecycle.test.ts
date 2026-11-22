@@ -46,6 +46,7 @@ import * as entryCrypto from '../src/crypto.js'
 import { coordinatorBinding, entryCapability } from '../src/entry-capability.js'
 import { createHandlerCompletion } from '../src/handler-completion.js'
 import type { MemoryTransaction } from '../src/persistence-types.js'
+import { registryDeliveryAdapter, registryDeliverySlot } from '../src/record-delivery-adapter.js'
 import * as coldModule from '../src/registry/cold.js'
 import * as liveSendModule from '../src/registry/live-send.js'
 import {
@@ -1896,14 +1897,38 @@ for (const mode of ['real-mls', 'double'] as const) {
             expect(decrypt).not.toHaveBeenCalled()
             expect(publish).not.toHaveBeenCalled()
             release.resolve()
-            await vi.waitFor(() =>
-              expect(deleteError, 'throwing handler must reject the terminal delete').toEqual(
-                new Error('Handler remains blocked'),
-              ),
+            await vi.waitFor(
+              () =>
+                expect(deleteError, 'throwing handler must reject the terminal delete').toEqual(
+                  new Error('Handler remains blocked'),
+                ),
+              { interval: 0 },
             )
-            // The rejected join leaves the stored executor's 100 ms retry armed.
+            const binding = coordinatorBinding(fixture.device.groups)
+            if (binding === null) throw new Error('Missing delivery binding')
+            const delivery = registryDeliverySlot(binding, key).current
+            if (delivery === undefined) throw new Error('Missing delivery service')
+            const retry = registryDeliveryAdapter(delivery).dispatchRetry?.('chat')
+            expect(retry).toEqual({ initialMs: 100, maxMs: 15_000 })
+            expect(calls, 'the stored retry has not fired before the exact step').toBe(1)
+            const first = pending[0]
+            if (first === undefined) throw new Error('Missing saved frame')
+            const state = delivery.owner.status(first.frame.id)?.lifecycle
+            expect(state).toMatchObject({ kind: 'active', nextRetryAt: Date.now() + 100 })
             await vi.advanceTimersByTimeAsync(100)
-            await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(2))
+            await vi.advanceTimersByTimeAsync(0)
+            const deadline = Date.now()
+            await expect
+              .poll(
+                () => {
+                  expect(Date.now(), 'observing the retry must not advance fake time').toBe(
+                    deadline,
+                  )
+                  return calls
+                },
+                { interval: 0, message: 'the stored retry fires at its exact deadline' },
+              )
+              .toBeGreaterThanOrEqual(2)
             await work
             // Startup interrupted before source attachment uses the reporter, as does restart.
             if (running !== undefined && interruption !== 'startup-continuation')

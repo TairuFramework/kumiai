@@ -286,23 +286,82 @@ const sites = [
     formula: 'Math.min(backoff * 2, 15_000)',
     expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
   },
+  {
+    file: 'record-delivery-executor.ts',
+    site: 0,
+    binding: 'delay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    expression: 'Math.min(retry.finishMaxMs, delay * 2)',
+    formula: 'Math.min(delay * 2, 15000)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+    variants: [],
+  },
+  {
+    file: 'record-delivery-executor.ts',
+    site: 1,
+    binding: 'discoveryDelay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    expression: 'Math.min(policy.maxMs, discoveryDelay * 2)',
+    formula: 'Math.min(discoveryDelay * 2, policy.maxMs)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+    variants: [
+      { initial: 1000, cap: 60000, expected: [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000] },
+    ],
+  },
+  {
+    file: 'record-delivery-executor.ts',
+    site: 2,
+    binding: 'dispatchDelay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    expression: 'Math.min(policy.maxMs, dispatchDelay * 2)',
+    formula: 'Math.min(dispatchDelay * 2, policy.maxMs)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+    variants: [
+      { initial: 1000, cap: 60000, expected: [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000] },
+    ],
+  },
+  {
+    file: 'record-delivery-executor.ts',
+    site: 3,
+    binding: 'discoveryDelay',
+    initial: 100,
+    cap: 15000,
+    counted: false,
+    expression: 'Math.min(policy.maxMs, discoveryDelay * 2)',
+    formula: 'Math.min(discoveryDelay * 2, policy.maxMs)',
+    expected: [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000],
+    variants: [
+      { initial: 1000, cap: 60000, expected: [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000] },
+    ],
+  },
 ]
 
 test.each(sites)('$file arithmetic site $site (cap $cap)', (site) => {
   const source = readFileSync(new URL(`../src/${site.file}`, import.meta.url), 'utf8')
   const expression = expressions(source)[site.site]
   if (expression === undefined) throw new Error('Missing backoff expression')
+  if (site.expression !== undefined)
+    expect(expression.replace(/\s/g, '')).toBe(site.expression.replace(/\s/g, ''))
   const variants = [
-    { cap: site.cap, expected: site.expected },
+    { initial: site.initial, cap: site.cap, expected: site.expected },
     ...(site.capturedExpected === undefined
       ? []
-      : [{ cap: 15000, expected: site.capturedExpected }]),
+      : [{ initial: site.initial, cap: 15000, expected: site.capturedExpected }]),
+    ...(site.variants ?? []),
   ]
   for (const variant of variants) {
-    let value = site.initial
+    let value = variant.initial
     for (const [attempt, expected] of variant.expected.entries()) {
       const context: Record<string, unknown> = {
         getRetryDelay,
+        policy: { maxMs: variant.cap },
+        retry: { finishMaxMs: variant.cap },
         APP_CONTINUATION_BACKOFF_MAX_MS: 1000,
         mls: variant.cap === 15000 ? { capturedRecovery: {} } : {},
       }
@@ -323,8 +382,6 @@ test.each([...new Set(sites.map((site) => site.file))])(
   '%s pins every retry expression',
   (file) => {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
-    expect([...source.matchAll(/getRetryDelay\(/g)]).toHaveLength(
-      sites.filter((site) => site.file === file).length,
-    )
+    expect(expressions(source)).toHaveLength(sites.filter((site) => site.file === file).length)
   },
 )
