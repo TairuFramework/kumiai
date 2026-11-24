@@ -9,6 +9,8 @@ import { encodeAppAAD } from '../src/app-aad.js'
 import { giveUpAppDrain } from '../src/app-drain-giveup.js'
 import type { AppDrainNotice, PendingAppFrame } from '../src/crypto.js'
 import * as drainModule from '../src/drain-coordinator.js'
+import * as operationModule from '../src/drain-operation.js'
+import * as traversalModule from '../src/drain-traversal.js'
 import { createHostBoundary, peerHostFields, wrapPeerHost } from '../src/host-boundary.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
@@ -46,6 +48,7 @@ async function fixture(
     select?: boolean
     omitClock?: boolean
     now?: () => number
+    isAdopted?: (report: EvictionReport) => Promise<boolean>
   } = {},
 ) {
   let coordinator: ReturnType<typeof drainModule.createDrainCoordinator> | undefined
@@ -55,7 +58,11 @@ async function fixture(
   vi.spyOn(drainModule, 'createDrainCoordinator').mockImplementation((params) => {
     mux = params.mux
     lane = params.lane
-    coordinator = create({ ...params, ...(options.now === undefined ? {} : { now: options.now }) })
+    coordinator = create({
+      ...params,
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.isAdopted === undefined ? {} : { isAdopted: options.isAdopted }),
+    })
     return coordinator
   })
   const key = { groupID: 'memory-group', incarnation: 1 }
@@ -433,43 +440,58 @@ test('blind M1: notice replay observes async abandonment rejections', async () =
     throw new Error('host listener failed')
   })
   const f = await pendingAdoption(await fixture({ onAppDrainAbandoned: listener }))
-  await skip(f.member.peer, { unknownExtent: true })
-  await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1))
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(unhandled).toEqual([])
-  expect(logs.some((record) => renderLogMessage(record).includes('listener failed'))).toBe(true)
-  f.release.resolve()
-  await f.adopting
-  expect(await f.store.exemptions(f.key)).toEqual([])
-  await f.crypto.pending.abandon({
-    exemption: {
-      id: 'second-owed-notice',
-      key: f.key,
-      transition: 'another-transition',
-      scope: { kind: 'source', key: f.key },
-      cause: 'skip',
-      at: 18,
-    },
-  })
-  const expected = await notices(f.member.peer)
-  await f.member.peer.dispose()
-  const replayed = vi.fn(async () => {
-    throw new Error('replayed listener failed')
-  })
-  const restarted = makeMLSPeer(f.hub, 'bob', new Uint8Array(32).fill(117), {
-    restartOf: f.member,
-    handlers: { 'chat/posted': async () => {} },
-    onAppDrainAbandoned: replayed,
-  })
-  peers.push(restarted)
-  await vi.waitFor(() => expect(replayed).toHaveBeenCalledTimes(expected.length))
-  for (const notice of expected) {
-    expect(replayed).toHaveBeenCalledWith(notice)
-    await restarted.peer.ackAppDrainNotice(notice.id)
+  try {
+    await skip(f.member.peer, { unknownExtent: true })
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() =>
+      expect(logs.some((record) => renderLogMessage(record).includes('listener failed'))).toBe(
+        true,
+      ),
+    )
+    expect(unhandled).toEqual([])
+    f.release.resolve()
+    await f.adopting
+    expect(await f.store.exemptions(f.key)).toEqual([])
+    await f.crypto.pending.abandon({
+      exemption: {
+        id: 'second-owed-notice',
+        key: f.key,
+        transition: 'another-transition',
+        scope: { kind: 'source', key: f.key },
+        cause: 'skip',
+        at: 18,
+      },
+    })
+    const expected = await notices(f.member.peer)
+    await f.member.peer.dispose()
+    const reportedBeforeReplay = logs.filter((record) =>
+      renderLogMessage(record).includes('listener failed'),
+    ).length
+    const replayed = vi.fn(async () => {
+      throw new Error('replayed listener failed')
+    })
+    const restarted = makeMLSPeer(f.hub, 'bob', new Uint8Array(32).fill(117), {
+      restartOf: f.member,
+      handlers: { 'chat/posted': async () => {} },
+      onAppDrainAbandoned: replayed,
+    })
+    peers.push(restarted)
+    await vi.waitFor(() => expect(replayed).toHaveBeenCalledTimes(expected.length))
+    for (const notice of expected) {
+      expect(replayed).toHaveBeenCalledWith(notice)
+      await restarted.peer.ackAppDrainNotice(notice.id)
+    }
+    expect(await restarted.peer.listAppDrainNotices()).toEqual([])
+    await vi.waitFor(() =>
+      expect(
+        logs.filter((record) => renderLogMessage(record).includes('listener failed')).length,
+      ).toBeGreaterThan(reportedBeforeReplay),
+    )
+    expect(unhandled).toEqual([])
+  } finally {
+    f.release.resolve()
+    await f.adopting
   }
-  expect(await restarted.peer.listAppDrainNotices()).toEqual([])
-  await new Promise((resolve) => setTimeout(resolve, 0))
-  expect(unhandled).toEqual([])
 })
 
 test.each([false, true])(
@@ -888,16 +910,23 @@ test('partial multi-topic skip retry keeps committed decisions and notifies only
   f.context.admit(f.report)
   const abandon = f.crypto.pending.abandon
   let writes = 0
+  const inputs: Array<Parameters<typeof abandon>[0]> = []
   vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    inputs.push(structuredClone(input))
     if (++writes === 2) throw new Error('second topic write failed')
     await abandon(input)
   })
   const options = { topics: [f.topicID, 'second'], unknownExtent: true as const }
   await expect(skip(f.member.peer, options)).rejects.toThrow('second topic write failed')
   expect(await f.store.exemptions(f.key)).toHaveLength(1)
-  await expect(skip(f.member.peer, options)).resolves.toBeUndefined()
+  await expect(
+    skip(f.member.peer, { unknownExtent: true, topics: ['second', f.topicID] }),
+  ).resolves.toBeUndefined()
   const rows = await f.store.exemptions(f.key)
   expect(rows).toHaveLength(2)
+  expect(inputs[2], 'partial retry preserves the failed decision identity and frontier').toEqual(
+    inputs[1],
+  )
   expect(rows.every((row) => row.at === 12345)).toBe(true)
   await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(2))
   expect(listener.mock.calls.map(([notice]) => notice.id)).toEqual(rows.map((row) => row.id))
@@ -1029,17 +1058,231 @@ test('blind I1: partial unknown skip stops when T2 supersedes T1 between writes'
       (error: unknown) => error,
     )
   await entered.promise
+  const queued = f.coordinator
+    .giveUp('skip', { topics: [f.topicID, 'second'], unknownExtent: true })
+    .then(
+      () => null,
+      (error: unknown) => error,
+    )
   const next = { ...f.report, transition: 'T2', evicted: [1, 2] }
   f.context.admit(next)
   f.coordinator.yielded(f.coordinator.selectCandidate('control', next))
   release.resolve()
   const error = await outcome
+  expect(await queued).toMatchObject({ name: 'AppDrainSupersededError' })
   const rows = await f.store.exemptions(f.key)
   expect(
     rows.some((row) => row.transition === 'T2'),
     'no decision ever names T2',
   ).toBe(false)
   expect(rows).toHaveLength(1)
+  const firstRow = rows[0]
+  if (firstRow === undefined) throw new Error('Missing committed T1 decision')
+  expect(await notices(f.member.peer), 'the first committed T1 notice remains owed').toEqual([
+    { id: firstRow.id, exemption: firstRow },
+  ])
   expect(error).toMatchObject({ name: 'AppDrainSupersededError' })
   expect(f.coordinator.detail()?.transition).toBe('T2')
+})
+
+test('retry of a failed decision preserves its ID, timestamp and frozen scope', async () => {
+  const f = await fixture()
+  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+  const inputs: Array<Parameters<typeof abandon>[0]> = []
+  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    inputs.push(structuredClone(input))
+    if (inputs.length === 1) throw new Error('ambiguous write')
+    await abandon(input)
+  })
+  await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow('ambiguous write')
+  await skip(f.member.peer, { unknownExtent: true })
+  expect(inputs[1], 'retry submits the identical durable decision').toEqual(inputs[0])
+  expect(await notices(f.member.peer)).toHaveLength(1)
+})
+
+test('operation give-up freezes every scope before the first write', async () => {
+  const f = await fixture()
+  const entered = defer<void>()
+  const release = defer<void>()
+  releases.push(release.resolve)
+  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+  let writes = 0
+  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    await abandon(input)
+    if (++writes === 1) {
+      entered.resolve()
+      await release.promise
+    }
+  })
+  const handle = f.coordinator.findOperation(f.report)
+  if (handle === undefined) throw new Error('Missing operation')
+  const scopes = [
+    { kind: 'unbounded' as const, topicID: f.topicID, after: null as string | null },
+    { kind: 'unbounded' as const, topicID: 'second', after: '001' as string | null },
+  ]
+  const method = Reflect.get(f.coordinator, 'giveUpOperation')
+  expect(method).toBeTypeOf('function')
+  const work = Reflect.apply(method, f.coordinator, [handle, scopes, 'skip'])
+  await entered.promise
+  const secondScope = scopes[1]
+  if (secondScope === undefined) throw new Error('Missing second scope')
+  secondScope.after = '999'
+  secondScope.topicID = 'T2-topic'
+  release.resolve()
+  await work
+  expect((await f.store.exemptions(f.key)).map((row) => row.scope)).toEqual([
+    { kind: 'unbounded', topicID: f.topicID, after: null },
+    { kind: 'unbounded', topicID: 'second', after: '001' },
+  ])
+})
+
+test.each(['different transition', 'same selection new generation'] as const)(
+  'queued give-up captures A while replacement B owns an independent queue (%s)',
+  async (replacement) => {
+    const listener = vi.fn()
+    const f = await fixture({ onAppDrainAbandoned: listener })
+    const entered = defer<void>()
+    const release = defer<void>()
+    releases.push(release.resolve)
+    const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+    const reads = vi.spyOn(f.crypto.pending, 'exemptions')
+    let writes = 0
+    vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+      await abandon(input)
+      if (++writes === 1) {
+        entered.resolve()
+        await release.promise
+      }
+    })
+    const outcome = (work: Promise<void>) =>
+      work.then(
+        () => null,
+        (error: unknown) => error,
+      )
+    const first = outcome(f.coordinator.giveUp('skip', { unknownExtent: true }))
+    await entered.promise
+    const queued = outcome(f.coordinator.giveUp('skip', { unknownExtent: true }))
+    let b = { ...f.report, transition: 'B' }
+    if (replacement === 'same selection new generation') {
+      f.context.admit(b)
+      b = { ...f.report }
+    }
+    expect(f.context.admit(b)).toBeNull()
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', b))
+    let secondFinished = false
+    const second = outcome(f.coordinator.giveUp('skip', { unknownExtent: true })).then((result) => {
+      secondFinished = true
+      return result
+    })
+    // B must finish while A's submitted write is still parked.
+    await vi.waitFor(async () =>
+      expect((await f.store.exemptions(f.key)).map((row) => row.transition)).toEqual(
+        replacement === 'same selection new generation'
+          ? [f.report.transition]
+          : [f.report.transition, b.transition],
+      ),
+    )
+    await vi.waitFor(() => expect(secondFinished).toBe(true))
+    expect(await second).toBeNull()
+    const readCount = reads.mock.calls.length
+    release.resolve()
+    expect(await first).toMatchObject({ name: 'AppDrainSupersededError' })
+    expect(await queued).toMatchObject({ name: 'AppDrainSupersededError' })
+    expect(reads, 'queued stale generation never refreshes the successor').toHaveBeenCalledTimes(
+      readCount,
+    )
+    const noticeCount = replacement === 'same selection new generation' ? 1 : 2
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(noticeCount))
+    expect(await notices(f.member.peer)).toHaveLength(noticeCount)
+  },
+)
+
+test('commit then reject retry keeps one durable decision and reports its notice once', async () => {
+  const listener = vi.fn()
+  const f = await fixture({ onAppDrainAbandoned: listener })
+  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+  const inputs: Array<Parameters<typeof abandon>[0]> = []
+  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    inputs.push(structuredClone(input))
+    await abandon(input)
+    if (inputs.length === 1) throw new Error('committed but acknowledgement lost')
+  })
+  await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow(
+    'committed but acknowledgement lost',
+  )
+  const rows = await f.store.exemptions(f.key)
+  await skip(f.member.peer, { unknownExtent: true })
+  expect(inputs[1]).toEqual(inputs[0])
+  expect(await f.store.exemptions(f.key)).toEqual(rows)
+  const row = rows[0]
+  if (row === undefined) throw new Error('Missing committed decision')
+  expect(await notices(f.member.peer)).toEqual([{ id: row.id, exemption: row }])
+  await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1))
+})
+
+test('give-up rechecks adoption immediately before the first decision write', async () => {
+  let checks = 0
+  let armed = false
+  const f = await fixture({ isAdopted: async () => armed && ++checks > 1 })
+  const write = vi.spyOn(f.crypto.pending, 'abandon')
+  armed = true
+  await expect(skip(f.member.peer, { unknownExtent: true })).rejects.toThrow('already adopted')
+  expect(write, 'no durable decision is submitted after adoption').not.toHaveBeenCalled()
+  expect(await notices(f.member.peer)).toEqual([])
+})
+
+test('a committed partial give-up interrupts its own in-flight traversal without changing its frontier', async () => {
+  const operations: Array<operationModule.DrainOperation> = []
+  const create = operationModule.createDrainOperation
+  vi.spyOn(operationModule, 'createDrainOperation').mockImplementation((params) => {
+    const operation = create(params)
+    operations.push(operation)
+    return operation
+  })
+  const f = await fixture()
+  vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
+    ['second', 'third'].map((topicID) => ({
+      protocol: 'chat',
+      topicID,
+      position: '001',
+      bytes: new Uint8Array([1]),
+      segment: null,
+    })),
+  )
+  f.context.admit(f.report)
+  const operation = operations.find(
+    (operation) => operation.handle === f.coordinator.findOperation(f.report),
+  )
+  if (operation === undefined) throw new Error('Missing operation')
+  const entered = defer<void>()
+  const release = defer<void>()
+  releases.push(release.resolve)
+  vi.spyOn(traversalModule, 'runDrainAttempt')
+    .mockResolvedValue({
+      kind: 'failed',
+      reason: 'fetch-failed',
+      prefixUnknown: false,
+    })
+    .mockImplementationOnce(async () => {
+      entered.resolve()
+      await release.promise
+      return { kind: 'continue', reason: 'budget', frontier: '999', prefixUnknown: false }
+    })
+  f.coordinator.retryNow()
+  await entered.promise
+  const item = [...operation.progress.values()][0]
+  if (item === undefined) throw new Error('Missing obligation')
+  const frontier = item.frontier
+  await skip(f.member.peer, { topics: [f.topicID], unknownExtent: true })
+  expect(f.member.peer.appDrain()?.topics.map((topic) => topic.topicID)).toEqual([
+    'second',
+    'third',
+  ])
+  release.resolve()
+  await vi.waitFor(() => expect(operation.execution().running).toBe(false))
+  expect(item.frontier, 'the superseded traversal cannot advance an exempted frontier').toBe(
+    frontier,
+  )
+  expect(item.proof.exempted).toBe(true)
+  expect(await notices(f.member.peer)).toHaveLength(1)
 })

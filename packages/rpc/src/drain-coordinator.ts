@@ -1,5 +1,6 @@
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import { onAbort, ScheduledTimeout } from '@sozai/async'
+import { canonicalStringify } from '@sozai/codec'
 
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
 import {
@@ -87,6 +88,11 @@ export type DrainCoordinator = {
   onRetired(listener: (handle: DrainOperationHandle, reason: DrainRetirement) => void): () => void
   refreshExemptions(): Promise<void>
   giveUp(cause: AppDrainExemption['cause'], options?: AppDrainSkipParams): Promise<void>
+  giveUpOperation(
+    handle: DrainOperationHandle,
+    scopes: ReadonlyArray<ExemptionScope>,
+    cause: AppDrainExemption['cause'],
+  ): Promise<void>
   drop(frame: { frameID: string; topicID: string; position: string }): Promise<void>
   context(): AdmissionContext
   yielded(handle: DrainOperationHandle): void
@@ -166,8 +172,6 @@ export function createDrainCoordinator(params: {
   let exemptions: Array<AppDrainExemption> = []
   let exemptionVersion = -1
   let exemptionRead = 0
-  let cancellation = 0
-  let givingUp: Promise<void> = Promise.resolve()
   const tokens = new WeakMap<
     CoverageToken,
     {
@@ -215,7 +219,6 @@ export function createDrainCoordinator(params: {
     captured.validationRefused = false
     for (const [slot, candidate] of candidates) if (candidate === handle) candidates.delete(slot)
     if (owner === captured) {
-      cancellation++
       retainAndRelease()
     }
     for (const listener of [...retireListeners]) listener(handle, why)
@@ -718,8 +721,8 @@ export function createDrainCoordinator(params: {
   const execute = async (handle: DrainOperationHandle) => {
     const captured = owner
     if (captured === undefined || !active(handle)) return
-    const report = captured.operation.report
-    const turn = cancellation
+    const revision = captured.operation.traversalRevision()
+    const currentTurn = () => active(handle) && revision === captured.operation.traversalRevision()
     let madeProgress = false
     try {
       if (view.authority() === 'closed') {
@@ -750,7 +753,7 @@ export function createDrainCoordinator(params: {
         exemptionVersion !== (clock?.current() ?? 0)
       )
         await refreshExemptions()
-      if (turn !== cancellation || disposed || !active(handle)) return
+      if (disposed || !currentTurn()) return
       applyExemptions()
       if (
         unknownExemption() ||
@@ -774,7 +777,7 @@ export function createDrainCoordinator(params: {
         }
         // A null cursor keeps prefix-unknown visible but does not prevent staging known bytes.
         if (item.frontier === null) item.frontier = await view.frontier(obligation)
-        if (!active(handle) || turn !== cancellation) return
+        if (!currentTurn()) return
         reservation.state(obligation).prefixUnknown ||= item.prefixUnknown
         const frontier = item.frontier
         const result = await runDrainAttempt({
@@ -784,12 +787,7 @@ export function createDrainCoordinator(params: {
           deadlineMs: APP_PULL_DEADLINE_MS,
           budget: { pages: 4 },
           fetch: async (after, limit, signal, drainTicket) => {
-            if (
-              !active(handle) ||
-              turn !== cancellation ||
-              view.authority() === 'closed' ||
-              view.authority() === 'held'
-            )
+            if (!currentTurn() || view.authority() === 'closed' || view.authority() === 'held')
               throw new Error('Drain source held')
             mux.retainTopic(obligation.topicID)
             const page = await mux.fetchTopic({
@@ -799,17 +797,12 @@ export function createDrainCoordinator(params: {
               signal,
               drainTicket,
             })
+            if (!currentTurn()) throw new AppDrainSupersededError()
             if (item.proof.targetHead === null) item.proof.targetHead = page.head
             return page
           },
           classify: (message) => {
-            if (
-              disposed ||
-              selected.report !== report ||
-              turn !== cancellation ||
-              view.authority() === 'closed'
-            )
-              return 'skip'
+            if (disposed || !currentTurn() || view.authority() === 'closed') return 'skip'
             const epoch = observedEpoch(message.payload)
             return epoch === null
               ? 'invalid'
@@ -821,8 +814,7 @@ export function createDrainCoordinator(params: {
           stage: async (occurrence) => {
             if (
               disposed ||
-              selected.report !== report ||
-              turn !== cancellation ||
+              !currentTurn() ||
               !canStage() ||
               view.authority() === 'closed' ||
               view.authority() === 'held'
@@ -830,19 +822,14 @@ export function createDrainCoordinator(params: {
               throw new Error('Drain source held')
             if (view.authority() === 'unreadable') throw new Error('Drain source unreadable')
             const result = await view.stage(obligation, occurrence)
+            if (!currentTurn()) return result
             madeProgress = true
             settled.add(idOf(occurrence))
             holder.release(occurrence.topicID, occurrence.position)
             return result
           },
         })
-        if (
-          disposed ||
-          selected.report !== report ||
-          turn !== cancellation ||
-          view.authority() === 'closed'
-        )
-          return
+        if (disposed || !currentTurn() || view.authority() === 'closed') return
         if (!observing()) {
           refreshCoverageHealth()
           reason(observationReason())
@@ -888,11 +875,11 @@ export function createDrainCoordinator(params: {
         for (const listener of [...listeners]) listener()
       }
     } catch (error) {
-      if (!active(handle)) return
+      if (!currentTurn()) return
       captured.lastError = error
       reason('fetch-failed')
     } finally {
-      if (active(handle)) {
+      if (currentTurn()) {
         checkAuthority()
         const pending = [...progress().values()].filter((item) => !item.proof.complete)
         if (madeProgress && pending.length > 0 && pending.every((item) => item.reason === 'budget'))
@@ -1097,143 +1084,171 @@ export function createDrainCoordinator(params: {
     },
     () => {},
   )
-  const serialGiveUp = (work: () => Promise<void>) => {
-    const next = givingUp.then(work)
-    givingUp = next.catch(() => {})
-    return next
+  const assertHandle = (handle: DrainOperationHandle) => {
+    if (!active(handle)) throw new AppDrainSupersededError()
+    const captured = operations.get(handle)
+    if (captured === undefined) throw new AppDrainSupersededError()
+    captured.operation.assertActive(handle)
+    return captured
   }
-  const assertSelected = (report: EvictionReport) => {
-    if (disposed || selected.report !== report) throw new AppDrainSupersededError()
-  }
-  const writeExemption = async (
-    report: EvictionReport,
-    scope: ExemptionScope,
-    cause: AppDrainExemption['cause'],
+  const writeDecision = async (
+    captured: SelectedOperation,
+    exemption: AppDrainExemption,
     drop?: { frameID: string; topicID: string; position: string },
   ) => {
-    assertSelected(report)
-    if (crypto.pending === undefined) return
-    const adopted = await params.isAdopted?.(report)
-    assertSelected(report)
+    const handle = captured.operation.handle
+    assertHandle(handle)
+    if (captured.operation.decisionCommitted(exemption.id) || crypto.pending === undefined) return
+    const adopted = await params.isAdopted?.(captured.operation.report)
+    assertHandle(handle)
     if (adopted) throw new TypeError('App drain transition is already adopted')
-    const exemption: AppDrainExemption = {
-      id: globalThis.crypto.randomUUID(),
-      key: { ...report.key },
-      transition: report.transition,
-      scope,
-      cause,
-      at: params.now(),
-    }
     await crypto.pending.abandon({ exemption, ...(drop === undefined ? {} : { drop }) })
+    // The submitted decision belongs to A even when B replaces it during the write.
+    captured.operation.commitDecision(exemption.id)
+    captured.operation.interruptTraversal()
     params.onAbandoned?.({ id: exemption.id, exemption })
-    assertSelected(report)
+    assertHandle(handle)
     await refreshExemptions()
-    assertSelected(report)
+    assertHandle(handle)
+  }
+  const performGiveUp = async (
+    handle: DrainOperationHandle,
+    decisions: ReadonlyArray<AppDrainExemption>,
+    cause: AppDrainExemption['cause'],
+  ) => {
+    const captured = assertHandle(handle)
+    for (const decision of decisions) {
+      assertHandle(handle)
+      await writeDecision(captured, decision)
+    }
+    assertHandle(handle)
+    settleExemptions()
+    // Capture the handle, never the ambient selection, for final cancellation.
+    if (cause === 'skip') captured.leases.coverageReady(0)
+    else cancel(handle)
+  }
+  const giveUpOperation: DrainCoordinator['giveUpOperation'] = (handle, scopes, cause) => {
+    const captured = assertHandle(handle)
+    const key = canonicalStringify(['scopes', cause, scopes.map(canonicalStringify).sort()])
+    const decisions = captured.operation.giveUpDecisions(key, () => scopes, cause)
+    return captured.operation.enqueueGiveUp(async () => {
+      assertHandle(handle)
+      await performGiveUp(handle, decisions, cause)
+      captured.operation.finishGiveUp(key)
+    })
   }
   return {
     refreshExemptions,
+    giveUpOperation,
     giveUp: (cause, options = {}) => {
-      const report = selected.report
-      return serialGiveUp(async () => {
-        if (report === undefined) {
-          if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
-          return
-        }
-        assertSelected(report)
+      const handle = owner?.operation.handle
+      const requested = {
+        ...options,
+        ...(options.topics === undefined ? {} : { topics: [...options.topics] }),
+      }
+      if (handle === undefined) {
+        return requested.topics?.length
+          ? Promise.reject(new TypeError('Unknown or stale app drain topic'))
+          : Promise.resolve()
+      }
+      const captured = assertHandle(handle)
+      return captured.operation.enqueueGiveUp(async () => {
+        assertHandle(handle)
         await refreshExemptions()
-        if (selected.report === undefined) {
-          if (options.topics?.length) throw new TypeError('Unknown or stale app drain topic')
-          return
-        }
-        assertSelected(report)
+        // Adoption settles a selected operation without creating a decision.
+        if (captured.operation.phase() === 'adopted') return
+        assertHandle(handle)
         resnapshot()
         applyExemptions()
-        const open = set
-          .open()
-          .filter(
-            (obligation) =>
-              params.unreadableSource?.() ||
-              !progress().get(obligationKey(obligation))?.proof.complete,
-          )
-        if (
-          options.topics?.some(
-            (topic) =>
-              !set
-                .open()
-                .some(
-                  (obligation) =>
-                    obligation.topicID === topic &&
-                    (open.includes(obligation) ||
-                      progress().get(obligationKey(obligation))?.proof.exempted),
-                ),
-          )
-        )
-          throw new TypeError('Unknown or stale app drain topic')
-        const targeted = open.filter(
-          (obligation) =>
-            options.topics === undefined || options.topics.includes(obligation.topicID),
-        )
-        if (targeted.length === 0) {
-          if (params.unreadableSource?.() && options.topics === undefined) {
-            if (!options.unknownExtent) throw new AppDrainUnknownExtentError()
-            await writeExemption(report, { kind: 'source', key: { ...report.key } }, cause)
-            settleExemptions()
-          }
-          return
-        }
-        if (
-          !options.unknownExtent &&
-          (!observing() ||
-            params.unreadableSource?.() ||
-            targeted.some(
+        const key = JSON.stringify([
+          'request',
+          cause,
+          requested.unknownExtent === true,
+          requested.topics === undefined ? null : [...new Set(requested.topics)].sort(),
+        ])
+        const decisions = captured.operation.giveUpDecisions(
+          key,
+          () => {
+            const open = set
+              .open()
+              .filter(
+                (obligation) =>
+                  params.unreadableSource?.() ||
+                  !captured.operation.progress.get(obligationKey(obligation))?.proof.complete,
+              )
+            if (
+              requested.topics?.some(
+                (topic) =>
+                  !set
+                    .open()
+                    .some(
+                      (obligation) =>
+                        obligation.topicID === topic &&
+                        (open.includes(obligation) ||
+                          captured.operation.progress.get(obligationKey(obligation))?.proof
+                            .exempted),
+                    ),
+              )
+            )
+              throw new TypeError('Unknown or stale app drain topic')
+            const targeted = open.filter(
               (obligation) =>
-                unreadableExtent(obligation) ||
-                progress().get(obligationKey(obligation))?.proof.targetHead == null,
-            ))
-        )
-          throw new AppDrainUnknownExtentError()
-        if (cause !== 'skip') {
-          await writeExemption(report, { kind: 'source', key: { ...report.key } }, cause)
-          cancellation++
-        } else if (options.unknownExtent && targeted.length === open.length) {
-          await writeExemption(report, { kind: 'source', key: { ...report.key } }, cause)
-        } else if (options.unknownExtent) {
-          for (const obligation of targeted)
-            await writeExemption(
-              report,
-              {
+                requested.topics === undefined || requested.topics.includes(obligation.topicID),
+            )
+            if (targeted.length === 0) {
+              if (params.unreadableSource?.() && requested.topics === undefined) {
+                if (!requested.unknownExtent) throw new AppDrainUnknownExtentError()
+                return [{ kind: 'source', key: { ...captured.operation.report.key } }]
+              }
+              return []
+            }
+            if (
+              !requested.unknownExtent &&
+              (!observing() ||
+                params.unreadableSource?.() ||
+                targeted.some(
+                  (obligation) =>
+                    unreadableExtent(obligation) ||
+                    captured.operation.progress.get(obligationKey(obligation))?.proof.targetHead ==
+                      null,
+                ))
+            )
+              throw new AppDrainUnknownExtentError()
+            if (cause !== 'skip' || (requested.unknownExtent && targeted.length === open.length))
+              return [{ kind: 'source', key: { ...captured.operation.report.key } }]
+            if (requested.unknownExtent)
+              return targeted.map((obligation) => ({
                 kind: 'unbounded',
                 topicID: obligation.topicID,
-                after: progress().get(obligationKey(obligation))?.frontier ?? null,
+                after: captured.operation.progress.get(obligationKey(obligation))?.frontier ?? null,
+              }))
+            return [
+              {
+                kind: 'topics',
+                topics: targeted.map((obligation) => ({
+                  protocol: obligation.protocol,
+                  topicID: obligation.topicID,
+                  after:
+                    captured.operation.progress.get(obligationKey(obligation))?.frontier ?? null,
+                  targetHead:
+                    captured.operation.progress.get(obligationKey(obligation))?.proof.targetHead ??
+                    null,
+                })),
               },
-              cause,
-            )
-        } else {
-          await writeExemption(
-            report,
-            {
-              kind: 'topics',
-              topics: targeted.map((obligation) => ({
-                protocol: obligation.protocol,
-                topicID: obligation.topicID,
-                after: progress().get(obligationKey(obligation))?.frontier ?? null,
-                targetHead: progress().get(obligationKey(obligation))?.proof.targetHead ?? null,
-              })),
-            },
-            cause,
-          )
-        }
-        cancellation++
-        settleExemptions()
-      }).then(() => {
-        if (report === undefined || selected.report !== report) return
-        if (cause === 'skip') owner?.leases.coverageReady(0)
-        else if (owner !== undefined) cancel(owner.operation.handle)
+            ]
+          },
+          cause,
+        )
+        await performGiveUp(handle, decisions, cause)
+        captured.operation.finishGiveUp(key)
       })
     },
-    drop: (frame) =>
-      serialGiveUp(async () => {
+    drop: async (frame) => {
+      const handle = owner?.operation.handle
+      const work = async () => {
+        if (handle !== undefined) assertHandle(handle)
         await refreshExemptions()
+        if (handle !== undefined) assertHandle(handle)
         resnapshot()
         applyExemptions()
         const obligated = set
@@ -1261,12 +1276,20 @@ export function createDrainCoordinator(params: {
           params.onAbandoned?.(notice)
           return
         }
-        const report = selected.report
-        if (report === undefined) return
-        await writeExemption(report, { kind: 'occurrence', ...frame }, 'drop-frame', frame)
-        assertSelected(report)
+        if (handle === undefined) return
+        const captured = assertHandle(handle)
+        const decisions = captured.operation.giveUpDecisions(
+          JSON.stringify(['drop', frame]),
+          () => [{ kind: 'occurrence', ...frame }],
+          'drop-frame',
+        )
+        for (const decision of decisions) await writeDecision(captured, decision, frame)
+        assertHandle(handle)
         applyExemptions()
-      }),
+      }
+      if (handle === undefined) await work()
+      else await assertHandle(handle).operation.enqueueGiveUp(work)
+    },
     context: () => context,
     operation: operationFor,
     findOperation,

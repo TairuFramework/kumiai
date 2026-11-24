@@ -1039,6 +1039,7 @@ test('identity kept across retry', async () => {
 })
 
 test('registry finally releases the real proven source operation retry and checkpoint hold', async () => {
+  // Spy on the built module instance loaded by the real peer in @kumiai/rpc.
   const coordinatorModule = (await import(
     new URL('../../rpc/lib/drain-coordinator.js', import.meta.url).href
   )) as typeof import('../../rpc/lib/drain-coordinator.js')
@@ -1154,7 +1155,10 @@ test('registry finally releases the real proven source operation retry and check
     expect(handle).toBeDefined()
     expect(draining).toHaveResolvedWith(expect.objectContaining({ kind: 'proven' }))
     expect(retrying).toHaveBeenCalledTimes(1)
-    expect(retrySnapshot?.handles).toContain(handle)
+    expect(
+      retrySnapshot?.handles,
+      'the captured coordinator owns the source retry handle',
+    ).toContain(handle)
     expect(retrySnapshot?.detail?.nextRetryAt).toEqual(expect.any(Number))
     expect(retrySnapshot?.holds, 'token and retry both hold checkpoints before finally').toBe(2)
     expect(owned.handles(), 'accept finally removes the source operation').not.toContain(handle)
@@ -1171,6 +1175,55 @@ test('registry finally releases the real proven source operation retry and check
     arming.mockRestore()
     cleared.mockRestore()
     quiesce.mockRestore()
+    await s.close()
+  }
+})
+
+test('registry warm accept captures inert abandonment after source disposal', async () => {
+  const s = await live()
+  const lifecycle = removalLifecycle(sourceDrainAdmission(s.peer))
+  if (lifecycle === undefined) throw new Error('Missing source lifecycle')
+  const capture = lifecycle.captureAbandon.bind(lifecycle)
+  let attempted = false
+  let failure: { error: unknown } | undefined
+  let dispose: Promise<void> | undefined
+  const draining = vi.spyOn(s.peer, 'drainSource')
+  const capturing = vi.spyOn(lifecycle, 'captureAbandon').mockImplementation((report) => {
+    dispose ??= s.peer.dispose()
+    attempted = true
+    try {
+      const cancel = capture(report)
+      cancel()
+      cancel()
+      return cancel
+    } catch (error) {
+      failure = { error }
+      throw error
+    }
+  })
+  try {
+    await s.confirm()
+    await vi.waitFor(() => expect(attempted).toBe(true), { timeout: 10_000 })
+    expect(failure, 'disposed capture stays inert in registry accept').toBeUndefined()
+    await vi.waitFor(() =>
+      expect(draining).toHaveResolvedWith({ kind: 'aborted', reason: 'disposed' }),
+    )
+    expect(
+      lifecycle.operation({
+        key: source,
+        transition: 'unused',
+        lifecycleGeneration: 0,
+        path: 'replacement',
+        fromEpoch: 0,
+        toEpoch: 1,
+        removal: false,
+        evicted: [],
+      }),
+    ).toBeUndefined()
+    await dispose
+  } finally {
+    capturing.mockRestore()
+    draining.mockRestore()
     await s.close()
   }
 })

@@ -1009,7 +1009,6 @@ export function createGroupPeerWithControlWalk<
     },
     onAbandoned: notifyDrainNotice,
   })
-  let sourceDrainGeneration = 0
   const sourceDrainWaiters = new Set<() => void>()
   const wakeSourceDrains = () => {
     for (const wake of sourceDrainWaiters) wake()
@@ -7361,14 +7360,12 @@ export function createGroupPeerWithControlWalk<
         retired = true
         wakeSourceDrains()
       })
-      const generation = sourceDrainGeneration
       sourceDrainTransition = report.transition
       let proven = false
       try {
         for (;;) {
           if (disposed) return { kind: 'aborted', reason: 'disposed' }
-          if (retired || generation !== sourceDrainGeneration || sourceStopped())
-            return { kind: 'aborted', reason: 'fenced' }
+          if (retired || sourceStopped()) return { kind: 'aborted', reason: 'fenced' }
           const changed = defer<void>()
           const stopSettled = drainCoordinator.onSettled(changed.resolve)
           const stopAuthority = drainCoordinator.onAuthorityChanged(() => changed.resolve())
@@ -7393,12 +7390,7 @@ export function createGroupPeerWithControlWalk<
                   const exemption = (await crypto.pending?.exemptions(report.key))?.find(
                     (row) => row.transition === report.transition && row.scope.kind === 'source',
                   )
-                  if (
-                    disposed ||
-                    retired ||
-                    generation !== sourceDrainGeneration ||
-                    sourceStopped()
-                  ) {
+                  if (disposed || retired || sourceStopped()) {
                     admission.settled?.(token)
                     return { kind: 'aborted', reason: disposed ? 'disposed' : 'fenced' }
                   }
@@ -7726,7 +7718,6 @@ export function createGroupPeerWithControlWalk<
     peer,
     async (cause) => {
       await drainCoordinator.giveUp(cause, { unknownExtent: true })
-      sourceDrainGeneration++
       for (const wake of sourceDrainWaiters) wake()
     },
     [...relevantProtocols],

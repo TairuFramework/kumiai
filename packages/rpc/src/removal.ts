@@ -1,5 +1,5 @@
 import type { AdmissionContext, CoverageToken, EvictionReport } from './admission.js'
-import type { DrainCoordinator } from './drain-coordinator.js'
+import { AppDrainCoordinatorDisposedError, type DrainCoordinator } from './drain-coordinator.js'
 import type { DrainOperationHandle } from './drain-operation.js'
 import type { SubmitHook } from './handler-completion.js'
 
@@ -43,6 +43,7 @@ function bindLifecycle(
   const disposers = new Set<() => void>()
   const abandoners = new Set<CleanupFactory>()
   const local = new Map<string, DrainOperationHandle>()
+  let disposed = false
   let generation = 0
   const operation = (report: EvictionReport) => {
     if (coordinator !== undefined) return coordinator.findOperation(report)
@@ -101,7 +102,14 @@ function bindLifecycle(
       abandoners.add(factory)
     },
     captureAbandon(report: EvictionReport) {
-      const handle = coordinator?.operation(report) ?? operation(report)
+      if (disposed) return () => {}
+      let handle: DrainOperationHandle | undefined
+      try {
+        handle = coordinator?.operation(report) ?? operation(report)
+      } catch (error) {
+        if (error instanceof AppDrainCoordinatorDisposedError) return () => {}
+        throw error
+      }
       if (handle === undefined) return () => {}
       const cancel = callbacks.captureCancel(report)
       const cleanup = captureCleanup(report, handle)
@@ -114,6 +122,7 @@ function bindLifecycle(
       }
     },
     dispose() {
+      disposed = true
       for (const fn of disposers) fn()
       unsubscribe?.()
       disposers.clear()

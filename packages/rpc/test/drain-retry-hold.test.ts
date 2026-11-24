@@ -15,6 +15,7 @@ import {
 } from '../src/drain-coordinator.js'
 import type { ObligationSegment } from '../src/drain-obligations.js'
 import * as operationModule from '../src/drain-operation.js'
+import * as traversalModule from '../src/drain-traversal.js'
 import type { GroupTransaction, TransactionWriteOutcome } from '../src/handler-completion.js'
 import { createHubMux } from '../src/hub-mux.js'
 import { removalLifecycle } from '../src/removal.js'
@@ -108,6 +109,7 @@ async function fixture() {
       },
     },
   })
+  let snapshots = 0
   const segments: Array<ObligationSegment> = []
   const relevantProtocols = new Set<string>()
   const coordinator = createDrainCoordinator({
@@ -133,7 +135,10 @@ async function fixture() {
       pending,
     } as unknown as GroupCrypto,
     lane: {
-      heldFrames: () => [],
+      heldFrames: () => {
+        snapshots++
+        return []
+      },
       retentionDrain: () => ({
         authority: () => authority,
         segments: () => segments,
@@ -170,6 +175,7 @@ async function fixture() {
   expect(publication).not.toHaveBeenCalled()
   return {
     coordinator,
+    snapshots: () => snapshots,
     retainFrame: () => {
       relevantProtocols.add('chat')
       segments.push({ anchorEpoch: 1, departedAt: null, topics: new Map([['chat', 'topic:chat']]) })
@@ -415,7 +421,7 @@ test('fatal cancellation keeps its diagnostic while releasing checkpoint suppres
   expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
 })
 
-test.each(['successor', 'skip'] as const)(
+test.each(['skip', 'abandon', 'manual-recovery', 'successor'] as const)(
   'give-up of A preserves a concurrent source B retry (%s)',
   async (cause) => {
     const f = await peerFixture()
@@ -457,34 +463,37 @@ test.each(['successor', 'skip'] as const)(
   },
 )
 
-test('give-up does not exempt a transition selected during its initial refresh', async () => {
-  const f = await fixture()
-  f.setUnreadable()
-  let release!: () => void
-  let entered!: () => void
-  const blocked = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  const started = new Promise<void>((resolve) => {
-    entered = resolve
-  })
-  vi.spyOn(f.pending, 'exemptions').mockImplementationOnce(async () => {
-    entered()
-    await blocked
-    return []
-  })
-  const abandon = vi.spyOn(f.pending, 'abandon')
-  const givingUp = f.coordinator.giveUp('successor', { unknownExtent: true })
-  await started
-  f.coordinator.retrySubmission(
-    f.coordinator.selectCandidate('control', { ...f.report, transition: 'source-B' }),
-    new Error('retry B'),
-  )
-  release()
-  await expect(givingUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
-  expect(abandon).not.toHaveBeenCalled()
-  expect(f.coordinator.detail()?.transition).toBe('source-B')
-})
+test.each(['skip', 'abandon', 'manual-recovery', 'successor'] as const)(
+  'give-up does not exempt a transition selected during its initial refresh (%s)',
+  async (cause) => {
+    const f = await fixture()
+    f.setUnreadable()
+    let release!: () => void
+    let entered!: () => void
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    vi.spyOn(f.pending, 'exemptions').mockImplementationOnce(async () => {
+      entered()
+      await blocked
+      return []
+    })
+    const abandon = vi.spyOn(f.pending, 'abandon')
+    const givingUp = f.coordinator.giveUp(cause, { unknownExtent: true })
+    await started
+    f.coordinator.retrySubmission(
+      f.coordinator.selectCandidate('control', { ...f.report, transition: 'source-B' }),
+      new Error('retry B'),
+    )
+    release()
+    await expect(givingUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
+    expect(abandon).not.toHaveBeenCalled()
+    expect(f.coordinator.detail()?.transition).toBe('source-B')
+  },
+)
 
 for (const entry of ['admit', 'yielded', 'retrySubmission'] as const) {
   test.each(['path', 'fromEpoch', 'toEpoch', 'removal', 'evicted'] as const)(
@@ -981,3 +990,145 @@ test('disposed coordinators ignore yielded and retrySubmission on captured handl
   expect(f.holds()).toBe(0)
   expect(vi.getTimerCount()).toBe(timers)
 })
+
+test('captureAbandon stays inert when its coordinator is disposed', async () => {
+  const f = await peerFixture()
+  f.coordinator.dispose()
+  const timerCount = vi.getTimerCount()
+  const cancel = f.lifecycle.captureAbandon(f.report)
+  cancel()
+  cancel()
+  expect(f.coordinator.handles()).toEqual([])
+  expect(f.holds()).toBe(0)
+  expect(vi.getTimerCount()).toBe(timerCount)
+})
+
+for (const gate of ['refresh', 'abandon'] as const) {
+  for (const incomplete of ['fetch-capacity', 'budget', 'fetch-failed'] as const) {
+    test.each(['skip', 'abandon', 'manual-recovery', 'successor'] as const)(
+      `W13 ${gate} preserves B after ${incomplete} (%s)`,
+      async (cause) => {
+        const f = await fixture()
+        f.retainFrame()
+        f.setUnreadable()
+        const entered = defer<void>()
+        const release = defer<void>()
+        cleanups.push(release.resolve)
+        if (gate === 'refresh')
+          vi.spyOn(f.pending, 'exemptions').mockImplementationOnce(async () => {
+            entered.resolve()
+            await release.promise
+            return []
+          })
+        else
+          vi.spyOn(f.pending, 'abandon').mockImplementationOnce(async () => {
+            entered.resolve()
+            await release.promise
+            return true
+          })
+        const write = vi.spyOn(f.pending, 'abandon')
+        const outcome = f.coordinator.giveUp(cause, { unknownExtent: true }).then(
+          () => null,
+          (error: unknown) => error,
+        )
+        await entered.promise
+        f.setUnreadable(false)
+        const attempt = vi
+          .spyOn(traversalModule, 'runDrainAttempt')
+          .mockResolvedValue(
+            incomplete === 'fetch-failed'
+              ? { kind: 'failed', reason: incomplete, prefixUnknown: false }
+              : { kind: 'continue', reason: incomplete, frontier: null, prefixUnknown: false },
+          )
+        const b = { ...f.report, transition: 'incomplete-B' }
+        expect(f.context.admit(b)).toBeNull()
+        const handle = f.coordinator.selectCandidate('control', b)
+        f.coordinator.retrySubmission(handle, new Error('retry B'))
+        f.coordinator.yielded(handle)
+        await vi.advanceTimersByTimeAsync(0)
+        // The fence turn yields first; the explicit retry now exercises B's traversal outcome.
+        f.coordinator.retryNow()
+        await vi.advanceTimersByTimeAsync(0)
+        await vi.waitFor(() => expect(attempt).toHaveBeenCalled())
+        const before = f.coordinator.detail()
+        const timers = vi.getTimerCount()
+        const snapshots = f.snapshots()
+        expect(before).toMatchObject({
+          transition: b.transition,
+          nextRetryAt: expect.any(Number),
+          topics: [
+            expect.objectContaining({ reason: incomplete === 'budget' ? 'fetching' : incomplete }),
+          ],
+        })
+        expect(f.holds()).toBe(1)
+        release.resolve()
+        expect(await outcome).toMatchObject({ name: 'AppDrainSupersededError' })
+        expect(write).toHaveBeenCalledTimes(gate === 'refresh' ? 0 : 1)
+        if (gate === 'refresh')
+          expect(
+            f.snapshots(),
+            'initial refresh refuses before reading successor obligations',
+          ).toBe(snapshots)
+        expect(f.coordinator.detail()).toEqual(before)
+        expect(vi.getTimerCount(), 'A cannot clear B timer').toBe(timers)
+        expect(f.holds(), 'A cannot release B lease').toBe(1)
+        const attempts = before?.attempts ?? 0
+        f.coordinator.retryNow()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(f.coordinator.detail()?.attempts).toBeGreaterThan(attempts)
+      },
+    )
+  }
+}
+
+test.each(['skip', 'abandon', 'manual-recovery', 'successor'] as const)(
+  'settlement listener replacement keeps final cancellation scoped (%s)',
+  async (cause) => {
+    const f = await fixture()
+    f.setUnreadable()
+    const b = { ...f.report, transition: 'listener-B' }
+    const stop = f.coordinator.onSettled(() => {
+      stop()
+      f.coordinator.selectCandidate('control', b)
+      f.coordinator.retrySubmission(f.coordinator.operation(b), new Error('retry B'))
+    })
+    await f.coordinator.giveUp(cause, { unknownExtent: true })
+    expect(f.coordinator.detail()).toMatchObject({
+      transition: b.transition,
+      nextRetryAt: expect.any(Number),
+    })
+    expect(f.holds(), 'final cancellation preserves the replacement lease').toBe(1)
+    const attempts = f.coordinator.detail()?.attempts ?? 0
+    f.coordinator.retryNow()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.coordinator.detail()?.attempts).toBeGreaterThan(attempts)
+  },
+)
+
+test.each(['manual-recovery', 'successor'] as const)(
+  'peer give-up completion fences only its retired source handle (%s)',
+  async (cause) => {
+    const f = await peerFixture()
+    f.setUnreadable()
+    const b = { ...f.report, transition: 'peer-B' }
+    let settled = false
+    let draining: Promise<unknown> | undefined
+    const stop = f.coordinator.onSettled(() => {
+      stop()
+      draining = f.peer.drainSource(b).then((outcome) => {
+        settled = true
+        return outcome
+      })
+      f.coordinator.retrySubmission(f.coordinator.operation(b), new Error('retry B'))
+    })
+    await giveUpAppDrain(f.peer, cause)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(draining).toBeDefined()
+    expect(settled, 'completion of A cannot fence the newly started source B').toBe(false)
+    expect(f.coordinator.detail()?.transition).toBe(b.transition)
+    expect(f.holds()).toBe(1)
+    f.lifecycle.close()
+    f.coordinator.retryNow()
+    await draining
+  },
+)

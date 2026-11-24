@@ -3,6 +3,7 @@ import { getRetryDelay } from '@sozai/async'
 import type { EvictionReport } from './admission.js'
 import { AppDrainSupersededError } from './app-drain-giveup.js'
 import type { GroupKey } from './control/types.js'
+import type { AppDrainExemption, ExemptionScope } from './crypto.js'
 import { compareLogPositions } from './cursor.js'
 import type { PendingAppDrain } from './drain-coordinator.js'
 
@@ -53,6 +54,17 @@ export type DrainOperation = {
   readonly handle: DrainOperationHandle
   readonly report: Readonly<EvictionReport>
   readonly progress: Map<string, DrainProgress>
+  enqueueGiveUp(work: () => Promise<void>): Promise<void>
+  giveUpDecisions(
+    key: string,
+    scopes: () => ReadonlyArray<ExemptionScope>,
+    cause: AppDrainExemption['cause'],
+  ): ReadonlyArray<AppDrainExemption>
+  finishGiveUp(key: string): void
+  decisionCommitted(id: string): boolean
+  commitDecision(id: string): void
+  traversalRevision(): number
+  interruptTraversal(): void
   phase(): DrainOperationPhase
   execution(): DrainExecution
   requestRetry(delayMs: number): void
@@ -65,6 +77,14 @@ export type DrainOperation = {
   transition(phase: DrainOperationPhase, failure?: { error: unknown }): void
   detail(): PendingAppDrain | null
   assertActive(handle: DrainOperationHandle): void
+}
+
+// Scope data is portable; copy its nested records without requiring structuredClone.
+function copyScope(scope: ExemptionScope): ExemptionScope {
+  if (scope.kind === 'topics')
+    return { kind: 'topics', topics: scope.topics.map((topic) => ({ ...topic })) }
+  if (scope.kind === 'source') return { kind: 'source', key: { ...scope.key } }
+  return { ...scope }
 }
 
 function selectionKey(selection: SelectionKey): string {
@@ -118,10 +138,14 @@ export function createDrainOperation(params: {
   let nextRetryAt: number | null = null
   let running = false
   let rerun = false
+  let traversalRevision = 0
   let proofGeneration = 0
   let health = 0
   let failure: { error: unknown } | undefined
 
+  let giveUpTail: Promise<void> = Promise.resolve()
+  const decisions = new Map<string, ReadonlyArray<AppDrainExemption>>()
+  const committedDecisions = new Set<string>()
   const retired = () => phase === 'adopted' || phase === 'superseded' || phase === 'closed'
   const eligible = () => phase === 'collecting' || phase === 'retryingSubmission'
   const hasRunnableWork = () => eligible() && (nextRetryAt === null || nextRetryAt <= params.now())
@@ -141,6 +165,37 @@ export function createDrainOperation(params: {
     handle,
     report,
     progress,
+    enqueueGiveUp: (work: () => Promise<void>) => {
+      const next = giveUpTail.then(work)
+      giveUpTail = next.catch(() => {})
+      return next
+    },
+    giveUpDecisions: (key, scopes, cause) => {
+      let frozen = decisions.get(key)
+      if (frozen === undefined) {
+        frozen = scopes().map((scope) => ({
+          id: globalThis.crypto.randomUUID(),
+          key: { ...report.key },
+          transition: report.transition,
+          scope: copyScope(scope),
+          cause,
+          at: params.now(),
+        }))
+        decisions.set(key, frozen)
+      }
+      return frozen
+    },
+    finishGiveUp: (key) => {
+      decisions.delete(key)
+    },
+    decisionCommitted: (id) => committedDecisions.has(id),
+    commitDecision: (id) => {
+      committedDecisions.add(id)
+    },
+    traversalRevision: () => traversalRevision,
+    interruptTraversal: () => {
+      traversalRevision++
+    },
     phase: () => phase,
     execution: () => Object.freeze({ attempts, backoffMs, nextRetryAt, running, rerun }),
     requestRetry,

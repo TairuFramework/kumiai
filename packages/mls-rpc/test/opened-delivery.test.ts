@@ -21,7 +21,7 @@ import {
   protocolTopic,
   type PendingAppFrame as RpcPendingAppFrame,
 } from '@kumiai/rpc'
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { createMemorySourceWire, createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { defer } from '@sozai/async'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -4029,3 +4029,64 @@ test('the public removal lifecycle binder keeps its two-argument signature', asy
   expect(api.bindRemovalLifecycle).toHaveLength(2)
   expect(api).not.toHaveProperty('bindPeerRemovalLifecycle')
 })
+
+test.each(['real-mls', 'double'] as const)(
+  'give-up storage refuses adopted decisions and acknowledgement preserves exemptions (%s)',
+  async (mode) => {
+    const env = await setup(mode, false)
+    try {
+      const access = await env.fixture.registry.access(env.key.groupID)
+      const pending =
+        mode === 'real-mls'
+          ? access.pending
+          : createPendingDrainDouble({
+              key: env.key,
+              appliedTransitions: async () =>
+                (await env.fixture.device.groups.ports(env.key).control.load()).applied.map(
+                  (row) => row.digest,
+                ),
+            })
+      const exemption = {
+        id: 'give-up-durable',
+        key: env.key,
+        transition: 'pending-transition',
+        scope: { kind: 'source' as const, key: env.key },
+        cause: 'skip' as const,
+        at: 17,
+      }
+      await pending.abandon({ exemption })
+      expect(await pending.listAppDrainNotices()).toEqual([{ id: exemption.id, exemption }])
+      await pending.ackAppDrainNotice(exemption.id)
+      expect(await pending.listAppDrainNotices()).toEqual([])
+      expect(await pending.exemptions(env.key), 'ack deletes notice debt only').toEqual([exemption])
+      await env.fixture.installRows({
+        key: env.key,
+        control: {
+          putApplied: [
+            {
+              epoch: 1,
+              digest: 'adopted-transition',
+              payloadDigest: 'payload',
+              sequenceID: '001',
+              opID: null,
+              removed: false,
+            },
+          ],
+        },
+      })
+      await expect(
+        pending.abandon({
+          exemption: {
+            ...exemption,
+            id: 'late-give-up',
+            transition: 'adopted-transition',
+          },
+        }),
+      ).rejects.toThrow('already adopted')
+      expect(await pending.listAppDrainNotices()).toEqual([])
+      expect(await pending.exemptions(env.key)).toEqual([exemption])
+    } finally {
+      await env.fixture.close()
+    }
+  },
+)
