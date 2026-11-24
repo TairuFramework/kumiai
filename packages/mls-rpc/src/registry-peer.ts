@@ -1077,15 +1077,19 @@ export async function createRegistryPeer<TTx extends GroupTransaction = GroupTra
           switchReport = report
           switchDrain = pendingDrain
           status = statusAfterWrite(status, pendingDrain)
-          await (current as Peer | null)?.replay()
+          const started = current as Peer | null
+          if (started !== null)
+            cancelSourceRetry = removalLifecycle(sourceDrainAdmission(started))?.captureAbandon(
+              report,
+            )
+          await started?.replay()
           if (disposed || preparingManual || generation !== manualGeneration)
             throw new EvictionRefused(report)
           coordinatorDraining = false
         }
         const peer = current
-        if (peer !== null)
-          cancelSourceRetry = () =>
-            removalLifecycle(sourceDrainAdmission(peer))?.abandon(report.transition)
+        if (peer !== null && cancelSourceRetry === undefined)
+          cancelSourceRetry = removalLifecycle(sourceDrainAdmission(peer))?.captureAbandon(report)
         if (peer === null || unreadable || record.authorisationID != null) {
           coordinatorDraining = true
           if (record.authorisationID != null)

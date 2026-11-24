@@ -6,6 +6,15 @@ import type { GroupKey } from './control/types.js'
 import { compareLogPositions } from './cursor.js'
 import type { PendingAppDrain } from './drain-coordinator.js'
 
+export type DrainCandidateSlot = 'control' | 'source'
+export type DrainRetirement =
+  | 'adopted'
+  | 'obsolete-source'
+  | 'replaced'
+  | 'cancelled'
+  | 'failed'
+  | 'disposed'
+
 export type SelectionKey = Readonly<{
   key: GroupKey
   lifecycleGeneration: number

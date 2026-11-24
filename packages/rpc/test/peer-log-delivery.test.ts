@@ -199,10 +199,9 @@ describe('recovery ordering', { concurrent: false }, () => {
       await alice.peer.resync()
       const plaintext = { text: 'accepted while behind' }
       await bob.peer.protocol('chat').dispatch('chat/posted', { data: plaintext })
-      await flush()
-      expect(received).toEqual([plaintext])
+      await vi.waitFor(() => expect(received).toEqual([plaintext]))
       expect(bob.mls.epoch()).toBe(2)
-      expect(await bob.appOutbox.list()).toEqual([])
+      await vi.waitFor(async () => expect(await bob.appOutbox.list()).toEqual([]))
     },
   )
 

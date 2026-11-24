@@ -3980,3 +3980,54 @@ test('registry peer stop clears bookkeeping and reports a peer-owned close failu
     await env.fixture.close()
   }
 })
+
+test('removal capture snapshots cleanup factories before an asynchronous resource replacement', async () => {
+  const { bindRemovalLifecycle } = await import('@kumiai/rpc')
+  const oldRelease = vi.fn()
+  const newRelease = vi.fn()
+  let resource = oldRelease
+  const cancel = vi.fn()
+  let retired: ((report: import('@kumiai/rpc').EvictionReport) => void) | undefined
+  const lifecycle = bindRemovalLifecycle(
+    { admit: () => null, validate: () => false },
+    {
+      captureCancel: () => () => {
+        cancel()
+        retired?.(report)
+      },
+      prepare: async () => ({ remaining: 0 }),
+      close() {},
+      settled() {},
+      retry() {},
+    },
+    (listener) => {
+      retired = listener
+      return () => {
+        retired = undefined
+      }
+    },
+  )
+  lifecycle.onCaptureAbandon(() => resource)
+  const report = {
+    key: { groupID: 'captured-cleanup', incarnation: 1 },
+    lifecycleGeneration: 1,
+    transition: 'A',
+    path: 'received' as const,
+    fromEpoch: 1,
+    toEpoch: 1,
+    removal: true,
+    evicted: [1],
+  }
+  try {
+    const cleanup = lifecycle.captureAbandon(report)
+    await Promise.resolve()
+    resource = newRelease
+    cleanup()
+    cleanup()
+    expect(oldRelease).toHaveBeenCalledTimes(1)
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(newRelease).not.toHaveBeenCalled()
+  } finally {
+    lifecycle.dispose()
+  }
+})

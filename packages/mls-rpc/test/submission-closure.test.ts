@@ -510,7 +510,7 @@ test('a refusing later root validation runs no portable close', async () => {
     if (first.prerequisite === undefined) throw new Error('Expected initial drain')
     const covered = defer<void>()
     const stop = coordinator.onSettled(() => covered.resolve())
-    coordinator.yielded(first.prerequisite.report)
+    coordinator.yielded(coordinator.selectCandidate('control', first.prerequisite.report))
     await covered.promise
     stop()
     f.hooks.laterValidate = () => {
@@ -528,11 +528,11 @@ test('a refusing later root validation runs no portable close', async () => {
 
 async function cover(
   coordinator: CoordinatorModule.DrainCoordinator,
-  report: Parameters<CoordinatorModule.DrainCoordinator['yielded']>[0],
+  report: Parameters<CoordinatorModule.DrainCoordinator['operation']>[0],
 ) {
   const covered = defer<void>()
   const stop = coordinator.onSettled(() => covered.resolve())
-  coordinator.yielded(report)
+  coordinator.yielded(coordinator.selectCandidate('control', report))
   try {
     await covered.promise
   } finally {

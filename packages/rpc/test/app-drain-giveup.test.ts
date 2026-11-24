@@ -128,7 +128,7 @@ async function fixture(
   const context = coordinator.context()
   if (options.select !== false) {
     expect(context.admit(report)).toBeNull()
-    coordinator.yielded(report)
+    coordinator.yielded(coordinator.selectCandidate('control', report))
     await vi.waitFor(() => expect(coordinator?.detail()?.nextRetryAt).toBeTypeOf('number'))
   }
   return {
@@ -351,7 +351,7 @@ test('later frame after a finite skip opens a new obligation', async () => {
     .retainedIngress()
     .add({ topicID: f.topicID, logPosition: '006', bytes: new Uint8Array([1]) })
   expect(f.context.admit(f.report)).toBeNull()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   expect(f.member.peer.appDrain()?.topics).toHaveLength(1)
   vi.spyOn(f.hub, 'fetchTopic').mockResolvedValue({
     head: '006',
@@ -393,7 +393,9 @@ test('abandon on a recovery-only peer does not await ready', async () => {
 for (const path of ['received', 'replacement'] as const) {
   test(`already adopted ${path} transition settles before first give-up beyond the commit window`, async () => {
     const f = await fixture({ select: false })
-    f.coordinator.yielded({ ...f.report, path, toEpoch: 2 })
+    f.coordinator.yielded(
+      f.coordinator.selectCandidate('control', { ...f.report, path, toEpoch: 2 }),
+    )
     f.crypto.setEpoch(100)
     vi.spyOn(f.member.mls, 'readEpoch').mockResolvedValue(100)
     await expect(skip(f.member.peer, { unknownExtent: true })).resolves.toBeUndefined()
@@ -493,7 +495,7 @@ test.each([false, true])(
     )
     if (obligation) {
       f.context.admit(f.report)
-      f.coordinator.yielded(f.report)
+      f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     }
     f.store.failAfterFirstWrite()
     await expect(f.member.peer.dropAppFrame({ topicID: f.topicID, position })).rejects.toThrow(
@@ -553,7 +555,7 @@ async function pendingAdoption(input?: Awaited<ReturnType<typeof fixture>>) {
         done.reject(error)
         return
       }
-      f.coordinator.yielded(f.report)
+      f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
       f.coordinator.retryNow()
     })
   })
@@ -1029,7 +1031,7 @@ test('blind I1: partial unknown skip stops when T2 supersedes T1 between writes'
   await entered.promise
   const next = { ...f.report, transition: 'T2', evicted: [1, 2] }
   f.context.admit(next)
-  f.coordinator.yielded(next)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', next))
   release.resolve()
   const error = await outcome
   const rows = await f.store.exemptions(f.key)

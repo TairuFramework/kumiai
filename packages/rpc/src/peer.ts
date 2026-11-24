@@ -7,6 +7,7 @@ import { toB64U } from '@sozai/codec'
 import { getReporter } from '@sozai/log'
 import { createRuntime } from '@sozai/runtime'
 
+import type { EvictionReport } from './admission.js'
 import { EvictionRefused } from './admission.js'
 import type { Anchor, AnchorSlot } from './anchor.js'
 import { decodeAppAAD } from './app-aad.js'
@@ -1006,7 +1007,6 @@ export function createGroupPeerWithControlWalk<
       )
     },
     onAbandoned: notifyDrainNotice,
-    onDeselected: (report) => removal.abandon(report.transition),
   })
   let sourceDrainGeneration = 0
   const sourceDrainWaiters = new Set<() => void>()
@@ -1014,40 +1014,66 @@ export function createGroupPeerWithControlWalk<
     for (const wake of sourceDrainWaiters) wake()
   }
   const evictionAdmission = drainCoordinator.context()
-  const removal = bindRemovalLifecycle(evictionAdmission, {
-    prepare: (token, work) =>
-      prepareOpenedWrites(
-        openedScope.owner,
-        (tx) => evictionAdmission.advanceExpected?.(token, tx),
-        async () => {
-          const result = await (work?.() ?? prepareOpenedDrain())
-          await drainCoordinator.refreshExemptions()
-          return result
-        },
-      ),
-    close: () => {
-      removalSubmitted = true
-      wakeSourceDrains()
-      stopSourceWork()
+  const removalReports = new Map<ReturnType<typeof drainCoordinator.operation>, EvictionReport>()
+  const selectDrainCandidate = (slot: 'control' | 'source', report: EvictionReport) => {
+    const handle = drainCoordinator.selectCandidate(slot, report)
+    removalReports.set(handle, report)
+    return handle
+  }
+  const removalHandle = (report: EvictionReport) => {
+    const handle = drainCoordinator.operation(report)
+    removalReports.set(handle, report)
+    return handle
+  }
+  const removal = bindRemovalLifecycle(
+    evictionAdmission,
+    {
+      captureCancel: (report) => drainCoordinator.captureCancellation(removalHandle(report)),
+      prepare: (token, work) =>
+        prepareOpenedWrites(
+          openedScope.owner,
+          (tx) => evictionAdmission.advanceExpected?.(token, tx),
+          async () => {
+            const result = await (work?.() ?? prepareOpenedDrain())
+            await drainCoordinator.refreshExemptions()
+            return result
+          },
+        ),
+      close: () => {
+        removalSubmitted = true
+        wakeSourceDrains()
+        stopSourceWork()
+      },
+      settled: (committed) => {
+        appLane.stopOpening({ committed, handoff: !committed })
+        void drainOpened().catch((error: unknown) =>
+          reportDrainNoticeFailure('Removal plaintext release failed', error),
+        )
+      },
+      retry: (report, error) => {
+        const failure = openedBinding?.failureSignal
+        const handle = removalHandle(report)
+        const abandon = removal.captureAbandon(report)
+        drainCoordinator.retrySubmission(handle, failure?.aborted ? failure.reason : error)
+        if (failure?.aborted) {
+          controlPreparationError = failure.reason
+          drainCoordinator.cancel(handle, { error: failure.reason })
+          abandon()
+        }
+      },
     },
-    settled: (committed) => {
-      appLane.stopOpening({ committed, handoff: !committed })
-      void drainOpened().catch((error: unknown) =>
-        reportDrainNoticeFailure('Removal plaintext release failed', error),
-      )
-    },
-    retry: (report, error) => {
-      const failure = openedBinding?.failureSignal
-      drainCoordinator.retrySubmission(report, failure?.aborted ? failure.reason : error)
-      if (failure?.aborted) {
-        controlPreparationError = failure.reason
-        removal.abandon(report.transition)
-      }
-    },
-  })
-  removal.onAbandon((transition) =>
-    drainCoordinator.cancelRetry(transition, controlPreparationError !== undefined),
+    (listener) =>
+      drainCoordinator.onRetired((handle) => {
+        const report = removalReports.get(handle)
+        if (report !== undefined) listener(report)
+        removalReports.delete(handle)
+      }),
   )
+  const admitRemoval = evictionAdmission.admit.bind(evictionAdmission)
+  evictionAdmission.admit = (report) => {
+    removalHandle(report)
+    return admitRemoval(report)
+  }
   drainCoordinator.onSettled(() => {
     if (disposed || removalCommitted()) return
     appLane.kick()
@@ -1643,7 +1669,12 @@ export function createGroupPeerWithControlWalk<
     wakeSourceDrains()
     stopSourceWork()
     // Phase-2 markers finish synchronously before abandoned preparations are released.
-    queueMicrotask(() => removal.abandon())
+    const cancellations = [...removalReports.values()].map((report) =>
+      removal.captureAbandon(report),
+    )
+    queueMicrotask(() => {
+      for (const cancel of cancellations) cancel()
+    })
     // The closing entry retains persistence authority; revocation must not cancel its signal.
     try {
       input.onSourceRevoked?.(error)
@@ -3071,7 +3102,9 @@ export function createGroupPeerWithControlWalk<
               )
               if (typeof result === 'object') {
                 commitLaneCaughtUp = false
-                drainCoordinator.yielded(result.prerequisite.report)
+                drainCoordinator.yielded(
+                  selectDrainCandidate('control', result.prerequisite.report),
+                )
                 return advancedEpoch
               }
               if (result === 'installed' || result === 'noop') {
@@ -3266,7 +3299,7 @@ export function createGroupPeerWithControlWalk<
           if (safetyHold() !== null) return advancedEpoch || applied.advanced
           if (applied.prerequisite !== undefined) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(applied.prerequisite.report)
+            drainCoordinator.yielded(selectDrainCandidate('control', applied.prerequisite.report))
             await resolveAnchorRotation({ port, knownUnlanded: true })
             return advancedEpoch
           }
@@ -3667,7 +3700,7 @@ export function createGroupPeerWithControlWalk<
         if (!value.consumed) {
           if (value.prerequisite === 'app-drain') {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(value.report)
+            drainCoordinator.yielded(selectDrainCandidate('control', value.report))
           } else if (value.prerequisite === 'ledger' && mls != null) {
             const port = mls
             const prerequisite = runSerial(async () => {
@@ -3724,7 +3757,7 @@ export function createGroupPeerWithControlWalk<
         if (parkQuiescedCommit(error)) return
         if (error instanceof EvictionRefused) {
           commitLaneCaughtUp = false
-          drainCoordinator.yielded(error.report)
+          drainCoordinator.yielded(selectDrainCandidate('control', error.report))
           return
         }
         if (error instanceof Error && error.name === 'AdmissionMissingError') {
@@ -4722,7 +4755,7 @@ export function createGroupPeerWithControlWalk<
         } catch (error) {
           if (error instanceof EvictionRefused) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(error.report)
+            drainCoordinator.yielded(selectDrainCandidate('control', error.report))
             return {
               applied: false,
               advanced: false,
@@ -5849,7 +5882,7 @@ export function createGroupPeerWithControlWalk<
         } catch (error) {
           if (error instanceof EvictionRefused) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(error.report)
+            drainCoordinator.yielded(selectDrainCandidate('control', error.report))
             return {
               applied: false,
               advanced: false,
@@ -6140,7 +6173,7 @@ export function createGroupPeerWithControlWalk<
         } catch (error) {
           if (error instanceof EvictionRefused) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(error.report)
+            drainCoordinator.yielded(selectDrainCandidate('control', error.report))
             return {
               applied: false,
               advanced: false,
@@ -7325,13 +7358,23 @@ export function createGroupPeerWithControlWalk<
     },
     drainSource: async (report) => {
       assertOpenedDeliveryEntry(openedContext, openedScope)
+      if (disposed) return { kind: 'aborted', reason: 'disposed' }
+      const handle = selectDrainCandidate('source', report)
+      const cancel = removal.captureAbandon(report)
+      const admission = drainCoordinator.contextFor(handle)
+      let retired = false
+      const stopRetired = drainCoordinator.onRetired((candidate) => {
+        if (candidate !== handle) return
+        retired = true
+        wakeSourceDrains()
+      })
       const generation = sourceDrainGeneration
       sourceDrainTransition = report.transition
       let proven = false
       try {
         for (;;) {
           if (disposed) return { kind: 'aborted', reason: 'disposed' }
-          if (generation !== sourceDrainGeneration || sourceStopped())
+          if (retired || generation !== sourceDrainGeneration || sourceStopped())
             return { kind: 'aborted', reason: 'fenced' }
           const changed = defer<void>()
           const stopSettled = drainCoordinator.onSettled(changed.resolve)
@@ -7350,30 +7393,35 @@ export function createGroupPeerWithControlWalk<
                 }
               }
             }
-            const token = evictionAdmission.admit(report)
+            const token = admission.admit(report)
             if (token !== null) {
               if (token.basis === 'exemption') {
                 try {
                   const exemption = (await crypto.pending?.exemptions(report.key))?.find(
                     (row) => row.transition === report.transition && row.scope.kind === 'source',
                   )
-                  if (disposed || generation !== sourceDrainGeneration || sourceStopped()) {
-                    evictionAdmission.settled?.(token)
+                  if (
+                    disposed ||
+                    retired ||
+                    generation !== sourceDrainGeneration ||
+                    sourceStopped()
+                  ) {
+                    admission.settled?.(token)
                     return { kind: 'aborted', reason: disposed ? 'disposed' : 'fenced' }
                   }
                   if (exemption !== undefined) {
-                    evictionAdmission.settled?.(token)
+                    admission.settled?.(token)
                     return { kind: 'exempt', exemption }
                   }
                 } catch (error) {
-                  evictionAdmission.settled?.(token)
+                  admission.settled?.(token)
                   throw error
                 }
               }
               proven = true
               return { kind: 'proven', token }
             }
-            drainCoordinator.yielded(report)
+            drainCoordinator.yielded(handle)
             await changed.promise
           } finally {
             stopSettled()
@@ -7381,8 +7429,12 @@ export function createGroupPeerWithControlWalk<
             sourceDrainWaiters.delete(changed.resolve)
           }
         }
+      } catch (error) {
+        drainCoordinator.cancel(handle, { error })
+        throw error
       } finally {
-        if (!proven) drainCoordinator.cancelRetry(report.transition)
+        stopRetired()
+        if (!proven) cancel()
       }
     },
     appDrain: () => drainCoordinator.detail(),

@@ -96,15 +96,16 @@ describe('recovery rendezvous', { concurrent: false }, () => {
           }),
         }),
       })
-      await flush(100)
-      expect(key).toHaveBeenCalled()
-      expect(seal).toHaveBeenCalled()
-      expect(
-        hub.published.filter(
-          (message) =>
-            decodeHandshakeFrame(message.payload).kind === HANDSHAKE_KIND.recoveryVerdict,
-        ),
-      ).toHaveLength(1)
+      await vi.waitFor(() => {
+        expect(key).toHaveBeenCalled()
+        expect(seal).toHaveBeenCalled()
+        expect(
+          hub.published.filter(
+            (message) =>
+              decodeHandshakeFrame(message.payload).kind === HANDSHAKE_KIND.recoveryVerdict,
+          ),
+        ).toHaveLength(1)
+      })
     } finally {
       await alice.peer.dispose()
     }

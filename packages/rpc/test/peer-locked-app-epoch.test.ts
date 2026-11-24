@@ -1,5 +1,5 @@
 import { encodeEventFrame } from '@kumiai/broadcast'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
 import { APP_TOPIC_LABEL, commitTopic, protocolTopic } from '../src/topic.js'
@@ -56,11 +56,11 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
         crypto: lie(createDurableTestCrypto({ epoch: 1, localDID: 'bob' }), offset),
         handlers: { 'chat/posted': (ctx: { data: unknown }) => void seen.push(ctx.data) },
       })
-      await flush(200)
-
-      expect(bob.peer.anchorEpoch()).toBe(1)
-      expect(seen).toEqual([{ text: 'now' }])
-      expect(bob.appCursorStore.stored(topicID)).toBeNull()
+      await vi.waitFor(() => {
+        expect(bob.peer.anchorEpoch()).toBe(1)
+        expect(seen).toEqual([{ text: 'now' }])
+        expect(bob.appCursorStore.stored(topicID)).toBeNull()
+      })
       await bob.peer.dispose()
     },
   )

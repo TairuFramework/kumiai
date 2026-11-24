@@ -59,6 +59,7 @@ async function fixture() {
       tokens.has(token) && context.startVersion(groupID) === token.durable.writeVersion,
   }
   const lifecycle = bindRemovalLifecycle(admission, {
+    captureCancel: () => () => {},
     prepare: vi.fn(async (_token, work) => work?.() ?? { remaining: 0 }),
     close: vi.fn(),
     settled: vi.fn(),
@@ -225,8 +226,7 @@ test('coordinator abandonment releases a retained transition without another sel
   const f = await fixture()
   try {
     await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
-    const abandon: unknown = Reflect.get(f.lifecycle, 'abandon')
-    if (typeof abandon === 'function') abandon(f.report.transition)
+    f.lifecycle.captureAbandon(f.report)()
     expect(f.executor.quiescing(f.key)).toBeNull()
     expect(f.tokens.size).toBe(0)
   } finally {
@@ -238,7 +238,7 @@ test('an abandoned preparation cannot resume into submission', async () => {
   const f = await fixture()
   const submitted = vi.fn()
   vi.mocked(f.lifecycle.prepare).mockImplementationOnce(async () => {
-    f.lifecycle.abandon(f.report.transition)
+    f.lifecycle.captureAbandon(f.report)()
     expect(f.tokens.size, 'abandon settles the in-flight admission').toBe(0)
     return { remaining: 0 }
   })
@@ -265,7 +265,7 @@ test('abandonment cannot release a submitted lease before settlement', async () 
       f.run(async (execution) => {
         f.select(execution)
         execution.submit?.close?.()
-        f.lifecycle.abandon()
+        f.lifecycle.captureAbandon(f.report)()
         expect(
           f.executor.quiescing(f.key),
           'submitted lease survives until settlement',
@@ -301,7 +301,7 @@ test('an abandoned quiesce releases its late lease without starting preparation'
       })
       .catch((error: unknown) => error)
     await entered.promise
-    f.lifecycle.abandon(f.report.transition)
+    f.lifecycle.captureAbandon(f.report)()
     expect(f.tokens.size).toBe(0)
     release.resolve()
     expect(await work).toMatchObject({ message: 'Removal selection superseded' })
@@ -315,6 +315,39 @@ test('an abandoned quiesce releases its late lease without starting preparation'
     release.resolve()
     await work
     vi.restoreAllMocks()
+    await f.close()
+  }
+})
+
+test('captured removal cleanup cannot release resources installed after capture', async () => {
+  const f = await fixture()
+  try {
+    await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
+    const cancel = f.lifecycle.captureAbandon(f.report)
+    f.lifecycle.captureAbandon(f.report)()
+    await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
+    const lease = f.executor.quiescing(f.key)
+    expect(lease).not.toBeNull()
+    cancel()
+    expect(f.executor.quiescing(f.key)).toEqual(lease)
+    f.lifecycle.captureAbandon(f.report)()
+    expect(f.executor.quiescing(f.key)).toBeNull()
+  } finally {
+    await f.close()
+  }
+})
+
+test('removal capture ignores a report for another source or lifecycle generation', async () => {
+  const f = await fixture()
+  try {
+    await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
+    f.lifecycle.captureAbandon({ ...f.report, key: { ...f.key, incarnation: 2 } })()
+    expect(f.executor.quiescing(f.key)).not.toBeNull()
+    f.lifecycle.captureAbandon({ ...f.report, lifecycleGeneration: 1 })()
+    expect(f.executor.quiescing(f.key)).not.toBeNull()
+    f.lifecycle.captureAbandon(f.report)()
+    expect(f.executor.quiescing(f.key)).toBeNull()
+  } finally {
     await f.close()
   }
 })

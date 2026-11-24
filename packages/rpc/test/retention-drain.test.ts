@@ -137,7 +137,6 @@ async function coordinatorFixture(
     deferInitialised?: boolean
     coordinatorFirst?: boolean
     isAdopted?: (report: EvictionReport) => Promise<boolean>
-    onDeselected?: (report: EvictionReport) => void
   } = {},
 ) {
   const hub = new FakeHub()
@@ -215,7 +214,6 @@ async function coordinatorFixture(
     initialised: initialised.promise,
     now: () => Date.now(),
     isAdopted: options.isAdopted,
-    onDeselected: options.onDeselected,
   })
   if (options.coordinatorFirst) {
     const muxSubscription = budgetSubscriptions[0]
@@ -237,7 +235,7 @@ async function coordinatorFixture(
   const fenceContext = { startVersion: () => 0 }
   const admit = () => context.admit(report)
   const settle = async () => {
-    coordinator.yielded(report)
+    coordinator.yielded(coordinator.selectCandidate('control', report))
     await vi.waitFor(() => expect(admit()).not.toBeNull())
     const token = admit()
     if (token === null) throw new Error('missing coverage')
@@ -359,7 +357,7 @@ test('relevant push between admit and validate aborts and retries', async () => 
   await f.append()
   await vi.waitFor(() => expect(f.context.validate(token, f.fenceContext)).toBe(false))
   expect(f.records.size).toBe(0)
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(f.records.size).toBe(1))
   await vi.waitFor(() => expect(f.admit()).not.toBeNull())
 })
@@ -410,7 +408,7 @@ test('receive lane end after admission aborts with observation-lost across backo
   await f.mux.dispose()
   await vi.advanceTimersByTimeAsync(0)
   expect(f.context.validate(token, f.fenceContext)).toBe(false)
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   for (const delay of [100, 200, 400]) {
     await vi.advanceTimersByTimeAsync(delay)
     expect(f.admit()).toBeNull()
@@ -444,7 +442,7 @@ for (const once of [false, true])
     expect(f.holder.entries()).toHaveLength(1)
     fail = false
     vi.useFakeTimers()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     for (const delay of [100, 200, 400]) {
       await vi.advanceTimersByTimeAsync(delay)
       expect(f.admit()).toBeNull()
@@ -471,7 +469,7 @@ test('frameEpoch throw latches observation-lost; no token until a new peer', asy
   expect(f.admit()).toBeNull()
   expect(f.holder.entries()).toHaveLength(1)
   vi.useFakeTimers()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   for (const delay of [100, 200, 400]) {
     await vi.advanceTimersByTimeAsync(delay)
     expect(f.admit()).toBeNull()
@@ -534,7 +532,7 @@ for (const authority of ['held', 'unreadable'] as const)
     f.admit()
     const fetched = vi.spyOn(f.mux, 'fetchTopic')
     f.setAuthority(authority)
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.waitFor(() => expect(f.coordinator.detail()?.attempts).toBeGreaterThan(0))
     expect(f.records.size).toBe(0)
     expect(f.admit()).toBeNull()
@@ -612,7 +610,7 @@ test('budget slices with progress drain more than four pages of 21 frames before
   for (let index = 0; index < 105; index++) await f.append(1, f.topicID, 'alice', `frame ${index}`)
   vi.useFakeTimers()
   const start = Date.now()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(0)
   expect(f.records.size).toBeGreaterThan(0)
   await vi.advanceTimersByTimeAsync(99)
@@ -631,7 +629,7 @@ test('budget exhaustion without progress backs off instead of looping', async ()
     prefixUnknown: false,
   })
   vi.useFakeTimers()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(0)
   expect(attempt).toHaveBeenCalledTimes(1)
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
@@ -656,7 +654,7 @@ test('progressing budget slices reset the failure backoff to 100 ms', async () =
     })
     .mockResolvedValue({ kind: 'failed', reason: 'fetch-failed', prefixUnknown: false })
   vi.useFakeTimers()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(300)
   expect(attempt).toHaveBeenCalledTimes(3)
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now())
@@ -682,7 +680,7 @@ test.each([false, true])(
     vi.useFakeTimers()
     const now = Date.now()
     const health = f.mux.observationHealth()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(0)
     expect(f.holder.budget.bytes()).toBe(78_643_200)
     expect(f.mux.observing()).toBe(false)
@@ -724,7 +722,7 @@ test('observation resume during a returning capacity refusal wakes before its re
   })
   vi.useFakeTimers()
   const now = Date.now()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(0)
   expect(f.mux.observing()).toBe(false)
   response.resolve({ messages: [], head: null, oldest: null, gap: false })
@@ -1108,13 +1106,13 @@ test('backoff schedule is 100, 200, 400 … 15000 and duplicate yields coalesce'
   const f = await coordinatorFixture()
   await f.mux.dispose()
   vi.useFakeTimers()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(0)
   for (const delay of [100, 200, 400, 800, 1600, 3200, 6400, 12800, 15000, 15000]) {
     const before = f.coordinator.detail()?.attempts
     expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + delay)
-    f.coordinator.yielded(f.report)
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     expect(f.coordinator.detail()?.attempts).toBe(before)
     await vi.advanceTimersByTimeAsync(delay)
     expect(f.coordinator.detail()?.attempts).toBe((before ?? 0) + 1)
@@ -1139,7 +1137,7 @@ test.each(['idle', 'running'] as const)(
     }
     const entry = await f.append()
     f.holder.add({ topicID: f.topicID, logPosition: entry.sequenceID, bytes: entry.payload })
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(0)
     expect(f.coordinator.detail()?.topics[0]?.reason).toBe('fetch-capacity')
     expect(f.mux.outstandingAppRequests()).toHaveLength(4)
@@ -1165,7 +1163,7 @@ test('networking pause between admit and submit aborts; no token while paused, r
   f.mux.resume()
   await f.append()
   await vi.waitFor(() => expect(f.context.validate(token, f.fenceContext)).toBe(false))
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   expect(f.admit()).toBeNull()
   expect(f.records.size).toBe(0)
   allowed = true
@@ -1186,11 +1184,11 @@ test('terminal removal closes obligations, discards late results and keeps stage
   f.report.transition = 'terminal:pending'
   const response = defer<HubFetchTopicResult>()
   const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
   f.setAuthority('closed')
   expect(f.admit()).toBeNull()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   f.coordinator.retryNow()
   response.resolve({
     messages: [frame],
@@ -1228,7 +1226,7 @@ test('late response from a disposed predecessor invalidates replacement coverage
   })
   await vi.waitFor(() => expect(b.holder.entries()).toHaveLength(1))
   expect(b.context.validate(token, b.fenceContext)).toBe(false)
-  b.coordinator.yielded(b.report)
+  b.coordinator.yielded(b.coordinator.selectCandidate('control', b.report))
   await vi.waitFor(() => expect(b.records.size).toBe(1))
   await vi.waitFor(() => expect(b.holder.entries().map((entry) => entry.logPosition)).toEqual([]))
   await vi.waitFor(() => expect(b.admit()).not.toBeNull())
@@ -1309,7 +1307,7 @@ test('a resumed observer still invalidates tokens from before the pause by healt
   await vi.waitFor(() => expect(f.mux.observing()).toBe(true))
   expect(f.context.validate(token, f.fenceContext)).toBe(false)
   expect(f.admit()).toBeNull()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   f.coordinator.retryNow()
   await vi.waitFor(() => expect(f.admit()).not.toBeNull())
 })
@@ -1318,7 +1316,7 @@ test('the drain waits on initialised while ready can remain pending', async () =
   const f = await coordinatorFixture({ deferInitialised: true })
   const fetched = vi.spyOn(f.mux, 'fetchTopic')
   await f.append()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   f.coordinator.retryNow()
   await Promise.resolve()
   expect(f.coordinator.detail()?.attempts).toBe(0)
@@ -1333,7 +1331,7 @@ test('a hold acquired during fetch prevents staging until it clears', async () =
   const frame = await f.append()
   const response = defer<HubFetchTopicResult>()
   const fetch = vi.spyOn(f.hub, 'fetchTopic').mockImplementationOnce(() => response.promise)
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(fetch).toHaveBeenCalled())
   f.setAuthority('held')
   response.resolve({
@@ -1355,7 +1353,7 @@ test('a hard control or safety hold prevents fetching an empty local inventory',
   const f = await coordinatorFixture()
   const fetched = vi.spyOn(f.mux, 'fetchTopic')
   f.setAuthority('held')
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(f.coordinator.detail()?.nextRetryAt).toBeTypeOf('number'))
   expect(fetched).not.toHaveBeenCalled()
   expect(f.admit()).toBeNull()
@@ -1506,7 +1504,7 @@ test('a post-open pending reload failure stays pending and retries the proven re
     return list()
   })
   const unwrap = vi.spyOn(f.crypto, 'unwrap')
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(f.records.size).toBe(1))
   await vi.waitFor(() => expect(f.coordinator.detail()?.topics[0]?.reason).toBe('storage-failed'))
   expect(f.admit()).toBeNull()
@@ -1541,7 +1539,7 @@ test('an unreadable source keeps its obligation pending even after an earlier co
   await f.settle()
   f.setAuthority('unreadable')
   expect(f.admit()).toBeNull()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() =>
     expect(f.coordinator.detail()?.topics[0]?.reason).toBe('source-unreadable'),
   )
@@ -1608,7 +1606,7 @@ test('recovery in flight keeps fetching and staging outside the commit queue', a
       evicted: [1],
       removal: false,
     }
-    coordinator.yielded(report)
+    coordinator.yielded(coordinator.selectCandidate('control', report))
     await vi.waitFor(async () => expect(await member.crypto.pending?.list()).toHaveLength(1))
     expect(fetched.mock.calls.some(([request]) => request.topicID === topicID)).toBe(true)
     expect(coordinator.context().admit(report)).not.toBeNull()
@@ -1669,7 +1667,7 @@ test('a quarantined unreadable source fetches retained frames without staging th
     evicted: [1],
     removal: false,
   }
-  coordinator.yielded(report)
+  coordinator.yielded(coordinator.selectCandidate('control', report))
   await vi.waitFor(() =>
     expect(fetch.mock.calls.some(([request]) => request.topicID === topicID)).toBe(true),
   )
@@ -1787,7 +1785,7 @@ for (const state of ['pending', 'latched'] as const)
         return fetch(params)
       })
     }
-    coordinator.yielded(report)
+    coordinator.yielded(coordinator.selectCandidate('control', report))
     await vi.waitFor(() => expect(coordinator?.detail()?.nextRetryAt).toBeTypeOf('number'))
     const before = hub.published.length
     await member.peer.protocol('chat').dispatch('chat/posted', { data: { text: state } })
@@ -1822,7 +1820,7 @@ test.each(['budget', 'fetch-failed'] as const)(
       })
       .mockResolvedValue({ kind: 'settled', frontier: frame.sequenceID, prefixUnknown: false })
     vi.useFakeTimers()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(99)
     expect(f.records.size).toBe(1)
     if (reason === 'budget') {
@@ -1849,7 +1847,7 @@ test('an in-flight run completing coverage clears its fence-retry hold', async (
   })
   try {
     await f.append()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await entered.promise
     expect(f.context.validate(token, f.fenceContext)).toBe(false)
     release.resolve()
@@ -1857,7 +1855,7 @@ test('an in-flight run completing coverage clears its fence-retry hold', async (
     staging.mockClear()
     await f.append()
     vi.useFakeTimers()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(0)
     expect(staging, 'fresh work starts without an idle fence-retry cycle').toHaveBeenCalled()
     expect(f.records.size).toBe(2)
@@ -1870,12 +1868,18 @@ test('an in-flight run completing coverage clears its fence-retry hold', async (
 test('adoption refresh abandons the selected removal before clearing its status', async () => {
   let adopted = false
   const deselected = vi.fn()
-  const f = await coordinatorFixture({ isAdopted: async () => adopted, onDeselected: deselected })
+  const f = await coordinatorFixture({ isAdopted: async () => adopted })
+  f.coordinator.onRetired(deselected)
   const report = { ...f.report, removal: true }
   f.context.admit(report)
   adopted = true
   await f.coordinator.refreshExemptions()
-  expect(deselected).toHaveBeenCalledExactlyOnceWith(report)
+  expect(deselected).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      selection: expect.objectContaining({ transition: report.transition }),
+    }),
+    'adopted',
+  )
   expect(f.coordinator.detail()).toBeNull()
 })
 
@@ -1893,7 +1897,7 @@ test('blind I2: capacity-paused drain stages retained bytes after storage recove
     const message = await f.append(1, f.topicID, 'alice', 'x'.repeat(786432))
     f.holder.add({ topicID: f.topicID, logPosition: message.sequenceID, bytes: message.payload })
     if (n === 0) {
-      f.coordinator.yielded(f.report)
+      f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
       await vi.waitFor(() => expect(staged).toHaveBeenCalled())
     }
   }
@@ -1943,7 +1947,7 @@ test.each(['budget', 'null-epoch'] as const)(
       return result
     })
     vi.useFakeTimers()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(1000)
     expect(f.records.size).toBe(630)
     expect(f.admit()).not.toBeNull()
@@ -1976,7 +1980,7 @@ test('r1 minor 1: a later topic health change refreshes earlier head coverage on
     return page
   })
   vi.useFakeTimers()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(0)
   await vi.advanceTimersByTimeAsync(100)
   expect(f.admit()).not.toBeNull()

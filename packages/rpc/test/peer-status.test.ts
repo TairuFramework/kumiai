@@ -59,7 +59,7 @@ test('GroupPeer.status reports pending-app-drain with detail', async () => {
   const f = await fixture()
   const error = new Error('app log offline')
   vi.spyOn(f.hub, 'fetchTopic').mockRejectedValue(error)
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(f.coordinator.detail()?.nextRetryAt).toBeTypeOf('number'))
   expect(f.read('status')).toMatchObject({
     kind: 'pending-app-drain',
@@ -81,7 +81,7 @@ test('GroupPeer.status reports pending-app-drain with detail', async () => {
 test('stronger status never hides appDrain detail', async () => {
   const f = await fixture()
   vi.spyOn(f.hub, 'fetchTopic').mockRejectedValue(new Error('app log offline'))
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(f.coordinator.detail()?.nextRetryAt).toBeTypeOf('number'))
   await f.member.peer.dispose()
   expect(f.read('status')).toEqual({ kind: 'disposed' })
@@ -96,7 +96,7 @@ test.each([true, false])(
   async (obligated) => {
     const f = await fixture(obligated)
     const context = f.coordinator.context()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.waitFor(() => expect(context.admit(f.report)).not.toBeNull())
     const token = context.admit(f.report)
     if (token === null) throw new Error('Missing settled coverage')
@@ -104,7 +104,7 @@ test.each([true, false])(
     // An unrelated holder addition changes the durable version without reopening frame coverage.
     f.holder.add({ topicID: 'unobligated', logPosition: '001', bytes: new Uint8Array([1]) })
     expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(0)
     expect(f.read('status')).toMatchObject({
       kind: 'pending-app-drain',
@@ -161,7 +161,7 @@ test('GroupPeer reports committed removal', async () => {
 test('repeated fence refusals with settled coverage retain exponential backoff', async () => {
   const f = await fixture()
   const context = f.coordinator.context()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(context.admit(f.report)).not.toBeNull())
   vi.useFakeTimers()
   for (const delay of [100, 200, 400]) {
@@ -173,7 +173,7 @@ test('repeated fence refusals with settled coverage retain exponential backoff',
       bytes: new Uint8Array([1]),
     })
     expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(0)
     expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + delay)
     await vi.advanceTimersByTimeAsync(delay)
@@ -184,7 +184,7 @@ test('repeated fence refusals with settled coverage retain exponential backoff',
 test('retryAppDelivery immediately retries a fence-retry hold', async () => {
   const f = await fixture()
   const context = f.coordinator.context()
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.waitFor(() => expect(context.admit(f.report)).not.toBeNull())
   const token = context.admit(f.report)
   if (token === null) throw new Error('Missing settled coverage')
@@ -192,7 +192,7 @@ test('retryAppDelivery immediately retries a fence-retry hold', async () => {
   f.holder.add({ topicID: 'unobligated', logPosition: 'foreign', bytes: new Uint8Array([1]) })
   expect(context.validate(token, { startVersion: () => token.durable.writeVersion })).toBe(false)
   const authority = vi.spyOn(f.view, 'authority').mockReturnValue('held')
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   await vi.advanceTimersByTimeAsync(0)
   expect(f.coordinator.detail()?.nextRetryAt).toBe(Date.now() + 100)
   authority.mockReturnValue('open')

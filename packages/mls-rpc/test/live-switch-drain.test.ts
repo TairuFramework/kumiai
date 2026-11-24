@@ -223,7 +223,7 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
     const s = await live()
     const removal = removalLifecycle(sourceDrainAdmission(s.peer))
     if (removal === undefined) throw new Error('Missing source lifecycle')
-    const cancelledRetry = vi.spyOn(removal, 'abandon')
+    const cancelledRetry = vi.spyOn(removal, 'captureAbandon')
     const ids: Array<string> = []
     const executor = registrySourceExecutor(s.f.registry).executor
     const acquire = executor.quiesce.bind(executor)
@@ -284,7 +284,9 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
         expect(s.owner.appDrain()?.topics).toContainEqual(
           expect.objectContaining({ reason: 'fence-retry' }),
         )
-      expect(cancelledRetry).toHaveBeenCalledWith(s.recovery.record.switchMutationID)
+      expect(cancelledRetry).toHaveBeenCalledWith(
+        expect.objectContaining({ transition: s.recovery.record.switchMutationID }),
+      )
       expect(sourceStops, 'phase 1 refusal performs zero peer stops').not.toHaveBeenCalled()
       expect(terminal, 'phase 1 refusal performs zero terminal drains').not.toHaveBeenCalled()
       expect(closures, 'phase 1 refusal performs zero closure actions').not.toHaveBeenCalled()

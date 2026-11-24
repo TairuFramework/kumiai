@@ -501,6 +501,7 @@ for (const obligated of [false, true])
       return {
         observeSubmission: (admission, close) => {
           bindRemovalLifecycle(admission, {
+            captureCancel: () => () => {},
             close,
             prepare: async () => ({ remaining: 0 }),
             settled: () => {},

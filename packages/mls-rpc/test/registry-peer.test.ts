@@ -3754,3 +3754,58 @@ test('failed successor retirement keeps a backing-off recovery retry alive', asy
     await s.f.close()
   }
 })
+
+test.each([false, true])(
+  'registry source cancellation captures its lifecycle before awaiting the source drain (cold=%s)',
+  async (cold) => {
+    const s = await setup(cold, undefined, true, { mode: 'double', context: 'absent' })
+    const entered = defer<void>()
+    const release = defer<void>()
+    const oldCleanup = vi.fn()
+    const newCleanup = vi.fn()
+    let cleanup = oldCleanup
+    const capture = vi.fn(() => cleanup)
+    const inner = peerDouble()
+    const admission: rpcAPI.AdmissionContext = { admit: () => null, validate: () => false }
+    rpcAPI.bindSourceDrainAdmission(inner, admission)
+    const lifecycle = rpcAPI.bindRemovalLifecycle(admission, {
+      captureCancel: capture,
+      prepare: async () => ({ remaining: 0 }),
+      close() {},
+      settled() {},
+      retry() {},
+    })
+    vi.spyOn(inner, 'drainSource').mockImplementation(async () => {
+      entered.resolve()
+      await release.promise
+      return { kind: 'aborted', reason: 'fenced' }
+    })
+    let handoff: ((value: ConfirmedRecoveryHandoff) => void) | undefined
+    const owner = await s.start({
+      createPeer: async (_key, options) => {
+        handoff = options.onConfirmedRecovery
+        return inner
+      },
+    })
+    try {
+      if (!cold) {
+        await owner.ready
+        await s.f.installRows({ key: source, control: { putRejoin: s.recovery.record } })
+        if (handoff === undefined) throw new Error('Missing recovery handoff')
+        handoff({ record: s.recovery.record, completion: Promise.resolve() })
+      }
+      await entered.promise
+      expect(capture, 'capture precedes the source await').toHaveBeenCalledTimes(1)
+      cleanup = newCleanup
+      release.resolve()
+      await vi.waitFor(() => expect(oldCleanup).toHaveBeenCalledTimes(1))
+      expect(newCleanup).not.toHaveBeenCalled()
+    } finally {
+      release.resolve()
+      owner.dispose()
+      await owner.drained().catch(() => {})
+      lifecycle.dispose()
+      await s.f.close()
+    }
+  },
+)

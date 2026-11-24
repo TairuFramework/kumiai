@@ -1,4 +1,4 @@
-import { createMemorySourceWire } from '@kumiai/rpc-conformance'
+import { createMemorySourceWire, createMemorySourceWireAuthority } from '@kumiai/rpc-conformance'
 import { defer } from '@sozai/async'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -285,7 +285,10 @@ async function peerFixture() {
   const capture = vi
     .spyOn(coordinatorModule, 'createDrainCoordinator')
     .mockReturnValue(f.coordinator)
-  const member = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(7))
+  const authority = createMemorySourceWireAuthority(f.report.key)
+  const member = makeMLSPeer(new FakeHub(), 'bob', new Uint8Array(32).fill(7), {
+    sourceWire: authority.gate,
+  })
   capture.mockRestore()
   cleanups.push(async () => {
     await member.peer.dispose()
@@ -294,7 +297,7 @@ async function peerFixture() {
   await member.peer.replay()
   const lifecycle = removalLifecycle(sourceDrainAdmission(member.peer))
   if (lifecycle === undefined) throw new Error('Missing removal lifecycle')
-  return { ...f, peer: member.peer, lifecycle }
+  return { ...f, peer: member.peer, lifecycle, authority }
 }
 
 test.each(['removal abandon', 'switch refusal', 'switch cancellation'] as const)(
@@ -302,30 +305,39 @@ test.each(['removal abandon', 'switch refusal', 'switch cancellation'] as const)
   async () => {
     const f = await peerFixture()
     f.lifecycle.retry(f.report, new Error('Retry preparation'))
-    f.lifecycle.abandon(f.report.transition)
+    f.lifecycle.captureAbandon(f.report)()
     expect(f.coordinator.detail()).toBeNull()
     await f.resumed()
     // An obsolete cancellation must not cancel a new transition's retry.
-    f.coordinator.retrySubmission({ ...f.report, transition: 'new' }, new Error('New attempt'))
-    f.lifecycle.abandon(f.report.transition)
+    f.coordinator.retrySubmission(
+      f.coordinator.selectCandidate('control', { ...f.report, transition: 'new' }),
+      new Error('New attempt'),
+    )
+    f.lifecycle.captureAbandon(f.report)()
     expect(f.holds()).toBe(1)
-    f.coordinator.cancelRetry('new')
+    f.coordinator.cancel(f.coordinator.operation({ ...f.report, transition: 'new' }))
   },
 )
 
 test('a source-drain exception cancels its pending retry', async () => {
   const f = await peerFixture()
   const error = new Error('Host refused source drain')
-  vi.spyOn(f.context, 'admit').mockImplementation(() => {
+  vi.spyOn(
+    f.coordinator.contextFor(f.coordinator.selectCandidate('source', f.report)),
+    'admit',
+  ).mockImplementation(() => {
     throw error
   })
   await expect(f.peer.drainSource(f.report)).rejects.toBe(error)
+  expect(f.peer.appDrain()).toMatchObject({ lastError: error, nextRetryAt: null })
   await f.resumed()
 })
 
 test('give-up fences a parked source drain and cancels its retry', async () => {
   const f = await peerFixture()
-  const admit = vi.spyOn(f.context, 'admit').mockReturnValue(null)
+  const admit = vi
+    .spyOn(f.coordinator.contextFor(f.coordinator.selectCandidate('source', f.report)), 'admit')
+    .mockReturnValue(null)
   const pending = f.peer.drainSource(f.report)
   await giveUpAppDrain(f.peer, 'successor')
   expect(await pending).toEqual({ kind: 'aborted', reason: 'fenced' })
@@ -336,11 +348,20 @@ test('give-up fences a parked source drain and cancels its retry', async () => {
 test('another refusal while the retry hold is held releases rather than overwriting it', async () => {
   const f = await fixture()
   // The adapter's retry notification for the same validation must not count twice.
-  f.coordinator.retrySubmission(f.report, new Error('same refusal'))
+  f.coordinator.retrySubmission(
+    f.coordinator.selectCandidate('control', f.report),
+    new Error('same refusal'),
+  )
   expect(f.holds()).toBe(1)
-  f.coordinator.retrySubmission(f.report, new Error('another refusal'))
+  f.coordinator.retrySubmission(
+    f.coordinator.selectCandidate('control', f.report),
+    new Error('another refusal'),
+  )
   await f.resumed()
-  f.coordinator.retrySubmission(f.report, new Error('next refusal'))
+  f.coordinator.retrySubmission(
+    f.coordinator.selectCandidate('control', f.report),
+    new Error('next refusal'),
+  )
   expect(f.holds()).toBe(1)
   f.coordinator.dispose()
 })
@@ -366,10 +387,10 @@ test('a late validation after disposal cannot retake a checkpoint hold', async (
 test('fatal cancellation keeps its diagnostic while releasing checkpoint suppression', async () => {
   const f = await fixture()
   const fatal = new Error('Opened worker failed')
-  f.coordinator.retrySubmission(f.report, fatal)
-  f.coordinator.cancelRetry(f.report.transition, true)
+  f.coordinator.retrySubmission(f.coordinator.selectCandidate('control', f.report), fatal)
+  f.coordinator.cancel(f.coordinator.operation(f.report), { error: fatal })
   // A queued prerequisite notification can arrive after the worker latches fatal.
-  f.coordinator.yielded(f.report)
+  f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
   f.coordinator.retryNow()
   await vi.advanceTimersByTimeAsync(1000)
   expect(f.context.admit(f.report)).toBeNull()
@@ -402,7 +423,10 @@ test.each(['successor', 'skip'] as const)(
     const b = { ...f.report, transition: 'source-B', path: 'replacement' as const }
     const draining = f.peer.drainSource(b)
     await vi.advanceTimersByTimeAsync(0)
-    f.coordinator.retrySubmission(b, new Error('fetch-capacity'))
+    f.coordinator.retrySubmission(
+      f.coordinator.selectCandidate('control', b),
+      new Error('fetch-capacity'),
+    )
     release()
     await expect(giveUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
     expect(f.peer.appDrain(), 'B remains visible after A settles').not.toBeNull()
@@ -437,7 +461,10 @@ test('give-up does not exempt a transition selected during its initial refresh',
   const abandon = vi.spyOn(f.pending, 'abandon')
   const givingUp = f.coordinator.giveUp('successor', { unknownExtent: true })
   await started
-  f.coordinator.retrySubmission({ ...f.report, transition: 'source-B' }, new Error('retry B'))
+  f.coordinator.retrySubmission(
+    f.coordinator.selectCandidate('control', { ...f.report, transition: 'source-B' }),
+    new Error('retry B'),
+  )
   release()
   await expect(givingUp).rejects.toMatchObject({ name: 'AppDrainSupersededError' })
   expect(abandon).not.toHaveBeenCalled()
@@ -456,8 +483,13 @@ for (const entry of ['admit', 'yielded', 'retrySubmission'] as const) {
       else report[field]++
       const call = () => {
         if (entry === 'admit') f.context.admit(report)
-        else if (entry === 'yielded') f.coordinator.yielded(report)
-        else f.coordinator.retrySubmission(report, new Error('Original submission failure'))
+        else if (entry === 'yielded')
+          f.coordinator.yielded(f.coordinator.selectCandidate('control', report))
+        else
+          f.coordinator.retrySubmission(
+            f.coordinator.selectCandidate('control', report),
+            new Error('Original submission failure'),
+          )
       }
       expect(call).toThrow(new TypeError('Contradictory app drain report for active selection'))
       expect(f.holds()).toBe(1)
@@ -590,21 +622,19 @@ async function gatedOperationFixture() {
   const entered = defer<void>()
   const release = defer<void>()
   let gateNext = false
-  const capture = vi
-    .spyOn(operationModule, 'createDrainOperation')
-    .mockImplementation((params) => {
-      return create({
-        ...params,
-        run: async (handle) => {
-          if (gateNext) {
-            gateNext = false
-            entered.resolve()
-            await release.promise
-          }
-          await params.run(handle)
-        },
-      })
+  const capture = vi.spyOn(operationModule, 'createDrainOperation').mockImplementation((params) => {
+    return create({
+      ...params,
+      run: async (handle) => {
+        if (gateNext) {
+          gateNext = false
+          entered.resolve()
+          await release.promise
+        }
+        await params.run(handle)
+      },
     })
+  })
   const f = await fixture()
   const operation = capture.mock.results[0]?.value
   if (operation === undefined) throw new Error('Missing selected operation')
@@ -633,7 +663,7 @@ test.each(['waiting', 'yield'] as const)(
       const attempts = f.operation.execution().attempts
       expect(f.operation.execution()).toMatchObject({ backoffMs: 6400, running: true })
       if (entry === 'yield') {
-        f.coordinator.yielded(f.report)
+        f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
         expect(f.operation.execution()).toMatchObject({ backoffMs: 6400, rerun: true })
       } else {
         f.setUnreadable(false)
@@ -666,9 +696,14 @@ test.each([true, false])(
   async (keepDetail) => {
     const f = await fixture()
     const fatal = new Error('Terminal opened failure')
-    f.coordinator.retrySubmission(f.report, fatal)
-    f.coordinator.cancelRetry(f.report.transition, true)
-    expect(() => f.coordinator.cancelRetry(f.report.transition, keepDetail)).not.toThrow()
+    f.coordinator.retrySubmission(f.coordinator.selectCandidate('control', f.report), fatal)
+    f.coordinator.cancel(f.coordinator.operation(f.report), { error: fatal })
+    expect(() =>
+      f.coordinator.cancel(
+        f.coordinator.operation(f.report),
+        keepDetail ? { error: fatal } : undefined,
+      ),
+    ).not.toThrow()
     await vi.advanceTimersByTimeAsync(1000)
     expect(f.coordinator.detail()).toMatchObject({ lastError: fatal, nextRetryAt: null })
     expect(f.context.admit(f.report)).toBeNull()
@@ -684,7 +719,7 @@ test('a coverage backstop remains bounded while the same operation collects agai
     expect(f.holds()).toBe(1)
     f.setUnreadable()
     f.gate()
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await f.entered.promise
     expect(f.operation.phase()).toBe('collecting')
     expect(f.operation.execution().running).toBe(true)
@@ -697,4 +732,114 @@ test('a coverage backstop remains bounded while the same operation collects agai
   } finally {
     f.release.resolve()
   }
+})
+
+test('captured cancellation is idempotent and cannot retire B or a recreated A', async () => {
+  const f = await fixture()
+  const a = f.coordinator.selectCandidate('source', f.report)
+  const cancelA = f.coordinator.captureCancellation(a)
+  const retired = vi.fn()
+  f.coordinator.onRetired(retired)
+  const reportB = { ...f.report, transition: 'captured-B' }
+  const b = f.coordinator.selectCandidate('control', reportB)
+  f.coordinator.retrySubmission(b, new Error('B refusal'))
+  const detail = f.coordinator.detail()
+  const holds = f.holds()
+  cancelA()
+  cancelA()
+  expect(f.coordinator.detail()).toEqual(detail)
+  expect(f.holds()).toBe(holds)
+  expect(retired).toHaveBeenCalledExactlyOnceWith(a, 'replaced')
+  const nextA = f.coordinator.selectCandidate('source', f.report)
+  expect(nextA.generation).not.toBe(a.generation)
+  f.coordinator.retrySubmission(nextA, new Error('new A refusal'))
+  const nextDetail = f.coordinator.detail()
+  cancelA()
+  expect(f.coordinator.detail()).toEqual(nextDetail)
+  expect(f.holds()).toBe(1)
+})
+
+test.each([undefined, null])(
+  'captured fatal cancellation retains tagged %s failure',
+  async (error) => {
+    const f = await fixture()
+    const handle = f.coordinator.selectCandidate('source', f.report)
+    const cancel = () => f.coordinator.cancel(handle, { error })
+    cancel()
+    cancel()
+    expect(f.coordinator.detail()).toMatchObject({ lastError: error, nextRetryAt: null })
+    expect(f.context.admit(f.report)).toBeNull()
+    await f.resumed()
+  },
+)
+
+test.each([false, true])(
+  'late source finally cannot acquire or release the replacement source lease (recreated=%s)',
+  async (recreated) => {
+    const f = await peerFixture()
+    const a = f.coordinator.selectCandidate('source', f.report)
+    const admit = vi.spyOn(f.coordinator.contextFor(a), 'admit').mockReturnValue(null)
+    const draining = f.peer.drainSource(f.report)
+    let b = f.coordinator.selectCandidate('source', { ...f.report, transition: 'finally-B' })
+    if (recreated) b = f.coordinator.selectCandidate('source', f.report)
+    f.coordinator.retrySubmission(b, new Error('B waiting'))
+    const detail = f.coordinator.detail()
+    const holds = f.holds()
+    expect(await draining).toEqual({ kind: 'aborted', reason: 'fenced' })
+    expect(f.coordinator.detail()).toEqual(detail)
+    expect(f.holds()).toBe(holds)
+    expect(admit).toHaveBeenCalledTimes(1)
+  },
+)
+
+test('registration and focus never claim a slot or emit retirement', async () => {
+  const f = await fixture()
+  const a = f.coordinator.operation(f.report)
+  const retired = vi.fn()
+  f.coordinator.onRetired(retired)
+  const b = f.coordinator.operation({ ...f.report, transition: 'registered-B' })
+  const detail = f.coordinator.detail()
+  f.coordinator.retrySubmission(b, new Error('unfocused submission'))
+  expect(f.coordinator.detail()).toEqual(detail)
+  expect(f.coordinator.contextFor(b).admit({ ...f.report, transition: 'registered-B' })).toBeNull()
+  f.coordinator.focus(b)
+  f.coordinator.focus(a)
+  expect(retired).not.toHaveBeenCalled()
+  expect(f.holds()).toBe(1)
+})
+
+test('source revocation runs captured removal cleanup while token retirement is deferred', async () => {
+  const f = await peerFixture()
+  f.lifecycle.retry(f.report, new Error('Prepared removal'))
+  const token = f.admit()
+  const cleanup = vi.fn(() => f.context.settled?.(token))
+  f.lifecycle.onCaptureAbandon(() => cleanup)
+  f.setAuthority('closed')
+  f.authority.revoke(new Error('External revocation before submission'))
+  await vi.waitFor(() => expect(cleanup).toHaveBeenCalledTimes(1))
+  await f.resumed()
+})
+
+test('a failed registered operation cannot admit against another focused operation', async () => {
+  const f = await fixture()
+  const b = f.coordinator.selectCandidate('control', { ...f.report, transition: 'focused-B' })
+  f.coordinator.retrySubmission(b, new Error('B waiting'))
+  const a = f.coordinator.operation(f.report)
+  f.coordinator.cancel(a, { error: new Error('Inactive A failed') })
+  const detail = f.coordinator.detail()
+  const holds = f.holds()
+  expect(f.context.admit(f.report)).toBeNull()
+  expect(f.coordinator.detail()).toEqual(detail)
+  expect(f.holds()).toBe(holds)
+})
+
+test('a disposed source request returns without registering another operation', async () => {
+  const f = await peerFixture()
+  await f.peer.dispose()
+  const select = vi.spyOn(f.coordinator, 'selectCandidate')
+  await expect(f.peer.drainSource(f.report)).resolves.toEqual({
+    kind: 'aborted',
+    reason: 'disposed',
+  })
+  expect(select).not.toHaveBeenCalled()
 })

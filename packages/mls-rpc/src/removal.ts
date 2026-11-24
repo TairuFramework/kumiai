@@ -28,6 +28,7 @@ class RemovalSelected extends Error {
   }
 }
 type Attempt = {
+  source: Pick<EvictionReport, 'key' | 'lifecycleGeneration'>
   execution: AdmissionExecution
   token?: CoverageToken
   pendingToken?: CoverageToken
@@ -55,19 +56,27 @@ export async function runRemovalBatch<T>(params: {
     state.token = undefined
     state.pendingToken = undefined
   }
+  const matchesSource = (state: Attempt, report: EvictionReport) =>
+    state.source.key.groupID === report.key.groupID &&
+    state.source.key.incarnation === report.key.incarnation &&
+    state.source.lifecycleGeneration === report.lifecycleGeneration
   let states = attempts.get(batch)
   if (states === undefined) {
     states = new Map()
     attempts.set(batch, states)
     const captured = states
-    lifecycle.onAbandon((transition) => {
-      for (const [id, state] of captured) {
-        if ((transition === undefined || transition === id) && !state.closed) {
-          clearTokens(state)
-          state.execution.lease?.release()
-          state.execution.lease = undefined
-          captured.delete(id)
-        }
+    lifecycle.onCaptureAbandon((report) => {
+      const transition = report.transition
+      const state = captured.get(transition)
+      const tokens = new Set([state?.token, state?.pendingToken])
+      const lease = state?.execution.lease
+      const matching = state !== undefined && matchesSource(state, report)
+      return () => {
+        if (state === undefined || !matching || state.closed) return
+        for (const token of tokens) if (token !== undefined) admission.settled?.(token)
+        lease?.release()
+        if (state.execution.lease === lease) state.execution.lease = undefined
+        if (captured.get(transition) === state) captured.delete(transition)
       }
     })
     lifecycle.onDispose(() => {
@@ -82,7 +91,7 @@ export async function runRemovalBatch<T>(params: {
     clearTokens(attempt)
     attempt.execution.lease?.release()
     attempt.execution.lease = undefined
-    states.delete(transition)
+    if (states.get(transition) === attempt) states.delete(transition)
   }
   const prune = (keep?: string) => {
     for (const [transition, attempt] of states)
@@ -101,6 +110,10 @@ export async function runRemovalBatch<T>(params: {
       prune(reselected)
       if (!report.removal) return admission.admit(report)
       let attempt = states.get(report.transition)
+      if (attempt !== undefined && !matchesSource(attempt, report)) {
+        release(report.transition, attempt)
+        attempt = undefined
+      }
       if (attempt?.token !== undefined && attempt.execution.lease !== undefined) {
         selected = { report, attempt }
         return attempt.token
@@ -108,7 +121,11 @@ export async function runRemovalBatch<T>(params: {
       const token = admission.admit(report)
       if (token === null) return null
       if (attempt === undefined) {
-        attempt = { execution: {}, closed: false }
+        attempt = {
+          source: { key: { ...report.key }, lifecycleGeneration: report.lifecycleGeneration },
+          execution: {},
+          closed: false,
+        }
         states.set(report.transition, attempt)
       }
       selected = { report, attempt }
@@ -133,7 +150,8 @@ export async function runRemovalBatch<T>(params: {
         if (selected.attempt.closed) lifecycle.settled(true)
         selected.attempt.execution.lease?.release()
         if (selected.attempt.token !== undefined) admission.settled?.(selected.attempt.token)
-        states.delete(selected.report.transition)
+        if (states.get(selected.report.transition) === selected.attempt)
+          states.delete(selected.report.transition)
       }
       prune(reselected)
       return result
@@ -177,7 +195,7 @@ export async function runRemovalBatch<T>(params: {
           lifecycle.settled(false)
         if (!(error instanceof EvictionRefused) && !fenceRefused) {
           attempt.execution.lease?.release()
-          states.delete(report.transition)
+          if (states.get(report.transition) === attempt) states.delete(report.transition)
         }
       }
       if (selected !== undefined && fenceRefused && !(error instanceof EvictionRefused)) {

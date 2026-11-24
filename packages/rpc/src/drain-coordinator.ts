@@ -19,9 +19,11 @@ import {
 } from './drain-obligations.js'
 import {
   createDrainOperation,
+  type DrainCandidateSlot,
   type DrainOperation,
   type DrainOperationHandle,
   type DrainProgress,
+  type DrainRetirement,
 } from './drain-operation.js'
 import { createOperationLeases, type OperationLeases } from './drain-operation-leases.js'
 import { createDrainReservation } from './drain-reservation.js'
@@ -30,6 +32,8 @@ import type { DurableClock } from './durable-clock.js'
 import type { HubMux } from './hub-mux.js'
 import { APP_DRAIN_FRAME_BYTES, APP_DRAIN_SOFT_BUDGET_BYTES } from './intake-budget.js'
 import type { OpenOnceInventory } from './open-once.js'
+
+export type { DrainCandidateSlot, DrainRetirement } from './drain-operation.js'
 
 export type PendingAppDrain = {
   kind: 'pending-app-drain'
@@ -63,13 +67,20 @@ export type PendingAppDrain = {
   lastError?: unknown
 }
 export type DrainCoordinator = {
+  operation(report: EvictionReport): DrainOperationHandle
+  selectCandidate(slot: DrainCandidateSlot, report: EvictionReport): DrainOperationHandle
+  focus(handle: DrainOperationHandle): void
+  retire(handle: DrainOperationHandle, reason: DrainRetirement, failure?: { error: unknown }): void
+  cancel(handle: DrainOperationHandle, failure?: { error: unknown }): void
+  contextFor(handle: DrainOperationHandle): AdmissionContext
+  captureCancellation(handle: DrainOperationHandle): () => void
+  onRetired(listener: (handle: DrainOperationHandle, reason: DrainRetirement) => void): () => void
   refreshExemptions(): Promise<void>
   giveUp(cause: AppDrainExemption['cause'], options?: AppDrainSkipParams): Promise<void>
   drop(frame: { frameID: string; topicID: string; position: string }): Promise<void>
   context(): AdmissionContext
-  yielded(report: EvictionReport): void
-  retrySubmission(report: EvictionReport, error: unknown): void
-  cancelRetry(transition?: string, keepDetail?: boolean): void
+  yielded(handle: DrainOperationHandle): void
+  retrySubmission(handle: DrainOperationHandle, error: unknown): void
   retryNow(): void
   detail(): PendingAppDrain | null
   onSettled(listener: () => void): () => void
@@ -101,7 +112,6 @@ export function createDrainCoordinator(params: {
   openOnce?: OpenOnceInventory
   isAdopted?: (report: EvictionReport) => Promise<boolean>
   onAbandoned?: (notice: AppDrainNotice) => void
-  onDeselected?: (report: EvictionReport) => void
 }): DrainCoordinator {
   const { mux, lane, crypto } = params
   const observedEpoch = (bytes: Uint8Array): number | null => {
@@ -120,6 +130,13 @@ export function createDrainCoordinator(params: {
   let set = createObligationSet(identifyFrame)
   let owner: SelectedOperation | undefined
   let generation = 0
+  const operations = new Map<DrainOperationHandle, SelectedOperation>()
+  const candidates = new Map<DrainCandidateSlot, DrainOperationHandle>()
+  const retireListeners = new Set<(handle: DrainOperationHandle, reason: DrainRetirement) => void>()
+  const retired = new WeakSet<DrainOperationHandle>()
+  const closing = new WeakSet<DrainOperationHandle>()
+  const tokenCounts = new WeakMap<DrainOperationHandle, number>()
+  const contexts = new WeakMap<DrainOperationHandle, AdmissionContext>()
   const selected = {
     get report() {
       return owner?.operation.report
@@ -148,9 +165,11 @@ export function createDrainCoordinator(params: {
       proofGeneration: number
       invalid: boolean
       writing: boolean
+      settled: boolean
     }
   >()
-  const active = (handle: DrainOperationHandle) => !disposed && owner?.operation.handle === handle
+  const active = (handle: DrainOperationHandle) =>
+    !disposed && !retired.has(handle) && owner?.operation.handle === handle
   const setWaiting = (value: boolean) => {
     const captured = owner
     if (captured === undefined || stalled()) return
@@ -161,26 +180,46 @@ export function createDrainCoordinator(params: {
       captured.leases.coverageReady(backoff())
     }
   }
-  const cancelRetry = (transition?: string, keepDetail = stalled()) => {
-    // Capture before delegating: no release is interpreted against a later selection.
-    const captured = owner
-    if (
-      captured === undefined ||
-      (transition !== undefined && captured.operation.report.transition !== transition)
-    )
-      return
-    // A failed selection is terminal, including explicit requests to clear its detail.
-    if (['failed', 'closed', 'adopted', 'superseded'].includes(captured.operation.phase())) return
+  const retire = (
+    handle: DrainOperationHandle,
+    why: DrainRetirement,
+    failure?: { error: unknown },
+  ) => {
+    const captured = operations.get(handle)
+    if (captured === undefined || retired.has(handle)) return
+    // Source closure cannot revoke a token already owned by a submitted root.
+    // Settlement releases that last token and completes retirement.
+    if (why === 'cancelled' && closing.has(handle) && (tokenCounts.get(handle) ?? 0) > 0) return
+    retired.add(handle)
+    tokenCounts.delete(handle)
     captured.timer?.cancel()
     captured.timer = undefined
-    captured.leases.coverageReady(0)
-    captured.operation.transition(
-      keepDetail ? 'failed' : 'covered',
-      keepDetail ? { error: captured.lastError } : undefined,
-    )
+    captured.leases.close()
+    if (failure !== undefined) captured.lastError = failure.error
+    if (why === 'disposed') {
+      const detail = captured.operation.detail()
+      if (detail !== null) captured.closedDetail = { ...detail, nextRetryAt: null }
+    }
+    if (captured.operation.phase() !== 'failed')
+      captured.operation.transition(
+        why === 'failed' ? 'failed' : why === 'adopted' ? 'adopted' : 'closed',
+        failure,
+      )
     captured.fenceRetry = false
     captured.validationRefused = false
+    for (const [slot, candidate] of candidates) if (candidate === handle) candidates.delete(slot)
+    if (owner === captured) {
+      cancellation++
+      for (const obligation of set.open())
+        for (const entry of reservation.state(obligation).retained())
+          holder.add({ topicID: entry.topicID, logPosition: entry.position, bytes: entry.bytes })
+      release()
+    }
+    if (why !== 'failed') operations.delete(handle)
+    for (const listener of [...retireListeners]) listener(handle, why)
   }
+  const cancel = (handle: DrainOperationHandle, failure?: { error: unknown }) =>
+    retire(handle, failure === undefined ? 'cancelled' : 'failed', failure)
   const fenceRefused = (
     failureReason: PendingAppDrain['topics'][number]['reason'],
     error: unknown,
@@ -256,15 +295,10 @@ export function createDrainCoordinator(params: {
     if (report === undefined || crypto.pending === undefined) return
     if (await params.isAdopted?.(report)) {
       if (selected.report !== report) return
-      cancellation++
-      setWaiting(false)
-      release()
+      const handle = owner?.operation.handle
+      if (handle !== undefined) retire(handle, 'adopted')
       set = createObligationSet(identifyFrame)
-      progress().clear()
       settled.clear()
-      if (owner?.operation.phase() !== 'failed') owner?.operation.transition('adopted')
-      owner?.leases.close()
-      params.onDeselected?.(report)
       owner = undefined
       exemptions = []
       exemptionVersion = -1
@@ -286,7 +320,15 @@ export function createDrainCoordinator(params: {
     const next = view.authority()
     if (next === authority) return
     authority = next
-    if (next === 'closed') cancelRetry()
+    if (next === 'closed')
+      for (const [handle, captured] of operations) {
+        closing.add(handle)
+        captured.timer?.cancel()
+        captured.timer = undefined
+        captured.leases.coverageReady(0)
+        if (captured.operation.phase() !== 'failed') captured.operation.transition('covered')
+        retire(handle, 'cancelled')
+      }
     for (const listener of [...authorityListeners]) listener(next)
   }
   const health = () => mux.observationHealth() + observerFailures
@@ -436,32 +478,98 @@ export function createDrainCoordinator(params: {
     for (const obligation of set.open()) reservation.releaseObligation(obligation)
     reservation.close()
   }
-  const select = (report: EvictionReport) => {
-    const previous = owner
-    const prior = previous?.operation.report
-    const sameSelection =
-      prior !== undefined &&
-      prior.transition === report.transition &&
-      prior.lifecycleGeneration === report.lifecycleGeneration &&
-      sameKey(prior.key, report.key)
-    const sameReport =
-      sameSelection &&
-      prior.path === report.path &&
-      prior.fromEpoch === report.fromEpoch &&
-      prior.toEpoch === report.toEpoch &&
-      prior.removal === report.removal &&
-      JSON.stringify(prior.evicted) === JSON.stringify(report.evicted)
-    if (sameSelection && previous?.operation.phase() !== 'closed') {
-      if (!sameReport) throw new TypeError('Contradictory app drain report for active selection')
-      return
-    }
-    if (prior !== undefined) params.onDeselected?.(prior)
+  const operationFor = (report: EvictionReport): DrainOperationHandle => {
+    const previous = [...operations.values()].find(({ operation }) => {
+      const prior = operation.report
+      return (
+        prior.transition === report.transition &&
+        prior.lifecycleGeneration === report.lifecycleGeneration &&
+        sameKey(prior.key, report.key) &&
+        (!retired.has(operation.handle) || operation.phase() === 'failed')
+      )
+    })
     if (previous !== undefined) {
-      previous.timer?.cancel()
-      previous.leases.close()
-      if (previous.operation.phase() !== 'failed' && previous.operation.phase() !== 'closed')
-        previous.operation.transition('superseded')
+      const prior = previous.operation.report
+      if (
+        prior.path !== report.path ||
+        prior.fromEpoch !== report.fromEpoch ||
+        prior.toEpoch !== report.toEpoch ||
+        prior.removal !== report.removal ||
+        JSON.stringify(prior.evicted) !== JSON.stringify(report.evicted)
+      )
+        throw new TypeError('Contradictory app drain report for active selection')
+      return previous.operation.handle
     }
+    const operation = createDrainOperation({
+      handle: {
+        selection: {
+          key: report.key,
+          lifecycleGeneration: report.lifecycleGeneration,
+          transition: report.transition,
+        },
+        generation: ++generation,
+      },
+      report,
+      now: params.now,
+      run: execute,
+      wake: () => {
+        if (active(operation.handle)) arm(operations.get(operation.handle))
+      },
+    })
+    const leases = createOperationLeases({
+      handle: operation.handle,
+      hold: params.holdCheckpoints ?? (() => () => {}),
+      active,
+    })
+    operations.set(operation.handle, {
+      operation,
+      leases,
+      fenceRetry: false,
+      validationRefused: false,
+    })
+    operation.transition('covered')
+    return operation.handle
+  }
+  const focus = (handle: DrainOperationHandle) => {
+    const captured = operations.get(handle)
+    if (disposed || captured === undefined || retired.has(handle) || owner === captured) return
+    const prior = owner?.operation.report
+    const sameSourceSelection =
+      prior !== undefined &&
+      sameKey(prior.key, captured.operation.report.key) &&
+      prior.lifecycleGeneration === captured.operation.report.lifecycleGeneration &&
+      prior.transition === captured.operation.report.transition
+    release()
+    owner = captured
+    set = createObligationSet(identifyFrame)
+    settled.clear()
+    if (!sameSourceSelection) {
+      exemptions = []
+      exemptionVersion = -1
+    }
+    resnapshot()
+  }
+  const selectCandidate = (slot: DrainCandidateSlot, report: EvictionReport) => {
+    const handle = operationFor(report)
+    if (disposed || retired.has(handle)) return handle
+    for (const [other, captured] of operations) {
+      const prior = captured.operation.report
+      if (
+        other !== handle &&
+        prior.key.groupID === report.key.groupID &&
+        (prior.key.incarnation !== report.key.incarnation ||
+          prior.lifecycleGeneration !== report.lifecycleGeneration)
+      )
+        retire(other, 'obsolete-source')
+    }
+    const previous = candidates.get(slot)
+    if (previous !== undefined && previous !== handle) retire(previous, 'replaced')
+    // Compatibility through Task 10: only one selected operation may run.
+    if (owner !== undefined && owner.operation.handle !== handle) {
+      retire(owner.operation.handle, 'replaced')
+      operations.delete(owner.operation.handle)
+    }
+    candidates.set(slot, handle)
     for (const { key, state } of holder.budget.obligations()) {
       const [groupID, incarnation, generation, transition] = JSON.parse(key) as [
         string,
@@ -479,35 +587,8 @@ export function createDrainCoordinator(params: {
       for (const entry of state.retained()) holder.add(entry)
       holder.budget.releaseObligation(key)
     }
-    release()
-    set = createObligationSet(identifyFrame)
-    settled.clear()
-    const operation = createDrainOperation({
-      handle: {
-        selection: {
-          key: report.key,
-          lifecycleGeneration: report.lifecycleGeneration,
-          transition: report.transition,
-        },
-        generation: ++generation,
-      },
-      report,
-      now: params.now,
-      run: execute,
-      wake: () => {
-        if (active(operation.handle)) arm(owner)
-      },
-    })
-    const leases = createOperationLeases({
-      handle: operation.handle,
-      hold: params.holdCheckpoints ?? (() => () => {}),
-      active,
-    })
-    owner = { operation, leases, fenceRetry: false, validationRefused: false }
-    operation.transition('covered')
-    exemptions = []
-    exemptionVersion = -1
-    resnapshot()
+    focus(handle)
+    return handle
   }
   const applyExemptions = () => {
     // Failed observers may leave bytes in the holder without an indexed occurrence.
@@ -783,55 +864,63 @@ export function createDrainCoordinator(params: {
       }
     }
   }
+  const admitSelected = (report: EvictionReport): CoverageToken | null => {
+    if (disposed) return null
+    if (stalled()) return null
+    resnapshot()
+    refreshCoverageHealth()
+    applyExemptions()
+    if (exemptionVersion !== (clock?.current() ?? 0) && matchingExemptions().length > 0) return null
+    const exemption = exemptionVersion === (clock?.current() ?? 0) && unknownExemption()
+    if (!exemption && !observing()) {
+      reason(observationReason())
+      return null
+    }
+    if (
+      !exemption &&
+      (params.unreadableSource?.() || (view.authority() === 'unreadable' && set.open().length > 0))
+    ) {
+      if (owner !== undefined) owner.lastError = new AppDrainSourceUnreadableError()
+      reason('source-unreadable')
+      return null
+    }
+    if (view.authority() === 'held') {
+      reason('held')
+      return null
+    }
+    if (view.authority() === 'closed' || (!exemption && !covered())) return null
+    const token: CoverageToken = {
+      basis: exemption ? 'exemption' : 'coverage',
+      transition: report.transition,
+      key: { ...report.key },
+      lifecycleGeneration: report.lifecycleGeneration,
+      version: set.version(),
+      observationHealth: health(),
+      durable: { writeVersion: clock?.current() ?? 0, retainedIngress: holder.version() },
+    }
+    const captured = owner
+    if (captured === undefined) return null
+    const lease = captured.leases.acquireToken(token)
+    captured.validationRefused = lease.refused
+    tokenCounts.set(
+      captured.operation.handle,
+      (tokenCounts.get(captured.operation.handle) ?? 0) + 1,
+    )
+    tokens.set(token, {
+      handle: captured.operation.handle,
+      proofGeneration: captured.operation.proofGeneration(),
+      invalid: false,
+      writing: false,
+      settled: false,
+    })
+    return token
+  }
   const context: AdmissionContext = {
     admit: (report) => {
       if (disposed) return null
-      select(report)
-      if (stalled()) return null
-      resnapshot()
-      refreshCoverageHealth()
-      applyExemptions()
-      if (exemptionVersion !== (clock?.current() ?? 0) && matchingExemptions().length > 0)
-        return null
-      const exemption = exemptionVersion === (clock?.current() ?? 0) && unknownExemption()
-      if (!exemption && !observing()) {
-        reason(observationReason())
-        return null
-      }
-      if (
-        !exemption &&
-        (params.unreadableSource?.() ||
-          (view.authority() === 'unreadable' && set.open().length > 0))
-      ) {
-        if (owner !== undefined) owner.lastError = new AppDrainSourceUnreadableError()
-        reason('source-unreadable')
-        return null
-      }
-      if (view.authority() === 'held') {
-        reason('held')
-        return null
-      }
-      if (view.authority() === 'closed' || (!exemption && !covered())) return null
-      const token: CoverageToken = {
-        basis: exemption ? 'exemption' : 'coverage',
-        transition: report.transition,
-        key: { ...report.key },
-        lifecycleGeneration: report.lifecycleGeneration,
-        version: set.version(),
-        observationHealth: health(),
-        durable: { writeVersion: clock?.current() ?? 0, retainedIngress: holder.version() },
-      }
-      const captured = owner
-      if (captured === undefined) return null
-      const lease = captured.leases.acquireToken(token)
-      captured.validationRefused = lease.refused
-      tokens.set(token, {
-        handle: captured.operation.handle,
-        proofGeneration: captured.operation.proofGeneration(),
-        invalid: false,
-        writing: false,
-      })
-      return token
+      const handle = selectCandidate('control', report)
+      if (!active(handle)) return null
+      return admitSelected(report)
     },
     advanceExpected: (token, tx) => {
       const state = tokens.get(token)
@@ -866,9 +955,12 @@ export function createDrainCoordinator(params: {
     },
     settled: (token) => {
       const state = tokens.get(token)
-      if (state !== undefined) {
+      if (state !== undefined && !state.settled) {
+        state.settled = true
         state.invalid = true
         if (active(state.handle)) owner?.leases.settleToken(token)
+        tokenCounts.set(state.handle, Math.max(0, (tokenCounts.get(state.handle) ?? 0) - 1))
+        if (closing.has(state.handle)) retire(state.handle, 'cancelled')
       }
     },
     validate: (token: CoverageToken, submit) => {
@@ -1100,7 +1192,7 @@ export function createDrainCoordinator(params: {
       }).then(() => {
         if (report === undefined || selected.report !== report) return
         if (cause === 'skip') owner?.leases.coverageReady(0)
-        else cancelRetry(report.transition)
+        else if (owner !== undefined) cancel(owner.operation.handle)
       })
     },
     drop: (frame) =>
@@ -1140,17 +1232,40 @@ export function createDrainCoordinator(params: {
         applyExemptions()
       }),
     context: () => context,
-    yielded: (report) => {
-      if (disposed) return
-      select(report)
+    operation: operationFor,
+    selectCandidate,
+    focus,
+    retire,
+    cancel,
+    captureCancellation: (handle) => () => cancel(handle),
+    onRetired: (listener) => {
+      retireListeners.add(listener)
+      return () => {
+        retireListeners.delete(listener)
+      }
+    },
+    contextFor: (handle) => {
+      let scoped = contexts.get(handle)
+      if (scoped !== undefined) return scoped
+      scoped = {
+        ...context,
+        admit: (report) => {
+          if (!active(handle)) return null
+          if (operationFor(report) !== handle) throw new AppDrainSupersededError()
+          return admitSelected(report)
+        },
+      }
+      contexts.set(handle, scoped)
+      return scoped
+    },
+    yielded: (handle) => {
+      if (!active(handle)) return
       setWaiting(true)
       if (running()) owner?.operation.requestRetry(0)
       if (owner?.timer === undefined) void run()
     },
-    retrySubmission: (report, error) => {
-      if (disposed) return
-      select(report)
-      if (stalled()) return
+    retrySubmission: (handle, error) => {
+      if (!active(handle) || stalled()) return
       const captured = owner
       if (captured === undefined) return
       if (!captured.validationRefused) fenceRefused('fence-retry', error)
@@ -1158,7 +1273,6 @@ export function createDrainCoordinator(params: {
       captured.lastError = error
       schedule(backoff())
     },
-    cancelRetry,
     retryNow: () => {
       if (disposed) return
       checkAuthority()
@@ -1199,15 +1313,14 @@ export function createDrainCoordinator(params: {
     },
     dispose: () => {
       if (disposed) return
-      disposed = true
-      if (owner !== undefined) {
-        // Preserve host diagnostics after retirement without preserving admission authority.
-        const detail = owner.operation.detail()
-        if (detail !== null) owner.closedDetail = { ...detail, nextRetryAt: null }
-        owner.timer?.cancel()
-        owner.leases.close()
-        if (owner.operation.phase() !== 'failed') owner.operation.transition('closed')
+      for (const [handle, captured] of operations) {
+        const detail = captured.operation.detail()
+        if (detail !== null) captured.closedDetail = { ...detail, nextRetryAt: null }
+        retire(handle, 'disposed')
       }
+      disposed = true
+      operations.clear()
+      retireListeners.clear()
       for (const listener of [...authorityListeners]) listener('cancelled')
       authorityListeners.clear()
       owner?.timer?.cancel()

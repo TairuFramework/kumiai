@@ -256,7 +256,7 @@ test('continuous writer causes several durable-changed aborts with fence-retry s
     if (token === null) throw new Error('Missing retry token')
     await f.write()
     await expect(f.submit(token)).rejects.toThrow('durable-changed')
-    f.coordinator.yielded(f.report)
+    f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.waitFor(() => {
       expect(f.coordinator.detail()?.attempts).toBeGreaterThan(previousAttempts)
       expect(f.coordinator.detail()?.nextRetryAt).toBeTypeOf('number')

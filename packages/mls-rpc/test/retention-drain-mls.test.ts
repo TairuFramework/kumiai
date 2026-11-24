@@ -757,7 +757,7 @@ test('late registry predecessor response refuses replacement submission in phase
   expect(selected).toMatchObject({ prerequisite: { kind: 'app-drain' } })
   if (selected.prerequisite === undefined) throw new Error('Missing eviction report')
   const report = selected.prerequisite.report
-  coordinator.yielded(report)
+  coordinator.yielded(coordinator.selectCandidate('control', report))
   await vi.waitFor(() => expect(admission.admit(report)).not.toBeNull())
   const holder = registryRetainedIngress(f.fixture.registry, f.group.key)
   const version = holder.version()
@@ -770,7 +770,7 @@ test('late registry predecessor response refuses replacement submission in phase
     prerequisite: { kind: 'app-drain' },
   })
   expect(await mls.readEpoch()).toBe(epoch)
-  coordinator.yielded(report)
+  coordinator.yielded(coordinator.selectCandidate('control', report))
   await vi.waitFor(() => expect(f.seen).toHaveBeenCalledTimes(1))
   await vi.waitFor(() => expect(holder.entries()).toHaveLength(0))
   await vi.waitFor(() => expect(admission.admit(report)).not.toBeNull())
@@ -823,7 +823,7 @@ for (const kind of ['portable', 'registry'] as const)
     const gated = vi
       .spyOn(hub, 'fetchTopic')
       .mockImplementation((request) => (request.topicID === topicID ? raw.promise : fetch(request)))
-    initial.coordinator.yielded(report)
+    initial.coordinator.yielded(initial.coordinator.selectCandidate('control', report))
     await vi.waitFor(() => expect(initial.mux?.outstandingAppRequests()).toHaveLength(1))
     const abort = new AbortController()
     const secondFetch = initial.mux.fetchTopic({ topicID, limit: 1, signal: abort.signal })
@@ -862,7 +862,7 @@ for (const kind of ['portable', 'registry'] as const)
           await next.owner.drained()
         }
       }
-      coordinator.yielded(report)
+      coordinator.yielded(coordinator.selectCandidate('control', report))
       expect(holder.budget.reserve()).toBeNull()
       expect(holder.budget.bytes()).toBeLessThanOrEqual(16 * 1024 * 1024 + 786432)
     }
@@ -1002,7 +1002,7 @@ for (const action of ['manual-recovery', 'successor'] as const) {
     vi.spyOn(f.hub, 'fetchTopic').mockRejectedValue(new Error('offline'))
     const context = coordinator.context()
     expect(context.admit(report)).toBeNull()
-    coordinator.yielded(report)
+    coordinator.yielded(coordinator.selectCandidate('control', report))
     await running.owner.skipAppDrain({ unknownExtent: true })
     const token = context.admit(report)
     expect(token?.basis).toBe('exemption')
