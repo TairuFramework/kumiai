@@ -66,8 +66,17 @@ export type PendingAppDrain = {
   nextRetryAt: number | null
   lastError?: unknown
 }
+export class AppDrainCoordinatorDisposedError extends Error {
+  override name = 'AppDrainCoordinatorDisposedError'
+  constructor() {
+    super('App drain coordinator is disposed')
+  }
+}
 export type DrainCoordinator = {
   operation(report: EvictionReport): DrainOperationHandle
+  findOperation(report: EvictionReport): DrainOperationHandle | undefined
+  reportFor(handle: DrainOperationHandle): EvictionReport | undefined
+  handles(): Array<DrainOperationHandle>
   selectCandidate(slot: DrainCandidateSlot, report: EvictionReport): DrainOperationHandle
   focus(handle: DrainOperationHandle): void
   retire(handle: DrainOperationHandle, reason: DrainRetirement, failure?: { error: unknown }): void
@@ -196,10 +205,6 @@ export function createDrainCoordinator(params: {
     captured.timer = undefined
     captured.leases.close()
     if (failure !== undefined) captured.lastError = failure.error
-    if (why === 'disposed') {
-      const detail = captured.operation.detail()
-      if (detail !== null) captured.closedDetail = { ...detail, nextRetryAt: null }
-    }
     if (captured.operation.phase() !== 'failed')
       captured.operation.transition(
         why === 'failed' ? 'failed' : why === 'adopted' ? 'adopted' : 'closed',
@@ -210,13 +215,10 @@ export function createDrainCoordinator(params: {
     for (const [slot, candidate] of candidates) if (candidate === handle) candidates.delete(slot)
     if (owner === captured) {
       cancellation++
-      for (const obligation of set.open())
-        for (const entry of reservation.state(obligation).retained())
-          holder.add({ topicID: entry.topicID, logPosition: entry.position, bytes: entry.bytes })
-      release()
+      retainAndRelease()
     }
-    if (why !== 'failed') operations.delete(handle)
     for (const listener of [...retireListeners]) listener(handle, why)
+    if (why !== 'failed') operations.delete(handle)
   }
   const cancel = (handle: DrainOperationHandle, failure?: { error: unknown }) =>
     retire(handle, failure === undefined ? 'cancelled' : 'failed', failure)
@@ -297,6 +299,17 @@ export function createDrainCoordinator(params: {
       if (selected.report !== report) return
       const handle = owner?.operation.handle
       if (handle !== undefined) retire(handle, 'adopted')
+      for (const [other, captured] of operations) {
+        const prior = captured.operation.report
+        if (
+          prior.key.groupID === report.key.groupID &&
+          (prior.key.incarnation !== report.key.incarnation ||
+            prior.lifecycleGeneration !== report.lifecycleGeneration ||
+            prior.fromEpoch === report.fromEpoch ||
+            prior.fromEpoch < report.toEpoch)
+        )
+          retire(other, 'obsolete-source')
+      }
       set = createObligationSet(identifyFrame)
       settled.clear()
       owner = undefined
@@ -478,7 +491,30 @@ export function createDrainCoordinator(params: {
     for (const obligation of set.open()) reservation.releaseObligation(obligation)
     reservation.close()
   }
+  const retainAndRelease = (key?: string) => {
+    if (key !== undefined) {
+      const state = holder.budget.obligations().find((entry) => entry.key === key)?.state
+      for (const entry of state?.retained() ?? []) holder.add(entry)
+      holder.budget.releaseObligation(key)
+      return
+    }
+    for (const obligation of set.open())
+      for (const entry of reservation.state(obligation).retained())
+        holder.add({ topicID: entry.topicID, logPosition: entry.position, bytes: entry.bytes })
+    release()
+  }
+  const findOperation = (report: EvictionReport) =>
+    [...operations.values()].find(({ operation }) => {
+      const prior = operation.report
+      return (
+        !retired.has(operation.handle) &&
+        prior.transition === report.transition &&
+        prior.lifecycleGeneration === report.lifecycleGeneration &&
+        sameKey(prior.key, report.key)
+      )
+    })?.operation.handle
   const operationFor = (report: EvictionReport): DrainOperationHandle => {
+    if (disposed) throw new AppDrainCoordinatorDisposedError()
     const previous = [...operations.values()].find(({ operation }) => {
       const prior = operation.report
       return (
@@ -539,7 +575,7 @@ export function createDrainCoordinator(params: {
       sameKey(prior.key, captured.operation.report.key) &&
       prior.lifecycleGeneration === captured.operation.report.lifecycleGeneration &&
       prior.transition === captured.operation.report.transition
-    release()
+    retainAndRelease()
     owner = captured
     set = createObligationSet(identifyFrame)
     settled.clear()
@@ -570,7 +606,7 @@ export function createDrainCoordinator(params: {
       operations.delete(owner.operation.handle)
     }
     candidates.set(slot, handle)
-    for (const { key, state } of holder.budget.obligations()) {
+    for (const { key } of holder.budget.obligations()) {
       const [groupID, incarnation, generation, transition] = JSON.parse(key) as [
         string,
         number,
@@ -584,8 +620,7 @@ export function createDrainCoordinator(params: {
       )
         continue
       // Supersession retires accounting ownership, never the only copy of received bytes.
-      for (const entry of state.retained()) holder.add(entry)
-      holder.budget.releaseObligation(key)
+      retainAndRelease(key)
     }
     focus(handle)
     return handle
@@ -1233,6 +1268,9 @@ export function createDrainCoordinator(params: {
       }),
     context: () => context,
     operation: operationFor,
+    findOperation,
+    reportFor: (handle) => operations.get(handle)?.operation.report,
+    handles: () => [...operations.keys()].filter((handle) => !retired.has(handle)),
     selectCandidate,
     focus,
     retire,

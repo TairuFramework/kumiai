@@ -3,7 +3,10 @@ import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import type { EvictionReport } from '../src/admission.js'
+import { sourceDrainAdmission } from '../src/app-drain-giveup.js'
 import { bindControlBatch } from '../src/control-batch.js'
+import * as coordinatorModule from '../src/drain-coordinator.js'
+import { removalLifecycle } from '../src/removal.js'
 import { testAdmission } from './fixtures/admission.js'
 import { publishCommit } from './fixtures/commits.js'
 import { FakeHub } from './fixtures/fake-hub.js'
@@ -105,10 +108,29 @@ test('buffered missing admission fails closed with a bounded attempt count', asy
     throw missing
   })
   bindControlBatch(mls, { key: mls.control().key, run: prepare })
+  const createCoordinator = coordinatorModule.createDrainCoordinator
+  let coordinator: ReturnType<typeof createCoordinator> | undefined
+  vi.spyOn(coordinatorModule, 'createDrainCoordinator').mockImplementation((params) => {
+    coordinator = createCoordinator(params)
+    return coordinator
+  })
   const member = makeMLSPeer(hub, 'alice', secret, { mls })
   try {
     await member.peer.replay()
     const before = await member.control.load()
+    if (coordinator === undefined) throw new Error('Missing coordinator')
+    const report: EvictionReport = {
+      key: member.control.key,
+      lifecycleGeneration: 0,
+      transition: 'missing-admission',
+      path: 'received',
+      fromEpoch: 1,
+      toEpoch: 2,
+      removal: false,
+      evicted: [],
+    }
+    coordinator.selectCandidate('control', report)
+
     const fetchTopic = hub.fetchTopic.bind(hub)
     const fetch = vi.spyOn(hub, 'fetchTopic').mockImplementation(async (input) => {
       fetched.resolve()
@@ -126,6 +148,10 @@ test('buffered missing admission fails closed with a bounded attempt count', asy
     await fetched.promise
     release.resolve()
     await replayed
+    expect(coordinator.detail()).toMatchObject({ lastError: missing, nextRetryAt: null })
+    removalLifecycle(sourceDrainAdmission(member.peer))?.captureAbandon(report)()
+    expect(coordinator.detail()).toMatchObject({ lastError: missing, nextRetryAt: null })
+
     vi.useFakeTimers()
     await vi.advanceTimersByTimeAsync(120_000)
     expect(prepare).toHaveBeenCalledTimes(1)

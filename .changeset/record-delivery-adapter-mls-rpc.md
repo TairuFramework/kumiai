@@ -60,4 +60,4 @@ Already admitted restored plaintext keeps its completion authority.
 For the 0.14 host migration, remove stopped peers from registry bookkeeping after dispose() and drained() settle, including failed teardown.
 Retain peer-owned teardown failures on registry-peer health without allowing a cached peer rejection to pin current or retained peers.
 
-Capture prepared removal resources and source cancellation before awaiting a drain. Delayed cleanup releases its captured attempt and preserves newer removal and source work.
+Delayed source cancellation releases preparation resources owned by that operation, including resources acquired while the drain was pending, and preserves successor work.

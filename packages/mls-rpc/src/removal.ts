@@ -28,6 +28,7 @@ class RemovalSelected extends Error {
   }
 }
 type Attempt = {
+  handle: NonNullable<ReturnType<NonNullable<ReturnType<typeof removalLifecycle>>['operation']>>
   source: Pick<EvictionReport, 'key' | 'lifecycleGeneration'>
   execution: AdmissionExecution
   token?: CoverageToken
@@ -65,18 +66,13 @@ export async function runRemovalBatch<T>(params: {
     states = new Map()
     attempts.set(batch, states)
     const captured = states
-    lifecycle.onCaptureAbandon((report) => {
-      const transition = report.transition
-      const state = captured.get(transition)
-      const tokens = new Set([state?.token, state?.pendingToken])
-      const lease = state?.execution.lease
-      const matching = state !== undefined && matchesSource(state, report)
-      return () => {
-        if (state === undefined || !matching || state.closed) return
-        for (const token of tokens) if (token !== undefined) admission.settled?.(token)
-        lease?.release()
-        if (state.execution.lease === lease) state.execution.lease = undefined
-        if (captured.get(transition) === state) captured.delete(transition)
+    lifecycle.onCaptureAbandon((_report, handle) => () => {
+      for (const [transition, state] of captured) {
+        if (state.handle !== handle || state.closed) continue
+        clearTokens(state)
+        state.execution.lease?.release()
+        state.execution.lease = undefined
+        captured.delete(transition)
       }
     })
     lifecycle.onDispose(() => {
@@ -110,7 +106,8 @@ export async function runRemovalBatch<T>(params: {
       prune(reselected)
       if (!report.removal) return admission.admit(report)
       let attempt = states.get(report.transition)
-      if (attempt !== undefined && !matchesSource(attempt, report)) {
+      const handle = lifecycle.operation(report)
+      if (attempt !== undefined && (!matchesSource(attempt, report) || attempt.handle !== handle)) {
         release(report.transition, attempt)
         attempt = undefined
       }
@@ -121,7 +118,13 @@ export async function runRemovalBatch<T>(params: {
       const token = admission.admit(report)
       if (token === null) return null
       if (attempt === undefined) {
+        const owner = lifecycle.operation(report)
+        if (owner === undefined) {
+          admission.settled?.(token)
+          return null
+        }
         attempt = {
+          handle: owner,
           source: { key: { ...report.key }, lifecycleGeneration: report.lifecycleGeneration },
           execution: {},
           closed: false,

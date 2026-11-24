@@ -351,3 +351,34 @@ test('removal capture ignores a report for another source or lifecycle generatio
     await f.close()
   }
 })
+
+test('captured cancellation releases resources acquired later by its operation', async () => {
+  const f = await fixture()
+  const entered = defer<void>()
+  const resume = defer<void>()
+  const acquire = f.executor.quiesce.bind(f.executor)
+  vi.spyOn(f.executor, 'quiesce').mockImplementation(async (...args) => {
+    entered.resolve()
+    await resume.promise
+    return acquire(...args)
+  })
+  const failed = f.run(f.refuse).catch((error: unknown) => error)
+  try {
+    await entered.promise
+    const cancel = f.lifecycle.captureAbandon(f.report)
+    resume.resolve()
+    expect(await failed).toBeInstanceOf(EvictionRefused)
+    expect(f.executor.quiescing(f.key)).not.toBeNull()
+    cancel()
+    expect(f.executor.quiescing(f.key)).toBeNull()
+    expect(f.tokens.size).toBe(0)
+    const admit = vi.spyOn(f.admission, 'admit')
+    await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
+    expect(admit, 'later admission cannot reuse the retired cached token').toHaveBeenCalledTimes(1)
+  } finally {
+    resume.resolve()
+    await failed
+    vi.restoreAllMocks()
+    await f.close()
+  }
+})

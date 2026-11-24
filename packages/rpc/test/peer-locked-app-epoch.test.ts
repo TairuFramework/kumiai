@@ -62,6 +62,9 @@ describe('app delivery, anchors and sealing ignore the epoch hint', () => {
         expect(bob.appCursorStore.stored(topicID)).toBeNull()
       })
       await bob.peer.dispose()
+      await bob.peer.drained()
+      expect(seen).toEqual([{ text: 'now' }])
+      expect(bob.appCursorStore.stored(topicID)).toBeNull()
     },
   )
 

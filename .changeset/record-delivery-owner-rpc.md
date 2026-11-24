@@ -48,3 +48,5 @@ Contradictory reports for an active selection throw TypeError from admission, yi
 
 Capture drain cancellation by operation generation, so delayed source or removal cleanup preserves a replacement operation and its checkpoint leases.
 Hosts binding removal lifecycles must supply `captureCancel(report)` and migrate `abandon` / `onAbandon` to `captureAbandon(report)` / `onCaptureAbandon` factories.
+
+Keep the two-argument removal lifecycle binder. Retirement cleanup runs once per operation; delayed cancellation releases that operation’s preparation resources and preserves successor work.

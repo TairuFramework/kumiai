@@ -834,6 +834,7 @@ for (const kind of ['portable', 'registry'] as const)
     expect(holder.budget.bytes()).toBeLessThanOrEqual(16 * 1024 * 1024 + 786432)
     let coordinator = initial.coordinator
     for (let replacement = 0; replacement < 3; replacement++) {
+      let closeReplacement: (() => Promise<void>) | undefined
       if (portableGroup !== undefined) {
         if (replacement === 0) {
           await portableGroup.first.peer.dispose()
@@ -844,10 +845,11 @@ for (const kind of ['portable', 'registry'] as const)
         await next.peer.replay()
         if (next.coordinator === undefined) throw new Error('Missing portable coordinator')
         coordinator = next.coordinator
-        if (replacement < 2) {
-          await next.peer.dispose()
-          await next.peer.drained()
-        }
+        if (replacement < 2)
+          closeReplacement = async () => {
+            await next.peer.dispose()
+            await next.peer.drained()
+          }
       } else if (managed !== undefined) {
         if (replacement === 0) {
           registryFirst?.owner.dispose()
@@ -857,14 +859,16 @@ for (const kind of ['portable', 'registry'] as const)
         const next = await managed.build()
         if (next.coordinator === undefined) throw new Error('Missing registry coordinator')
         coordinator = next.coordinator
-        if (replacement < 2) {
-          next.owner.dispose()
-          await next.owner.drained()
-        }
+        if (replacement < 2)
+          closeReplacement = async () => {
+            next.owner.dispose()
+            await next.owner.drained()
+          }
       }
       coordinator.yielded(coordinator.selectCandidate('control', report))
       expect(holder.budget.reserve()).toBeNull()
       expect(holder.budget.bytes()).toBeLessThanOrEqual(16 * 1024 * 1024 + 786432)
+      await closeReplacement?.()
     }
     gated.mockRestore()
     raw.resolve({ messages: [], head: null, oldest: null, gap: false })

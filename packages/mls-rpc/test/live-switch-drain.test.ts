@@ -223,7 +223,13 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
     const s = await live()
     const removal = removalLifecycle(sourceDrainAdmission(s.peer))
     if (removal === undefined) throw new Error('Missing source lifecycle')
-    const cancelledRetry = vi.spyOn(removal, 'captureAbandon')
+    const captureAbandon = removal.captureAbandon.bind(removal)
+    const cancellations: Array<{ report: EvictionReport; cancel: ReturnType<typeof vi.fn> }> = []
+    vi.spyOn(removal, 'captureAbandon').mockImplementation((report) => {
+      const cancel = vi.fn(captureAbandon(report))
+      cancellations.push({ report, cancel })
+      return cancel
+    })
     const ids: Array<string> = []
     const executor = registrySourceExecutor(s.f.registry).executor
     const acquire = executor.quiesce.bind(executor)
@@ -270,6 +276,18 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
         await s.owner.skipAppDrain({ unknownExtent: true })
         fetch?.mockRestore()
       }
+      await vi.waitFor(
+        () => {
+          const captured = cancellations.find(
+            ({ report }) => report.transition === s.recovery.record.switchMutationID,
+          )
+          expect(
+            captured?.cancel,
+            'registry accept finally cancels its source retry',
+          ).toHaveBeenCalledTimes(1)
+        },
+        { timeout: 10_000 },
+      )
       await vi.waitFor(() =>
         expect(
           s.owner.appDrain()?.lastError !== undefined || s.owner.installedKey().incarnation === 2,
@@ -284,9 +302,15 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
         expect(s.owner.appDrain()?.topics).toContainEqual(
           expect.objectContaining({ reason: 'fence-retry' }),
         )
-      expect(cancelledRetry).toHaveBeenCalledWith(
-        expect.objectContaining({ transition: s.recovery.record.switchMutationID }),
+      const captured = cancellations.filter(
+        ({ report }) => report.transition === s.recovery.record.switchMutationID,
       )
+      expect(captured.length).toBeGreaterThan(0)
+      // Registry accept owns the first capture; peer.drainSource owns its own finally.
+      expect(
+        captured[0]?.cancel,
+        'registry accept finally cancels its source retry',
+      ).toHaveBeenCalledTimes(1)
       expect(sourceStops, 'phase 1 refusal performs zero peer stops').not.toHaveBeenCalled()
       expect(terminal, 'phase 1 refusal performs zero terminal drains').not.toHaveBeenCalled()
       expect(closures, 'phase 1 refusal performs zero closure actions').not.toHaveBeenCalled()

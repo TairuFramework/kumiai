@@ -3987,24 +3987,16 @@ test('removal capture snapshots cleanup factories before an asynchronous resourc
   const newRelease = vi.fn()
   let resource = oldRelease
   const cancel = vi.fn()
-  let retired: ((report: import('@kumiai/rpc').EvictionReport) => void) | undefined
   const lifecycle = bindRemovalLifecycle(
     { admit: () => null, validate: () => false },
     {
       captureCancel: () => () => {
         cancel()
-        retired?.(report)
       },
       prepare: async () => ({ remaining: 0 }),
       close() {},
       settled() {},
       retry() {},
-    },
-    (listener) => {
-      retired = listener
-      return () => {
-        retired = undefined
-      }
     },
   )
   lifecycle.onCaptureAbandon(() => resource)
@@ -4030,4 +4022,10 @@ test('removal capture snapshots cleanup factories before an asynchronous resourc
   } finally {
     lifecycle.dispose()
   }
+})
+
+test('the public removal lifecycle binder keeps its two-argument signature', async () => {
+  const api = await import('@kumiai/rpc')
+  expect(api.bindRemovalLifecycle).toHaveLength(2)
+  expect(api).not.toHaveProperty('bindPeerRemovalLifecycle')
 })

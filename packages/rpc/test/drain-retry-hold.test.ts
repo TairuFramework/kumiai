@@ -9,7 +9,11 @@ import type { CheckpointRecord } from '../src/checkpoint-types.js'
 import { createCheckpointWorker } from '../src/checkpoint-worker.js'
 import type { AppDrainExemption, GroupCrypto } from '../src/crypto.js'
 import * as coordinatorModule from '../src/drain-coordinator.js'
-import { createDrainCoordinator } from '../src/drain-coordinator.js'
+import {
+  AppDrainCoordinatorDisposedError,
+  createDrainCoordinator,
+} from '../src/drain-coordinator.js'
+import type { ObligationSegment } from '../src/drain-obligations.js'
 import * as operationModule from '../src/drain-operation.js'
 import type { GroupTransaction, TransactionWriteOutcome } from '../src/handler-completion.js'
 import { createHubMux } from '../src/hub-mux.js'
@@ -104,12 +108,14 @@ async function fixture() {
       },
     },
   })
+  const segments: Array<ObligationSegment> = []
+  const relevantProtocols = new Set<string>()
   const coordinator = createDrainCoordinator({
     key,
     mux,
     now: Date.now,
     initialised: Promise.resolve(),
-    relevantProtocols: new Set(),
+    relevantProtocols,
     durableClock: { current: () => version },
     holdCheckpoints: () => {
       holds++
@@ -130,7 +136,7 @@ async function fixture() {
       heldFrames: () => [],
       retentionDrain: () => ({
         authority: () => authority,
-        segments: () => [],
+        segments: () => segments,
         frontier: async () => null,
         walk: { frontier: () => null, version: () => 0 },
         stage: async () => {
@@ -164,6 +170,15 @@ async function fixture() {
   expect(publication).not.toHaveBeenCalled()
   return {
     coordinator,
+    retainFrame: () => {
+      relevantProtocols.add('chat')
+      segments.push({ anchorEpoch: 1, departedAt: null, topics: new Map([['chat', 'topic:chat']]) })
+      const frame = { topicID: 'topic:chat', logPosition: '001', bytes: new Uint8Array([41, 42]) }
+      mux.retainedIngress().add(frame)
+      context.admit(report)
+      mux.retainedIngress().release(frame.topicID, frame.logPosition)
+      return frame
+    },
     pending,
     isAdopted,
     setUnreadable: (value = true) => {
@@ -795,6 +810,14 @@ test.each([false, true])(
 test('registration and focus never claim a slot or emit retirement', async () => {
   const f = await fixture()
   const a = f.coordinator.operation(f.report)
+  const frame = f.retainFrame()
+  const obligations = f.mux
+    .retainedIngress()
+    .budget.obligations()
+    .map(({ key, state }) => ({ key, retained: state.retained() }))
+  expect(obligations.flatMap(({ retained }) => retained)).toContainEqual(
+    expect.objectContaining(frame),
+  )
   const retired = vi.fn()
   f.coordinator.onRetired(retired)
   const b = f.coordinator.operation({ ...f.report, transition: 'registered-B' })
@@ -804,6 +827,13 @@ test('registration and focus never claim a slot or emit retirement', async () =>
   expect(f.coordinator.contextFor(b).admit({ ...f.report, transition: 'registered-B' })).toBeNull()
   f.coordinator.focus(b)
   f.coordinator.focus(a)
+  expect(
+    f.mux
+      .retainedIngress()
+      .budget.obligations()
+      .map(({ key, state }) => ({ key, retained: state.retained() })),
+  ).toEqual(obligations)
+  expect(f.coordinator.detail()?.topics).toEqual(detail?.topics)
   expect(retired).not.toHaveBeenCalled()
   expect(f.holds()).toBe(1)
 })
@@ -842,4 +872,68 @@ test('a disposed source request returns without registering another operation', 
     reason: 'disposed',
   })
   expect(select).not.toHaveBeenCalled()
+})
+
+test('adoption sweeps obsolete epoch operations and dispose retires unfocused handles', async () => {
+  const f = await fixture()
+  const a = f.coordinator.operation(f.report)
+  const obsolete = f.coordinator.operation({ ...f.report, transition: 'unfocused-old' })
+  const fresh = f.coordinator.operation({
+    ...f.report,
+    transition: 'unfocused-next',
+    fromEpoch: 2,
+    toEpoch: 2,
+  })
+  const retired = vi.fn()
+  f.coordinator.onRetired(retired)
+  f.adopt()
+  await f.coordinator.refreshExemptions()
+  expect(retired).toHaveBeenCalledWith(a, 'adopted')
+  expect(retired).toHaveBeenCalledWith(obsolete, 'obsolete-source')
+  expect(retired).not.toHaveBeenCalledWith(fresh, expect.anything())
+  f.coordinator.dispose()
+  expect(retired).toHaveBeenCalledWith(fresh, 'disposed')
+})
+
+test('selecting a new source generation retires unfocused obsolete sources', async () => {
+  const f = await fixture()
+  const old = f.coordinator.operation({ ...f.report, transition: 'unfocused-old' })
+  const retired = vi.fn()
+  f.coordinator.onRetired(retired)
+  f.coordinator.selectCandidate('source', { ...f.report, lifecycleGeneration: 2 })
+  expect(retired).toHaveBeenCalledWith(old, 'obsolete-source')
+})
+
+test('disposed coordinators refuse operation registration and candidate selection', async () => {
+  const f = await fixture()
+  f.coordinator.dispose()
+  expect(() => f.coordinator.operation(f.report)).toThrow(AppDrainCoordinatorDisposedError)
+  expect(() => f.coordinator.selectCandidate('source', f.report)).toThrow(
+    AppDrainCoordinatorDisposedError,
+  )
+})
+
+test('capturing an absent removal operation is inert and does not register a generation', async () => {
+  const f = await peerFixture()
+  const handles = f.coordinator.handles()
+  const register = vi.spyOn(f.coordinator, 'operation')
+  const detail = f.coordinator.detail()
+  f.lifecycle.captureAbandon({ ...f.report, transition: 'never-selected' })()
+  expect(register).not.toHaveBeenCalled()
+  expect(f.coordinator.handles()).toEqual(handles)
+  expect(f.coordinator.detail()).toEqual(detail)
+})
+
+test('captured and fresh retirement share one cleanup for their operation', async () => {
+  const f = await peerFixture()
+  const release = vi.fn()
+  const successor = vi.fn()
+  let resource = release
+  f.lifecycle.onCaptureAbandon(() => resource)
+  const cancel = f.lifecycle.captureAbandon(f.report)
+  resource = successor
+  cancel()
+  cancel()
+  expect(release).toHaveBeenCalledTimes(1)
+  expect(successor).not.toHaveBeenCalled()
 })

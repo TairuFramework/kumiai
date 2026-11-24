@@ -103,6 +103,7 @@ import {
 } from './cursor.js'
 import { createDeliveryWalk } from './delivery-walk.js'
 import { createDrainCoordinator } from './drain-coordinator.js'
+import type { DrainCandidateSlot, DrainOperationHandle } from './drain-operation.js'
 import { type DurableClock, DurableClockError, durableClockOf } from './durable-clock.js'
 import {
   ControlSafetyImmutableError,
@@ -200,7 +201,7 @@ import type {
   CapturedRejoinRecord,
   StoredRejoinRecord,
 } from './recovery-types.js'
-import { bindRemovalLifecycle } from './removal.js'
+import { bindPeerRemovalLifecycle } from './removal.js'
 import { createRetainedIngress, retainedIngressFor } from './retained-ingress.js'
 import { detectLeafAdmission, detectRosterChange } from './roster.js'
 import { quiesceAllowsWire, requestWireUse } from './source-wire.js'
@@ -1014,21 +1015,17 @@ export function createGroupPeerWithControlWalk<
     for (const wake of sourceDrainWaiters) wake()
   }
   const evictionAdmission = drainCoordinator.context()
-  const removalReports = new Map<ReturnType<typeof drainCoordinator.operation>, EvictionReport>()
-  const selectDrainCandidate = (slot: 'control' | 'source', report: EvictionReport) => {
-    const handle = drainCoordinator.selectCandidate(slot, report)
-    removalReports.set(handle, report)
-    return handle
-  }
-  const removalHandle = (report: EvictionReport) => {
-    const handle = drainCoordinator.operation(report)
-    removalReports.set(handle, report)
-    return handle
-  }
-  const removal = bindRemovalLifecycle(
+  const selectDrainCandidate = (
+    slot: DrainCandidateSlot,
+    report: EvictionReport,
+  ): DrainOperationHandle => drainCoordinator.selectCandidate(slot, report)
+  const removal = bindPeerRemovalLifecycle(
     evictionAdmission,
     {
-      captureCancel: (report) => drainCoordinator.captureCancellation(removalHandle(report)),
+      captureCancel: (report) => {
+        const handle = drainCoordinator.findOperation(report)
+        return handle === undefined ? () => {} : drainCoordinator.captureCancellation(handle)
+      },
       prepare: (token, work) =>
         prepareOpenedWrites(
           openedScope.owner,
@@ -1052,7 +1049,8 @@ export function createGroupPeerWithControlWalk<
       },
       retry: (report, error) => {
         const failure = openedBinding?.failureSignal
-        const handle = removalHandle(report)
+        const handle = drainCoordinator.findOperation(report)
+        if (handle === undefined) return
         const abandon = removal.captureAbandon(report)
         drainCoordinator.retrySubmission(handle, failure?.aborted ? failure.reason : error)
         if (failure?.aborted) {
@@ -1062,18 +1060,8 @@ export function createGroupPeerWithControlWalk<
         }
       },
     },
-    (listener) =>
-      drainCoordinator.onRetired((handle) => {
-        const report = removalReports.get(handle)
-        if (report !== undefined) listener(report)
-        removalReports.delete(handle)
-      }),
+    drainCoordinator,
   )
-  const admitRemoval = evictionAdmission.admit.bind(evictionAdmission)
-  evictionAdmission.admit = (report) => {
-    removalHandle(report)
-    return admitRemoval(report)
-  }
   drainCoordinator.onSettled(() => {
     if (disposed || removalCommitted()) return
     appLane.kick()
@@ -1669,9 +1657,10 @@ export function createGroupPeerWithControlWalk<
     wakeSourceDrains()
     stopSourceWork()
     // Phase-2 markers finish synchronously before abandoned preparations are released.
-    const cancellations = [...removalReports.values()].map((report) =>
-      removal.captureAbandon(report),
-    )
+    const cancellations = drainCoordinator.handles().flatMap((handle) => {
+      const report = drainCoordinator.reportFor(handle)
+      return report === undefined ? [] : [removal.captureAbandon(report)]
+    })
     queueMicrotask(() => {
       for (const cancel of cancellations) cancel()
     })
@@ -3762,6 +3751,11 @@ export function createGroupPeerWithControlWalk<
         }
         if (error instanceof Error && error.name === 'AdmissionMissingError') {
           controlPreparationError = error
+          for (const handle of drainCoordinator.handles()) {
+            const report = drainCoordinator.reportFor(handle)
+            if (report !== undefined && report.transition !== sourceDrainTransition)
+              drainCoordinator.cancel(handle, { error })
+          }
           reportControlPreparationFailure('buffered control requires eviction admission', error)
           return
         }

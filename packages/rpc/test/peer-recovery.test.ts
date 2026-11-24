@@ -106,6 +106,14 @@ describe('recovery rendezvous', { concurrent: false }, () => {
           ),
         ).toHaveLength(1)
       })
+      await alice.peer.dispose()
+      await alice.peer.drained()
+      expect(
+        hub.published.filter(
+          (message) =>
+            decodeHandshakeFrame(message.payload).kind === HANDSHAKE_KIND.recoveryVerdict,
+        ),
+      ).toHaveLength(1)
     } finally {
       await alice.peer.dispose()
     }
