@@ -1330,3 +1330,68 @@ test('control backstop releases only its lease while a competing source keeps co
   context.settled?.(fresh)
   expect(f.holds()).toBe(0)
 })
+
+test('general retry kicks a non-focused operation out of long backoff with one wake', async () => {
+  const create = vi.spyOn(operationModule, 'createDrainOperation')
+  const f = await peerFixture()
+  f.setUnreadable()
+  const a = f.coordinator.operation(f.report)
+  await vi.advanceTimersByTimeAsync(30_000)
+  const operationA = create.mock.results[0]?.value as operationModule.DrainOperation
+  expect(operationA.execution().backoffMs).toBe(15_000)
+  const b = f.coordinator.selectCandidate('source', { ...f.report, transition: 'focused-B' })
+  f.coordinator.yielded(b)
+  await vi.advanceTimersByTimeAsync(0)
+  const before = operationA.execution().attempts
+  await f.peer.retryAppDelivery()
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.waitFor(() =>
+    expect(operationA.execution().attempts, 'non-focused A resumes immediately').toBeGreaterThan(
+      before,
+    ),
+  )
+  expect(operationA.execution().backoffMs).toBe(200)
+  expect(vi.getTimerCount(), 'one wake per live waiting operation').toBe(2)
+  expect(f.coordinator.candidate('control')).toBe(a)
+})
+
+test('new-key operation cannot seed another incarnation exemption snapshot', async () => {
+  const f = await fixture()
+  f.retainFrame()
+  await f.coordinator.refreshExemptions()
+  const next = { ...f.report, key: { ...f.report.key, incarnation: 2 }, transition: 'new-key' }
+  const row: AppDrainExemption = {
+    id: 'new-key-existing',
+    key: next.key,
+    transition: next.transition,
+    scope: { kind: 'source', key: next.key },
+    cause: 'skip',
+    at: 1,
+  }
+  const read = vi.spyOn(f.pending, 'exemptions').mockResolvedValue([row])
+  const handle = f.coordinator.selectCandidate('source', next)
+  f.coordinator.yielded(handle)
+  await vi.advanceTimersByTimeAsync(0)
+  await vi.waitFor(() => expect(read).toHaveBeenCalledWith(next.key))
+  expect(f.coordinator.contextFor(handle).admit(next)?.basis).toBe('exemption')
+})
+
+test('covered control A exposes source B and host skip releases only B retry lease', async () => {
+  const f = await peerFixture()
+  const a = f.coordinator.operation(f.report)
+  const bReport = { ...f.report, transition: 'pending-source-B' }
+  const b = f.coordinator.selectCandidate('source', bReport)
+  const token = f.coordinator.contextFor(b).admit(bReport)
+  if (token === null) throw new Error('Missing B token')
+  f.foreignWrite()
+  expect(f.context.validate(token, f.fenceContext)).toBe(false)
+  f.context.settled?.(token)
+  f.setUnreadable()
+  f.coordinator.focus(a)
+  expect(f.holds()).toBe(2)
+  await f.coordinator.giveUpOperation(a, [{ kind: 'source', key: f.report.key }], 'skip')
+  expect(f.peer.appDrain()?.transition).toBe(bReport.transition)
+  expect(f.holds(), 'A skip leaves B retry lease held').toBe(1)
+  await f.peer.skipAppDrain({ unknownExtent: true })
+  expect(f.holds(), 'host skip reaches B and releases its retry lease').toBe(0)
+})

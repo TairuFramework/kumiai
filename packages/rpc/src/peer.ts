@@ -5403,11 +5403,13 @@ export function createGroupPeerWithControlWalk<
     scheduleControlSlotRetry(0)
   }
   const abandon = async (): Promise<void> => {
+    const drainHandle = drainCoordinator.candidate('control')
     abandonmentRequests++
     publicationAbort?.abort(new RecoveryRequiredError('Control publication abandoned'))
     try {
       assertNotDisposed()
-      await drainCoordinator.giveUp('abandon', { unknownExtent: true })
+      if (drainHandle !== undefined)
+        await drainCoordinator.giveUp('abandon', { unknownExtent: true }, drainHandle)
       if (params.recoveryOnly || suspendControl) return
       await runCompletionSerial(async () => {
         if (control == null) return

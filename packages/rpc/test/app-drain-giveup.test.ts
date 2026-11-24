@@ -1068,10 +1068,10 @@ test('repeated no-obligation drops leave no exemption rows or synthetic transiti
   }
 })
 
-test.each(['control', 'source'] as const)(
+test.each(['control', 'source', 'source-only'] as const)(
   'partial unknown skip stops at actual %s-slot replacement between writes',
   async (slot) => {
-    const f = await fixture()
+    const f = await fixture({ select: slot !== 'source-only' })
     vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
       ['second', 'third'].map((topicID) => ({
         protocol: 'chat',
@@ -1081,8 +1081,9 @@ test.each(['control', 'source'] as const)(
         segment: null,
       })),
     )
-    f.context.admit(f.report)
-    const source = slot === 'source' ? f.member.peer.drainSource(f.report) : undefined
+    if (slot !== 'source-only') f.context.admit(f.report)
+    const source = slot !== 'control' ? f.member.peer.drainSource(f.report) : undefined
+    if (slot === 'source-only') expect(f.coordinator.candidate('control')).toBeUndefined()
     const entered = defer<void>()
     const release = defer<void>()
     releases.push(() => release.resolve())
@@ -1118,7 +1119,7 @@ test.each(['control', 'source'] as const)(
         (error: unknown) => error,
       )
     const next = { ...f.report, transition: 'T2', evicted: [1, 2] }
-    const replacement = slot === 'source' ? f.member.peer.drainSource(next) : undefined
+    const replacement = slot !== 'control' ? f.member.peer.drainSource(next) : undefined
     if (slot === 'control') {
       f.context.admit(next)
       f.coordinator.yielded(f.coordinator.selectCandidate('control', next))
@@ -1654,4 +1655,128 @@ test('control A finishes its captured partial skip while real source B takes an 
   })
   f.coordinator.cancel(b)
   await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+})
+
+test('host projection returns to pending source B when later control A covers', async () => {
+  const f = await fixture({ select: false })
+  const bReport = { ...f.report, transition: 'pending-source-B' }
+  const draining = f.member.peer.drainSource(bReport)
+  await vi.waitFor(() => expect(f.member.peer.appDrain()?.transition).toBe(bReport.transition))
+  const aReport = { ...f.report, evicted: [] }
+  const token = f.context.admit(aReport)
+  expect(token?.basis).toBe('coverage')
+  if (token !== null) f.context.settled?.(token)
+  const a = f.coordinator.selectCandidate('control', aReport)
+  f.coordinator.yielded(a)
+  await vi.waitFor(() =>
+    expect(f.capturedOperations.find((operation) => operation.handle === a)?.phase()).toBe(
+      'covered',
+    ),
+  )
+  expect(f.member.peer.appDrain()?.transition, 'covered A cannot hide B').toBe(bReport.transition)
+  expect(f.member.peer.status()).toMatchObject({
+    kind: 'pending-app-drain',
+    transition: bReport.transition,
+  })
+  await skip(f.member.peer, { unknownExtent: true })
+  expect((await f.store.exemptions(f.key)).map((row) => row.transition)).toEqual([
+    bReport.transition,
+  ])
+  await expect(draining).resolves.toMatchObject({
+    kind: 'exempt',
+    exemption: { transition: bReport.transition },
+  })
+  expect(f.member.peer.appDrain()).toBeNull()
+})
+
+test('control abandon captures A while source B is selected last', async () => {
+  const f = await fixture()
+  const bReport = { ...f.report, transition: 'source-B-survives-abandon' }
+  const draining = f.member.peer.drainSource(bReport)
+  const b = f.coordinator.operation(bReport)
+  await vi.waitFor(() => expect(f.member.peer.appDrain()?.transition).toBe(bReport.transition))
+  await f.member.peer.abandon()
+  expect(
+    (await f.store.exemptions(f.key)).map((row) => row.transition),
+    'abandon belongs to control A',
+  ).toEqual([f.report.transition])
+  expect(f.coordinator.candidate('source')).toBe(b)
+  expect(f.member.peer.appDrain()?.transition).toBe(bReport.transition)
+  f.coordinator.cancel(b)
+  await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+})
+
+test('refused scoped admit leaves the operation inventory unchanged', async () => {
+  const f = await fixture()
+  const handle = f.coordinator.operation(f.report)
+  const before = f.coordinator.handles()
+  expect(() =>
+    f.coordinator.contextFor(handle).admit({ ...f.report, transition: 'other-report' }),
+  ).toThrow('superseded')
+  expect(f.coordinator.handles(), 'refused admit must not register an orphan').toEqual(before)
+})
+
+test('later source registration retains shared bytes despite control A exemption', async () => {
+  const f = await fixture()
+  const holder = f.mux.retainedIngress()
+  const frame = { topicID: f.topicID, logPosition: '001', bytes: new Uint8Array([1]) }
+  holder.add(frame)
+  await f.crypto.pending.abandon({
+    exemption: {
+      id: 'A-only',
+      key: f.key,
+      transition: f.report.transition,
+      scope: { kind: 'source', key: f.key },
+      cause: 'skip',
+      at: 1,
+    },
+  })
+  await f.coordinator.refreshExemptions()
+  const bReport = { ...f.report, transition: 'later-source-B' }
+  const b = f.coordinator.selectCandidate('source', bReport)
+  expect(holder.entries(), 'A exemption must not discard the bytes B needs').toContainEqual(frame)
+  expect(f.coordinator.contextFor(b).admit(bReport)).toBeNull()
+  const operation = f.capturedOperations.find((op) => op.handle === b)
+  expect([...(operation?.progress.values() ?? [])].some((item) => !item.proof.complete)).toBe(true)
+})
+
+test('settled occurrence inventory stays bounded across operation cycles', async () => {
+  const f = await fixture()
+  let inventory: Set<unknown> | undefined
+  const add = Set.prototype.add
+  vi.spyOn(Set.prototype, 'add').mockImplementation(function (this: Set<unknown>, value: unknown) {
+    if (typeof value === 'string' && value.startsWith(`["${f.topicID}",`)) inventory = this
+    return add.call(this, value)
+  })
+  vi.spyOn(f.view, 'stage').mockResolvedValue('staged')
+  vi.spyOn(traversalModule, 'runDrainAttempt').mockImplementation(async (params) => {
+    const occurrence = {
+      topicID: f.topicID,
+      position: params.obligation.transition,
+      bytes: new Uint8Array([1]),
+      epoch: 1,
+    }
+    await params.stage(occurrence)
+    return { kind: 'settled', prefixUnknown: false, frontier: occurrence.position }
+  })
+  for (let i = 0; i < 12; i++) {
+    const report = { ...f.report, transition: `cycle-${i}` }
+    const handle = f.coordinator.selectCandidate('control', report)
+    f.coordinator.yielded(handle)
+    const operation = f.capturedOperations.find((op) => op.handle === handle)
+    await vi.waitFor(() => expect(operation?.phase()).toBe('covered'))
+    f.coordinator.retire(handle, 'adopted')
+    expect(inventory, 'staging exercises the settled cache').toBeDefined()
+    expect(inventory?.size, 'settled ids leave with their last live obligation').toBe(0)
+  }
+})
+
+test('host skip reaches an unresolved admitted candidate before its first yield', async () => {
+  const f = await fixture({ select: false })
+  expect(f.context.admit(f.report)).toBeNull()
+  await skip(f.member.peer, { unknownExtent: true })
+  expect(await f.store.exemptions(f.key)).toMatchObject([
+    { transition: f.report.transition, cause: 'skip' },
+  ])
+  expect(f.member.peer.appDrain()).toBeNull()
 })
