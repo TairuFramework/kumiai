@@ -123,8 +123,7 @@ describe('the rotation puts the group on a topic only the post-removal epoch sec
     await alice.peer
       .protocol('room')
       .dispatch('room/posted', { data: { said: 'while carol is here' } })
-    await flush()
-    expect(carolSaw).toEqual([{ said: 'while carol is here' }])
+    await vi.waitFor(() => expect(carolSaw).toEqual([{ said: 'while carol is here' }]))
 
     // What Carol keeps, and keeps forever: the epoch-independent recovery secret, the per-epoch
     // secret of the last epoch her handle holds, and the topic she was on.
@@ -145,17 +144,17 @@ describe('the rotation puts the group on a topic only the post-removal epoch sec
       epoch: 1,
       removes: ['carol'],
     })
-    await flush()
-
-    expect(alice.mls.leaves()).not.toContain('carol')
-    expect(bob.mls.leaves()).not.toContain('carol')
-    expect(alice.peer.anchorEpoch()).toBe(2)
-    expect(bob.peer.anchorEpoch()).toBe(2)
-    // Carol's handle never advanced: the commit that removes a member excludes it from its own
-    // path, so there is nothing in it for her to derive epoch 2 from. She is left at 1, holding
-    // her stale view of a group that has moved.
-    expect((await carol.mls.readEvidence()).terminal).toBe(true)
-    expect((await carol.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
+    await vi.waitFor(async () => {
+      expect(alice.mls.leaves()).not.toContain('carol')
+      expect(bob.mls.leaves()).not.toContain('carol')
+      expect(alice.peer.anchorEpoch()).toBe(2)
+      expect(bob.peer.anchorEpoch()).toBe(2)
+      // Carol's handle never advanced: the commit that removes a member excludes it from its own
+      // path, so there is nothing in it for her to derive epoch 2 from. She is left at 1, holding
+      // her stale view of a group that has moved.
+      expect((await carol.mls.readEvidence()).terminal).toBe(true)
+      expect((await carol.control.load()).applied).toMatchObject([{ epoch: 1, removed: true }])
+    })
     expect(carol.mls.epoch()).toBe(1)
     expect(carol.peer.anchorEpoch()).toBe(1)
 
@@ -179,8 +178,10 @@ describe('the rotation puts the group on a topic only the post-removal epoch sec
     await flush()
 
     // The two remaining members go on hearing each other, in plaintext, across the rotation.
-    expect(bobSaw).toEqual([{ said: 'while carol is here' }, { said: 'after the eviction' }])
-    expect(aliceSaw).toEqual([{ said: 'and again' }])
+    await vi.waitFor(() => {
+      expect(bobSaw).toEqual([{ said: 'while carol is here' }, { said: 'after the eviction' }])
+      expect(aliceSaw).toEqual([{ said: 'and again' }])
+    })
     // Carol heard neither. Her handlers are the same ones that took the first event.
     expect(carolSaw).toEqual([{ said: 'while carol is here' }])
 
