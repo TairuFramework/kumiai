@@ -208,7 +208,10 @@ export function createDrainOperation(params: {
     runTurn: async () => {
       if (!eligible()) return
       if (running) return
-      if (!hasRunnableWork()) return
+      if (!hasRunnableWork()) {
+        params.wake()
+        return
+      }
       running = true
       nextRetryAt = null
       attempts++

@@ -163,12 +163,13 @@ test('coalesces retry requests without timers or invoking the supplied runner', 
 })
 
 test('coalesces concurrent turns and preserves an immediate retry requested in flight', async () => {
-  const { operation, run } = fixture()
+  const { operation, run, wake } = fixture()
   const gate = defer<void>()
   run.mockImplementationOnce(() => gate.promise)
   const turn = operation.runTurn()
   expect(operation.execution()).toMatchObject({ running: true, attempts: 1 })
   await operation.runTurn()
+  expect(wake).not.toHaveBeenCalled()
   operation.retryNow()
   expect(operation.execution().rerun).toBe(true)
   gate.resolve()
@@ -380,3 +381,41 @@ test('successful coverage stops retries without growing backoff', async () => {
   expect(operation.execution()).toMatchObject({ attempts: 1, backoffMs: 100, nextRetryAt: null })
   expect(wake).not.toHaveBeenCalled()
 })
+
+test('an early retry wake schedules a later turn on the same operation', async () => {
+  const { operation, run, wake, at } = fixture()
+  const callbacks: Array<() => Promise<void>> = []
+  wake.mockImplementation(() => callbacks.push(() => operation.runTurn()))
+  run
+    .mockImplementationOnce(async () => {})
+    .mockImplementationOnce(async () => {
+      operation.transition('covered')
+    })
+  await operation.runTurn()
+  const scheduled = operation.execution()
+  at(1_099)
+  await callbacks.shift()?.()
+  expect(operation.execution()).toEqual(scheduled)
+  expect(run).toHaveBeenCalledExactlyOnceWith(operation.handle)
+  expect(callbacks, 'early wake must leave a later turn scheduled').toHaveLength(1)
+  at(1_100)
+  await callbacks.shift()?.()
+  expect(run).toHaveBeenNthCalledWith(2, operation.handle)
+  expect(operation.phase()).toBe('covered')
+  expect(callbacks).toHaveLength(0)
+})
+
+test.each(['covered', 'exempted', 'adopted', 'superseded', 'failed', 'closed'] as const)(
+  'an early wake cannot rearm a %s operation',
+  async (phase) => {
+    const { operation, run, wake, at } = fixture()
+    await operation.runTurn()
+    operation.transition(phase)
+    wake.mockClear()
+    at(1_099)
+    await operation.runTurn()
+    expect(wake).not.toHaveBeenCalled()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(operation.execution().nextRetryAt).toBeNull()
+  },
+)

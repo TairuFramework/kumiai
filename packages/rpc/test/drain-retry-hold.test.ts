@@ -29,8 +29,9 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-async function fixture() {
+async function fixture(clock?: () => number) {
   vi.useFakeTimers()
+  const now = clock ?? Date.now
   const key = { groupID: 'retry-hold', incarnation: 1 }
   const report: EvictionReport = {
     key,
@@ -75,7 +76,7 @@ async function fixture() {
   const worker = createCheckpointWorker({
     key,
     recoverySecret: new Uint8Array(32),
-    now: Date.now,
+    now,
     random: () => 0,
     networkAllowed: () => true,
     mux: {
@@ -115,7 +116,7 @@ async function fixture() {
   const coordinator = createDrainCoordinator({
     key,
     mux,
-    now: Date.now,
+    now,
     initialised: Promise.resolve(),
     relevantProtocols,
     durableClock: { current: () => version },
@@ -301,8 +302,8 @@ test.each(['observation', 'retained-ingress', 'occurrence'] as const)(
   },
 )
 
-async function peerFixture() {
-  const f = await fixture()
+async function peerFixture(now?: () => number) {
+  const f = await fixture(now)
   const capture = vi
     .spyOn(coordinatorModule, 'createDrainCoordinator')
     .mockReturnValue(f.coordinator)
@@ -1147,3 +1148,63 @@ test('captureAbandon stays inert after lifecycle disposal with a live coordinato
   ).not.toHaveBeenCalled()
   expect(f.coordinator.handles()).toEqual(before)
 })
+
+test('peer retry settles after its coordinator timer fires one millisecond early', async () => {
+  let now = 1_000
+  const f = await peerFixture(() => now)
+  f.lifecycle.retry(f.report, new Error('Retry preparation'))
+  const handle = f.coordinator.findOperation(f.report)
+  const settled = vi.fn()
+  cleanups.push(f.coordinator.onSettled(settled))
+  await vi.advanceTimersByTimeAsync(0)
+  const before = f.peer.appDrain()
+  expect(before).toMatchObject({ nextRetryAt: 1_100 })
+  now = 1_099
+  await vi.advanceTimersByTimeAsync(100)
+  expect(f.peer.appDrain()).toEqual(before)
+  expect(settled).not.toHaveBeenCalled()
+  expect(f.coordinator.findOperation(f.report)).toBe(handle)
+  now = 1_100
+  await vi.advanceTimersByTimeAsync(1)
+  expect(settled, 'early wake must rearm and settle without ingress').toHaveBeenCalledTimes(1)
+  expect(f.peer.appDrain()).toBeNull()
+  expect(f.coordinator.findOperation(f.report)).toBe(handle)
+})
+
+test.each(['cancel', 'dispose', 'replace', 'recreate'] as const)(
+  'an early retry wake cannot revive its operation after %s',
+  async (exit) => {
+    const create = operationModule.createDrainOperation
+    const runs = vi.fn()
+    vi.spyOn(operationModule, 'createDrainOperation').mockImplementation((params) =>
+      create({
+        ...params,
+        run: async (handle) => {
+          runs(handle)
+          await params.run(handle)
+        },
+      }),
+    )
+    let now = 1_000
+    const f = await peerFixture(() => now)
+    await vi.advanceTimersByTimeAsync(0)
+    const handle = f.coordinator.operation(f.report)
+    expect(runs).toHaveBeenCalledExactlyOnceWith(handle)
+    now = 1_099
+    await vi.advanceTimersByTimeAsync(100)
+    expect(runs).toHaveBeenCalledTimes(1)
+    if (exit === 'dispose') f.coordinator.dispose()
+    else if (exit === 'cancel') f.coordinator.cancel(handle)
+    else {
+      f.coordinator.selectCandidate('source', { ...f.report, transition: 'replacement' })
+      if (exit === 'recreate') {
+        const next = f.coordinator.selectCandidate('source', f.report)
+        expect(next.generation).not.toBe(handle.generation)
+      }
+    }
+    now = 2_000
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(runs.mock.calls.filter(([candidate]) => candidate === handle)).toHaveLength(1)
+    expect(f.coordinator.handles()).not.toContain(handle)
+  },
+)
