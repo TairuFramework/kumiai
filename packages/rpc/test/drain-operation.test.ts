@@ -398,6 +398,7 @@ test('an early retry wake schedules a later turn on the same operation', async (
   expect(operation.execution()).toEqual(scheduled)
   expect(run).toHaveBeenCalledExactlyOnceWith(operation.handle)
   expect(callbacks, 'early wake must leave a later turn scheduled').toHaveLength(1)
+  expect(wake, 'one early turn republishes exactly one wake').toHaveBeenCalledTimes(2)
   at(1_100)
   await callbacks.shift()?.()
   expect(run).toHaveBeenNthCalledWith(2, operation.handle)

@@ -13,6 +13,7 @@ import type { PendingAppFrame } from '../src/crypto.js'
 import * as coordinatorModule from '../src/drain-coordinator.js'
 import { createDrainCoordinator } from '../src/drain-coordinator.js'
 import { type Obligation, obligationKey } from '../src/drain-obligations.js'
+import * as operationModule from '../src/drain-operation.js'
 import { createDrainReservation } from '../src/drain-reservation.js'
 import * as traversalModule from '../src/drain-traversal.js'
 import { runDrainAttempt } from '../src/drain-traversal.js'
@@ -1913,14 +1914,19 @@ test('blind I2: capacity-paused drain stages retained bytes after storage recove
   expect(staged).toHaveBeenCalled()
   expect(f.holder.budget.available()).toBe(true)
   expect(f.holder.entries()).toHaveLength(0)
+  expect(f.holder.budget.bytes(), 'retained bytes and request debt are both released').toBe(0)
+  const fresh = f.admit()
+  expect(fresh).not.toBeNull()
+  if (fresh !== null) expect(f.context.validate(fresh, f.fenceContext)).toBe(true)
   expect(f.context.validate(old, f.fenceContext)).toBe(false)
 })
 
-test.each(['budget', 'null-epoch'] as const)(
-  'r1 frontier: repeated %s health changes keep multi-page traversal bounded',
+test.each(['budget', 'null-epoch', 'future-epoch'] as const)(
+  'r1 frontier: repeated %s interruptions keep multi-page traversal bounded',
   async (mode) => {
     const f = await coordinatorFixture()
     for (let n = 0; n < 630; n++) await f.append(1, f.topicID, 'alice', `frame ${n}`)
+    const future = mode === 'future-epoch' ? await f.append(2, f.topicID) : undefined
     const fetch = vi.spyOn(f.hub, 'fetchTopic')
     const attempt = traversalModule.runDrainAttempt
     let changes = 0
@@ -1939,7 +1945,7 @@ test.each(['budget', 'null-epoch'] as const)(
             f.holder.add({
               topicID: f.topicID,
               logPosition: `junk-${change}`,
-              bytes: new Uint8Array([1, change]),
+              bytes: future?.payload ?? new Uint8Array([1, change]),
             })
           }
         }, 0)
@@ -1986,4 +1992,92 @@ test('r1 minor 1: a later topic health change refreshes earlier head coverage on
   expect(f.admit()).not.toBeNull()
   expect(calls.mock.calls.filter(([params]) => params.topicID === f.topicID)).toHaveLength(2)
   expect(calls.mock.calls.filter(([params]) => params.topicID === 'second-topic')).toHaveLength(1)
+})
+
+test('mid-source health change invalidates control proof but preserves both frontiers and the new source proof', async () => {
+  const operations = vi.spyOn(operationModule, 'createDrainOperation')
+  const f = await coordinatorFixture()
+  await f.append()
+  await f.settle()
+  const a = f.coordinator.operation(f.report)
+  const operationA = operations.mock.results.find(({ value }) => value.handle === a)
+    ?.value as operationModule.DrainOperation
+  const itemA = [...operationA.progress.values()][0]
+  if (itemA === undefined) throw new Error('Missing control proof')
+  const frontier = itemA.frontier
+  expect(itemA.proof.complete).toBe(true)
+  const reportB = { ...f.report, transition: 'health-source-B' }
+  const b = f.coordinator.selectCandidate('source', reportB)
+  const fetch = f.hub.fetchTopic.bind(f.hub)
+  vi.spyOn(f.hub, 'fetchTopic').mockImplementation(async (params) => {
+    const result = await fetch(params)
+    f.holder.budget.charge(17 * 1024 * 1024)
+    f.holder.budget.release(17 * 1024 * 1024)
+    return result
+  })
+  f.coordinator.yielded(b)
+  await vi.waitFor(() =>
+    expect(operations.mock.results.find(({ value }) => value.handle === b)?.value.phase()).toBe(
+      'covered',
+    ),
+  )
+  const operationB = operations.mock.results.find(({ value }) => value.handle === b)
+    ?.value as operationModule.DrainOperation
+  expect(itemA.frontier, 'health does not erase the control frontier').toBe(frontier)
+  expect(itemA.proof.complete, 'earlier control proof is invalidated').toBe(false)
+  expect(itemA.proof.targetHead).toBeNull()
+  expect([...operationB.progress.values()][0]).toMatchObject({
+    frontier,
+    proof: { complete: true, targetHead: frontier },
+  })
+})
+
+test('a health refresh by control A fences the proof generation awaited by source B', async () => {
+  const operations = vi.spyOn(operationModule, 'createDrainOperation')
+  const f = await coordinatorFixture()
+  await f.append()
+  await f.settle()
+  const reportB = { ...f.report, transition: 'awaited-proof-B' }
+  const b = f.coordinator.selectCandidate('source', reportB)
+  const operationB = operations.mock.results.find(({ value }) => value.handle === b)
+    ?.value as operationModule.DrainOperation
+  const entered = defer<void>()
+  const release = defer<void>()
+  const fresh = defer<void>()
+  let secondEntered = false
+  const fetch = f.hub.fetchTopic.bind(f.hub)
+  vi.spyOn(f.hub, 'fetchTopic')
+    .mockImplementationOnce(async (params) => {
+      const page = await fetch(params)
+      entered.resolve()
+      await release.promise
+      return page
+    })
+    .mockImplementationOnce(async (params) => {
+      secondEntered = true
+      await fresh.promise
+      return fetch(params)
+    })
+    .mockImplementation(fetch)
+  try {
+    f.coordinator.yielded(b)
+    await entered.promise
+    const generation = operationB.proofGeneration()
+    f.holder.budget.charge(17 * 1024 * 1024)
+    f.holder.budget.release(17 * 1024 * 1024)
+    expect(f.context.admit(f.report)).toBeNull()
+    expect(operationB.proofGeneration()).toBeGreaterThan(generation)
+    release.resolve()
+    await vi.waitFor(() => expect(operationB.phase() === 'covered' || secondEntered).toBe(true))
+    expect(
+      [...operationB.progress.values()][0]?.proof.complete,
+      'the old awaited page cannot complete a newer proof generation',
+    ).toBe(false)
+    expect([...operationB.progress.values()][0]?.proof.targetHead).toBeNull()
+    fresh.resolve()
+    await vi.waitFor(() => expect(f.coordinator.contextFor(b).admit(reportB)).not.toBeNull())
+  } finally {
+    release.resolve()
+    fresh.resolve()
+  }
 })

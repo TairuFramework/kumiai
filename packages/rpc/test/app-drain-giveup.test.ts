@@ -1068,72 +1068,90 @@ test('repeated no-obligation drops leave no exemption rows or synthetic transiti
   }
 })
 
-test('blind I1: partial unknown skip stops when T2 supersedes T1 between writes', async () => {
-  const f = await fixture()
-  vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
-    ['second', 'third'].map((topicID) => ({
-      protocol: 'chat',
-      topicID,
-      position: '001',
-      bytes: new Uint8Array([1]),
-      segment: null,
-    })),
-  )
-  f.context.admit(f.report)
-  const entered = defer<void>()
-  const release = defer<void>()
-  releases.push(() => release.resolve())
-  const read = f.crypto.pending.exemptions.bind(f.crypto.pending)
-  let writes = 0
-  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
-  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
-    const result = await abandon(input)
-    writes++
-    return result
-  })
-  vi.spyOn(f.crypto.pending, 'exemptions').mockImplementation(async (key) => {
-    if (writes === 1) {
-      entered.resolve()
-      await release.promise
-    }
-    return read(key)
-  })
-  const outcome = f.coordinator
-    .giveUp('skip', {
-      topics: [f.topicID, 'second'],
-      unknownExtent: true,
+test.each(['control', 'source'] as const)(
+  'partial unknown skip stops at actual %s-slot replacement between writes',
+  async (slot) => {
+    const f = await fixture()
+    vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
+      ['second', 'third'].map((topicID) => ({
+        protocol: 'chat',
+        topicID,
+        position: '001',
+        bytes: new Uint8Array([1]),
+        segment: null,
+      })),
+    )
+    f.context.admit(f.report)
+    const source = slot === 'source' ? f.member.peer.drainSource(f.report) : undefined
+    const entered = defer<void>()
+    const release = defer<void>()
+    releases.push(() => release.resolve())
+    const read = f.crypto.pending.exemptions.bind(f.crypto.pending)
+    let writes = 0
+    const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+    vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+      const result = await abandon(input)
+      writes++
+      return result
     })
-    .then(
-      () => null,
-      (error: unknown) => error,
-    )
-  await entered.promise
-  const queued = f.coordinator
-    .giveUp('skip', { topics: [f.topicID, 'second'], unknownExtent: true })
-    .then(
-      () => null,
-      (error: unknown) => error,
-    )
-  const next = { ...f.report, transition: 'T2', evicted: [1, 2] }
-  f.context.admit(next)
-  f.coordinator.yielded(f.coordinator.selectCandidate('control', next))
-  release.resolve()
-  const error = await outcome
-  expect(await queued).toMatchObject({ name: 'AppDrainSupersededError' })
-  const rows = await f.store.exemptions(f.key)
-  expect(
-    rows.some((row) => row.transition === 'T2'),
-    'no decision ever names T2',
-  ).toBe(false)
-  expect(rows).toHaveLength(1)
-  const firstRow = rows[0]
-  if (firstRow === undefined) throw new Error('Missing committed T1 decision')
-  expect(await notices(f.member.peer), 'the first committed T1 notice remains owed').toEqual([
-    { id: firstRow.id, exemption: firstRow },
-  ])
-  expect(error).toMatchObject({ name: 'AppDrainSupersededError' })
-  expect(f.coordinator.detail()?.transition).toBe('T2')
-})
+    vi.spyOn(f.crypto.pending, 'exemptions').mockImplementation(async (key) => {
+      if (writes === 1) {
+        entered.resolve()
+        await release.promise
+      }
+      return read(key)
+    })
+    const outcome = f.coordinator
+      .giveUp('skip', {
+        topics: [f.topicID, 'second'],
+        unknownExtent: true,
+      })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+    await entered.promise
+    const queued = f.coordinator
+      .giveUp('skip', { topics: [f.topicID, 'second'], unknownExtent: true })
+      .then(
+        () => null,
+        (error: unknown) => error,
+      )
+    const next = { ...f.report, transition: 'T2', evicted: [1, 2] }
+    const replacement = slot === 'source' ? f.member.peer.drainSource(next) : undefined
+    if (slot === 'control') {
+      f.context.admit(next)
+      f.coordinator.yielded(f.coordinator.selectCandidate('control', next))
+    }
+    const nextHandle = f.coordinator.operation(next)
+    f.coordinator.retrySubmission(nextHandle, new Error('T2 retry'))
+    release.resolve()
+    const error = await outcome
+    expect(await queued).toMatchObject({ name: 'AppDrainSupersededError' })
+    const rows = await f.store.exemptions(f.key)
+    expect(
+      rows.some((row) => row.transition === 'T2'),
+      'no decision ever names T2',
+    ).toBe(false)
+    expect(rows).toHaveLength(1)
+    const firstRow = rows[0]
+    if (firstRow === undefined) throw new Error('Missing committed T1 decision')
+    expect(await notices(f.member.peer), 'the first committed T1 notice remains owed').toEqual([
+      { id: firstRow.id, exemption: firstRow },
+    ])
+    expect(error).toMatchObject({ name: 'AppDrainSupersededError' })
+    expect(f.coordinator.detail()?.transition).toBe('T2')
+    expect(
+      f.capturedOperations.find((operation) => operation.handle === nextHandle)?.execution()
+        .nextRetryAt,
+    ).toEqual(expect.any(Number))
+    if (source !== undefined)
+      await expect(source).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+    f.coordinator.cancel(nextHandle)
+    if (replacement !== undefined)
+      await expect(replacement).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+  },
+)
 
 test('retry of a failed decision preserves its ID, timestamp and frozen scope', async () => {
   const f = await fixture()
@@ -1546,16 +1564,94 @@ test('drop retry canonicalizes caller property ordering', async () => {
   expect(await f.store.listAppDrainNotices()).toHaveLength(1)
 })
 
-test.each(['adopted', 'obsolete-source', 'replaced', 'cancelled', 'disposed'] as const)(
-  'give-up still refuses a handle retired as %s',
-  async (reason) => {
-    const f = await fixture()
-    const handle = f.coordinator.findOperation(f.report)
-    if (handle === undefined) throw new Error('Missing handle')
-    f.coordinator.retire(handle, reason)
-    expect(() =>
-      f.coordinator.giveUpOperation(handle, [{ kind: 'source', key: f.key }], 'abandon'),
-    ).toThrow('App drain selection was superseded')
-    expect(await f.store.listAppDrainNotices()).toEqual([])
-  },
-)
+test.each([
+  'adopted',
+  'obsolete-source',
+  'replaced',
+  'cancelled',
+  'disposed',
+  'failed-then-adopted',
+  'failed-then-replaced',
+] as const)('give-up still refuses a handle retired as %s', async (reason) => {
+  const f = await fixture()
+  const handle = f.coordinator.findOperation(f.report)
+  if (handle === undefined) throw new Error('Missing handle')
+  if (reason === 'failed-then-adopted' || reason === 'failed-then-replaced') {
+    f.coordinator.cancel(handle, { error: new Error('fatal A') })
+    if (reason === 'failed-then-adopted') {
+      let checked = false
+      f.coordinator.onRetired((retiring, event) => {
+        if (retiring !== handle || event !== 'adopted') return
+        checked = true
+        expect(
+          () => f.coordinator.giveUpOperation(handle, [{ kind: 'source', key: f.key }], 'abandon'),
+          'failed owner refuses recovery as soon as adoption removes its slot',
+        ).toThrow('App drain selection was superseded')
+      })
+      vi.spyOn(f.member.mls, 'readEpoch').mockResolvedValue(10)
+      await f.coordinator.refreshExemptions()
+      expect(checked).toBe(true)
+    } else f.coordinator.selectCandidate('control', { ...f.report, transition: 'replacement-B' })
+  } else f.coordinator.retire(handle, reason)
+  expect(() =>
+    f.coordinator.giveUpOperation(handle, [{ kind: 'source', key: f.key }], 'abandon'),
+  ).toThrow('App drain selection was superseded')
+  expect(await f.store.listAppDrainNotices()).toEqual([])
+})
+
+test('control A finishes its captured partial skip while real source B takes an independent turn', async () => {
+  const f = await fixture()
+  vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
+    ['second', 'third'].map((topicID) => ({
+      protocol: 'chat',
+      topicID,
+      position: '001',
+      bytes: new Uint8Array([1]),
+      segment: null,
+    })),
+  )
+  f.context.admit(f.report)
+  const a = f.coordinator.operation(f.report)
+  const entered = defer<void>()
+  const release = defer<void>()
+  releases.push(release.resolve)
+  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+  let writes = 0
+  vi.spyOn(f.crypto.pending, 'abandon').mockImplementation(async (input) => {
+    const result = await abandon(input)
+    if (++writes === 1) {
+      entered.resolve()
+      await release.promise
+    }
+    return result
+  })
+  const givingUp = f.coordinator.giveUp('skip', {
+    topics: [f.topicID, 'second'],
+    unknownExtent: true,
+  })
+  await entered.promise
+  const bReport = { ...f.report, transition: 'competing-source-B' }
+  const draining = f.member.peer.drainSource(bReport)
+  const b = f.coordinator.operation(bReport)
+  await vi.waitFor(() =>
+    expect(
+      f.capturedOperations.find((operation) => operation.handle === b)?.execution().attempts,
+    ).toBeGreaterThan(0),
+  )
+  expect(f.coordinator.candidate('control')).toBe(a)
+  f.coordinator.retrySubmission(b, new Error('B retry'))
+  release.resolve()
+  await givingUp
+  expect((await f.store.exemptions(f.key)).map((row) => row.transition)).toEqual([
+    f.report.transition,
+    f.report.transition,
+  ])
+  expect(await notices(f.member.peer)).toHaveLength(2)
+  expect(f.coordinator.candidate('source')).toBe(b)
+  expect(f.coordinator.detail()).toMatchObject({
+    transition: bReport.transition,
+    nextRetryAt: expect.any(Number),
+  })
+  f.coordinator.cancel(b)
+  await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+})

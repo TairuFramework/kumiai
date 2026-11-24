@@ -105,6 +105,10 @@ export type DrainCoordinator = {
 }
 
 type SelectedOperation = {
+  set: ReturnType<typeof createObligationSet>
+  exemptions: Array<AppDrainExemption>
+  exemptionVersion: number
+  exemptionRead: number
   operation: DrainOperation
   leases: OperationLeases
   timer?: ScheduledTimeout
@@ -142,36 +146,47 @@ export function createDrainCoordinator(params: {
     softBudget: APP_DRAIN_SOFT_BUDGET_BYTES,
     frameBytes: APP_DRAIN_FRAME_BYTES,
   })
+  const closeReservation = () => {
+    if (
+      ![...operations.values()].some(
+        ({ operation }) =>
+          !retired.has(operation.handle) &&
+          (operation.phase() === 'collecting' || operation.phase() === 'retryingSubmission'),
+      )
+    )
+      reservation.close()
+  }
   const identifyFrame = holder.budget.identifyFrame
-  let set = createObligationSet(identifyFrame)
-  let owner: SelectedOperation | undefined
+  let focused: SelectedOperation | undefined
   let generation = 0
   const operations = new Map<DrainOperationHandle, SelectedOperation>()
   const candidates = new Map<DrainCandidateSlot, DrainOperationHandle>()
   const retireListeners = new Set<(handle: DrainOperationHandle, reason: DrainRetirement) => void>()
+  const activated = new WeakSet<DrainOperationHandle>()
   const retired = new WeakSet<DrainOperationHandle>()
   const closing = new WeakSet<DrainOperationHandle>()
   const tokenCounts = new WeakMap<DrainOperationHandle, number>()
   const contexts = new WeakMap<DrainOperationHandle, AdmissionContext>()
-  const selected = {
-    get report() {
-      return owner?.operation.report
-    },
-  }
   const emptyProgress = new Map<string, DrainProgress>()
-  const progress = () => owner?.operation.progress ?? emptyProgress
-  const waiting = () =>
-    owner?.operation.phase() === 'collecting' || owner?.operation.phase() === 'retryingSubmission'
-  const stalled = () => owner?.operation.phase() === 'failed'
-  const running = () => owner?.operation.execution().running ?? false
-  const backoff = () => owner?.operation.execution().backoffMs ?? 100
+  const progress = (captured: SelectedOperation | undefined) =>
+    captured?.operation.progress ?? emptyProgress
+  const waiting = (captured: SelectedOperation | undefined) =>
+    captured?.operation.phase() === 'collecting' ||
+    captured?.operation.phase() === 'retryingSubmission'
+  const stalled = (captured: SelectedOperation | undefined) =>
+    captured?.operation.phase() === 'failed'
+  const running = (captured: SelectedOperation | undefined) =>
+    captured?.operation.execution().running ?? false
+  const backoff = (captured: SelectedOperation | undefined) =>
+    captured?.operation.execution().backoffMs ?? 100
   let disposed = false
   let initialised = false
   let failed = false
+  let exemptionSnapshot: { rows: Array<AppDrainExemption>; version: number } = {
+    rows: [],
+    version: -1,
+  }
   let observerFailures = 0
-  let exemptions: Array<AppDrainExemption> = []
-  let exemptionVersion = -1
-  let exemptionRead = 0
   const tokens = new WeakMap<
     CoverageToken,
     {
@@ -183,15 +198,14 @@ export function createDrainCoordinator(params: {
     }
   >()
   const active = (handle: DrainOperationHandle) =>
-    !disposed && !retired.has(handle) && owner?.operation.handle === handle
-  const setWaiting = (value: boolean) => {
-    const captured = owner
-    if (captured === undefined || stalled()) return
+    !disposed && !retired.has(handle) && activated.has(handle) && operations.has(handle)
+  const setWaiting = (captured: SelectedOperation, value: boolean) => {
+    if (captured === undefined || stalled(captured)) return
     captured.operation.transition(value ? 'collecting' : 'covered')
     if (!value) {
       captured.timer?.cancel()
       captured.timer = undefined
-      captured.leases.coverageReady(backoff())
+      captured.leases.coverageReady(backoff(captured))
     }
   }
   const retire = (
@@ -200,7 +214,11 @@ export function createDrainCoordinator(params: {
     failure?: { error: unknown },
   ) => {
     const captured = operations.get(handle)
-    if (captured === undefined || retired.has(handle)) return
+    if (
+      captured === undefined ||
+      (retired.has(handle) && (why === 'failed' || why === 'cancelled'))
+    )
+      return
     // Source closure cannot revoke a token already owned by a submitted root.
     // Settlement releases that last token and completes retirement.
     if (why === 'cancelled' && closing.has(handle) && (tokenCounts.get(handle) ?? 0) > 0) return
@@ -217,62 +235,65 @@ export function createDrainCoordinator(params: {
       )
     captured.fenceRetry = false
     captured.validationRefused = false
-    for (const [slot, candidate] of candidates) if (candidate === handle) candidates.delete(slot)
-    if (owner === captured) {
-      retainAndRelease()
-    }
+    if (why !== 'failed')
+      for (const [slot, candidate] of candidates) if (candidate === handle) candidates.delete(slot)
+    retainAndRelease(captured)
     for (const listener of [...retireListeners]) listener(handle, why)
-    if (why !== 'failed') operations.delete(handle)
+    if (why !== 'failed' || ![...candidates.values()].includes(handle)) operations.delete(handle)
   }
   const cancel = (handle: DrainOperationHandle, failure?: { error: unknown }) =>
     retire(handle, failure === undefined ? 'cancelled' : 'failed', failure)
   const fenceRefused = (
+    captured: SelectedOperation,
     failureReason: PendingAppDrain['topics'][number]['reason'],
     error: unknown,
     token: CoverageToken | null = null,
   ) => {
-    const captured = owner
-    if (disposed || captured === undefined || stalled()) return false
+    if (disposed || captured === undefined || stalled(captured)) return false
     if (captured.leases.refuse(token) === 'ignored') return false
-    reason(failureReason)
+    reason(captured, failureReason)
     captured.fenceRetry = true
-    setWaiting(true)
+    setWaiting(captured, true)
     captured.lastError = error
     captured.validationRefused = token !== null
     // Host callers may never retry. Coverage still runs and arms the lease backstop.
     void Promise.resolve().then(() => {
       if (
         active(captured.operation.handle) &&
-        waiting() &&
-        !running() &&
+        waiting(captured) &&
+        !running(captured) &&
         captured.timer === undefined
       )
-        void run()
+        void run(captured)
     })
     return false
   }
   const clock = params.durableClock
   const sameKey = (left: EvictionReport['key'], right: EvictionReport['key']) =>
     left.groupID === right.groupID && left.incarnation === right.incarnation
-  const matchingExemptions = () =>
-    selected.report === undefined
+  const matchingExemptions = (captured: SelectedOperation) =>
+    captured.operation.report === undefined
       ? []
-      : exemptions.filter(
+      : captured.exemptions.filter(
           (row) =>
-            row.transition === selected.report?.transition && sameKey(row.key, selected.report.key),
+            row.transition === captured.operation.report?.transition &&
+            sameKey(row.key, captured.operation.report.key),
         )
-  const unbounded = (topicID: string) =>
-    matchingExemptions().some(
+  const unbounded = (captured: SelectedOperation, topicID: string) =>
+    matchingExemptions(captured).some(
       ({ scope }) =>
         (scope.kind === 'source' &&
-          selected.report !== undefined &&
-          sameKey(scope.key, selected.report.key)) ||
+          captured.operation.report !== undefined &&
+          sameKey(scope.key, captured.operation.report.key)) ||
         (scope.kind === 'unbounded' && scope.topicID === topicID),
     )
-  const exemptOccurrence = (entry: Occurrence) =>
-    matchingExemptions().some(({ scope }) => {
+  const exemptOccurrence = (captured: SelectedOperation, entry: Occurrence) =>
+    matchingExemptions(captured).some(({ scope }) => {
       if (scope.kind === 'source')
-        return selected.report !== undefined && sameKey(scope.key, selected.report.key)
+        return (
+          captured.operation.report !== undefined &&
+          sameKey(scope.key, captured.operation.report.key)
+        )
       if (scope.kind === 'unbounded') return scope.topicID === entry.topicID
       if (scope.kind === 'occurrence')
         return (
@@ -288,20 +309,22 @@ export function createDrainCoordinator(params: {
           compareLogPositions(entry.position, topic.targetHead) <= 0,
       )
     })
-  const unknownExemption = () =>
-    matchingExemptions().some(
+  const unknownExemption = (captured: SelectedOperation) =>
+    matchingExemptions(captured).some(
       ({ scope }) =>
         scope.kind === 'source' &&
-        selected.report !== undefined &&
-        sameKey(scope.key, selected.report.key),
+        captured.operation.report !== undefined &&
+        sameKey(scope.key, captured.operation.report.key),
     ) ||
-    (set.open().length > 0 && set.open().every((obligation) => unbounded(obligation.topicID)))
-  const refreshExemptions = async () => {
-    const report = selected.report
+    (captured.set.open().length > 0 &&
+      captured.set.open().every((obligation) => unbounded(captured, obligation.topicID)))
+  const refreshExemptions = async (captured = focused) => {
+    if (captured === undefined) return
+    const report = captured.operation.report
     if (report === undefined || crypto.pending === undefined) return
     if (await params.isAdopted?.(report)) {
-      if (selected.report !== report) return
-      const handle = owner?.operation.handle
+      if (!operations.has(captured.operation.handle)) return
+      const handle = captured.operation.handle
       if (handle !== undefined) retire(handle, 'adopted')
       for (const [other, captured] of operations) {
         const prior = captured.operation.report
@@ -314,20 +337,26 @@ export function createDrainCoordinator(params: {
         )
           retire(other, 'obsolete-source')
       }
-      set = createObligationSet(identifyFrame)
-      settled.clear()
-      owner = undefined
-      exemptions = []
-      exemptionVersion = -1
+      captured.set = createObligationSet(identifyFrame)
+      if (focused === captured) focused = undefined
+      exemptionSnapshot = { rows: [], version: -1 }
+      captured.exemptions = []
+      captured.exemptionVersion = -1
       for (const listener of [...listeners]) listener()
       return
     }
-    const read = ++exemptionRead
+    const read = ++captured.exemptionRead
     const before = clock?.current() ?? 0
     const rows = await crypto.pending.exemptions(report.key)
-    if (selected.report !== report || read !== exemptionRead) return
-    exemptions = rows
-    exemptionVersion = before === (clock?.current() ?? 0) ? before : -1
+    if (
+      disposed ||
+      (operations.get(captured.operation.handle) !== captured && focused !== captured) ||
+      read !== captured.exemptionRead
+    )
+      return
+    captured.exemptions = rows
+    captured.exemptionVersion = before === (clock?.current() ?? 0) ? before : -1
+    exemptionSnapshot = { rows, version: captured.exemptionVersion }
   }
   const settled = new Set<string>()
   const listeners = new Set<() => void>()
@@ -355,21 +384,28 @@ export function createDrainCoordinator(params: {
   const canStage = () => observing() || (!failed && !holder.budget.available())
   const observationReason = () =>
     holder.budget.available() ? ('observation-lost' as const) : ('fetch-capacity' as const)
-  const refreshCoverageHealth = (coveredItem?: DrainProgress) => {
-    const operation = owner?.operation
-    if (operation === undefined) return
-    const id = [...operation.progress].find(([, item]) => item === coveredItem)?.[0]
-    operation.invalidateProof(health(), id)
+  const refreshCoverageHealth = (captured: SelectedOperation, coveredItem?: DrainProgress) => {
+    for (const other of operations.values()) {
+      if (retired.has(other.operation.handle)) continue
+      const id =
+        other === captured
+          ? [...other.operation.progress].find(([, item]) => item === coveredItem)?.[0]
+          : undefined
+      other.operation.invalidateProof(health(), id)
+    }
   }
   const idOf = (entry: Occurrence) =>
     canonicalStringify([entry.topicID, entry.position, identifyFrame(entry.topicID, entry.bytes)])
-  const reason = (value: PendingAppDrain['topics'][number]['reason']) => {
-    for (const item of progress().values()) item.reason = value
+  const reason = (
+    captured: SelectedOperation,
+    value: PendingAppDrain['topics'][number]['reason'],
+  ) => {
+    for (const item of progress(captured).values()) item.reason = value
   }
-  const observeOccurrence = (entry: Omit<Occurrence, 'epoch'>) => {
+  const observeFor = (captured: SelectedOperation, entry: Omit<Occurrence, 'epoch'>) => {
     const { topicID, position, bytes } = entry
     if (!disposed && view.authority() === 'closed') return
-    const obligations = set.open().filter((entry) => entry.topicID === topicID)
+    const obligations = captured.set.open().filter((entry) => entry.topicID === topicID)
     if (obligations.length === 0) return
     const occurrence: Occurrence = {
       topicID: topicID,
@@ -378,7 +414,7 @@ export function createDrainCoordinator(params: {
       epoch: null,
     }
     const id = idOf(occurrence)
-    if (settled.has(id) || exemptOccurrence(occurrence)) {
+    if (settled.has(id) || exemptOccurrence(captured, occurrence)) {
       holder.release(topicID, position)
       return
     }
@@ -394,16 +430,16 @@ export function createDrainCoordinator(params: {
       failed = true
       throw error
     }
-    const version = set.version()
-    set.add(occurrence)
-    if (set.version() === version) return
+    const version = captured.set.version()
+    captured.set.add(occurrence)
+    if (captured.set.version() === version) return
     if (occurrence.epoch === null) observerFailures++
     for (const obligation of obligations) {
       if (occurrence.epoch !== null && !obligation.evicted.includes(occurrence.epoch)) continue
       // Holder ownership can end before staging starts. The obligation keeps its own charge.
       if (!reservation.active()) reservation.open(mux.outstandingAppRequests(), [])
       reservation.state(obligation).retain(occurrence)
-      const item = progress().get(obligationKey(obligation))
+      const item = progress(captured).get(obligationKey(obligation))
       if (item !== undefined) {
         if (item.proof.complete) {
           if (item.proof.exempted) item.frontier = item.proof.targetHead
@@ -413,6 +449,15 @@ export function createDrainCoordinator(params: {
         item.proof.complete = false
         item.reason = 'fence-retry'
       }
+    }
+  }
+  const observeOccurrence = (entry: Omit<Occurrence, 'epoch'>) => {
+    if (disposed) {
+      holder.add({ topicID: entry.topicID, logPosition: entry.position, bytes: entry.bytes })
+      return
+    }
+    for (const captured of operations.values()) {
+      if (!retired.has(captured.operation.handle)) observeFor(captured, entry)
     }
   }
   const observe = (message: StoredMessage, via: 'push' | 'fetch') => {
@@ -442,12 +487,13 @@ export function createDrainCoordinator(params: {
   }
   const stopObserving = mux.observeIngress(observe)
   const subscription = holder.subscribe(inherited)
-  const resnapshot = () => {
-    if (selected.report === undefined) return
+  const resnapshot = (captured: SelectedOperation | undefined) => {
+    if (captured === undefined) return
+    if (captured.operation.report === undefined) return
     const heldFrames = lane.heldFrames()
-    set.seed({
+    captured.set.seed({
       obligations: enumerateObligations({
-        report: selected.report,
+        report: captured.operation.report,
         relevantProtocols: params.relevantProtocols,
         segments: view.segments(),
         heldFrames,
@@ -457,14 +503,14 @@ export function createDrainCoordinator(params: {
       unmatchedPending: [],
       frameEpoch: observedEpoch,
     })
-    for (const obligation of set.open()) {
+    for (const obligation of captured.set.open()) {
       const key = obligationKey(obligation)
-      if (!progress().has(key))
-        progress().set(key, {
+      if (!progress(captured).has(key))
+        progress(captured).set(key, {
           prefixUnknown: false,
           frontier: null,
           proof: {
-            generation: owner?.operation.proofGeneration() ?? 0,
+            generation: captured?.operation.proofGeneration() ?? 0,
             health: health(),
             complete: false,
             exempted: false,
@@ -491,21 +537,16 @@ export function createDrainCoordinator(params: {
       }
     }
   }
-  const release = () => {
-    for (const obligation of set.open()) reservation.releaseObligation(obligation)
-    reservation.close()
+  const release = (captured: SelectedOperation) => {
+    if (captured === undefined) return
+    for (const obligation of captured.set.open()) reservation.releaseObligation(obligation)
+    closeReservation()
   }
-  const retainAndRelease = (key?: string) => {
-    if (key !== undefined) {
-      const state = holder.budget.obligations().find((entry) => entry.key === key)?.state
-      for (const entry of state?.retained() ?? []) holder.add(entry)
-      holder.budget.releaseObligation(key)
-      return
-    }
-    for (const obligation of set.open())
+  const retainAndRelease = (captured: SelectedOperation) => {
+    for (const obligation of captured.set.open())
       for (const entry of reservation.state(obligation).retained())
         holder.add({ topicID: entry.topicID, logPosition: entry.position, bytes: entry.bytes })
-    release()
+    release(captured)
   }
   const findOperation = (report: EvictionReport) =>
     [...operations.values()].find(({ operation }) => {
@@ -563,6 +604,10 @@ export function createDrainCoordinator(params: {
     })
     operations.set(operation.handle, {
       operation,
+      set: createObligationSet(identifyFrame),
+      exemptions: exemptionSnapshot.rows,
+      exemptionVersion: exemptionSnapshot.version,
+      exemptionRead: 0,
       leases,
       fenceRetry: false,
       validationRefused: false,
@@ -572,23 +617,17 @@ export function createDrainCoordinator(params: {
   }
   const focus = (handle: DrainOperationHandle) => {
     const captured = operations.get(handle)
-    if (disposed || captured === undefined || retired.has(handle) || owner === captured) return
-    const prior = owner?.operation.report
-    const sameSourceSelection =
-      prior !== undefined &&
-      sameKey(prior.key, captured.operation.report.key) &&
-      prior.lifecycleGeneration === captured.operation.report.lifecycleGeneration &&
-      prior.transition === captured.operation.report.transition
-    retainAndRelease()
-    owner = captured
-    set = createObligationSet(identifyFrame)
-    settled.clear()
-    if (!sameSourceSelection) {
-      exemptions = []
-      exemptionVersion = -1
-    }
-    resnapshot()
+    if (
+      disposed ||
+      captured === undefined ||
+      (retired.has(handle) && captured.operation.phase() !== 'failed') ||
+      focused === captured
+    )
+      return
+    focused = captured
+    resnapshot(captured)
   }
+
   const selectCandidate = (slot: DrainCandidateSlot, report: EvictionReport) => {
     const handle = operationFor(report)
     if (disposed || retired.has(handle)) return handle
@@ -604,32 +643,36 @@ export function createDrainCoordinator(params: {
     }
     const previous = candidates.get(slot)
     if (previous !== undefined && previous !== handle) retire(previous, 'replaced')
-    // Compatibility through Task 10: only one selected operation may run.
-    if (owner !== undefined && owner.operation.handle !== handle) {
-      retire(owner.operation.handle, 'replaced')
-      operations.delete(owner.operation.handle)
-    }
     candidates.set(slot, handle)
+    activated.add(handle)
+    // Orphaned reservations may predate this coordinator. Keep every live operation's debt.
     for (const { key } of holder.budget.obligations()) {
-      const [groupID, incarnation, generation, transition] = JSON.parse(key) as [
+      const [groupID, incarnation, lifecycleGeneration, transition] = JSON.parse(key) as [
         string,
         number,
         number,
         string,
       ]
+      if (groupID !== report.key.groupID || incarnation !== report.key.incarnation) continue
       if (
-        groupID !== report.key.groupID ||
-        incarnation !== report.key.incarnation ||
-        (generation === report.lifecycleGeneration && transition === report.transition)
+        [...operations.values()].some(
+          ({ operation }) =>
+            operation.report.key.groupID === groupID &&
+            operation.report.key.incarnation === incarnation &&
+            operation.report.lifecycleGeneration === lifecycleGeneration &&
+            operation.report.transition === transition,
+        )
       )
         continue
-      // Supersession retires accounting ownership, never the only copy of received bytes.
-      retainAndRelease(key)
+      const state = holder.budget.obligations().find((entry) => entry.key === key)?.state
+      for (const entry of state?.retained() ?? []) holder.add(entry)
+      holder.budget.releaseObligation(key)
     }
     focus(handle)
     return handle
   }
-  const applyExemptions = () => {
+  const applyExemptions = (captured: SelectedOperation | undefined) => {
+    if (captured === undefined) return
     // Failed observers may leave bytes in the holder without an indexed occurrence.
     for (const entry of holder.entries()) {
       const occurrence = {
@@ -638,23 +681,22 @@ export function createDrainCoordinator(params: {
         bytes: entry.bytes,
         epoch: null,
       }
-      if (exemptOccurrence(occurrence)) holder.release(entry.topicID, entry.logPosition)
+      if (exemptOccurrence(captured, occurrence)) holder.release(entry.topicID, entry.logPosition)
     }
-    for (const obligation of set.open()) {
+    for (const obligation of captured.set.open()) {
       for (const [id, entry] of obligation.occurrences) {
-        if (!exemptOccurrence(entry)) continue
-        settled.add(idOf(entry))
+        if (!exemptOccurrence(captured, entry)) continue
         obligation.occurrences.delete(id)
         reservation.state(obligation).settle(entry)
         holder.release(entry.topicID, entry.position)
       }
-      const item = progress().get(obligationKey(obligation))
+      const item = progress(captured).get(obligationKey(obligation))
       if (item === undefined) continue
       if (item.proof.exempted) {
         item.proof.complete = false
         item.proof.exempted = false
       }
-      const finite = matchingExemptions().some(
+      const finite = matchingExemptions(captured).some(
         ({ scope }) =>
           scope.kind === 'topics' &&
           scope.topics.some(
@@ -667,14 +709,17 @@ export function createDrainCoordinator(params: {
               (topic.after === null || (item.frontier !== null && topic.after <= item.frontier)),
           ),
       )
-      if (unbounded(obligation.topicID) || (finite && obligation.occurrences.size === 0)) {
+      if (
+        unbounded(captured, obligation.topicID) ||
+        (finite && obligation.occurrences.size === 0)
+      ) {
         item.proof.complete = true
         item.proof.exempted = true
         reservation.releaseObligation(obligation)
       }
     }
   }
-  const unreadableExtent = (obligation: ReturnType<typeof set.open>[number]) => {
+  const unreadableExtent = (obligation: ReturnType<SelectedOperation['set']['open']>[number]) => {
     const frozen = params.frozenEpoch?.()
     return (
       frozen !== undefined &&
@@ -684,12 +729,14 @@ export function createDrainCoordinator(params: {
       })
     )
   }
-  const covered = () => [...progress().values()].every((item) => item.proof.complete)
-  const settleExemptions = () => {
-    applyExemptions()
-    if (!covered()) return
-    setWaiting(false)
-    reservation.close()
+  const covered = (captured: SelectedOperation) =>
+    [...progress(captured).values()].every((item) => item.proof.complete)
+  const settleExemptions = (captured: SelectedOperation) => {
+    if (captured === undefined) return
+    applyExemptions(captured)
+    if (!covered(captured)) return
+    setWaiting(captured, false)
+    closeReservation()
     for (const listener of [...listeners]) listener()
   }
   const arm = (captured: SelectedOperation | undefined) => {
@@ -697,8 +744,8 @@ export function createDrainCoordinator(params: {
       captured === undefined ||
       !active(captured.operation.handle) ||
       !initialised ||
-      !waiting() ||
-      running()
+      !waiting(captured) ||
+      running(captured)
     )
       return
     const due = captured.operation.execution().nextRetryAt
@@ -709,29 +756,57 @@ export function createDrainCoordinator(params: {
     onAbort(timer.signal, () => {
       if (!active(captured.operation.handle) || captured.timer !== timer) return
       captured.timer = undefined
-      void run()
+      void run(captured)
     })
   }
-  const schedule = (delay: number) => owner?.operation.requestRetry(delay)
-  const run = async () => {
-    if (disposed || !waiting() || !initialised) return
-    checkAuthority()
-    await owner?.operation.runTurn()
+  const ready: Array<SelectedOperation> = []
+  const queued = new Set<DrainOperationHandle>()
+  let draining = false
+  const run = async (captured = focused) => {
+    if (
+      disposed ||
+      captured === undefined ||
+      !active(captured.operation.handle) ||
+      !waiting(captured) ||
+      !initialised
+    )
+      return
+    if (!queued.has(captured.operation.handle)) {
+      queued.add(captured.operation.handle)
+      ready.push(captured)
+    }
+    if (draining) return
+    draining = true
+    try {
+      while (ready.length > 0 && !disposed) {
+        const next = ready.shift()
+        if (next === undefined) break
+        queued.delete(next.operation.handle)
+        checkAuthority()
+        if (active(next.operation.handle)) await next.operation.runTurn()
+      }
+    } finally {
+      draining = false
+    }
   }
   const execute = async (handle: DrainOperationHandle) => {
-    const captured = owner
+    const captured = operations.get(handle)
     if (captured === undefined || !active(handle)) return
     const revision = captured.operation.traversalRevision()
-    const currentTurn = () => active(handle) && revision === captured.operation.traversalRevision()
+    let proofGeneration = captured.operation.proofGeneration()
+    const currentTurn = () =>
+      active(handle) &&
+      revision === captured.operation.traversalRevision() &&
+      proofGeneration === captured.operation.proofGeneration()
     let madeProgress = false
     try {
       if (view.authority() === 'closed') {
-        release()
-        setWaiting(false)
+        release(captured)
+        setWaiting(captured, false)
         return
       }
       if (view.authority() === 'held') {
-        reason('held')
+        reason(captured, 'held')
         return
       }
       // A fence refusal remains visible for one backoff even with complete frame coverage.
@@ -739,44 +814,51 @@ export function createDrainCoordinator(params: {
         captured.fenceRetry = false
         return
       }
-      resnapshot()
-      refreshCoverageHealth()
-      if (!canStage() && !unknownExemption()) {
-        void refreshExemptions().catch((error: unknown) => {
+      resnapshot(captured)
+      refreshCoverageHealth(captured)
+      proofGeneration = captured.operation.proofGeneration()
+      if (!canStage() && !unknownExemption(captured)) {
+        void refreshExemptions(captured).catch((error: unknown) => {
           captured.lastError = error
         })
-        reason(observationReason())
+        reason(captured, observationReason())
         return
       }
       if (
-        (!covered() || matchingExemptions().length > 0) &&
-        exemptionVersion !== (clock?.current() ?? 0)
+        (!covered(captured) || matchingExemptions(captured).length > 0) &&
+        captured.exemptionVersion !== (clock?.current() ?? 0)
       )
-        await refreshExemptions()
+        await refreshExemptions(captured)
       if (disposed || !currentTurn()) return
-      applyExemptions()
+      applyExemptions(captured)
       if (
-        unknownExemption() ||
-        (matchingExemptions().length > 0 && covered() && view.authority() !== 'unreadable')
+        unknownExemption(captured) ||
+        (matchingExemptions(captured).length > 0 &&
+          covered(captured) &&
+          view.authority() !== 'unreadable')
       ) {
-        settleExemptions()
+        settleExemptions(captured)
         return
       }
       if (!canStage()) {
-        reason(observationReason())
+        reason(captured, observationReason())
         return
       }
       if (!reservation.active()) reservation.open(mux.outstandingAppRequests(), [])
-      for (const obligation of set.open()) {
-        const item = progress().get(obligationKey(obligation))
+      for (const obligation of captured.set.open()) {
+        const item = progress(captured).get(obligationKey(obligation))
         if (item === undefined || item.proof.complete) continue
         if (view.authority() === 'closed') return
         if (view.authority() === 'held') {
-          reason('held')
+          reason(captured, 'held')
           return
         }
         // A null cursor keeps prefix-unknown visible but does not prevent staging known bytes.
-        if (item.frontier === null) item.frontier = await view.frontier(obligation)
+        if (item.frontier === null) {
+          const frontier = await view.frontier(obligation)
+          if (!currentTurn()) return
+          captured.operation.advanceFrontier(obligationKey(obligation), frontier)
+        }
         if (!currentTurn()) return
         reservation.state(obligation).prefixUnknown ||= item.prefixUnknown
         const frontier = item.frontier
@@ -822,6 +904,7 @@ export function createDrainCoordinator(params: {
               throw new Error('Drain source held')
             if (view.authority() === 'unreadable') throw new Error('Drain source unreadable')
             const result = await view.stage(obligation, occurrence)
+            // Submitted staging is group-wide and durable, even after this turn is interrupted.
             if (currentTurn()) madeProgress = true
             settled.add(idOf(occurrence))
             holder.release(occurrence.topicID, occurrence.position)
@@ -830,17 +913,19 @@ export function createDrainCoordinator(params: {
         })
         if (disposed || !currentTurn() || view.authority() === 'closed') return
         if (!observing()) {
-          refreshCoverageHealth()
-          reason(observationReason())
+          refreshCoverageHealth(captured)
+          proofGeneration = captured.operation.proofGeneration()
+          reason(captured, observationReason())
           return
         }
         if (view.authority() === 'held') {
-          reason('held')
+          reason(captured, 'held')
           return
         }
         // Rebuild other obligations' head coverage after a mid-traversal pause.
         // Their already traversed prefixes remain valid.
-        refreshCoverageHealth(item)
+        refreshCoverageHealth(captured, item)
+        proofGeneration = captured.operation.proofGeneration()
         item.prefixUnknown ||= result.prefixUnknown
         if ('frontier' in result) {
           captured.operation.advanceFrontier(obligationKey(obligation), result.frontier)
@@ -857,70 +942,78 @@ export function createDrainCoordinator(params: {
           reservation.releaseObligation(obligation)
         } else item.reason = result.reason === 'busy' ? 'fetch-capacity' : result.reason
       }
-      if (view.authority() === 'unreadable' && set.open().length > 0) {
-        reason('source-unreadable')
+      if (view.authority() === 'unreadable' && captured.set.open().length > 0) {
+        reason(captured, 'source-unreadable')
         return
       }
       if (params.unreadableSource?.()) {
         captured.lastError = new AppDrainSourceUnreadableError()
-        reason('source-unreadable')
+        reason(captured, 'source-unreadable')
         return
       }
-      if (covered()) {
+      if (covered(captured)) {
         captured.fenceRetry = false
         if (madeProgress) captured.operation.retryNow()
-        setWaiting(false)
-        reservation.close()
+        setWaiting(captured, false)
+        closeReservation()
         for (const listener of [...listeners]) listener()
       }
     } catch (error) {
       if (!currentTurn()) return
       captured.lastError = error
-      reason('fetch-failed')
+      reason(captured, 'fetch-failed')
     } finally {
       if (currentTurn()) {
         checkAuthority()
-        const pending = [...progress().values()].filter((item) => !item.proof.complete)
+        const pending = [...progress(captured).values()].filter((item) => !item.proof.complete)
         if (madeProgress && pending.length > 0 && pending.every((item) => item.reason === 'budget'))
           captured.operation.retryNow()
       }
     }
   }
-  const admitSelected = (report: EvictionReport): CoverageToken | null => {
+  const admitSelected = (
+    captured: SelectedOperation,
+    report: EvictionReport,
+  ): CoverageToken | null => {
     if (disposed) return null
-    if (stalled()) return null
-    resnapshot()
-    refreshCoverageHealth()
-    applyExemptions()
-    if (exemptionVersion !== (clock?.current() ?? 0) && matchingExemptions().length > 0) return null
-    const exemption = exemptionVersion === (clock?.current() ?? 0) && unknownExemption()
+    if (stalled(captured)) return null
+    resnapshot(captured)
+    refreshCoverageHealth(captured)
+    applyExemptions(captured)
+    if (
+      captured.exemptionVersion !== (clock?.current() ?? 0) &&
+      matchingExemptions(captured).length > 0
+    )
+      return null
+    const exemption =
+      captured.exemptionVersion === (clock?.current() ?? 0) && unknownExemption(captured)
     if (!exemption && !observing()) {
-      reason(observationReason())
+      reason(captured, observationReason())
       return null
     }
     if (
       !exemption &&
-      (params.unreadableSource?.() || (view.authority() === 'unreadable' && set.open().length > 0))
+      (params.unreadableSource?.() ||
+        (view.authority() === 'unreadable' && captured.set.open().length > 0))
     ) {
-      if (owner !== undefined) owner.lastError = new AppDrainSourceUnreadableError()
-      reason('source-unreadable')
+      if (captured !== undefined) captured.lastError = new AppDrainSourceUnreadableError()
+      reason(captured, 'source-unreadable')
       return null
     }
     if (view.authority() === 'held') {
-      reason('held')
+      reason(captured, 'held')
       return null
     }
-    if (view.authority() === 'closed' || (!exemption && !covered())) return null
+    if (view.authority() === 'closed' || (!exemption && !covered(captured))) return null
     const token: CoverageToken = {
       basis: exemption ? 'exemption' : 'coverage',
       transition: report.transition,
       key: { ...report.key },
       lifecycleGeneration: report.lifecycleGeneration,
-      version: set.version(),
+      version: captured.set.version(),
       observationHealth: health(),
       durable: { writeVersion: clock?.current() ?? 0, retainedIngress: holder.version() },
     }
-    const captured = owner
     if (captured === undefined) return null
     const lease = captured.leases.acquireToken(token)
     captured.validationRefused = lease.refused
@@ -942,7 +1035,8 @@ export function createDrainCoordinator(params: {
       if (disposed) return null
       const handle = selectCandidate('control', report)
       if (!active(handle)) return null
-      return admitSelected(report)
+      const captured = operations.get(handle)
+      return captured === undefined ? null : admitSelected(captured, report)
     },
     advanceExpected: (token, tx) => {
       const state = tokens.get(token)
@@ -980,26 +1074,27 @@ export function createDrainCoordinator(params: {
       if (state !== undefined && !state.settled) {
         state.settled = true
         state.invalid = true
-        if (active(state.handle)) owner?.leases.settleToken(token)
+        if (active(state.handle)) operations.get(state.handle)?.leases.settleToken(token)
         tokenCounts.set(state.handle, Math.max(0, (tokenCounts.get(state.handle) ?? 0) - 1))
         if (closing.has(state.handle)) retire(state.handle, 'cancelled')
       }
     },
     validate: (token: CoverageToken, submit) => {
       const state = tokens.get(token)
+      const captured = state === undefined ? undefined : operations.get(state.handle)
       if (
         state === undefined ||
         !active(state.handle) ||
-        owner === undefined ||
-        owner.leases.tokenState(token) === null
+        captured === undefined ||
+        captured.leases.tokenState(token) === null
       )
         return false
-      const report = owner.operation.report
+      const report = captured.operation.report
       if (
         token.transition !== state.handle.selection.transition ||
         !sameKey(token.key, state.handle.selection.key) ||
         token.lifecycleGeneration !== state.handle.selection.lifecycleGeneration ||
-        state.proofGeneration !== owner.operation.proofGeneration()
+        state.proofGeneration !== captured.operation.proofGeneration()
       )
         return false
       if (
@@ -1008,22 +1103,30 @@ export function createDrainCoordinator(params: {
         (clock !== undefined &&
           token.durable.writeVersion !== submit.startVersion(token.key.groupID))
       )
-        return fenceRefused('fence-retry', new Error('durable-changed'), token)
+        return fenceRefused(captured, 'fence-retry', new Error('durable-changed'), token)
       if (token.basis === 'exemption') {
-        if (exemptionVersion !== (clock?.current() ?? 0) || !unknownExemption()) return false
+        if (captured.exemptionVersion !== (clock?.current() ?? 0) || !unknownExemption(captured))
+          return false
       }
       if (token.basis !== 'exemption' && (!observing() || token.observationHealth !== health())) {
-        return fenceRefused(observationReason(), new Error('App drain observation lost'), token)
+        return fenceRefused(
+          captured,
+          observationReason(),
+          new Error('App drain observation lost'),
+          token,
+        )
       }
       if (token.durable.retainedIngress !== holder.version()) {
         return fenceRefused(
+          captured,
           'fence-retry',
           new Error('App drain fence invalidated by durable ingress change'),
           token,
         )
       }
-      if (token.basis !== 'exemption' && token.version !== set.version()) {
+      if (token.basis !== 'exemption' && token.version !== captured.set.version()) {
         return fenceRefused(
+          captured,
           'fence-retry',
           new Error('App drain fence invalidated by occurrence change'),
           token,
@@ -1053,41 +1156,45 @@ export function createDrainCoordinator(params: {
     const capacityResumed = !wasAvailable && budgetAvailable
     // The mux clears its observation pause in this notification, in either subscriber order.
     void Promise.resolve().then(() => {
-      const observationResumed = capacityResumed && observing()
-      if (
-        disposed ||
-        !waiting() ||
-        !released ||
-        !holder.budget.available() ||
-        (!observationResumed &&
-          ![...progress().values()].some(
-            (item) =>
-              !item.proof.complete &&
-              (item.reason === 'fetch-capacity' ||
-                (item.reason === 'observation-lost' && observing())),
-          ))
-      )
-        return
-      if (running()) {
-        if (observationResumed || requestsSettled) owner?.operation.retryNow()
-        return
+      for (const captured of operations.values()) {
+        const observationResumed = capacityResumed && observing()
+        if (
+          disposed ||
+          !waiting(captured) ||
+          !released ||
+          !holder.budget.available() ||
+          (!observationResumed &&
+            ![...progress(captured).values()].some(
+              (item) =>
+                !item.proof.complete &&
+                (item.reason === 'fetch-capacity' ||
+                  (item.reason === 'observation-lost' && observing())),
+            ))
+        )
+          continue
+        if (running(captured)) {
+          if (observationResumed || requestsSettled) captured.operation.retryNow()
+          continue
+        }
+        captured.operation.retryNow()
       }
-      owner?.operation.retryNow()
     })
   })
   void params.initialised.then(
     () => {
       initialised = true
       for (const entry of subscription.entries) inherited(entry)
-      if (waiting()) void run()
+      for (const captured of operations.values()) if (waiting(captured)) void run(captured)
     },
     () => {},
   )
   const assertHandle = (handle: DrainOperationHandle) => {
     const captured = operations.get(handle)
-    // Failure keeps the owner available for explicit host recovery, but never for retries.
+    // Failure retains its slot owner for explicit host recovery, never for retries.
     const retainedFailure =
-      !disposed && owner === captured && captured?.operation.phase() === 'failed'
+      !disposed &&
+      [...candidates.values()].includes(handle) &&
+      captured?.operation.phase() === 'failed'
     if (captured === undefined || (!active(handle) && !retainedFailure))
       throw new AppDrainSupersededError()
     captured.operation.assertActive(handle)
@@ -1110,7 +1217,7 @@ export function createDrainCoordinator(params: {
     if (exemption.scope.kind !== 'occurrence') captured.operation.interruptTraversal()
     params.onAbandoned?.({ id: exemption.id, exemption })
     assertHandle(handle)
-    await refreshExemptions()
+    await refreshExemptions(captured)
     assertHandle(handle)
   }
   const performGiveUp = async (
@@ -1124,7 +1231,7 @@ export function createDrainCoordinator(params: {
       await writeDecision(captured, decision)
     }
     assertHandle(handle)
-    settleExemptions()
+    settleExemptions(captured)
     // Capture the handle, never the ambient selection, for final cancellation.
     if (cause === 'skip') captured.leases.coverageReady(0)
     else cancel(handle)
@@ -1140,10 +1247,10 @@ export function createDrainCoordinator(params: {
     })
   }
   return {
-    refreshExemptions,
+    refreshExemptions: () => refreshExemptions(),
     giveUpOperation,
     giveUp: (cause, options = {}) => {
-      const handle = owner?.operation.handle
+      const handle = focused?.operation.handle
       const requested = {
         ...options,
         ...(options.topics === undefined ? {} : { topics: [...options.topics] }),
@@ -1156,12 +1263,12 @@ export function createDrainCoordinator(params: {
       const captured = assertHandle(handle)
       return captured.operation.enqueueGiveUp(async () => {
         assertHandle(handle)
-        await refreshExemptions()
+        await refreshExemptions(captured)
         // Adoption settles a selected operation without creating a decision.
         if (captured.operation.phase() === 'adopted') return
         assertHandle(handle)
-        resnapshot()
-        applyExemptions()
+        resnapshot(captured)
+        applyExemptions(captured)
         const key = canonicalStringify([
           'request',
           cause,
@@ -1171,7 +1278,7 @@ export function createDrainCoordinator(params: {
         const decisions = captured.operation.giveUpDecisions(
           key,
           () => {
-            const open = set
+            const open = captured.set
               .open()
               .filter(
                 (obligation) =>
@@ -1181,7 +1288,7 @@ export function createDrainCoordinator(params: {
             if (
               requested.topics?.some(
                 (topic) =>
-                  !set
+                  !captured.set
                     .open()
                     .some(
                       (obligation) =>
@@ -1246,16 +1353,17 @@ export function createDrainCoordinator(params: {
       })
     },
     drop: async (frame) => {
-      const handle = owner?.operation.handle
-      await refreshExemptions()
-      resnapshot()
-      applyExemptions()
-      const obligated = set
+      const captured = focused
+      const handle = captured?.operation.handle
+      await refreshExemptions(captured)
+      resnapshot(captured)
+      applyExemptions(captured)
+      const obligated = captured?.set
         .open()
         .some(
           (obligation) =>
             obligation.topicID === frame.topicID &&
-            !progress().get(obligationKey(obligation))?.proof.complete,
+            !progress(captured).get(obligationKey(obligation))?.proof.complete,
         )
       if (!obligated) {
         if (params.key === undefined || crypto.pending === undefined) return
@@ -1276,7 +1384,8 @@ export function createDrainCoordinator(params: {
         return
       }
       if (handle === undefined) return
-      const captured = assertHandle(handle)
+      assertHandle(handle)
+      if (captured === undefined) return
       await captured.operation.enqueueGiveUp(async () => {
         assertHandle(handle)
         const decisions = captured.operation.giveUpDecisions(
@@ -1286,14 +1395,14 @@ export function createDrainCoordinator(params: {
         )
         for (const decision of decisions) await writeDecision(captured, decision, frame)
         assertHandle(handle)
-        applyExemptions()
+        applyExemptions(captured)
       })
     },
     context: () => context,
     operation: operationFor,
     findOperation,
     reportFor: (handle) => operations.get(handle)?.operation.report,
-    handles: () => [...operations.keys()].filter((handle) => !retired.has(handle)),
+    handles: () => [...operations.keys()],
     selectCandidate,
     candidate: (slot) => candidates.get(slot),
     focus,
@@ -1314,47 +1423,50 @@ export function createDrainCoordinator(params: {
         admit: (report) => {
           if (!active(handle)) return null
           if (operationFor(report) !== handle) throw new AppDrainSupersededError()
-          return admitSelected(report)
+          const captured = operations.get(handle)
+          return captured === undefined ? null : admitSelected(captured, report)
         },
       }
       contexts.set(handle, scoped)
       return scoped
     },
     yielded: (handle) => {
-      if (!active(handle)) return
-      setWaiting(true)
-      if (running()) owner?.operation.requestRetry(0)
-      if (owner?.timer === undefined) void run()
+      const captured = operations.get(handle)
+      if (captured === undefined || !active(handle)) return
+      setWaiting(captured, true)
+      if (running(captured)) captured.operation.requestRetry(0)
+      if (captured.timer === undefined) void run(captured)
     },
     retrySubmission: (handle, error) => {
-      if (!active(handle) || stalled()) return
-      const captured = owner
-      if (captured === undefined) return
-      if (!captured.validationRefused) fenceRefused('fence-retry', error)
+      const captured = operations.get(handle)
+      if (captured === undefined || !active(handle) || stalled(captured)) return
+      if (!captured.validationRefused) fenceRefused(captured, 'fence-retry', error)
       captured.validationRefused = false
       captured.lastError = error
-      schedule(backoff())
+      captured.operation.requestRetry(backoff(captured))
     },
     retryNow: () => {
       if (disposed) return
       checkAuthority()
-      const captured = owner
+      const captured = focused
       if (captured === undefined) return
       captured.timer?.cancel()
       captured.timer = undefined
       captured.fenceRetry = false
       captured.operation.retryNow()
-      if (waiting()) void run()
+      for (const captured of operations.values()) if (waiting(captured)) void run(captured)
     },
     detail: () => {
-      if (owner === undefined || (!disposed && !waiting() && !stalled())) return null
-      const detail = disposed ? (owner.closedDetail ?? null) : owner.operation.detail()
+      const captured = focused
+      if (focused === undefined || (!disposed && !waiting(captured) && !stalled(captured)))
+        return null
+      const detail = disposed ? (focused.closedDetail ?? null) : focused.operation.detail()
       if (detail === null) return null
       return {
         ...detail,
         key: { ...detail.key },
         evicted: [...detail.evicted],
-        lastError: owner.lastError,
+        lastError: focused.lastError,
         topics: detail.topics.map((topic) => ({
           ...topic,
           reason: !observing() ? observationReason() : topic.reason,
@@ -1385,7 +1497,7 @@ export function createDrainCoordinator(params: {
       retireListeners.clear()
       for (const listener of [...authorityListeners]) listener('cancelled')
       authorityListeners.clear()
-      owner?.timer?.cancel()
+      focused?.timer?.cancel()
       subscription.unsubscribe()
       unsubscribeBudget()
       reservation.close()

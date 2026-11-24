@@ -43,6 +43,7 @@ export function createDrainReservation(params: {
   /** The ingress holder's budget. Omit only for an isolated reservation. */
   budget?: IntakeBudget
 }): DrainReservation {
+  // Competing operations share this ledger; obligation keys separate ownership, not byte charges.
   const budget = params.budget ?? createIntakeBudget()
   const owner = {}
   const intakeOccurrence = (occurrence: Occurrence) => ({

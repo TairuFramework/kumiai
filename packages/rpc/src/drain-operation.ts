@@ -209,6 +209,7 @@ export function createDrainOperation(params: {
       if (!eligible()) return
       if (running) return
       if (!hasRunnableWork()) {
+        // An early queue turn consumes no attempt and must preserve this operation's wake.
         params.wake()
         return
       }

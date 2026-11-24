@@ -977,7 +977,6 @@ export function createGroupPeerWithControlWalk<
   }
   const checkpointHolds = createCheckpointHolds()
   let sourceOwedUncertified = false
-  let sourceDrainTransition: string | undefined
   const drainCoordinator = createDrainCoordinator({
     frozenEpoch: suspendControl ? () => appliedEpoch : undefined,
     unreadableSource: () => sourceOwedUncertified,
@@ -992,13 +991,17 @@ export function createGroupPeerWithControlWalk<
     now: createMonotoneClock(),
     openOnce: openOnceInventory,
     isAdopted: async (report) => {
-      // Selected source drains use the admission epoch during reversible retirement.
+      // The source candidate owns reversible retirement authority independently of focus.
+      const source = drainCoordinator.candidate('source')?.selection
+      const sourceSelection =
+        source?.transition === report.transition &&
+        source.lifecycleGeneration === report.lifecycleGeneration &&
+        source.key.groupID === report.key.groupID &&
+        source.key.incarnation === report.key.incarnation
       const epoch =
         mls === undefined
           ? crypto.epoch()
-          : controlBinding !== undefined ||
-              params.recoveryOnly ||
-              sourceDrainTransition === report.transition
+          : controlBinding !== undefined || params.recoveryOnly || sourceSelection
             ? mls.sendAdmission().epoch
             : await mls.readEpoch()
       const snapshot = await control?.load()
@@ -7360,7 +7363,6 @@ export function createGroupPeerWithControlWalk<
         retired = true
         wakeSourceDrains()
       })
-      sourceDrainTransition = report.transition
       let proven = false
       try {
         for (;;) {
