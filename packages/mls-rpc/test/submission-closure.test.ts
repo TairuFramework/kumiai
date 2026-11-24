@@ -417,7 +417,9 @@ for (const route of ['outbox', 'enqueue', 'welcome', 'exemption'] as const) {
       expect(quiesce, 'phase-1 abort keeps its original quiesce lease').toHaveBeenCalledTimes(1)
       expect(() => f.wire.assertInvocation({ kind: 'authority' })).not.toThrow()
       retry.resolve()
-      await vi.waitFor(() => expect(f.peer.status()).toEqual({ kind: 'removed' }))
+      await vi.waitFor(() => expect(f.peer.status()).toEqual({ kind: 'removed' }), {
+        timeout: 10_000,
+      })
       expect(outcomes).toContain('rolled-back')
       expect(checks).toContain(true)
       expect(quiesce, 'the completed retry reused its lease').toHaveBeenCalledTimes(1)

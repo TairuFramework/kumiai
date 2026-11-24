@@ -913,15 +913,21 @@ test('disposed coordinators refuse operation registration and candidate selectio
   )
 })
 
-test('capturing an absent removal operation is inert and does not register a generation', async () => {
+test('capturing an absent removal operation registers without claiming a candidate slot', async () => {
   const f = await peerFixture()
   const handles = f.coordinator.handles()
   const register = vi.spyOn(f.coordinator, 'operation')
   const detail = f.coordinator.detail()
-  f.lifecycle.captureAbandon({ ...f.report, transition: 'never-selected' })()
-  expect(register).not.toHaveBeenCalled()
-  expect(f.coordinator.handles()).toEqual(handles)
+  const report = { ...f.report, transition: 'never-selected' }
+  const cancel = f.lifecycle.captureAbandon(report)
+  expect(register).toHaveBeenCalledWith(report)
+  const registered = f.coordinator.findOperation(report)
+  expect(registered).toBeDefined()
+  expect(f.coordinator.handles()).toEqual([...handles, registered])
   expect(f.coordinator.detail()).toEqual(detail)
+  expect(f.coordinator.selectCandidate('source', report)).toBe(registered)
+  cancel()
+  expect(f.coordinator.handles()).not.toContain(registered)
 })
 
 test('captured and fresh retirement share one cleanup for their operation', async () => {
@@ -936,4 +942,42 @@ test('captured and fresh retirement share one cleanup for their operation', asyn
   cancel()
   expect(release).toHaveBeenCalledTimes(1)
   expect(successor).not.toHaveBeenCalled()
+})
+
+test('adopting 1 to 2 sweeps earlier epochs and keeps epoch 2 registrations', async () => {
+  const f = await fixture()
+  const report = { ...f.report, transition: 'adopt-1-to-2', toEpoch: 2 }
+  const adopted = f.coordinator.selectCandidate('control', report)
+  const prior = f.coordinator.operation({ ...f.report, transition: 'prior-1' })
+  // This also pins the less-than clause independently of same-fromEpoch equality.
+  const earlier = f.coordinator.operation({ ...f.report, transition: 'prior-0', fromEpoch: 0 })
+  const fresh = f.coordinator.operation({
+    ...f.report,
+    transition: 'fresh-2',
+    fromEpoch: 2,
+    toEpoch: 2,
+  })
+  const retired = vi.fn()
+  f.coordinator.onRetired(retired)
+  f.adopt()
+  await f.coordinator.refreshExemptions()
+  expect(retired).toHaveBeenCalledWith(adopted, 'adopted')
+  expect(retired).toHaveBeenCalledWith(prior, 'obsolete-source')
+  expect(retired).toHaveBeenCalledWith(earlier, 'obsolete-source')
+  expect(retired).not.toHaveBeenCalledWith(fresh, expect.anything())
+  expect(f.coordinator.handles()).toEqual([fresh])
+})
+
+test('disposed coordinators ignore yielded and retrySubmission on captured handles', async () => {
+  const f = await fixture()
+  const handle = f.coordinator.operation(f.report)
+  f.coordinator.dispose()
+  const detail = f.coordinator.detail()
+  const timers = vi.getTimerCount()
+  expect(() => f.coordinator.yielded(handle)).not.toThrow()
+  expect(() => f.coordinator.retrySubmission(handle, new Error('late refusal'))).not.toThrow()
+  expect(f.coordinator.handles()).toEqual([])
+  expect(f.coordinator.detail()).toEqual(detail)
+  expect(f.holds()).toBe(0)
+  expect(vi.getTimerCount()).toBe(timers)
 })

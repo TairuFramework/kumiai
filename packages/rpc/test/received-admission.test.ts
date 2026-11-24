@@ -3,6 +3,7 @@ import { defer } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import type { EvictionReport } from '../src/admission.js'
+import { EvictionRefused } from '../src/admission.js'
 import { sourceDrainAdmission } from '../src/app-drain-giveup.js'
 import { bindControlBatch } from '../src/control-batch.js'
 import * as coordinatorModule from '../src/drain-coordinator.js'
@@ -129,6 +130,8 @@ test('buffered missing admission fails closed with a bounded attempt count', asy
       removal: false,
       evicted: [],
     }
+    await expect(member.peer.drainSource(report)).resolves.toMatchObject({ kind: 'proven' })
+    // The stale source transition has the same string; this operation now occupies control.
     coordinator.selectCandidate('control', report)
 
     const fetchTopic = hub.fetchTopic.bind(hub)
@@ -253,4 +256,68 @@ test('obligated memory double reports the exact non-removal eviction set', async
     expect.objectContaining({ fromEpoch: 3, toEpoch: 4, evicted: [0] }),
   )
   expect(await mls.readEvidence()).toEqual(before)
+})
+
+test('a buffered control refusal settling after disposal is silently ignored', async () => {
+  const secret = new Uint8Array(32).fill(76)
+  const hub = new FakeHub()
+  const mls = createMemoryGroupMLS({
+    recoverySecret: secret,
+    localDID: 'alice',
+    members: ['alice', 'bob'],
+  })
+  const entered = defer<void>()
+  const release = defer<void>()
+  const report: EvictionReport = {
+    key: mls.control().key,
+    lifecycleGeneration: 0,
+    transition: 'late-refusal',
+    path: 'received',
+    fromEpoch: 1,
+    toEpoch: 2,
+    removal: false,
+    evicted: [],
+  }
+  bindControlBatch(mls, {
+    key: report.key,
+    run: async () => {
+      entered.resolve()
+      await release.promise
+      throw new EvictionRefused(report)
+    },
+  })
+  const create = coordinatorModule.createDrainCoordinator
+  let coordinator: ReturnType<typeof create> | undefined
+  vi.spyOn(coordinatorModule, 'createDrainCoordinator').mockImplementation((params) => {
+    coordinator = create(params)
+    return coordinator
+  })
+  const member = makeMLSPeer(hub, 'alice', secret, { mls })
+  if (coordinator === undefined) throw new Error('Missing coordinator')
+  const select = vi.spyOn(coordinator, 'selectCandidate')
+  try {
+    await member.peer.replay()
+    await publishCommit({
+      authenticator: memoryAuthenticator(mls),
+      hub,
+      senderDID: 'bob',
+      committerDID: 'bob',
+      recoverySecret: secret,
+      epoch: mls.epoch(),
+    })
+    await entered.promise
+    const disposing = member.peer.dispose()
+    release.resolve()
+    await disposing
+    await expect(member.peer.drained()).resolves.toBeUndefined()
+    expect(
+      select,
+      'late refusal must not select on the disposed coordinator',
+    ).not.toHaveBeenCalled()
+  } finally {
+    release.resolve()
+    await member.peer.dispose()
+    await member.peer.drained()
+    vi.restoreAllMocks()
+  }
 })

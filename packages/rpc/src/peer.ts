@@ -1019,6 +1019,10 @@ export function createGroupPeerWithControlWalk<
     slot: DrainCandidateSlot,
     report: EvictionReport,
   ): DrainOperationHandle => drainCoordinator.selectCandidate(slot, report)
+  const yieldControlDrain = (report: EvictionReport) => {
+    if (disposed) return
+    drainCoordinator.yielded(selectDrainCandidate('control', report))
+  }
   const removal = bindPeerRemovalLifecycle(
     evictionAdmission,
     {
@@ -3091,9 +3095,7 @@ export function createGroupPeerWithControlWalk<
               )
               if (typeof result === 'object') {
                 commitLaneCaughtUp = false
-                drainCoordinator.yielded(
-                  selectDrainCandidate('control', result.prerequisite.report),
-                )
+                yieldControlDrain(result.prerequisite.report)
                 return advancedEpoch
               }
               if (result === 'installed' || result === 'noop') {
@@ -3288,7 +3290,7 @@ export function createGroupPeerWithControlWalk<
           if (safetyHold() !== null) return advancedEpoch || applied.advanced
           if (applied.prerequisite !== undefined) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(selectDrainCandidate('control', applied.prerequisite.report))
+            yieldControlDrain(applied.prerequisite.report)
             await resolveAnchorRotation({ port, knownUnlanded: true })
             return advancedEpoch
           }
@@ -3689,7 +3691,7 @@ export function createGroupPeerWithControlWalk<
         if (!value.consumed) {
           if (value.prerequisite === 'app-drain') {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(selectDrainCandidate('control', value.report))
+            yieldControlDrain(value.report)
           } else if (value.prerequisite === 'ledger' && mls != null) {
             const port = mls
             const prerequisite = runSerial(async () => {
@@ -3746,16 +3748,13 @@ export function createGroupPeerWithControlWalk<
         if (parkQuiescedCommit(error)) return
         if (error instanceof EvictionRefused) {
           commitLaneCaughtUp = false
-          drainCoordinator.yielded(selectDrainCandidate('control', error.report))
+          yieldControlDrain(error.report)
           return
         }
         if (error instanceof Error && error.name === 'AdmissionMissingError') {
           controlPreparationError = error
-          for (const handle of drainCoordinator.handles()) {
-            const report = drainCoordinator.reportFor(handle)
-            if (report !== undefined && report.transition !== sourceDrainTransition)
-              drainCoordinator.cancel(handle, { error })
-          }
+          const handle = drainCoordinator.candidate('control')
+          if (handle !== undefined) drainCoordinator.cancel(handle, { error })
           reportControlPreparationFailure('buffered control requires eviction admission', error)
           return
         }
@@ -4749,7 +4748,7 @@ export function createGroupPeerWithControlWalk<
         } catch (error) {
           if (error instanceof EvictionRefused) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(selectDrainCandidate('control', error.report))
+            yieldControlDrain(error.report)
             return {
               applied: false,
               advanced: false,
@@ -5876,7 +5875,7 @@ export function createGroupPeerWithControlWalk<
         } catch (error) {
           if (error instanceof EvictionRefused) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(selectDrainCandidate('control', error.report))
+            yieldControlDrain(error.report)
             return {
               applied: false,
               advanced: false,
@@ -6167,7 +6166,7 @@ export function createGroupPeerWithControlWalk<
         } catch (error) {
           if (error instanceof EvictionRefused) {
             commitLaneCaughtUp = false
-            drainCoordinator.yielded(selectDrainCandidate('control', error.report))
+            yieldControlDrain(error.report)
             return {
               applied: false,
               advanced: false,

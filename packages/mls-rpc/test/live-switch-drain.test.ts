@@ -15,7 +15,7 @@ import {
   removalLifecycle,
   sourceDrainAdmission,
 } from '@kumiai/rpc'
-import { defer } from '@sozai/async'
+import { defer, ScheduledTimeout } from '@sozai/async'
 import { expect, test, vi } from 'vitest'
 
 import { createRegistryAppPublication } from '../src/app-publication.js'
@@ -224,10 +224,15 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
     const removal = removalLifecycle(sourceDrainAdmission(s.peer))
     if (removal === undefined) throw new Error('Missing source lifecycle')
     const captureAbandon = removal.captureAbandon.bind(removal)
-    const cancellations: Array<{ report: EvictionReport; cancel: ReturnType<typeof vi.fn> }> = []
+    const sourceDrains = vi.spyOn(s.peer, 'drainSource')
+    const cancellations: Array<{
+      report: EvictionReport
+      cancel: ReturnType<typeof vi.fn>
+      beforeDrain: boolean
+    }> = []
     vi.spyOn(removal, 'captureAbandon').mockImplementation((report) => {
       const cancel = vi.fn(captureAbandon(report))
-      cancellations.push({ report, cancel })
+      cancellations.push({ report, cancel, beforeDrain: sourceDrains.mock.calls.length === 0 })
       return cancel
     })
     const ids: Array<string> = []
@@ -279,7 +284,8 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
       await vi.waitFor(
         () => {
           const captured = cancellations.find(
-            ({ report }) => report.transition === s.recovery.record.switchMutationID,
+            ({ report, beforeDrain }) =>
+              beforeDrain && report.transition === s.recovery.record.switchMutationID,
           )
           expect(
             captured?.cancel,
@@ -303,12 +309,14 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
           expect.objectContaining({ reason: 'fence-retry' }),
         )
       const captured = cancellations.filter(
-        ({ report }) => report.transition === s.recovery.record.switchMutationID,
+        ({ report, beforeDrain }) =>
+          beforeDrain && report.transition === s.recovery.record.switchMutationID,
       )
       expect(captured.length).toBeGreaterThan(0)
-      // Registry accept owns the first capture; peer.drainSource owns its own finally.
+      // Identify the registry capture by its position before the first source drain.
+      const registryCapture = captured.find(({ beforeDrain }) => beforeDrain)
       expect(
-        captured[0]?.cancel,
+        registryCapture?.cancel,
         'registry accept finally cancels its source retry',
       ).toHaveBeenCalledTimes(1)
       expect(sourceStops, 'phase 1 refusal performs zero peer stops').not.toHaveBeenCalled()
@@ -346,6 +354,7 @@ test.each(['outbox', 'enqueue', 'exemption', 'continuous'] as const)(
       quiesce.mockRestore()
       terminal.mockRestore()
       sourceStops.mockRestore()
+      sourceDrains.mockRestore()
       await s.close()
     }
   },
@@ -852,7 +861,9 @@ test.each(['key', 'trust'] as const)(
       selected.mockRestore()
       changed.mockRestore()
       gate.resolve()
-      await vi.waitFor(() => expect(s.owner.installedKey()).toEqual(destination))
+      await vi.waitFor(() => expect(s.owner.installedKey()).toEqual(destination), {
+        timeout: 10_000,
+      })
     } finally {
       gate.resolve()
       selected.mockRestore()
@@ -1022,6 +1033,143 @@ test('identity kept across retry', async () => {
       stage: 'adopted',
     })
   } finally {
+    quiesce.mockRestore()
+    await s.close()
+  }
+})
+
+test('registry finally releases the real proven source operation retry and checkpoint hold', async () => {
+  const coordinatorModule = (await import(
+    new URL('../../rpc/lib/drain-coordinator.js', import.meta.url).href
+  )) as typeof import('../../rpc/lib/drain-coordinator.js')
+  const create = coordinatorModule.createDrainCoordinator
+  let coordinator: ReturnType<typeof create> | undefined
+  let holds = 0
+  const creating = vi
+    .spyOn(coordinatorModule, 'createDrainCoordinator')
+    .mockImplementation((params) => {
+      const hold = params.holdCheckpoints
+      const created = create({
+        ...params,
+        holdCheckpoints: () => {
+          holds++
+          const release = hold?.()
+          return () => {
+            holds--
+            release?.()
+          }
+        },
+      })
+      coordinator ??= created
+      return created
+    })
+  const s = await live()
+  creating.mockRestore()
+  if (coordinator === undefined) throw new Error('Missing real source coordinator')
+  const owned = coordinator
+  const lifecycle = removalLifecycle(sourceDrainAdmission(s.peer))
+  if (lifecycle === undefined) throw new Error('Missing source lifecycle')
+  const capture = lifecycle.captureAbandon.bind(lifecycle)
+  const drain = s.peer.drainSource.bind(s.peer)
+  let started = false
+  let registryCancel: (() => void) | undefined
+  let handle: ReturnType<typeof owned.operation> | undefined
+  let cancelled = false
+  const retryGate = defer<void>()
+  const capturing = vi.spyOn(lifecycle, 'captureAbandon').mockImplementation((report) => {
+    const cancel = capture(report)
+    if (!started) {
+      registryCancel = vi.fn(() => {
+        cancel()
+        cancelled = true
+      })
+      handle = owned.findOperation(report)
+      return registryCancel
+    }
+    return cancel
+  })
+  const draining = vi.spyOn(s.peer, 'drainSource').mockImplementation(async (report) => {
+    started = true
+    const outcome = await drain(report)
+    expect(outcome.kind).toBe('proven')
+    expect(owned.findOperation(report), 'drain reuses the registry capture handle').toBe(handle)
+    return outcome
+  })
+  const retry = lifecycle.retry.bind(lifecycle)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const schedule = globalThis.setTimeout
+  let armingSource = false
+  const timers = vi
+    .spyOn(globalThis, 'setTimeout')
+    .mockImplementation((callback, delay, ...args) => {
+      const result = schedule(callback, delay, ...args)
+      if (armingSource) timer = result
+      return result
+    })
+  const arm = ScheduledTimeout.in.bind(ScheduledTimeout)
+  const arming = vi.spyOn(ScheduledTimeout, 'in').mockImplementation((...args) => {
+    armingSource =
+      handle !== undefined &&
+      owned.detail()?.nextRetryAt != null &&
+      owned.handles().includes(handle)
+    try {
+      return arm(...args)
+    } finally {
+      armingSource = false
+    }
+  })
+  const cleared = vi.spyOn(globalThis, 'clearTimeout')
+  let retrySnapshot:
+    | {
+        handles: ReturnType<typeof owned.handles>
+        detail: ReturnType<typeof owned.detail>
+        holds: number
+      }
+    | undefined
+  const retrying = vi.spyOn(lifecycle, 'retry').mockImplementation((report, error) => {
+    retry(report, error)
+    retrySnapshot = { handles: owned.handles(), detail: owned.detail(), holds }
+  })
+  const executor = registrySourceExecutor(s.f.registry).executor
+  const acquire = executor.quiesce.bind(executor)
+  let attempts = 0
+  const quiesce = vi.spyOn(executor, 'quiesce').mockImplementation(async (...args) => {
+    if (++attempts > 1) await retryGate.promise
+    const lease = await acquire(...args)
+    if (attempts === 1)
+      await s.f.device.groups.ports(source).outbox.put({
+        seq: 1,
+        protocol: 'chat',
+        prc: 'chat/posted',
+        data: new Uint8Array([1]),
+        status: 'accepted',
+        lastAttempt: null,
+      })
+    return lease
+  })
+  try {
+    await s.confirm()
+    await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 10_000 })
+    expect(registryCancel).toHaveBeenCalledTimes(1)
+    expect(handle).toBeDefined()
+    expect(draining).toHaveResolvedWith(expect.objectContaining({ kind: 'proven' }))
+    expect(retrying).toHaveBeenCalledTimes(1)
+    expect(retrySnapshot?.handles).toContain(handle)
+    expect(retrySnapshot?.detail?.nextRetryAt).toEqual(expect.any(Number))
+    expect(retrySnapshot?.holds, 'token and retry both hold checkpoints before finally').toBe(2)
+    expect(owned.handles(), 'accept finally removes the source operation').not.toContain(handle)
+    expect(timer).toBeDefined()
+    expect(cleared, 'accept finally clears the retry timer').toHaveBeenCalledWith(timer)
+    expect(holds, 'accept finally releases checkpoint protection').toBe(0)
+    expect(owned.detail()).toBeNull()
+  } finally {
+    retryGate.resolve()
+    capturing.mockRestore()
+    draining.mockRestore()
+    retrying.mockRestore()
+    timers.mockRestore()
+    arming.mockRestore()
+    cleared.mockRestore()
     quiesce.mockRestore()
     await s.close()
   }

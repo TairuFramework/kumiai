@@ -280,6 +280,7 @@ export {
   type LogPosition,
 } from './cursor.js'
 export type { PendingAppDrain } from './drain-coordinator.js'
+export type { DrainOperationHandle } from './drain-operation.js'
 export {
   bindDurableClock,
   type DurableClock,

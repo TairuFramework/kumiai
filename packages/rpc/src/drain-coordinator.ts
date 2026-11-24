@@ -77,6 +77,7 @@ export type DrainCoordinator = {
   findOperation(report: EvictionReport): DrainOperationHandle | undefined
   reportFor(handle: DrainOperationHandle): EvictionReport | undefined
   handles(): Array<DrainOperationHandle>
+  candidate(slot: DrainCandidateSlot): DrainOperationHandle | undefined
   selectCandidate(slot: DrainCandidateSlot, report: EvictionReport): DrainOperationHandle
   focus(handle: DrainOperationHandle): void
   retire(handle: DrainOperationHandle, reason: DrainRetirement, failure?: { error: unknown }): void
@@ -1272,6 +1273,7 @@ export function createDrainCoordinator(params: {
     reportFor: (handle) => operations.get(handle)?.operation.report,
     handles: () => [...operations.keys()].filter((handle) => !retired.has(handle)),
     selectCandidate,
+    candidate: (slot) => candidates.get(slot),
     focus,
     retire,
     cancel,

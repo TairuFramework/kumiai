@@ -1,6 +1,7 @@
 import {
   type AdmissionContext,
   type CoverageToken,
+  type DrainOperationHandle,
   EvictionRefused,
   type EvictionReport,
   forwardRemovalLifecycle,
@@ -28,7 +29,7 @@ class RemovalSelected extends Error {
   }
 }
 type Attempt = {
-  handle: NonNullable<ReturnType<NonNullable<ReturnType<typeof removalLifecycle>>['operation']>>
+  handle: DrainOperationHandle
   source: Pick<EvictionReport, 'key' | 'lifecycleGeneration'>
   execution: AdmissionExecution
   token?: CoverageToken
@@ -106,7 +107,7 @@ export async function runRemovalBatch<T>(params: {
       prune(reselected)
       if (!report.removal) return admission.admit(report)
       let attempt = states.get(report.transition)
-      const handle = lifecycle.operation(report)
+      let handle = lifecycle.operation(report)
       if (attempt !== undefined && (!matchesSource(attempt, report) || attempt.handle !== handle)) {
         release(report.transition, attempt)
         attempt = undefined
@@ -118,13 +119,14 @@ export async function runRemovalBatch<T>(params: {
       const token = admission.admit(report)
       if (token === null) return null
       if (attempt === undefined) {
-        const owner = lifecycle.operation(report)
-        if (owner === undefined) {
+        // Admission can register the operation; cached-token lookup above cannot.
+        handle = lifecycle.operation(report)
+        if (handle === undefined) {
           admission.settled?.(token)
           return null
         }
         attempt = {
-          handle: owner,
+          handle,
           source: { key: { ...report.key }, lifecycleGeneration: report.lifecycleGeneration },
           execution: {},
           closed: false,

@@ -31,14 +31,14 @@ export function bindRemovalLifecycle(admission: AdmissionContext, callbacks: Cal
 export function bindPeerRemovalLifecycle(
   admission: AdmissionContext,
   callbacks: Callbacks,
-  coordinator: Pick<DrainCoordinator, 'findOperation' | 'reportFor' | 'onRetired'>,
+  coordinator: Pick<DrainCoordinator, 'operation' | 'findOperation' | 'reportFor' | 'onRetired'>,
 ): Lifecycle {
   return bindLifecycle(admission, callbacks, coordinator)
 }
 function bindLifecycle(
   admission: AdmissionContext,
   callbacks: Callbacks,
-  coordinator?: Pick<DrainCoordinator, 'findOperation' | 'reportFor' | 'onRetired'>,
+  coordinator?: Pick<DrainCoordinator, 'operation' | 'findOperation' | 'reportFor' | 'onRetired'>,
 ): Lifecycle {
   const disposers = new Set<() => void>()
   const abandoners = new Set<CleanupFactory>()
@@ -101,7 +101,7 @@ function bindLifecycle(
       abandoners.add(factory)
     },
     captureAbandon(report: EvictionReport) {
-      const handle = operation(report)
+      const handle = coordinator?.operation(report) ?? operation(report)
       if (handle === undefined) return () => {}
       const cancel = callbacks.captureCancel(report)
       const cleanup = captureCleanup(report, handle)
