@@ -1132,3 +1132,18 @@ test.each(['manual-recovery', 'successor'] as const)(
     await draining
   },
 )
+
+test('captureAbandon stays inert after lifecycle disposal with a live coordinator', async () => {
+  const f = await peerFixture()
+  f.lifecycle.dispose()
+  const before = f.coordinator.handles()
+  const register = vi.spyOn(f.coordinator, 'operation')
+  const cancel = f.lifecycle.captureAbandon({ ...f.report, transition: 'after-lifecycle-disposal' })
+  cancel()
+  cancel()
+  expect(
+    register,
+    'disposed lifecycle does not register with its live coordinator',
+  ).not.toHaveBeenCalled()
+  expect(f.coordinator.handles()).toEqual(before)
+})

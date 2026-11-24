@@ -1208,18 +1208,9 @@ test('registry warm accept captures inert abandonment after source disposal', as
     await vi.waitFor(() =>
       expect(draining).toHaveResolvedWith({ kind: 'aborted', reason: 'disposed' }),
     )
-    expect(
-      lifecycle.operation({
-        key: source,
-        transition: 'unused',
-        lifecycleGeneration: 0,
-        path: 'replacement',
-        fromEpoch: 0,
-        toEpoch: 1,
-        removal: false,
-        evicted: [],
-      }),
-    ).toBeUndefined()
+    const report = draining.mock.calls.at(-1)?.[0]
+    if (report === undefined) throw new Error('Missing captured drain report')
+    expect(lifecycle.operation(report)).toBeUndefined()
     await dispose
   } finally {
     capturing.mockRestore()

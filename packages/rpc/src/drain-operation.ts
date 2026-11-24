@@ -1,4 +1,5 @@
 import { getRetryDelay } from '@sozai/async'
+import { canonicalStringify } from '@sozai/codec'
 
 import type { EvictionReport } from './admission.js'
 import { AppDrainSupersededError } from './app-drain-giveup.js'
@@ -88,7 +89,7 @@ function copyScope(scope: ExemptionScope): ExemptionScope {
 }
 
 function selectionKey(selection: SelectionKey): string {
-  return JSON.stringify([
+  return canonicalStringify([
     selection.key.groupID,
     selection.key.incarnation,
     selection.lifecycleGeneration,
@@ -98,7 +99,7 @@ function selectionKey(selection: SelectionKey): string {
 
 function operationKey(handle: DrainOperationHandle): string {
   const { key, lifecycleGeneration, transition } = handle.selection
-  return JSON.stringify([
+  return canonicalStringify([
     key.groupID,
     key.incarnation,
     lifecycleGeneration,

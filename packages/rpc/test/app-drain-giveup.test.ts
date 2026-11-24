@@ -7,16 +7,24 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { EvictionReport } from '../src/admission.js'
 import { encodeAppAAD } from '../src/app-aad.js'
 import { giveUpAppDrain } from '../src/app-drain-giveup.js'
+import * as controlSlot from '../src/control/slot.js'
+import { bindControlBatch } from '../src/control-batch.js'
 import type { AppDrainNotice, PendingAppFrame } from '../src/crypto.js'
 import * as drainModule from '../src/drain-coordinator.js'
 import * as operationModule from '../src/drain-operation.js'
 import * as traversalModule from '../src/drain-traversal.js'
 import { createHostBoundary, peerHostFields, wrapPeerHost } from '../src/host-boundary.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
+import { publishCommit } from './fixtures/commits.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
-import { createMemoryGroupMLS } from './fixtures/memory-group-mls.js'
-import { makeMLSPeer, type TestPeer } from './fixtures/peer.js'
+import { createMemoryGroupMLS, memoryAuthenticator } from './fixtures/memory-group-mls.js'
+import {
+  buildLedgerCommit,
+  makeMLSPeer,
+  seedBuiltOperation,
+  type TestPeer,
+} from './fixtures/peer.js'
 
 const peers: Array<TestPeer> = []
 const releases: Array<() => void> = []
@@ -45,19 +53,32 @@ async function notices(peer: object): Promise<Array<AppDrainNotice>> {
 async function fixture(
   options: {
     onAppDrainAbandoned?: (notice: AppDrainNotice) => void
+    missingAdmission?: Error
     select?: boolean
     omitClock?: boolean
     now?: () => number
     isAdopted?: (report: EvictionReport) => Promise<boolean>
   } = {},
 ) {
+  const capturedOperations: Array<operationModule.DrainOperation> = []
+  const createOperation = operationModule.createDrainOperation
+  vi.spyOn(operationModule, 'createDrainOperation').mockImplementation((params) => {
+    const operation = createOperation(params)
+    capturedOperations.push(operation)
+    return operation
+  })
   let coordinator: ReturnType<typeof drainModule.createDrainCoordinator> | undefined
   let mux: Parameters<typeof drainModule.createDrainCoordinator>[0]['mux'] | undefined
+  let view:
+    | ReturnType<Parameters<typeof drainModule.createDrainCoordinator>[0]['lane']['retentionDrain']>
+    | undefined
   let lane: Parameters<typeof drainModule.createDrainCoordinator>[0]['lane'] | undefined
   const create = drainModule.createDrainCoordinator
   vi.spyOn(drainModule, 'createDrainCoordinator').mockImplementation((params) => {
     mux = params.mux
     lane = params.lane
+    view = params.lane.retentionDrain()
+    vi.spyOn(params.lane, 'retentionDrain').mockReturnValue(view)
     coordinator = create({
       ...params,
       ...(options.now === undefined ? {} : { now: options.now }),
@@ -93,8 +114,31 @@ async function fixture(
   if (clock === undefined) throw new Error('Missing persistence clock')
   if (options.omitClock) Reflect.deleteProperty(crypto, 'durableClock')
   const hub = new DurableFakeHub()
+  const missingEntered = defer<void>()
+  const missingRelease = defer<void>()
+  releases.push(missingRelease.resolve)
+  const missingMLS =
+    options.missingAdmission === undefined
+      ? undefined
+      : createMemoryGroupMLS({
+          epoch: 1,
+          localDID: 'bob',
+          members: ['bob', 'alice'],
+          durableClock: clock,
+          recoverySecret: new Uint8Array(32).fill(117),
+        })
+  if (missingMLS !== undefined)
+    bindControlBatch(missingMLS, {
+      key,
+      run: async () => {
+        missingEntered.resolve()
+        await missingRelease.promise
+        throw options.missingAdmission
+      },
+    })
   const member = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(117), {
     crypto,
+    ...(missingMLS === undefined ? {} : { mls: missingMLS }),
     ...(options.omitClock
       ? {
           mls: createMemoryGroupMLS({
@@ -111,7 +155,7 @@ async function fixture(
   })
   peers.push(member)
   await member.peer.replay()
-  if (coordinator === undefined || mux === undefined || lane === undefined)
+  if (coordinator === undefined || mux === undefined || lane === undefined || view === undefined)
     throw new Error('Missing drain')
   const topicID = protocolTopic({
     secret: fakeEpochSecret(1, APP_TOPIC_LABEL),
@@ -140,6 +184,9 @@ async function fixture(
   }
   return {
     member,
+    capturedOperations,
+    missingEntered,
+    missingRelease,
     clock,
     coordinator,
     mux,
@@ -151,6 +198,7 @@ async function fixture(
     crypto,
     hub,
     lane,
+    view,
     fetch,
     setOpenFailure: () => {
       failOpen = true
@@ -762,7 +810,9 @@ test('an adopted replacement digest settles before first give-up without an epoc
     ],
   })
   expect(f.member.mls.epoch()).toBe(f.report.fromEpoch)
-  await expect(skip(f.member.peer, { unknownExtent: true })).resolves.toBeUndefined()
+  await expect(
+    skip(f.member.peer, { topics: [f.topicID], unknownExtent: true }),
+  ).resolves.toBeUndefined()
   expect(await f.store.exemptions(f.key)).toEqual([])
   expect(await f.store.listAppDrainNotices()).toEqual([])
   expect(f.member.peer.appDrain()).toBeNull()
@@ -1232,13 +1282,6 @@ test('give-up rechecks adoption immediately before the first decision write', as
 })
 
 test('a committed partial give-up interrupts its own in-flight traversal without changing its frontier', async () => {
-  const operations: Array<operationModule.DrainOperation> = []
-  const create = operationModule.createDrainOperation
-  vi.spyOn(operationModule, 'createDrainOperation').mockImplementation((params) => {
-    const operation = create(params)
-    operations.push(operation)
-    return operation
-  })
   const f = await fixture()
   vi.spyOn(f.lane, 'heldFrames').mockReturnValue(
     ['second', 'third'].map((topicID) => ({
@@ -1250,7 +1293,7 @@ test('a committed partial give-up interrupts its own in-flight traversal without
     })),
   )
   f.context.admit(f.report)
-  const operation = operations.find(
+  const operation = f.capturedOperations.find(
     (operation) => operation.handle === f.coordinator.findOperation(f.report),
   )
   if (operation === undefined) throw new Error('Missing operation')
@@ -1286,3 +1329,233 @@ test('a committed partial give-up interrupts its own in-flight traversal without
   expect(item.proof.exempted).toBe(true)
   expect(await notices(f.member.peer)).toHaveLength(1)
 })
+
+test.each(['skip', 'abandon', 'drop', 'row-free-drop'] as const)(
+  'retained AdmissionMissingError owner remains actionable for %s',
+  async (action) => {
+    const missing = new Error('Missing eviction admission')
+    missing.name = 'AdmissionMissingError'
+    const f = await fixture({ missingAdmission: missing, select: false })
+    await publishCommit({
+      authenticator: memoryAuthenticator(f.member.mls),
+      hub: f.hub,
+      senderDID: 'alice',
+      committerDID: 'alice',
+      recoverySecret: new Uint8Array(32).fill(117),
+      epoch: 1,
+    })
+    await f.missingEntered.promise
+    f.coordinator.selectCandidate('control', f.report)
+    f.missingRelease.resolve()
+    await vi.waitFor(() => expect(f.coordinator.detail()?.lastError).toBe(missing))
+    await expect(f.member.peer.replay()).rejects.toBe(missing)
+    expect(f.coordinator.detail()).toMatchObject({ lastError: missing, nextRetryAt: null })
+    const closing = vi.spyOn(controlSlot, 'closeControlBuild')
+    if (action === 'abandon') {
+      await seedBuiltOperation(f.member, buildLedgerCommit(f.member, ['saved']))
+      expect((await f.member.control.load()).commitOnce).not.toBeNull()
+      await expect(f.member.peer.abandon()).resolves.toBeUndefined()
+      expect(closing).toHaveBeenCalledWith(
+        expect.anything(),
+        { kind: 'abandon' },
+        expect.any(Number),
+        expect.any(String),
+      )
+      expect((await f.member.control.load()).commitOnce).toBeNull()
+      expect((await f.member.control.load()).operations).toEqual([])
+    } else if (action === 'skip') {
+      await expect(skip(f.member.peer, { unknownExtent: true })).resolves.toBeUndefined()
+    } else if (action === 'drop') {
+      f.setOpenFailure()
+      vi.spyOn(f.hub, 'fetchTopic').mockImplementation(f.fetch)
+      const sender = createFakeCrypto({ epoch: 1, localDID: 'alice' })
+      const payload = await sender.wrap({
+        bytes: encodeEventFrame({ prc: 'chat/posted', data: {} }),
+        aad: encodeAppAAD({ topicID: f.topicID, intent: 'log' }),
+      })
+      const { sequenceID: position } = await f.hub.publish({
+        topicID: f.topicID,
+        senderDID: 'alice',
+        payload,
+        retain: 'log',
+      })
+      await f.member.peer.retryAppDelivery()
+      await vi.waitFor(() =>
+        expect(f.lane.heldFrames().map((frame) => frame.position)).toContain(position),
+      )
+      // Exercise the real lane's abandonFrame callback without the public wrapper's later control reconciliation.
+      const dropFrame = Reflect.get(f.lane, 'dropFrame')
+      expect(dropFrame).toBeTypeOf('function')
+      await expect(Reflect.apply(dropFrame, f.lane, [f.topicID, position])).resolves.toBeUndefined()
+      expect(f.lane.heldFrames().map((frame) => frame.position)).not.toContain(position)
+    } else {
+      await expect(
+        f.coordinator.drop({
+          frameID: 'failed-frame',
+          topicID: 'unrelated',
+          position: '001',
+        }),
+      ).resolves.toBeUndefined()
+    }
+    const durable = await f.store.listAppDrainNotices()
+    expect(durable).toHaveLength(1)
+    expect(durable[0]?.exemption).toMatchObject({
+      cause: action === 'skip' ? 'skip' : action === 'abandon' ? 'abandon' : 'drop-frame',
+      transition: action === 'row-free-drop' ? null : f.report.transition,
+      scope: { kind: action === 'skip' || action === 'abandon' ? 'source' : 'occurrence' },
+    })
+    expect(await f.store.exemptions(f.key)).toHaveLength(action === 'row-free-drop' ? 0 : 1)
+  },
+)
+
+test('submitted stage releases its hold and settles its occurrence after turn interruption', async () => {
+  const f = await fixture()
+  const entered = defer<void>()
+  const release = defer<void>()
+  releases.push(release.resolve)
+  const stage = vi.spyOn(f.view, 'stage').mockImplementation(async () => {
+    entered.resolve()
+    await release.promise
+    return 'staged'
+  })
+  const holder = f.mux.retainedIngress()
+  const occurrence = {
+    topicID: f.topicID,
+    position: '001',
+    bytes: new Uint8Array([41, 42]),
+    epoch: 1,
+  }
+  vi.spyOn(traversalModule, 'runDrainAttempt')
+    .mockImplementationOnce(async (params) => {
+      await params.stage(occurrence)
+      return { kind: 'continue', reason: 'budget', frontier: '001', prefixUnknown: false }
+    })
+    .mockResolvedValue({ kind: 'failed', reason: 'fetch-failed', prefixUnknown: false })
+  holder.add({
+    topicID: occurrence.topicID,
+    logPosition: occurrence.position,
+    bytes: occurrence.bytes,
+  })
+  f.coordinator.retryNow()
+  await entered.promise
+  const handle = f.coordinator.findOperation(f.report)
+  if (handle === undefined) throw new Error('Missing handle')
+  // Interrupt without exempting this occurrence: its submitted stage must do the cleanup.
+  const operations = f.capturedOperations
+  const operation = operations.find((op) => op.handle === handle)
+  if (operation === undefined) throw new Error('Missing operation')
+  operation.interruptTraversal()
+  release.resolve()
+  await vi.waitFor(() => expect(operation.execution().running).toBe(false))
+  expect(
+    holder
+      .entries()
+      .some(
+        (entry) =>
+          entry.topicID === occurrence.topicID && entry.logPosition === occurrence.position,
+      ),
+    'submitted bytes release their retained hold',
+  ).toBe(false)
+  holder.add({
+    topicID: occurrence.topicID,
+    logPosition: occurrence.position,
+    bytes: occurrence.bytes,
+  })
+  expect(
+    holder
+      .entries()
+      .some(
+        (entry) =>
+          entry.topicID === occurrence.topicID && entry.logPosition === occurrence.position,
+      ),
+    'settled occurrence is not retained again',
+  ).toBe(false)
+  expect(stage).toHaveBeenCalledTimes(1)
+})
+
+test('abandonFrame during traversal preserves progress and the backoff step', async () => {
+  const f = await fixture()
+  const operation = f.capturedOperations.find(
+    (op) => op.handle === f.coordinator.findOperation(f.report),
+  )
+  if (operation === undefined) throw new Error('Missing operation')
+  const entered = defer<void>()
+  const release = defer<void>()
+  releases.push(release.resolve)
+  const resumed = defer<void>()
+  const finish = defer<void>()
+  releases.push(finish.resolve)
+  vi.spyOn(traversalModule, 'runDrainAttempt')
+    .mockImplementationOnce(async () => {
+      entered.resolve()
+      await release.promise
+      return { kind: 'continue', reason: 'budget', frontier: '005', prefixUnknown: false }
+    })
+    .mockImplementationOnce(async () => {
+      resumed.resolve()
+      await finish.promise
+      return { kind: 'failed', reason: 'fetch-failed', prefixUnknown: false }
+    })
+    .mockResolvedValue({ kind: 'failed', reason: 'fetch-failed', prefixUnknown: false })
+  f.coordinator.retryNow()
+  await entered.promise
+  const before = operation.execution().backoffMs
+  await f.coordinator.drop({ frameID: 'dropped', topicID: f.topicID, position: '001' })
+  release.resolve()
+  await resumed.promise
+  expect(operation.execution().backoffMs, 'progress does not add a backoff step').toBe(before)
+  expect(
+    [...operation.progress.values()][0]?.frontier,
+    'drop does not interrupt frontier traversal',
+  ).toBe('005')
+  expect((await f.store.listAppDrainNotices())[0]?.exemption.cause).toBe('drop-frame')
+})
+
+test('row-free drop ignores replacement during exemption refresh', async () => {
+  const f = await fixture()
+  const read = f.crypto.pending.exemptions.bind(f.crypto.pending)
+  vi.spyOn(f.crypto.pending, 'exemptions').mockImplementationOnce(async (key) => {
+    f.coordinator.selectCandidate('control', { ...f.report, transition: 'replacement-B' })
+    return read(key)
+  })
+  await expect(
+    f.coordinator.drop({ frameID: 'unrelated', topicID: 'row-free', position: '001' }),
+  ).resolves.toBeUndefined()
+  expect((await f.store.listAppDrainNotices())[0]?.exemption).toMatchObject({
+    transition: null,
+    cause: 'drop-frame',
+  })
+  expect(await f.store.exemptions(f.key)).toEqual([])
+})
+
+test('drop retry canonicalizes caller property ordering', async () => {
+  const f = await fixture()
+  const abandon = f.crypto.pending.abandon.bind(f.crypto.pending)
+  const write = vi
+    .spyOn(f.crypto.pending, 'abandon')
+    .mockRejectedValueOnce(new Error('ambiguous drop'))
+    .mockImplementation(abandon)
+  await expect(
+    f.coordinator.drop({ frameID: 'frame', topicID: f.topicID, position: '001' }),
+  ).rejects.toThrow('ambiguous drop')
+  await f.coordinator.drop({ position: '001', topicID: f.topicID, frameID: 'frame' })
+  expect(
+    write.mock.calls[1]?.[0],
+    'retry preserves the decision identity across property order',
+  ).toEqual(write.mock.calls[0]?.[0])
+  expect(await f.store.listAppDrainNotices()).toHaveLength(1)
+})
+
+test.each(['adopted', 'obsolete-source', 'replaced', 'cancelled', 'disposed'] as const)(
+  'give-up still refuses a handle retired as %s',
+  async (reason) => {
+    const f = await fixture()
+    const handle = f.coordinator.findOperation(f.report)
+    if (handle === undefined) throw new Error('Missing handle')
+    f.coordinator.retire(handle, reason)
+    expect(() =>
+      f.coordinator.giveUpOperation(handle, [{ kind: 'source', key: f.key }], 'abandon'),
+    ).toThrow('App drain selection was superseded')
+    expect(await f.store.listAppDrainNotices()).toEqual([])
+  },
+)

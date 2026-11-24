@@ -362,7 +362,7 @@ export function createDrainCoordinator(params: {
     operation.invalidateProof(health(), id)
   }
   const idOf = (entry: Occurrence) =>
-    JSON.stringify([entry.topicID, entry.position, identifyFrame(entry.topicID, entry.bytes)])
+    canonicalStringify([entry.topicID, entry.position, identifyFrame(entry.topicID, entry.bytes)])
   const reason = (value: PendingAppDrain['topics'][number]['reason']) => {
     for (const item of progress().values()) item.reason = value
   }
@@ -535,7 +535,7 @@ export function createDrainCoordinator(params: {
         prior.fromEpoch !== report.fromEpoch ||
         prior.toEpoch !== report.toEpoch ||
         prior.removal !== report.removal ||
-        JSON.stringify(prior.evicted) !== JSON.stringify(report.evicted)
+        canonicalStringify(prior.evicted) !== canonicalStringify(report.evicted)
       )
         throw new TypeError('Contradictory app drain report for active selection')
       return previous.operation.handle
@@ -822,8 +822,7 @@ export function createDrainCoordinator(params: {
               throw new Error('Drain source held')
             if (view.authority() === 'unreadable') throw new Error('Drain source unreadable')
             const result = await view.stage(obligation, occurrence)
-            if (!currentTurn()) return result
-            madeProgress = true
+            if (currentTurn()) madeProgress = true
             settled.add(idOf(occurrence))
             holder.release(occurrence.topicID, occurrence.position)
             return result
@@ -1085,9 +1084,12 @@ export function createDrainCoordinator(params: {
     () => {},
   )
   const assertHandle = (handle: DrainOperationHandle) => {
-    if (!active(handle)) throw new AppDrainSupersededError()
     const captured = operations.get(handle)
-    if (captured === undefined) throw new AppDrainSupersededError()
+    // Failure keeps the owner available for explicit host recovery, but never for retries.
+    const retainedFailure =
+      !disposed && owner === captured && captured?.operation.phase() === 'failed'
+    if (captured === undefined || (!active(handle) && !retainedFailure))
+      throw new AppDrainSupersededError()
     captured.operation.assertActive(handle)
     return captured
   }
@@ -1105,7 +1107,7 @@ export function createDrainCoordinator(params: {
     await crypto.pending.abandon({ exemption, ...(drop === undefined ? {} : { drop }) })
     // The submitted decision belongs to A even when B replaces it during the write.
     captured.operation.commitDecision(exemption.id)
-    captured.operation.interruptTraversal()
+    if (exemption.scope.kind !== 'occurrence') captured.operation.interruptTraversal()
     params.onAbandoned?.({ id: exemption.id, exemption })
     assertHandle(handle)
     await refreshExemptions()
@@ -1160,7 +1162,7 @@ export function createDrainCoordinator(params: {
         assertHandle(handle)
         resnapshot()
         applyExemptions()
-        const key = JSON.stringify([
+        const key = canonicalStringify([
           'request',
           cause,
           requested.unknownExtent === true,
@@ -1245,50 +1247,47 @@ export function createDrainCoordinator(params: {
     },
     drop: async (frame) => {
       const handle = owner?.operation.handle
-      const work = async () => {
-        if (handle !== undefined) assertHandle(handle)
-        await refreshExemptions()
-        if (handle !== undefined) assertHandle(handle)
-        resnapshot()
-        applyExemptions()
-        const obligated = set
-          .open()
-          .some(
-            (obligation) =>
-              obligation.topicID === frame.topicID &&
-              !progress().get(obligationKey(obligation))?.proof.complete,
-          )
-        if (!obligated) {
-          if (params.key === undefined || crypto.pending === undefined) return
-          const id = globalThis.crypto.randomUUID()
-          const notice = {
+      await refreshExemptions()
+      resnapshot()
+      applyExemptions()
+      const obligated = set
+        .open()
+        .some(
+          (obligation) =>
+            obligation.topicID === frame.topicID &&
+            !progress().get(obligationKey(obligation))?.proof.complete,
+        )
+      if (!obligated) {
+        if (params.key === undefined || crypto.pending === undefined) return
+        const id = globalThis.crypto.randomUUID()
+        const notice = {
+          id,
+          exemption: {
             id,
-            exemption: {
-              id,
-              key: { ...params.key },
-              transition: null,
-              scope: { kind: 'occurrence' as const, ...frame },
-              cause: 'drop-frame' as const,
-              at: params.now(),
-            },
-          }
-          await crypto.pending.abandon({ notice, drop: frame })
-          params.onAbandoned?.(notice)
-          return
+            key: { ...params.key },
+            transition: null,
+            scope: { kind: 'occurrence' as const, ...frame },
+            cause: 'drop-frame' as const,
+            at: params.now(),
+          },
         }
-        if (handle === undefined) return
-        const captured = assertHandle(handle)
+        await crypto.pending.abandon({ notice, drop: frame })
+        params.onAbandoned?.(notice)
+        return
+      }
+      if (handle === undefined) return
+      const captured = assertHandle(handle)
+      await captured.operation.enqueueGiveUp(async () => {
+        assertHandle(handle)
         const decisions = captured.operation.giveUpDecisions(
-          JSON.stringify(['drop', frame]),
+          canonicalStringify(['drop', frame]),
           () => [{ kind: 'occurrence', ...frame }],
           'drop-frame',
         )
         for (const decision of decisions) await writeDecision(captured, decision, frame)
         assertHandle(handle)
         applyExemptions()
-      }
-      if (handle === undefined) await work()
-      else await assertHandle(handle).operation.enqueueGiveUp(work)
+      })
     },
     context: () => context,
     operation: operationFor,
