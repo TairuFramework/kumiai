@@ -408,6 +408,7 @@ for (const mode of ['real-mls', 'double'] as const) {
         const records: Array<PendingAppFrame> = []
         const cause = new RangeError('transient legacy codec capacity')
         let fail = true
+        const completed = new Set<string>()
         const crypto = createGroupCrypto({
           access,
           pending: {
@@ -417,10 +418,15 @@ for (const mode of ['real-mls', 'double'] as const) {
                 fail = false
                 throw cause
               }
+              if (completed.has(record.frame.id)) throw new Error('Completed app frame ID reused')
               records.push(record)
             },
             list: async () => records,
-            complete: async () => {},
+            complete: async (id) => {
+              completed.add(id)
+              for (let i = records.length - 1; i >= 0; i--)
+                if (records[i]?.frame.id === id) records.splice(i, 1)
+            },
           },
         })
         const before = encodeClientState(handle.state)
@@ -457,15 +463,21 @@ for (const mode of ['real-mls', 'double'] as const) {
             admission: () => s.access.admission(),
           }
           const records: Array<PendingAppFrame> = []
+          const completed = new Set<string>()
           const crypto = createGroupCrypto({
             access,
             pending: {
               ...createPendingDrainDouble(),
               persistOpened: async (_state, record) => {
+                if (completed.has(record.frame.id)) throw new Error('Completed app frame ID reused')
                 records.push(record)
               },
               list: async () => records,
-              complete: async () => {},
+              complete: async (id) => {
+                completed.add(id)
+                for (let i = records.length - 1; i >= 0; i--)
+                  if (records[i]?.frame.id === id) records.splice(i, 1)
+              },
             },
           })
           const before = await s.snapshot()

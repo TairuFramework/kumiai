@@ -51,11 +51,13 @@ describe('real MLS durable host save ordering', () => {
         return true
       })
     }
+    const completed = new Set<string>()
     const pending = {
       ...createPendingDrainDouble(),
       persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         persistEntered.resolve()
         await serialized(async () => {
+          if (completed.has(record.frame.id)) throw new Error('Completed app frame ID reused')
           savedState = state.slice()
           savedVersion = 2
           records.set(record.frame.id, record)
@@ -65,6 +67,7 @@ describe('real MLS durable host save ordering', () => {
       list: async () => [...records.values()],
       complete: async (id: string) => {
         records.delete(id)
+        completed.add(id)
       },
     }
     const sender = createGroupCrypto({

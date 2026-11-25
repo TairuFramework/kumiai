@@ -57,4 +57,4 @@ Retained failed drain owners remain actionable through skipAppDrain, control aba
 
 Drop decrypted records and finish debt on settlement; snapshots contain only unsettled records while payload-free tombstones preserve late-work rejection and status. Repeated idle/admitted observations share one scope per pending root set without changing health or ownership joins. Idle checks current dormant health separately, so later polls exclude recovered dormant records.
 
-App-lane delivery adapters serialize every protocol claim, including claimOpened fallbacks, and refuse finishing while the durable row remains pending.
+App-lane delivery adapters serialize every protocol claim, including claimOpened fallbacks, and refuse finishing while the durable row remains pending. PendingAppFrames hosts must never list a completed ID again; local adapters retain snapshot absence evidence per protocol to avoid extra finishing reads across concurrent drains.

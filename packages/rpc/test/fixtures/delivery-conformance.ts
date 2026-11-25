@@ -168,7 +168,10 @@ export async function createDeliveryConformanceFixture(
     adapter,
     complete,
     plant: async (records) => {
-      for (const record of records) rows.set(record.frame.id, record)
+      for (const record of records) {
+        if (completed.has(record.frame.id)) throw new Error('Completed app frame ID reused')
+        rows.set(record.frame.id, record)
+      }
     },
     remove: async (id) => {
       rows.delete(id)

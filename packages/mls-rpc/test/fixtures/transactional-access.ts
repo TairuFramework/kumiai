@@ -146,6 +146,7 @@ function storeOver(
   counter: { version: number; clock?: DurableClock } = { version: 0 },
   retainedDrain?: ReturnType<typeof createPendingDrainDouble>,
   appliedInventory = { current: () => initial.control },
+  completed = new Set<string>(),
 ): TransactionalStore {
   let row = initial
   // Forks replace the authoritative fixture row while retaining the pending-store participant.
@@ -346,6 +347,7 @@ function storeOver(
       queue(async () => {
         await store.beforeWrite?.()
         if (records.delete(id)) counter.version++
+        completed.add(id)
       }),
     fork: async () => {
       await tail
@@ -360,12 +362,15 @@ function storeOver(
         counter,
         drain,
         appliedInventory,
+        completed,
       )
     },
     save: (expected, state, ledger, record, write, fence, appDrainTransition) => {
       const saving = tail.then(async () => {
         await store.beforeWrite?.()
         if (row.revision !== expected) throw new RevisionConflictError(expected, row.revision)
+        if (record != null && completed.has(record.frame.id))
+          throw new Error('Completed app frame ID reused')
         // One transaction: the state row and the pending row together. A duplicate frame ID keeps
         // its first record; the key is still consumed once, by this state.
         if (

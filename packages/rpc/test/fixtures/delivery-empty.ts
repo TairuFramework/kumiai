@@ -15,10 +15,16 @@ import { chat } from './peer.js'
 export async function createEmptyDeliveryFixture(durable = false, opened = false) {
   let listCalls = 0
   const rows = new Map<string, PendingAppFrame>()
+  const completed = new Set<string>()
+  let claimOpened = async (_record: PendingAppFrame, work: () => Promise<void>) => {
+    await work()
+    return true
+  }
   let handler = async (_record: PendingAppFrame) => {}
   const key = { groupID: 'empty', incarnation: 1 }
   const complete = async (id: string) => {
     rows.delete(id)
+    completed.add(id)
   }
   const mux = createHubMux({
     hub: new DurableFakeHub(),
@@ -50,12 +56,7 @@ export async function createEmptyDeliveryFixture(durable = false, opened = false
               }
             : undefined,
         }),
-        claimOpened: opened
-          ? async (_record, work) => {
-              await work()
-              return true
-            }
-          : undefined,
+        claimOpened: opened ? (record, work) => claimOpened(record, work) : undefined,
         deliver: (record) => handler(record),
         appliedEpoch: () => 1,
         localDID: 'bob',
@@ -73,9 +74,16 @@ export async function createEmptyDeliveryFixture(durable = false, opened = false
     const finish: execution.FinishChanges = changes.mock.results[0]?.value
     return {
       key,
+      restore: lane.restore,
+      setClaimOpened: (next: typeof claimOpened) => {
+        claimOpened = next
+      },
       listCalls: () => listCalls,
       plant: async (records: Array<PendingAppFrame>) => {
-        for (const record of records) rows.set(record.frame.id, record)
+        for (const record of records) {
+          if (completed.has(record.frame.id)) throw new Error('Completed app frame ID reused')
+          rows.set(record.frame.id, record)
+        }
       },
       complete,
       remove: complete,

@@ -356,9 +356,9 @@ export type PendingAppFrames = {
   /** Managed notices remain available after source retirement. Ack removes only the notice. */
   listAppDrainNotices(): Promise<Array<AppDrainNotice>>
   ackAppDrainNotice(id: string): Promise<void>
-  /** Every saved, uncompleted record in (segment, position) order. */
+  /** Every saved, uncompleted record in (segment, position) order. A completed ID is never listed again. */
   list(): Promise<Array<PendingAppFrame>>
-  /** Unknown IDs resolve successfully. */
+  /** Unknown IDs resolve successfully. A completed ID must never be listed again. */
   complete(id: string): Promise<void>
 }
 

@@ -731,11 +731,14 @@ test('a pending double never drops past a host-owned persisted record', async ()
     epoch: 1,
     idempotencyKey: 'earlier-frame',
   }
+  const rows = new Map([[record.frame.id, record]])
   const crypto = createFakeCrypto({
     pending: {
       persistOpened: async () => {},
-      list: async () => [record],
-      complete: async () => {},
+      list: async () => [...rows.values()],
+      complete: async (id) => {
+        rows.delete(id)
+      },
     },
   })
   const drop = { topicID: 'retained-topic', position: '002', frameID: 'later-frame' }

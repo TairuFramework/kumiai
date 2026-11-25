@@ -884,6 +884,27 @@ export function testPendingGroupCryptoConformance(params: PendingCryptoConforman
       ])
     })
 
+    test('completed IDs are never listed again after restart or a later open', async () => {
+      const fixture = await createFixture('completed-id')
+      const sealed = await fixture.sender.wrap({ bytes: encode(fixture, 'first') })
+      const ref = reference(fixture, sealed, 'completed-id')
+      await fixture.receiver.unwrap({ bytes: sealed, frame: ref })
+      await fixture.receiver.pending.complete(ref.id)
+      const restarted = await fixture.restore()
+      expect((await restarted.pending.list()).map((row) => row.frame.id)).not.toContain(ref.id)
+      const later = await fixture.sender.wrap({ bytes: encode(fixture, 'later') })
+      // A host may refuse reuse outright, but must never resurrect the completed ID.
+      try {
+        await restarted.unwrap({ bytes: later, frame: ref })
+      } catch (error) {
+        expect(error).toBeInstanceOf(Error)
+      }
+      expect((await restarted.pending.list()).map((row) => row.frame.id)).not.toContain(ref.id)
+      expect(
+        (await (await fixture.restore()).pending.list()).map((row) => row.frame.id),
+      ).not.toContain(ref.id)
+    })
+
     test.each([
       { positions: ['a', 'B'], expected: ['B', 'a'] },
       { positions: ['9', '10'], expected: ['10', '9'] },

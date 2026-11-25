@@ -174,10 +174,12 @@ testPendingGroupCryptoConformance({
         store.commits++
       },
     })
+    const completed = new Set<string>()
     const pending = bindDurableClock(clock, {
       ...drain,
       persistOpened: async (state: Uint8Array, record: PendingAppFrame) => {
         persistCalls++
+        if (completed.has(record.frame.id)) throw new Error('Completed app frame ID reused')
         if (drain.done(record.frame)) throw new Error('Dropped app frame')
         if (store.fail) throw new Error('database unavailable')
         store.state = state.slice()
@@ -188,6 +190,7 @@ testPendingGroupCryptoConformance({
       list: async () => [...store.records.values()],
       complete: async (recordID: string) => {
         if (store.records.delete(recordID)) store.commits++
+        completed.add(recordID)
       },
     })
     const receiver = createGroupCrypto({

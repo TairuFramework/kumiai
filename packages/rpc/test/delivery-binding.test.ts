@@ -20,12 +20,15 @@ test('the local binding double retains finishing while its row is still pending'
     senderDID: 'sender',
     idempotencyKey: 'one',
   }
+  const rows = new Map([[record.frame.id, record]])
   const stop = new AbortController()
   const binding = createDeliveryBinding({
     key,
     failureSignal: stop.signal,
-    list: async () => [record],
-    complete: async () => {},
+    list: async () => [...rows.values()],
+    complete: async (id) => {
+      rows.delete(id)
+    },
     claim: async (_record, work) => {
       await work()
       return true

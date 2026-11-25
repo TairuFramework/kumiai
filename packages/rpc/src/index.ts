@@ -351,6 +351,7 @@ export {
   LedgerEntryRefusedError,
   UnsupportedLedgerEntriesVersionError,
 } from './ledger-entries.js'
+/** Pending storage must never list a completed ID again. */
 export { createLocalDeliveryAdapter } from './local-delivery-adapter.js'
 export type { AppOutboxCleared, EpochFloor } from './log-delivery.js'
 export {

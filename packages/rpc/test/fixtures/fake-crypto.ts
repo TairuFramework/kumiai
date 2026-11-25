@@ -45,6 +45,8 @@ export type FakeCryptoOptions = {
   }
 }
 
+const guardedPending = new WeakSet<object>()
+
 export type FakeCrypto = GroupCrypto & {
   starts: Record<'wrap' | 'unwrap' | 'sealEntries' | 'openEntries', number>
   restart: () => FakeCrypto
@@ -405,6 +407,29 @@ export function createFakeCrypto(options: FakeCryptoOptions = {}): FakeCrypto {
     })()
   }
   const pending = options.pending
+  if (pending !== undefined && !guardedPending.has(pending)) {
+    guardedPending.add(pending)
+    // Keep this on the store object so reconstructed crypto shares its tombstones.
+    const completed = new Set<string>()
+    const persist = pending.persistOpened.bind(pending)
+    const complete = pending.complete.bind(pending)
+    pending.persistOpened = (state, record) => {
+      if (completed.has(record.frame.id))
+        return Promise.reject(new Error('Completed app frame ID reused'))
+      return persist(state, record)
+    }
+    pending.complete = (id) => {
+      const result = complete(id)
+      // Observe the original promise without delaying its caller's continuation.
+      void result.then(
+        () => {
+          completed.add(id)
+        },
+        () => {},
+      )
+      return result
+    }
+  }
   if (pending !== undefined && !('abandon' in pending)) {
     const drain = createPendingDrainDouble({
       key: options.pendingKey ?? { groupID: 'memory-group', incarnation: 1 },

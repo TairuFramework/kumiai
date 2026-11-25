@@ -78,6 +78,14 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
       expect(outcome.kind).not.toBe('settled')
     })
 
+    test('a snapshot containing the durable row cannot authorize finishing', async () => {
+      const { adapter, owner, debt } = await setup()
+      const snapshot = await adapter.snapshot('chat', ['one'], owner.version())
+      expect(snapshot.pending.map((record) => record.frame.id)).toEqual(['one'])
+      const outcome = await adapter.finish(debt).catch(() => ({ kind: 'refused' }))
+      expect(outcome.kind).not.toBe('settled')
+    })
+
     test('claims serialize the same protocol through asynchronous work', async () => {
       const { adapter } = await setup()
       const entered = defer<void>()

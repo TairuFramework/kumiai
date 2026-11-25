@@ -733,6 +733,7 @@ export type ConformanceHandlerCompletion<TTx extends ConformanceGroupTransaction
 }
 
 export type ConformancePendingAppFrames = ConformancePendingDrain & {
+  /** Completed IDs are never listed again, including after restart. */
   list(): Promise<Array<ConformanceStoragePendingAppFrame>>
   complete(id: string): Promise<void>
 }
