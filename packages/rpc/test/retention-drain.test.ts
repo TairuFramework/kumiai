@@ -1252,6 +1252,9 @@ test('aggregate intake stays bounded across three replacements and resumes when 
       if (request === null) break
       requests.push(request)
       total += request.limit * 786432
+      expect(total, 'every reservation stays within the shared request budget').toBeLessThanOrEqual(
+        16 * 1024 * 1024 + 786432,
+      )
     }
     expect(budget.reserve()).toBeNull()
     expect(total).toBeLessThanOrEqual(16 * 1024 * 1024 + 786432)
@@ -1929,9 +1932,12 @@ test.each(['budget', 'null-epoch', 'future-epoch'] as const)(
     const future = mode === 'future-epoch' ? await f.append(2, f.topicID) : undefined
     const fetch = vi.spyOn(f.hub, 'fetchTopic')
     const attempt = traversalModule.runDrainAttempt
+    const pageCounts: Array<{ calls: number; budget: number }> = []
     let changes = 0
     vi.spyOn(traversalModule, 'runDrainAttempt').mockImplementation(async (params) => {
+      const before = fetch.mock.calls.length
       const result = await attempt(params)
+      pageCounts.push({ calls: fetch.mock.calls.length - before, budget: params.budget.pages })
       // Exercise the next turn's health refresh, after saving this turn's prefix proof.
       if (result.kind === 'continue' && changes < 6) {
         const change = ++changes
@@ -1955,6 +1961,10 @@ test.each(['budget', 'null-epoch', 'future-epoch'] as const)(
     vi.useFakeTimers()
     f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
     await vi.advanceTimersByTimeAsync(1000)
+    for (const { calls, budget } of pageCounts)
+      expect(calls, 'each production turn respects its fetch-page budget').toBeLessThanOrEqual(
+        budget,
+      )
     expect(f.records.size).toBe(630)
     expect(f.admit()).not.toBeNull()
     expect(changes).toBe(6)

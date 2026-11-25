@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import type { GroupKey } from '../src/control/types.js'
 import type { PendingAppFrame } from '../src/crypto.js'
@@ -727,3 +727,46 @@ test.each([undefined, null, new Error('dispatch unavailable')])(
     expect(() => owner.include(scope, ['later'])).toThrow('Delivery scope sealed')
   },
 )
+
+test('unsubscribing a queued observer suppresses its callback while health and finishing continue', async () => {
+  const owner = createRecordDeliveryOwner(key)
+  owner.register(record())
+  const seen: Array<DeliveryEvent> = []
+  let unsubscribe = () => {}
+  owner.subscribe((event) => {
+    if (event.change === 'stalled') unsubscribe()
+  })
+  unsubscribe = owner.subscribe((event) => seen.push(event)).unsubscribe
+  const failure = new Error('still owned after disposal')
+  owner.attemptFailed(dispatch(owner), failure, 10)
+  expect(seen).toEqual([])
+  expect(owner.failure()?.error).toBe(failure)
+  committed(owner)
+  expect(state(owner).lifecycle).toMatchObject({ phase: 'finishing', failure: { error: failure } })
+  const token = owner.beginFinish('one')
+  if (!token) throw new Error('Finish refused')
+  owner.finishSucceeded(token)
+  const scope = owner.scope(['one'], [])
+  owner.seal(scope)
+  await expect(owner.join(scope)).resolves.toBeUndefined()
+  expect(owner.failure()).toBeNull()
+  expect(seen).toEqual([])
+})
+
+test('a repeated join re-evaluates current failure without another executor transition', async () => {
+  const owner = createRecordDeliveryOwner(key)
+  owner.register(record())
+  const scope = owner.scope(['one'], [])
+  owner.seal(scope)
+  const first = capture(owner.join(scope))
+  owner.attemptFailed(dispatch(owner), new Error('first failure'), 10)
+  expect(await first).toMatchObject({ error: { message: 'first failure' } })
+  const latest = new Error('current failure')
+  owner.attemptFailed(dispatch(owner), latest, 20)
+  let observation: { error?: unknown; resolved?: boolean } | undefined
+  const repeated = capture(owner.join(scope)).then((result) => {
+    observation = result
+  })
+  await vi.waitFor(() => expect(observation).toEqual({ error: latest }))
+  await repeated
+})

@@ -710,6 +710,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       async (outcome) => {
         const env = await setup(mode, supplied)
         await env.plant([env.record('proof')])
+        const pendingBefore = (await env.fixture.inspectRows()).pending
         const proofEntered = defer<void>()
         const proofRelease = defer<void>()
         env.fixture.onPhase('proof', async () => {
@@ -755,7 +756,15 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
             { mutationID: 'conflicting-owner', revision: 999 },
           )
         expect(result).toBe('pending')
-        proofRelease.resolve()
+        try {
+          if (outcome === 'rollback')
+            expect(
+              (await env.fixture.inspectRows()).pending,
+              'rolled-back completion preserves the canonical pending bytes before proof release',
+            ).toEqual(pendingBefore)
+        } finally {
+          proofRelease.resolve()
+        }
         if (outcome === 'conflict') {
           await expect(drain).rejects.toBeInstanceOf(GroupStateConflictError)
           expect(result).toBe(env.capability.failureSignal?.reason)
@@ -1514,6 +1523,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
       const subscription = delivery.owner.subscribe((event) => {
         if (event.id === 'A4' && event.failure?.error === failure) failed.resolve()
       })
+      let otherCompleted = false
       let calls = 0
       const running = await startLeaseRotationPeer({
         mode,
@@ -1527,6 +1537,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         otherHandler: async () => {
           await failed.promise
           const a4 = delivery.owner.snapshot().records.find(({ id }) => id === 'A4')
+          otherCompleted = true
           otherDelivered.resolve({
             retryAt: a4?.lifecycle.kind === 'active' ? a4.lifecycle.nextRetryAt : undefined,
             execution: a4?.lifecycle.kind === 'active' ? a4.lifecycle.execution : undefined,
@@ -1536,6 +1547,11 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
         },
       })
       try {
+        await vi.waitFor(() =>
+          expect(otherCompleted, 'an independent protocol completes while A is backing off').toBe(
+            true,
+          ),
+        )
         const observed = await otherDelivered.promise
         expect(observed.execution).toBe('backoff')
         expect(observed.retryAt).toBeGreaterThan(observed.at)
@@ -1547,6 +1563,7 @@ describe.each(['real-mls', 'double'] as const)('stored opened delivery (%s)', (m
           { timeout: 25_000 },
         )
       } finally {
+        failed.resolve()
         subscription.unsubscribe()
         running.owner.dispose()
         await expect(running.owner.drained()).resolves.toBeUndefined()
@@ -2385,6 +2402,10 @@ test('r1 minor 3: a cancelled worker is replaced with a fresh generation and pro
   const access = await env.fixture.registry.access(env.key.groupID)
   const oldBinding = openedDeliveryBinding(access.pending)
   if (!oldBinding?.delivery) throw new Error('Missing generation binding')
+  const resumed = vi.fn()
+  const observation = oldBinding.delivery.owner.subscribe((event) => {
+    if (event.change === 'resumed') resumed(event)
+  })
   const originalSignal = env.capability.failureSignal
   const stop = new AbortController()
   env.capability.failureSignal = stop.signal
@@ -2404,6 +2425,11 @@ test('r1 minor 3: a cancelled worker is replaced with a fresh generation and pro
     stop.abort(new Error('worker cancelled'))
     // Bootstrap captured the original signal: cancellation terminates this owner explicitly.
     oldBinding.delivery.owner.fail(stop.signal.reason)
+    expect(resumed, 'cancellation never reports recovery').not.toHaveBeenCalled()
+    expect(oldBinding.delivery.owner.snapshot().records[0]?.lifecycle).toMatchObject({
+      kind: 'active',
+      failure: { error: failure },
+    })
     env.capability.failureSignal = originalSignal
     const binding = coordinatorBinding(env.fixture.device.groups)
     if (binding === null) throw new Error('Missing binding')
@@ -2444,8 +2470,25 @@ test('r1 minor 3: a cancelled worker is replaced with a fresh generation and pro
     ).resolves.toBeUndefined()
     expect(await env.pending()).toEqual([])
   } finally {
+    observation.unsubscribe()
     recover = true
     env.capability.failureSignal = originalSignal
+    const coordinator = coordinatorBinding(env.fixture.device.groups)
+    if (coordinator) {
+      const current = registryDeliveryForEntry({
+        binding: coordinator,
+        capability: env.capability,
+        key: env.key,
+      })
+      if (current.owner.isFailed())
+        await replaceRegistryDeliveryForEntry({
+          binding: coordinator,
+          capability: env.capability,
+          key: env.key,
+          expected: current,
+          context: env.context,
+        })
+    }
     detach()
     await vi.waitFor(() => env.drain(deliver))
     await env.fixture.close()

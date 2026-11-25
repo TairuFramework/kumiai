@@ -43,6 +43,7 @@ import { createRegistryAppPublication } from '../src/app-publication.js'
 import { createControlValidationPort } from '../src/control-validation.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { bindEvictionFencing } from '../src/eviction-fencing.js'
+import { registerEvictionSettlement } from '../src/eviction-report.js'
 import { bindEvictionSubmission, runSubmitHooks, SubmissionFenceError } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
 import {
@@ -56,6 +57,7 @@ import { sourceControlConfiguration } from '../src/registry/source-control-comma
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
 import { createRegistryGroupMLS } from '../src/registry-group-mls.js'
 import { createRegistryPeer } from '../src/registry-peer.js'
+import { trackEvictionSubmission } from '../src/submission-tracker.js'
 import {
   createAsyncLocalOwnershipContext,
   openedDeliveryContext,
@@ -1360,4 +1362,42 @@ test('two-phase received write rejection settles after root rollback', async () 
   expect(f.store.snapshot()).toEqual(before)
   expect(f.admission.settled).toHaveBeenCalledTimes(1)
   expect(f.events.at(-1)).toBe('settled')
+})
+
+test('a failed later submission fence remains refused after an earlier successful close', () => {
+  const failure = new Error('later root validation refused')
+  let valid = true
+  const submit = trackEvictionSubmission({
+    validate() {
+      if (!valid) throw failure
+    },
+    close() {},
+  })
+  const context = { startVersion: () => 0 }
+  submit.submit.validate?.(context)
+  submit.submit.close?.()
+  valid = false
+  expect(() => submit.submit.validate?.(context)).toThrow(failure)
+  expect(() => submit.assertComplete()).toThrow(SubmissionFenceError)
+  submit.settle('rolled-back')
+})
+
+test('root commit and rollback callbacks settle one submission hook exactly once', () => {
+  const hook: SubmitHook = {}
+  const settled = vi.fn()
+  registerEvictionSettlement(hook, settled)
+  const committed: Array<() => void> = []
+  const rolledBack: Array<() => void> = []
+  bindEvictionSubmission(
+    {
+      onSubmit() {},
+      onCommit: (callback) => committed.push(callback),
+      onRollback: (callback) => rolledBack.push(callback),
+    },
+    hook,
+  )
+  committed[0]?.()
+  rolledBack[0]?.()
+  committed[0]?.()
+  expect(settled).toHaveBeenCalledExactlyOnceWith('committed')
 })

@@ -337,20 +337,30 @@ test('captured removal cleanup cannot release resources installed after capture'
   }
 })
 
-test('removal capture ignores a report for another source or lifecycle generation', async () => {
-  const f = await fixture()
-  try {
-    await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
-    f.lifecycle.captureAbandon({ ...f.report, key: { ...f.key, incarnation: 2 } })()
-    expect(f.executor.quiescing(f.key)).not.toBeNull()
-    f.lifecycle.captureAbandon({ ...f.report, lifecycleGeneration: 1 })()
-    expect(f.executor.quiescing(f.key)).not.toBeNull()
-    f.lifecycle.captureAbandon(f.report)()
-    expect(f.executor.quiescing(f.key)).toBeNull()
-  } finally {
-    await f.close()
-  }
-})
+test.each(['groupID', 'incarnation', 'lifecycleGeneration'] as const)(
+  'removal capture ignores a report with a foreign %s',
+  async (field) => {
+    const f = await fixture()
+    try {
+      await expect(f.run(f.refuse)).rejects.toBeInstanceOf(EvictionRefused)
+      const foreign = {
+        ...f.report,
+        key: {
+          ...f.key,
+          ...(field === 'groupID' ? { groupID: 'other-group' } : {}),
+          ...(field === 'incarnation' ? { incarnation: 2 } : {}),
+        },
+        ...(field === 'lifecycleGeneration' ? { lifecycleGeneration: 1 } : {}),
+      }
+      f.lifecycle.captureAbandon(foreign)()
+      expect(f.executor.quiescing(f.key)).not.toBeNull()
+      f.lifecycle.captureAbandon(f.report)()
+      expect(f.executor.quiescing(f.key)).toBeNull()
+    } finally {
+      await f.close()
+    }
+  },
+)
 
 test('captured cancellation releases resources acquired later by its operation', async () => {
   const f = await fixture()

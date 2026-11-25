@@ -1215,12 +1215,20 @@ test('blind I3 live completion: a failed cursor save retains its retry and clear
     onAppDeliveryStalled: stalled,
     onAppDeliveryResumed: resumed,
   })
-  await f.stage(await f.make(1))
+  const record = await f.stage(await f.make(1))
   f.lane.stopOpening({ committed: true })
   f.lane.retryDelivery()
   await f.workers()
   expect(stalled).toHaveBeenCalledWith(expect.objectContaining({ error: failure }))
   await expect(f.lane.idle()).rejects.toBe(failure)
+  expect(f.lane.pendingRecords(), 'projection removal does not wait for health recovery').toEqual(
+    [],
+  )
+  expect(f.lane.deliveryOwner.status(record.frame.id)?.lifecycle).toMatchObject({
+    kind: 'active',
+    phase: 'finishing',
+    failure: { error: failure },
+  })
   blocked = false
   await vi.advanceTimersByTimeAsync(1000)
   expect(resumed).toHaveBeenCalledWith(expect.objectContaining({ settlement: 'resumed' }))

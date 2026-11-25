@@ -1064,6 +1064,8 @@ for (const gate of ['refresh', 'abandon'] as const) {
         const before = f.coordinator.detail()
         const timers = vi.getTimerCount()
         const snapshots = f.snapshots()
+        const refreshes = vi.spyOn(f.pending, 'exemptions')
+        const refreshCount = refreshes.mock.calls.length
         expect(before).toMatchObject({
           transition: b.transition,
           nextRetryAt: expect.any(Number),
@@ -1074,6 +1076,10 @@ for (const gate of ['refresh', 'abandon'] as const) {
         expect(f.holds()).toBe(1)
         release.resolve()
         expect(await outcome).toMatchObject({ name: 'AppDrainSupersededError' })
+        expect(
+          refreshes,
+          'a retired writer cannot refresh exemptions after its write',
+        ).toHaveBeenCalledTimes(refreshCount)
         expect(write).toHaveBeenCalledTimes(gate === 'refresh' ? 0 : 1)
         if (gate === 'refresh')
           expect(
@@ -1433,5 +1439,23 @@ test.each(['control-first', 'source-first'] as const)(
     if (b === undefined) throw new Error('Missing source B')
     f.coordinator.cancel(b)
     await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+  },
+)
+
+test.each(['incarnation', 'lifecycleGeneration'] as const)(
+  'a new source %s releases the obsolete operation retry lease',
+  async (field) => {
+    const f = await fixture()
+    f.coordinator.selectCandidate('source', {
+      ...f.report,
+      key: {
+        ...f.report.key,
+        ...(field === 'incarnation' ? { incarnation: f.report.key.incarnation + 1 } : {}),
+      },
+      ...(field === 'lifecycleGeneration'
+        ? { lifecycleGeneration: f.report.lifecycleGeneration + 1 }
+        : {}),
+    })
+    await f.resumed()
   },
 )

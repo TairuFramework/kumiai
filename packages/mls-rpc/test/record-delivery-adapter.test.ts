@@ -3599,3 +3599,26 @@ test('registry finishing retry deadlines double from one hundred milliseconds to
     await f.fixture.close()
   }
 })
+
+test('repeated projection detach shares its ownership join and revokes once', async () => {
+  const f = await setup()
+  const p = projection(f)
+  const started = defer<void>()
+  vi.mocked(p.source.joinStarted).mockImplementation(() => started.promise)
+  const detach = f.delivery.attachProjection(p.source)
+  try {
+    const first = detach()
+    const second = detach()
+    expect(second).toBe(first)
+    expect(p.source.revoke).toHaveBeenCalledTimes(1)
+    expect(p.source.joinStarted).toHaveBeenCalledTimes(1)
+    started.resolve()
+    await first
+    await detach()
+    expect(p.source.revoke).toHaveBeenCalledTimes(1)
+  } finally {
+    started.resolve()
+    await detach()
+    f.detach()
+  }
+})
