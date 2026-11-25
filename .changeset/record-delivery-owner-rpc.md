@@ -56,3 +56,5 @@ For the 0.14 host migration, drain operations own give-up queues and freeze ever
 Retained failed drain owners remain actionable through skipAppDrain, control abandon and frame drop; abandoning control closes its saved build. With no open obligation, an adoption discovered during skipAppDrain does nothing, including when topics were requested. Frame drops preserve ongoing traversal and its backoff; submitted staging releases retained bytes even after its turn is interrupted.
 
 Drop decrypted records and finish debt on settlement; snapshots contain only unsettled records while payload-free tombstones preserve late-work rejection and status. Repeated idle/admitted observations share one scope per pending root set without changing health or ownership joins. Idle checks current dormant health separately, so later polls exclude recovered dormant records.
+
+App-lane delivery adapters serialize empty-domain claims and refuse finishing while the durable row remains pending.

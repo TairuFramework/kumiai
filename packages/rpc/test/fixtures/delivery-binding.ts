@@ -58,7 +58,10 @@ export function createDeliveryBinding(
     completedByDeliver: true,
     deliver: async (record) => {
       const source = [...sources].find(
-        (candidate) => candidate.canDeliver?.() !== false && candidate.eligible?.(record) !== false,
+        (candidate) =>
+          candidate.canDeliver?.() !== false &&
+          candidate.owns?.(record) !== false &&
+          candidate.eligible?.(record) !== false,
       )
       if (!source) throw new Error('Fixture has no delivery dispatcher')
       acknowledgements.set(

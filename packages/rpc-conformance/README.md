@@ -24,11 +24,13 @@ say there that implementing them obliges running this suite. If you arrived here
 
 - `testGroupCryptoConformance({ label, createGroup })`
 - `testGroupMLSConformance({ label, createGroup })`
-- `testDeliveryOwnerConformance`, `testDeliveryExecutorConformance` and `testDeliveryAdapterConformance` cover delivery ownership, execution and adapter/binding contracts; `testEmptyDeliveryConformance` covers hosts without pending storage.
+- `testDeliveryOwnerConformance`, `testDeliveryExecutorConformance` and `testDeliveryAdapterConformance` cover delivery ownership, execution and adapter contracts; `testDeliveryBindingConformance` covers real opened bindings; `testEmptyDeliveryConformance` covers hosts without pending storage.
 - `testControlStoreConformance`, `testControlConsumptionConformance` and `testControlSafetyInputConformance` cover atomic control storage and build saving.
 - `testLegacyControlMapping` and `testControlMigrationActivation` cover legacy activation.
 - `testRegistryLeaseConformance` covers reservation, send admission and receive bounds.
 - `testPendingGroupCryptoConformance` and `testRegistryCryptoConformance` cover persisted opens and registry crypto.
+
+`deliveryDebt` and `deliveryAttempt` supply delivery test data. `createDeliveryControls` installs fixture middleware before executor construction; `deliveryTurn` yields one event-loop turn.
 
 Further suites cover anchor, outbox, checkpoint, recovery, safety, ownership and device storage contracts.
 See the exported harness types in `src/index.ts` for each adapter's required members.

@@ -60,6 +60,7 @@ export type DeliveryRecordStatus = Readonly<{
     | Extract<RecordState['lifecycle'], { kind: 'settled' }>
   >
 }>
+/** Effects are revision ordered under reentry; recovery emits resumed before settled. */
 export type DeliveryEvent = Readonly<{
   revision: number
   id: string
@@ -84,6 +85,7 @@ export type DeliverySnapshot = Readonly<{
 }>
 /** Use the identical handle returned by scope(); copied or reconstructed objects are invalid. */
 export type DeliveryScope = Readonly<{ owner: number; scope: number }>
+/** Hosts must run testDeliveryOwnerConformance from @kumiai/rpc-conformance. */
 export type RecordDeliveryOwner = {
   register(record: PendingAppFrame): void
   beginDispatch(id: string, eligible: () => boolean): AttemptToken | null

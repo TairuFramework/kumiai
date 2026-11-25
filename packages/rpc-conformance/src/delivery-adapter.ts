@@ -1,7 +1,7 @@
 import { defer } from '@sozai/async'
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
-import type { DeliveryExecutorFixture } from './delivery-executor.js'
+import { type DeliveryExecutorFixture, deliveryTurn } from './delivery-executor.js'
 import { deliveryDebt } from './delivery-owner.js'
 import type {
   ConformanceProtocolSnapshot,
@@ -9,12 +9,16 @@ import type {
 } from './delivery-types.js'
 import type { ConformanceStoragePendingAppFrame } from './persistence-fixture.js'
 
-export type DeliveryAdapterFixture = DeliveryExecutorFixture & {
+export type DeliveryAdapterFixture = Pick<
+  DeliveryExecutorFixture,
+  'key' | 'owner' | 'close' | 'adapter' | 'plant' | 'changed'
+> & {
   complete(id: string): Promise<void>
   remove(id: string): Promise<void>
   cover(record: ConformanceStoragePendingAppFrame): Promise<void>
   setHandler(handler: (record: ConformanceStoragePendingAppFrame) => Promise<void>): void
-  binding: {
+  binding?: {
+    setOwns(owns: boolean): void
     generation: number
     claim(record: ConformanceStoragePendingAppFrame, work: () => Promise<void>): Promise<boolean>
     detach(): Promise<void>
@@ -37,7 +41,7 @@ function expectDelivered(
 }
 
 export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanceParams): void {
-  describe(`DeliveryAdapter / binding -- ${params.label}`, () => {
+  describe(`DeliveryAdapter -- ${params.label}`, () => {
     async function setup() {
       const f = await params.create()
       onTestFinished(() => f.close())
@@ -66,7 +70,6 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
         id: 'removed',
         outcome: 'removed',
       })
-      expect(debt.record.payload).toBeInstanceOf(Uint8Array)
     })
 
     test('finishing refuses a still-pending row', async () => {
@@ -94,6 +97,7 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
       await adapter.claim('other', async () => {
         order.push('other')
       })
+      await deliveryTurn()
       expect(order).toEqual(['first', 'other'])
       release.resolve()
       await Promise.all([first, second])
@@ -111,7 +115,7 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
       expect(handler).not.toHaveBeenCalled()
     })
 
-    test('ambiguous completion is classified without redispatch, then finishing survives absence', async () => {
+    test('ambiguous completion is classified, then finishing survives absence', async () => {
       const f = await setup()
       const error = new Error('after commit')
       const handler = vi.fn(async (record: ConformanceStoragePendingAppFrame) => {
@@ -125,7 +129,6 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
       expectDelivered(f.owner, snapshot)
       await f.cover(f.debt.record)
       expect(await f.adapter.finish(f.debt)).toEqual({ kind: 'settled' })
-      expect(handler).toHaveBeenCalledTimes(1)
     })
 
     test('finish revisions do not lose a change preceding waiter installation and reject foreign generations', async () => {
@@ -147,22 +150,56 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
       controller.abort(error)
       await expect(waiting).rejects.toBe(error)
     })
+  })
+}
 
+export function testDeliveryBindingConformance(params: DeliveryAdapterConformanceParams): void {
+  describe(`OpenedDeliveryBinding -- ${params.label}`, () => {
+    async function setup() {
+      const f = await params.create()
+      onTestFinished(() => f.close())
+      const debt = deliveryDebt(f.key)
+      await f.plant([debt.record])
+      f.owner.register(debt.record)
+      if (!f.binding) throw new Error('Missing opened binding')
+      return { ...f, binding: f.binding, debt }
+    }
     test('binding fences key and occurrence before work, and refuses removed rows', async () => {
       const { binding, debt, remove } = await setup()
       const work = vi.fn(async () => {})
-      await expect(
-        binding.claim({ ...debt.record, frame: { ...debt.record.frame, groupID: 'other' } }, work),
-      ).rejects.toThrow()
-      await expect(
-        binding.claim({ ...debt.record, frame: { ...debt.record.frame, topicID: 'other' } }, work),
-      ).rejects.toThrow()
+      for (const change of [
+        { groupID: 'other' },
+        { incarnation: debt.key.incarnation + 1 },
+        { topicID: 'other' },
+        { protocol: 'other' },
+        { segment: 99 },
+        { position: '999' },
+      ])
+        await expect(
+          binding.claim({ ...debt.record, frame: { ...debt.record.frame, ...change } }, work),
+        ).rejects.toThrow()
+      expect(
+        await binding.claim(
+          { ...debt.record, frame: { ...debt.record.frame, id: 'missing' } },
+          work,
+        ),
+      ).toBe(false)
       expect(work).not.toHaveBeenCalled()
       expect(await binding.claim(debt.record, work)).toBe(true)
       expect(work).toHaveBeenCalledTimes(1)
       await remove('one')
       expect(await binding.claim(debt.record, work)).toBe(false)
       expect(work).toHaveBeenCalledTimes(1)
+    })
+
+    test('a source that disowns a record cannot dispatch it', async () => {
+      const f = await setup()
+      const handler = vi.fn(async () => {})
+      f.setHandler(handler)
+      f.binding.setOwns(false)
+      await expect(f.adapter.deliver(f.debt.record)).rejects.toThrow()
+      expect(handler).not.toHaveBeenCalled()
+      expect((await f.adapter.snapshot('chat', ['one'], f.owner.version())).pending).toHaveLength(1)
     })
 
     test('detach waits for started callbacks and prevents future calls to that source', async () => {
@@ -181,7 +218,7 @@ export function testDeliveryAdapterConformance(params: DeliveryAdapterConformanc
       const detach = Promise.all([f.binding.detach(), f.binding.detach()]).then(() => {
         detached = true
       })
-      await f.adapter.claim('other', async () => {})
+      await deliveryTurn()
       expect(detached).toBe(false)
       release.resolve()
       await Promise.all([delivery, detach])

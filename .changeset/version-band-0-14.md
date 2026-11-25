@@ -26,4 +26,4 @@ Admission data and durable schemas remain unchanged.
 
 Existing 0.13 notes and consumed ledger entries remain historical records. This intent does not consume or rewrite them.
 
-Add new delivery owner/executor/adapter contract suites in `@kumiai/rpc-conformance`.
+Add delivery owner/executor/adapter contract suites in `@kumiai/rpc-conformance`.

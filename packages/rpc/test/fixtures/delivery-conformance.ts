@@ -1,5 +1,5 @@
-import type { DeliveryAdapterFixture } from '@kumiai/rpc-conformance'
-import { createPendingDrainDouble } from '@kumiai/rpc-conformance'
+import type { DeliveryAdapterFixture, DeliveryExecutorFixture } from '@kumiai/rpc-conformance'
+import { createDeliveryControls, createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { createKeyedQueue } from '@sozai/async'
 import { vi } from 'vitest'
 
@@ -19,12 +19,15 @@ import { openedDeliveryContext } from './opened-delivery.js'
 
 export async function createDeliveryConformanceFixture(
   mode: 'portable' | 'binding' | 'adapter-double',
-): Promise<DeliveryAdapterFixture> {
+): Promise<DeliveryAdapterFixture & DeliveryExecutorFixture> {
   const key = { groupID: 'delivery-contract', incarnation: 1 }
   const rows = new Map<string, PendingAppFrame>()
   const completed = new Set<string>()
   const failure = new AbortController()
   let changes = createFinishChanges(1)
+  let owns = true
+  let clock = Date.now()
+  let controls: ReturnType<typeof createDeliveryControls> | undefined
   let handler = async (_record: PendingAppFrame) => {}
   const complete = async (id: string) => {
     rows.delete(id)
@@ -57,43 +60,57 @@ export async function createDeliveryConformanceFixture(
   let adapter: ReturnType<typeof local.createLocalDeliveryAdapter>
   let owner = createRecordDeliveryOwner(key)
   let executor: ReturnType<typeof createDeliveryExecutor>
-  let claim: DeliveryAdapterFixture['binding']['claim']
+  let claim: NonNullable<DeliveryAdapterFixture['binding']>['claim'] | undefined
   let detach: () => Promise<void>
   if (mode === 'binding') {
     const capture = vi.spyOn(local, 'createLocalDeliveryAdapter')
     const watch = vi.spyOn(execution, 'createFinishChanges')
-    const binding = createDeliveryBinding({
-      key,
-      failureSignal: failure.signal,
-      list: async () => [...rows.values()],
-      complete,
-      completion,
-      claim: async (record, work) =>
-        queue.run(record.frame.protocol, async () => {
-          await work()
-          return true
-        }),
-      attach: () => () => {
-        attached = false
-      },
-    })
-    adapter = capture.mock.results[0]?.value
-    capture.mockRestore()
-    changes = watch.mock.results[0]?.value
-    watch.mockRestore()
-    owner = binding.delivery.owner
-    executor = binding.delivery.executor
-    const unbind = binding.attach(openedDeliveryContext, {
-      prepare: async () => ({ remaining: rows.size }),
-      handoff: async () => {},
-      deliver: invoke,
-      completed: async () => {},
-      eligible: (record) => eligible(record.frame.id),
-    })
-    detach = async () => {
-      await unbind()
+    const makeExecutor = execution.createDeliveryExecutor
+    const construction = vi
+      .spyOn(execution, 'createDeliveryExecutor')
+      .mockImplementation((input) => {
+        controls = createDeliveryControls(input.adapter)
+        return makeExecutor({ ...input, adapter: controls.adapter, now: () => clock })
+      })
+    try {
+      const binding = createDeliveryBinding({
+        key,
+        failureSignal: failure.signal,
+        list: async () => [...rows.values()],
+        complete,
+        completion,
+        claim: async (record, work) =>
+          queue.run(record.frame.protocol, async () => {
+            await work()
+            return true
+          }),
+        attach: () => () => {
+          attached = false
+        },
+      })
+      adapter = capture.mock.results[0]?.value
+
+      changes = watch.mock.results[0]?.value
+
+      owner = binding.delivery.owner
+      executor = binding.delivery.executor
+      const unbind = binding.attach(openedDeliveryContext, {
+        prepare: async () => ({ remaining: rows.size }),
+        handoff: async () => {},
+        deliver: invoke,
+        completed: async () => {},
+        owns: () => owns,
+        eligible: (record) => eligible(record.frame.id),
+      })
+      detach = async () => {
+        await unbind()
+      }
+      claim = async (record, work) => binding.claim(record, work)
+    } finally {
+      capture.mockRestore()
+      watch.mockRestore()
+      construction.mockRestore()
     }
-    claim = async (record, work) => binding.claim(record, work)
   } else {
     adapter = local.createLocalDeliveryAdapter({
       key,
@@ -117,10 +134,11 @@ export async function createDeliveryConformanceFixture(
         failure,
         deliver: invoke,
       })
+    controls = createDeliveryControls(adapter)
     executor = createDeliveryExecutor({
       owner,
-      adapter,
-      now: Date.now,
+      adapter: controls.adapter,
+      now: () => clock,
       retry: {
         dispatchInitialMs: 100,
         dispatchMaxMs: 15000,
@@ -128,25 +146,21 @@ export async function createDeliveryConformanceFixture(
         finishMaxMs: 15000,
       },
     })
-    claim = async (record, work) => {
-      if (record.frame.groupID !== key.groupID || record.frame.incarnation !== key.incarnation)
-        throw new Error('Wrong key')
-      return adapter.claim(record.frame.protocol, async () => {
-        const saved = rows.get(record.frame.id)
-        if (!saved) return false
-        if (JSON.stringify(saved.frame) !== JSON.stringify(record.frame))
-          throw new Error('Wrong occurrence')
-        await work()
-        return true
-      })
-    }
     detach = async () => {
       attached = false
       if (active > 0) await new Promise<void>((resolve) => drains.add(resolve))
     }
   }
 
+  if (!controls) throw new Error('Missing executor controls')
   return {
+    ...controls,
+    failAdapter: (error) => failure.abort(error),
+    advanceRetry: () => {
+      clock += 60_000
+      executor.retryNow()
+    },
+    snapshotPending: () => new execution.DeliverySnapshotPending(),
     key,
     owner,
     executor,
@@ -171,7 +185,17 @@ export async function createDeliveryConformanceFixture(
     changed: changes.changed,
     stopped: (ids, generation = executor.generation) =>
       new DeliveryAttemptStopped({ key, ids, generation }),
-    binding: { generation: executor.generation, claim, detach },
+    binding:
+      mode === 'binding' && claim
+        ? {
+            generation: executor.generation,
+            claim,
+            detach,
+            setOwns: (value) => {
+              owns = value
+            },
+          }
+        : undefined,
     close: async () => {
       executor.stopAdmission()
       failure.abort(new Error('Fixture closed'))

@@ -1,10 +1,15 @@
+import * as rpc from '@kumiai/rpc'
 import { DeliveryAttemptStopped, type PendingAppFrame } from '@kumiai/rpc'
 import {
+  createDeliveryControls,
   type DeliveryAdapterFixture,
+  type DeliveryExecutorFixture,
   testDeliveryAdapterConformance,
+  testDeliveryBindingConformance,
   testDeliveryExecutorConformance,
   testDeliveryOwnerConformance,
 } from '@kumiai/rpc-conformance'
+import { vi } from 'vitest'
 
 import {
   createRegistryOpenedBinding,
@@ -14,9 +19,26 @@ import {
 import { completionFixture } from './fixtures/handler-completion.js'
 import { createAsyncLocalOwnershipContext } from './fixtures/ownership-context.js'
 
-async function create(mode: 'real-mls' | 'double'): Promise<DeliveryAdapterFixture> {
-  const f = await completionFixture(mode, true)
-  const delivery = registryDeliveryForEntry(f)
+async function create(
+  mode: 'real-mls' | 'double',
+  ownerOnly = false,
+): Promise<DeliveryAdapterFixture & DeliveryExecutorFixture> {
+  let clock = Date.now()
+  let controls!: ReturnType<typeof createDeliveryControls>
+  const make = rpc.createDeliveryExecutor
+  const capture = vi.spyOn(rpc, 'createDeliveryExecutor').mockImplementation((input) => {
+    controls = createDeliveryControls(input.adapter)
+    return make({ ...input, adapter: controls.adapter, now: () => clock })
+  })
+  let delivery: ReturnType<typeof registryDeliveryForEntry>
+  let f: Awaited<ReturnType<typeof completionFixture>>
+  try {
+    f = await completionFixture(mode, true)
+    delivery = registryDeliveryForEntry(f)
+  } finally {
+    capture.mockRestore()
+  }
+  let owns = true
   const binding = createRegistryOpenedBinding({ ...f, delivery })
   let handler = async (_record: PendingAppFrame) => {}
   const started = new Set<Promise<void>>()
@@ -37,11 +59,18 @@ async function create(mode: 'real-mls' | 'double'): Promise<DeliveryAdapterFixtu
     joinStarted: async () => {
       await Promise.allSettled([...started])
     },
-    owns: () => true,
+    owns: () => owns,
     eligible: (record) => eligible(record.frame.id),
   })
-  delivery.activate()
+  if (ownerOnly) delivery.executor.stopAdmission()
+  else delivery.activate()
   return {
+    ...controls,
+    advanceRetry: () => {
+      clock += 60_000
+      delivery.executor.retryNow()
+    },
+    snapshotPending: () => new rpc.DeliverySnapshotPending(),
     key: f.key,
     owner: delivery.owner,
     executor: delivery.executor,
@@ -77,6 +106,9 @@ async function create(mode: 'real-mls' | 'double'): Promise<DeliveryAdapterFixtu
     stopped: (ids, generation = delivery.generation) =>
       new DeliveryAttemptStopped({ key: f.key, ids, generation }),
     binding: {
+      setOwns: (value) => {
+        owns = value
+      },
       generation: binding.generation,
       claim: binding.claim,
       detach: async () => {
@@ -93,7 +125,8 @@ async function create(mode: 'real-mls' | 'double'): Promise<DeliveryAdapterFixtu
 }
 for (const mode of ['real-mls', 'double'] as const) {
   const params = { label: `registry ${mode}`, create: () => create(mode) }
-  testDeliveryOwnerConformance(params)
+  testDeliveryOwnerConformance({ ...params, create: () => create(mode, true) })
+  testDeliveryBindingConformance(params)
   testDeliveryExecutorConformance(params)
   testDeliveryAdapterConformance(params)
 }

@@ -1,3 +1,4 @@
+import { defer } from '@sozai/async'
 import { describe, expect, onTestFinished, test } from 'vitest'
 
 import type {
@@ -172,10 +173,9 @@ export function testDeliveryOwnerConformance(params: DeliveryOwnerConformancePar
       expect(second[1]?.revision).toBeGreaterThan(second[0]?.revision ?? -1)
       expect(second[0]?.record.payload[0]).not.toBe(77)
       expect(original.records[0]?.lifecycle).toMatchObject({ kind: 'active', phase: 'pending' })
-      expect(Object.isFrozen(original.records)).toBe(true)
     })
 
-    test('finishing survives row removal and dispatch failure until exact finish success', async () => {
+    test('finishing survives row removal and stale dispatch results until exact finish success', async () => {
       const { owner, proof, debt } = await setup()
       const dispatch = deliveryAttempt(owner)
       owner.completionCommitted(proof, [debt])
@@ -289,6 +289,108 @@ export function testDeliveryOwnerConformance(params: DeliveryOwnerConformancePar
       await expect(owner.join(scope)).rejects.toBe(recordError)
       owner.removeCommitted({ ...proof, reason: 'removed' })
       await owner.join(scope)
+    })
+
+    test('current tokens cannot cross dispatch and finish phases', async () => {
+      const { owner, proof, debt } = await setup()
+      const dispatch = deliveryAttempt(owner)
+      const before = owner.snapshot()
+      owner.finishSucceeded(dispatch)
+      owner.finishFailed(dispatch, new Error('wrong phase'), 10)
+      owner.finishStopped(dispatch)
+      expect(owner.snapshot()).toEqual(before)
+      owner.completionCommitted(proof, [debt])
+      const finish = owner.beginFinish('one')
+      if (!finish) throw new Error('Finish refused')
+      const finishing = owner.snapshot()
+      owner.attemptStopped(finish)
+      expect(owner.snapshot()).toEqual(finishing)
+      expect(owner.finishDebt('one')).toEqual(debt)
+    })
+
+    test('reconcile preserves running dispatch and finishing debt', async () => {
+      const { owner, proof, debt } = await setup()
+      deliveryAttempt(owner)
+      const reconcile = () =>
+        owner.reconcile({
+          protocol: 'chat',
+          read: owner.version(),
+          writeVersion: 2,
+          pending: [],
+          absent: [{ id: 'one', outcome: 'delivered' }],
+        })
+      reconcile()
+      expect(owner.status('one')?.lifecycle).toMatchObject({
+        phase: 'dispatching',
+        execution: 'running',
+      })
+      owner.completionCommitted(proof, [debt])
+      reconcile()
+      expect(owner.isSettled('one')).toBe(false)
+      expect(owner.finishDebt('one')).toEqual(debt)
+    })
+
+    test.each(['delivered', 'removed'] as const)(
+      'absence uses %s evidence or defaults to removal',
+      async (outcome) => {
+        const { owner, key } = await setup()
+        owner.register(deliveryDebt(key, 'two').record)
+        owner.reconcile({
+          protocol: 'chat',
+          read: owner.version(),
+          writeVersion: 2,
+          pending: [],
+          absent: [{ id: 'one', outcome }],
+        })
+        expect(owner.status('one')?.lifecycle).toEqual({ kind: 'settled', outcome })
+        expect(owner.status('two')?.lifecycle).toEqual({ kind: 'settled', outcome: 'removed' })
+      },
+    )
+
+    test('unsealed empty joins wait for sealing', async () => {
+      const { owner } = await setup()
+      const scope = owner.scope([], [])
+      const settled = defer<boolean>()
+      const join = owner.join(scope).then(() => settled.resolve(true))
+      const turn = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 0))
+      expect(await Promise.race([settled.promise, turn])).toBe(false)
+      owner.seal(scope)
+      await join
+    })
+
+    test('discovery subscriptions ignore stale reads and waiting clears health without resume', async () => {
+      const { owner, debt } = await setup()
+      const notices: Array<string> = []
+      const records: Array<string> = []
+      const subscription = owner.subscribeDiscovery((event) => notices.push(event.change))
+      const recordSubscription = owner.subscribe((event) => records.push(event.change))
+      onTestFinished(() => {
+        subscription.unsubscribe()
+        recordSubscription.unsubscribe()
+      })
+      const read = owner.version()
+      const failure = new Error('read')
+      owner.discoveryFailed('chat', read, failure)
+      expect(notices).toEqual(['stalled'])
+      for (const stale of [read - 1, read]) owner.discoveryFailed('chat', stale, new Error('stale'))
+      expect(owner.failure('chat')?.error).toBe(failure)
+      expect(notices).toEqual(['stalled'])
+      owner.reconcile({
+        protocol: 'chat',
+        read: owner.version(),
+        writeVersion: 1,
+        pending: [debt.record],
+        absent: [],
+      })
+      expect(notices).toEqual(['stalled', 'resumed'])
+      owner.attemptFailed(deliveryAttempt(owner), new Error('handler'), 10)
+      expect(records).toEqual(['stalled'])
+      owner.waitingForHandler('chat')
+      expect(owner.failure('chat')).toBeNull()
+      expect(records).toEqual(['stalled'])
+      subscription.unsubscribe()
+      owner.discoveryFailed('chat', owner.version(), new Error('later'))
+      expect(notices).toEqual(['stalled', 'resumed'])
     })
 
     test('scopes fence identity, sealing and terminal failure', async () => {

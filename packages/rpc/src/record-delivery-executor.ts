@@ -71,12 +71,15 @@ export class DeliverySnapshotPending extends Error {
     this.name = 'DeliverySnapshotPending'
   }
 }
+/** Hosts must run testDeliveryAdapterConformance from @kumiai/rpc-conformance. */
 export type DeliveryAdapter = {
   /** Withdrawing a local projection stops new turns; an admitted claim finishes its turn. */
   isActive?(): boolean
   snapshot(protocol: string, known: ReadonlyArray<string>, read: number): Promise<ProtocolSnapshot>
+  /** Serialize asynchronous work per protocol, including empty turns. */
   claim<T>(protocol: string, work: () => Promise<T>): Promise<T>
   deliver(record: PendingAppFrame): Promise<void>
+  /** Settlement proves pending-row removal and completion of the retained finishing debt. */
   finish(debt: FinishDebt): Promise<FinishResult>
   finishRevision(): FinishRevision
   waitForFinishChange(after: FinishRevision, signal: AbortSignal): Promise<FinishRevision>
@@ -85,6 +88,7 @@ export type DeliveryAdapter = {
   readonly failureSignal?: AbortSignal
 }
 export type DeliveryCandidate = Readonly<{ id: string; eligible: () => boolean }>
+/** Hosts must run testDeliveryExecutorConformance from @kumiai/rpc-conformance. */
 export type DeliveryExecutor = {
   readonly generation: number
   request(protocol: string, candidates: () => ReadonlyArray<DeliveryCandidate>): void

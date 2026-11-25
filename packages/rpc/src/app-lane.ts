@@ -3,7 +3,7 @@ import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubFetchTopicResult } from '@kumiai/hub-tunnel'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { getRetryDelay } from '@sozai/async'
+import { createKeyedQueue, getRetryDelay } from '@sozai/async'
 import { fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type { Anchor } from './anchor.js'
@@ -1290,6 +1290,8 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
                   return result as Awaited<ReturnType<typeof work>>
                 },
           finish: async (debt) => {
+            if ((await crypto.pending?.list())?.some((record) => record.frame.id === debt.id))
+              throw new Error('Delivery record remains pending')
             await finishRecord(debt.record)
             return { kind: 'settled' }
           },
@@ -1297,6 +1299,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           writeVersion: () => deliveryOwner.version(),
           failureSignal: params.openedFailureSignal,
         })
+  const emptyClaims = createKeyedQueue<string>()
   const deliveryExecutor =
     params.deliveryExecutor ??
     createDeliveryExecutor({
@@ -1309,7 +1312,7 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           pending: [],
           absent: [],
         }),
-        claim: async (_protocol, work) => work(),
+        claim: (protocol, work) => emptyClaims.run(protocol, work),
         deliver: async () => {},
         finish: async () => ({ kind: 'settled' }),
         finishRevision: finishChanges.current,
