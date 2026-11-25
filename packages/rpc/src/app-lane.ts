@@ -2581,18 +2581,11 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
         await Promise.all([...deliveringRecords, ...finishingRecords, ...turns])
         return
       }
+      // Report dormant health without extending the executor's shared root scope.
+      // A later idle observation must not inherit a now-healthy dormant record.
+      const failure = deliveryOwner.failure()
+      if (failure !== null) throw failure.error
       const scope = deliveryExecutor.admitted()
-      const protocols = deliveryOwner.protocols()
-      deliveryOwner.include(
-        scope,
-        protocols.flatMap((protocol) =>
-          deliveryOwner.activeIDs(protocol).filter((id) => {
-            const work = deliveryOwner.status(id)?.lifecycle
-            return work?.kind === 'active' && work.failure !== null
-          }),
-        ),
-        protocols.filter((protocol) => deliveryOwner.failure(protocol) !== null),
-      )
       await deliveryOwner.join(scope)
       await Promise.allSettled([...deliveringRecords, ...finishingRecords])
     },

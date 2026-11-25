@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from 'vitest'
+import { describe, expect, onTestFinished, test, vi } from 'vitest'
 
 import type { GroupKey } from '../src/control/types.js'
 import type { PendingAppFrame } from '../src/crypto.js'
@@ -69,6 +69,45 @@ const capture = (promise: Promise<void>) =>
   )
 
 describe('record delivery owner', () => {
+  test('settlement retains only payload-free tombstones and rejects late work', () => {
+    const writes = vi.spyOn(Map.prototype, 'set')
+    onTestFinished(() => writes.mockRestore())
+    const owner = createRecordDeliveryOwner(key)
+    for (let index = 0; index < 100; index++) {
+      const row = record(String(index))
+      owner.register(row)
+      const attempt = owner.beginDispatch(row.frame.id, () => true)
+      if (!attempt) throw new Error('Dispatch refused')
+      owner.completionCommitted({ key, ids: [row.frame.id], writeVersion: index + 1 }, [])
+      const stored = writes.mock.calls.filter(([id]) => id === row.frame.id).at(-1)?.[1]
+      expect(stored).toMatchObject({ id: row.frame.id, lifecycle: { kind: 'settled' } })
+      expect(stored).not.toHaveProperty('record')
+      expect(stored).not.toHaveProperty('payload')
+      expect(stored).not.toHaveProperty('lifecycle.finishDebt')
+      expect(owner.isSettled(row.frame.id)).toBe(true)
+      expect(owner.record(row.frame.id)).toBeUndefined()
+      expect(owner.finishDebt(row.frame.id)).toBeNull()
+      expect(owner.status(row.frame.id)).toMatchObject({ lifecycle: { kind: 'settled' } })
+      expect(owner.status(row.frame.id)).not.toHaveProperty('record')
+      owner.register(row)
+      owner.attemptFailed(attempt, 'late result', 10)
+      owner.completionCommitted({ key, ids: [row.frame.id], writeVersion: index + 1 }, [
+        {
+          key,
+          id: row.frame.id,
+          topicID: row.frame.topicID,
+          record: row,
+          coverage: [],
+          sourceGeneration: null,
+        },
+      ])
+      expect(owner.beginDispatch(row.frame.id, () => true)).toBeNull()
+      expect(owner.isSettled(row.frame.id)).toBe(true)
+    }
+    expect(owner.snapshot().records).toEqual([])
+    expect(owner.activeIDs('chat')).toEqual([])
+  })
+
   test('attempts cannot revive settled records', () => {
     const owner = createRecordDeliveryOwner(key)
     owner.register(record())
@@ -76,7 +115,7 @@ describe('record delivery owner', () => {
     owner.removeCommitted({ key, ids: ['one'], writeVersion: 1, reason: 'removed' })
     owner.attemptFailed(token, new Error('late'), 10)
     owner.register(record())
-    expect(state(owner).lifecycle.kind).toBe('settled')
+    expect(owner.status('one')?.lifecycle.kind).toBe('settled')
     expect(owner.beginDispatch('one', () => true)).toBeNull()
   })
 
@@ -127,8 +166,8 @@ describe('record delivery owner', () => {
     owner.register(record('two'))
     owner.attemptFailed(dispatch(owner), 'failed', 10)
     scan(owner, [record('three')])
-    expect(state(owner).lifecycle).toEqual({ kind: 'settled', outcome: 'removed' })
-    expect(state(owner, 'two').lifecycle.kind).toBe('settled')
+    expect(owner.status('one')?.lifecycle).toEqual({ kind: 'settled', outcome: 'removed' })
+    expect(owner.status('two')?.lifecycle.kind).toBe('settled')
     expect(state(owner, 'three').lifecycle.kind).toBe('active')
   })
 
@@ -156,7 +195,7 @@ describe('record delivery owner', () => {
     owner.finishSucceeded(token)
     expect(state(owner).lifecycle.kind).toBe('active')
     owner.finishSucceeded(retry)
-    expect(state(owner).lifecycle).toEqual({ kind: 'settled', outcome: 'delivered' })
+    expect(owner.status('one')?.lifecycle).toEqual({ kind: 'settled', outcome: 'delivered' })
   })
 
   test.each([undefined, null, false, 0, ''])('failure values are tagged: %s', async (error) => {
@@ -438,7 +477,7 @@ describe('proof-only settlements and input validation', () => {
           pending: [],
           absent: [],
         })
-        expect(state(owner, 'two').lifecycle).toEqual({ kind: 'settled', outcome: 'removed' })
+        expect(owner.status('two')?.lifecycle).toEqual({ kind: 'settled', outcome: 'removed' })
       }
     },
   )

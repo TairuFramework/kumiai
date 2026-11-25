@@ -1077,3 +1077,87 @@ test('terminal preparation retries a failed read and reuses only successful prep
     await f.member.peer.drained()
   }
 })
+
+test('fresh idle excludes recovered dormant failures from a shared root observation', async () => {
+  const hub = new DurableFakeHub()
+  const mux = createHubMux({
+    sourceWire: createMemorySourceWire(),
+    hub,
+    localDID: 'bob',
+    onReceiveEnded() {},
+  })
+  const pending = pendingStore()
+  const entered = defer<void>()
+  const release = defer<void>()
+  const key = { groupID: 'group', incarnation: 1 }
+  const row: PendingAppFrame = {
+    frame: {
+      ...key,
+      id: 'root',
+      protocol: 'chat',
+      topicID,
+      segment: 1,
+      position: '001',
+      procedure: 'event',
+    },
+    payload: new Uint8Array([1]),
+    senderDID: 'alice',
+    epoch: 1,
+    idempotencyKey: 'root',
+  }
+  pending.rows.set('root', row)
+  const lane = createAppLane(
+    testAppLaneParams({
+      groupKey: key,
+      mux,
+      crypto: createFakeCrypto({ epoch: 1, localDID: 'bob', pending }),
+      appliedEpoch: () => 1,
+      localDID: 'bob',
+      protocols: { chat },
+      eventHandlers: new Map(),
+      deliver: async () => {
+        entered.resolve()
+        await release.promise
+      },
+      retentionSeconds: 60,
+      appCursorStore: createMemoryAppCursorStore(),
+      anchor: () => anchor,
+      groupID: () => 'group',
+    }),
+  )
+  const owner = lane.deliveryOwner
+  try {
+    lane.deliveryExecutor.request('chat', () => [{ id: 'root', eligible: () => true }])
+    await entered.promise
+    owner.register({ ...row, frame: { ...row.frame, id: 'dormant', protocol: 'dormant' } })
+    const token = owner.beginDispatch('dormant', () => true)
+    if (!token) throw new Error('Dormant admission refused')
+    const failure = new Error('Dormant handler failed')
+    owner.attemptFailed(token, failure, 100)
+    await expect(lane.idle()).rejects.toBe(failure)
+    owner.waitingForHandler('dormant')
+    let joined = false
+    const fresh = lane.idle().then(() => {
+      joined = true
+    })
+    release.resolve()
+    await vi.waitFor(() => expect(owner.isSettled('root')).toBe(true))
+    await vi.waitFor(() =>
+      expect(joined, 'fresh idle excludes the now healthy dormant record').toBe(true),
+    )
+    await fresh
+    expect(owner.status('dormant')?.lifecycle.kind).toBe('active')
+  } finally {
+    release.resolve()
+    owner.removeCommitted({
+      key,
+      ids: ['dormant'],
+      writeVersion: owner.version(),
+      reason: 'removed',
+    })
+    lane.dispose()
+    await lane.idle()
+    lane.releaseOpened()
+    mux.dispose()
+  }
+})

@@ -184,7 +184,7 @@ function copyState(state: RecordState): RecordState {
   })
 }
 
-// Proof-only settlements have no record to expose in DeliverySnapshot.records.
+// Settled tombstones retain identity metadata, never decrypted records or finish debt.
 // This union keeps every tombstone in the same ID-indexed authority.
 type DeliveryEntry =
   | RecordState
@@ -192,7 +192,9 @@ type DeliveryEntry =
       id: string
       revision: number
       record?: never
-      protocol?: never
+      protocol?: string
+      topicID?: string
+      idempotencyKey?: string
       lifecycle: Extract<RecordState['lifecycle'], { kind: 'settled' }>
     }>
 function hasRecord(entry: DeliveryEntry): entry is RecordState {
@@ -335,7 +337,19 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
 
   function replace(previous: RecordState, lifecycle: RecordState['lifecycle']): void {
     const current = { ...previous, revision: ++revision, lifecycle }
-    records.set(current.id, current)
+    records.set(
+      current.id,
+      lifecycle.kind === 'settled'
+        ? {
+            id: current.id,
+            revision,
+            protocol: previous.protocol,
+            topicID: previous.record.frame.topicID,
+            idempotencyKey: previous.record.idempotencyKey,
+            lifecycle,
+          }
+        : current,
+    )
     if (lifecycle.kind === 'settled') {
       const ids = activeRecords.get(previous.protocol)
       ids?.delete(previous.id)
@@ -522,11 +536,19 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
         ) {
           throw new TypeError('Finish debt mismatch')
         }
-        const existing = getRecord(debt.id)?.record
+        const entry = records.get(debt.id)
+        const existing =
+          entry && hasRecord(entry)
+            ? {
+                protocol: entry.protocol,
+                topicID: entry.record.frame.topicID,
+                idempotencyKey: entry.record.idempotencyKey,
+              }
+            : entry
         if (
-          existing &&
-          (debt.record.frame.protocol !== existing.frame.protocol ||
-            debt.record.frame.topicID !== existing.frame.topicID ||
+          existing?.protocol !== undefined &&
+          (debt.record.frame.protocol !== existing.protocol ||
+            debt.record.frame.topicID !== existing.topicID ||
             debt.record.idempotencyKey !== existing.idempotencyKey)
         )
           throw new TypeError('Finish debt mismatch')
@@ -688,8 +710,8 @@ export function createRecordDeliveryOwner(key: GroupKey): RecordDeliveryOwner {
     },
     discoveryRead: (protocol) => discovery.get(protocol)?.read ?? -1,
     status(id) {
-      const state = getRecord(id)
-      if (!state) return undefined
+      const state = records.get(id)
+      if (!state || state.protocol === undefined) return undefined
       const work = state.lifecycle
       const lifecycle =
         work.kind === 'settled'

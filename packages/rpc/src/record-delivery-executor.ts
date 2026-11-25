@@ -658,6 +658,15 @@ export function createDeliveryExecutor(params: {
     },
     admitted() {
       const roots = [...tasks.values()].filter((task) => task.promise !== null)
+      // Admissions are included dynamically until these roots settle. Repeated health
+      // observations of the same roots can share that scope without retaining more joins.
+      for (const observation of observations) {
+        if (
+          observation.roots.size === roots.length &&
+          roots.every((task) => observation.roots.has(task))
+        )
+          return observation.scope
+      }
       const ids = roots.flatMap((task) =>
         [...task.admitted].filter((id) => owner.status(id)?.lifecycle.kind === 'active'),
       )

@@ -20,7 +20,8 @@ This is a pending band intent, not an assertion that 0.14 is already published. 
 
 The band includes the delivery-owner rewrite and its host migration, alongside existing pending package intents.
 RPC and MLS-RPC document generation-bound bindings, completion versus finishing, failure observations, protected teardown and operation-scoped drains.
-Public peer method signatures, admission data and durable schemas remain unchanged by the delivery-owner rewrite.
-Kubun hosts must follow the package migration notes before adopting the matched band.
+Peer method signatures remain unchanged, but the delivery-owner rewrite requires host migrations before adopting the matched band.
+See `record-delivery-owner-rpc.md` and `record-delivery-adapter-mls-rpc.md`: supply `captureCancel`, migrate `abandon` / `onAbandon` to `captureAbandon` / `onCaptureAbandon`, capture binding generation, and implement `attemptStopped` / `finishStopped` on custom owners.
+Admission data and durable schemas remain unchanged.
 
 Existing 0.13 notes and consumed ledger entries remain historical records. This intent does not consume or rewrite them.

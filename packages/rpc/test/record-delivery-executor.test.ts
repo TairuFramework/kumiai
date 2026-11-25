@@ -82,7 +82,7 @@ function fixture(records = [record('one')]) {
         .map((entry) => ({ id: entry.frame.id, eligible })),
     )
   }
-  const state = (id = 'one') => owner.snapshot().records.find((entry) => entry.id === id)?.lifecycle
+  const state = (id = 'one') => owner.status(id)?.lifecycle
   const notices = (change: DeliveryEvent['change'], id = 'one') =>
     events.filter((event) => event.change === change && event.id === id).length
   return { owner, changes, failure, queue, rows, adapter, executor, request, state, notices }
@@ -98,6 +98,35 @@ function stopped(scope: { key?: typeof key; ids?: Array<string>; generation?: nu
 }
 
 describe('delivery executor', () => {
+  test('polling admitted work shares one observation while a handler hangs', async () => {
+    const f = fixture()
+    const release = defer<void>()
+    vi.mocked(f.adapter.deliver).mockImplementationOnce(async (entry) => {
+      await release.promise
+      f.rows.delete(entry.frame.id)
+      f.owner.completionCommitted({ key, ids: [entry.frame.id], writeVersion: 1 }, [])
+    })
+    f.request()
+    await until(() => vi.mocked(f.adapter.deliver).mock.calls.length === 1)
+    const scope = vi.spyOn(f.owner, 'scope')
+    const observations = Array.from({ length: 100 }, () => f.executor.admitted())
+    expect(scope).toHaveBeenCalledTimes(1)
+    expect(new Set(observations).size).toBe(1)
+    let completed = 0
+    const joins = observations.map((observation) =>
+      f.owner.join(observation).then(() => {
+        completed++
+      }),
+    )
+    expect(completed).toBe(0)
+    release.resolve()
+    await Promise.all(joins)
+    expect(completed).toBe(100)
+    const first = observations[0]
+    if (!first) throw new Error('Missing observation')
+    await f.executor.joinOwnership(first)
+  })
+
   test('a stopped rolled-back attempt releases ownership without failure and can be delivered later', async () => {
     const f = fixture()
     let available = true
@@ -830,7 +859,7 @@ test.each([false, true])(
     finish.mockResolvedValue({ kind: 'settled' })
     await vi.advanceTimersByTimeAsync(100)
     await executor.joinOwnership(scope)
-    expect(owner.snapshot().records[0]?.lifecycle).toEqual({
+    expect(owner.status('one')?.lifecycle).toEqual({
       kind: 'settled',
       outcome: 'delivered',
     })

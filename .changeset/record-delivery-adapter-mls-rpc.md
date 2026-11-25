@@ -61,3 +61,5 @@ For the 0.14 host migration, remove stopped peers from registry bookkeeping afte
 Retain peer-owned teardown failures on registry-peer health without allowing a cached peer rejection to pin current or retained peers.
 
 Delayed source cancellation releases preparation resources owned by that operation, including resources acquired while the drain was pending, and preserves successor work.
+
+Shared delivery owners release settled plaintext before dispatcher release and replacement hydration; repeated idle/admitted polls share observations while delivery roots remain pending.
