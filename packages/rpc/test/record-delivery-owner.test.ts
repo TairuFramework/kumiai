@@ -108,6 +108,32 @@ describe('record delivery owner', () => {
     expect(owner.activeIDs('chat')).toEqual([])
   })
 
+  test.each(['idempotencyKey', 'topicID'] as const)(
+    'settled tombstones reject completion debt with a changed %s',
+    (field) => {
+      const owner = createRecordDeliveryOwner(key)
+      owner.register(record())
+      owner.completionCommitted({ key, ids: ['one'], writeVersion: 1 }, [])
+      const original = debt()
+      const changed: FinishDebt =
+        field === 'idempotencyKey'
+          ? { ...original, record: { ...original.record, idempotencyKey: 'different' } }
+          : {
+              ...original,
+              topicID: 'different',
+              record: {
+                ...original.record,
+                frame: { ...original.record.frame, topicID: 'different' },
+              },
+            }
+      expect(() =>
+        owner.completionCommitted({ key, ids: ['one'], writeVersion: 2 }, [changed]),
+      ).toThrow(TypeError)
+      expect(owner.isSettled('one')).toBe(true)
+      expect(owner.snapshot().records).toEqual([])
+    },
+  )
+
   test('attempts cannot revive settled records', () => {
     const owner = createRecordDeliveryOwner(key)
     owner.register(record())

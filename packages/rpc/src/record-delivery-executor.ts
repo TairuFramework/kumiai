@@ -216,7 +216,11 @@ export function createDeliveryExecutor(params: {
   onAbort(lifetime.signal, () => admission.abort(lifetime.signal.reason))
   const tasks = new Map<string, ProtocolTask>()
   const scopes = new WeakMap<DeliveryScope, Array<ProtocolTask>>()
-  const observations = new Set<{ scope: DeliveryScope; roots: Set<ProtocolTask> }>()
+  const observations = new Set<{
+    scope: DeliveryScope
+    roots: Set<ProtocolTask>
+    closed: boolean
+  }>()
   const stop = () => {
     owner.fail(adapter.failureSignal?.reason)
     lifetime.abort(adapter.failureSignal?.reason)
@@ -281,6 +285,14 @@ export function createDeliveryExecutor(params: {
     task.admitted.add(id)
     for (const observation of observations) {
       if (observation.roots.has(task)) owner.include(observation.scope, [id])
+    }
+  }
+  function unadmit(task: ProtocolTask, id: string): void {
+    if (!task.admitted.delete(id) || owner.status(id)?.lifecycle.kind === 'settled') return
+    // Existing callers keep their scope; later polls must exclude this dormant ID.
+    // Keep extending the old scope until its roots exit, as for any held observation.
+    for (const observation of observations) {
+      if (observation.roots.has(task)) observation.closed = true
     }
   }
   function protect<T>(task: ProtocolTask, work: () => Promise<T>): Promise<T> {
@@ -360,7 +372,7 @@ export function createDeliveryExecutor(params: {
         }
         if (result.kind === 'settled') {
           owner.finishSucceeded(token)
-          if (owner.status(entry.id)?.lifecycle.kind === 'settled') task.admitted.delete(entry.id)
+          if (owner.status(entry.id)?.lifecycle.kind === 'settled') unadmit(task, entry.id)
         } else owner.finishStopped(token)
         return
       } catch (error) {
@@ -479,7 +491,7 @@ export function createDeliveryExecutor(params: {
                 !candidate.eligible()
               ) {
                 owner.attemptStopped(token)
-                task.admitted.delete(entry.id)
+                unadmit(task, entry.id)
                 return
               }
               failure = { error }
@@ -507,7 +519,7 @@ export function createDeliveryExecutor(params: {
             if (!alive()) return
             const current = owner.status(entry.id)
             if (!current || current.lifecycle.kind === 'settled') {
-              task.admitted.delete(entry.id)
+              unadmit(task, entry.id)
               dispatchDelay = policy.initialMs
               task.rerun = true
               return
@@ -589,7 +601,7 @@ export function createDeliveryExecutor(params: {
       .finally(() => {
         task.promise = null
         for (const id of task.admitted) {
-          if (owner.status(id)?.lifecycle.kind !== 'active') task.admitted.delete(id)
+          if (owner.status(id)?.lifecycle.kind !== 'active') unadmit(task, id)
         }
         if (task.rerun && open()) start(protocol, task)
         else {
@@ -602,10 +614,11 @@ export function createDeliveryExecutor(params: {
         owner.fail(error)
       })
   }
-  async function joinRoots(roots: Array<ProtocolTask>): Promise<void> {
+  async function joinRoots(roots: Array<ProtocolTask>, onExit?: () => void): Promise<void> {
     // A request queued while a task exits may start its next turn in finally.
     while (roots.some((task) => task.promise !== null))
       await Promise.all(roots.map((task) => task.promise))
+    onExit?.()
   }
   return {
     generation,
@@ -662,6 +675,7 @@ export function createDeliveryExecutor(params: {
       // observations of the same roots can share that scope without retaining more joins.
       for (const observation of observations) {
         if (
+          !observation.closed &&
           observation.roots.size === roots.length &&
           roots.every((task) => observation.roots.has(task))
         )
@@ -675,14 +689,14 @@ export function createDeliveryExecutor(params: {
         .map(([protocol]) => protocol)
       const scope = owner.scope(ids, protocols)
       scopes.set(scope, roots)
-      const observation = { scope, roots: new Set(roots) }
+      const observation = { scope, roots: new Set(roots), closed: false }
       observations.add(observation)
-      void joinRoots(roots)
-        .then(() => {
-          observations.delete(observation)
-          owner.seal(scope)
-        })
-        .catch((error: unknown) => owner.fail(error))
+      void joinRoots(roots, () => {
+        // Close synchronously with the final root check, before a new turn can start.
+        observation.closed = true
+        observations.delete(observation)
+        owner.seal(scope)
+      }).catch((error: unknown) => owner.fail(error))
       return scope
     },
     async joinOwnership(scope) {

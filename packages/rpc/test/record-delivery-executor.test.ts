@@ -127,6 +127,93 @@ describe('delivery executor', () => {
     await f.executor.joinOwnership(first)
   })
 
+  test('admitted polls exclude an attempt stopped while the same task runs another record', async () => {
+    const f = fixture([record('x'), record('y')])
+    const stopX = defer<void>()
+    const releaseY = defer<void>()
+    let eligibleX = true
+    vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+      if (entry.frame.id === 'x') {
+        await stopX.promise
+        throw stopped({ ids: ['x'] })
+      }
+      await releaseY.promise
+      f.rows.delete(entry.frame.id)
+      f.owner.completionCommitted({ key, ids: [entry.frame.id], writeVersion: 1 }, [])
+    })
+    const request = () =>
+      f.executor.request('chat', () => [
+        { id: 'x', eligible: () => eligibleX },
+        { id: 'y', eligible: () => true },
+      ])
+    request()
+    await until(() => vi.mocked(f.adapter.deliver).mock.calls.length === 1)
+    const first = f.executor.admitted()
+    let firstDone = false
+    void f.owner.join(first).then(() => {
+      firstDone = true
+    })
+    request()
+    eligibleX = false
+    stopX.resolve()
+    await until(() => vi.mocked(f.adapter.deliver).mock.calls.length === 2)
+    const second = f.executor.admitted()
+    let secondDone = false
+    void f.owner.join(second).then(() => {
+      secondDone = true
+    })
+    releaseY.resolve()
+    await f.executor.joinOwnership(second)
+    await until(() => secondDone)
+    expect(firstDone).toBe(false)
+    expect(f.state('x')).toMatchObject({ kind: 'active', phase: 'pending', execution: 'ready' })
+    expect(f.rows.has('x')).toBe(true)
+    expect(f.state('y')?.kind).toBe('settled')
+    // Release the old observation only after proving the new poll excludes dormant X.
+    f.owner.removeCommitted({ key, ids: ['x'], writeVersion: 2, reason: 'removed' })
+    await until(() => firstDone)
+  })
+
+  test('idle observation waits for admission when a task restarts in the joinRoots exit gap', async () => {
+    const f = fixture([record('x'), record('y')])
+    const releaseX = defer<void>()
+    const releaseY = defer<void>()
+    vi.mocked(f.adapter.deliver).mockImplementation(async (entry) => {
+      await (entry.frame.id === 'x' ? releaseX.promise : releaseY.promise)
+      f.rows.delete(entry.frame.id)
+      f.owner.completionCommitted({ key, ids: [entry.frame.id], writeVersion: 1 }, [])
+    })
+    f.executor.request('chat', () => [{ id: 'x', eligible: () => true }])
+    await until(() => vi.mocked(f.adapter.deliver).mock.calls.length === 1)
+    let restarted = false
+    let idleDone = false
+    let idle: Promise<void> | undefined
+    const all = Promise.all.bind(Promise)
+    const allSpy = vi.spyOn(Promise, 'all').mockImplementationOnce((values) => {
+      const result = all(values)
+      // Queue after joinRoots' await continuation, before its caller's sealing .then.
+      void result.then(() =>
+        queueMicrotask(() => {
+          f.executor.request('chat', () => [{ id: 'y', eligible: () => true }])
+          idle = f.owner.join(f.executor.admitted()).then(() => {
+            idleDone = true
+          })
+          restarted = true
+        }),
+      )
+      return result
+    })
+    f.executor.admitted()
+    allSpy.mockRestore()
+    releaseX.resolve()
+    await until(() => restarted && vi.mocked(f.adapter.deliver).mock.calls.length === 2)
+    expect(idleDone).toBe(false)
+    releaseY.resolve()
+    await idle
+    expect(idleDone).toBe(true)
+    expect(f.state('y')?.kind).toBe('settled')
+  })
+
   test('a stopped rolled-back attempt releases ownership without failure and can be delivered later', async () => {
     const f = fixture()
     let available = true
