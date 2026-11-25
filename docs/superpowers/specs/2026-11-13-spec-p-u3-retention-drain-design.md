@@ -1235,3 +1235,79 @@ On a phase-1 abort, go back to the drain and then to select, keeping the ID for 
 | 18 | Both the automatic and the manual saved-ID paths; abort disposal; ordinary changed-guard rejection kept |
 
 The task plan states dependencies explicitly. Row order is not an execution graph.
+
+## 24. Implementation semantics (2026-11-25)
+
+This note records the implemented delivery-owner rewrite approved on 2026-11-19.
+Historical sections retain their precedence: §23 overrides §22, which overrides §21 and its retained earlier rules.
+This note clarifies lifecycle ownership without broadening retention guarantees or restoring withdrawn rebuild machinery.
+
+### 24.1 Completion, failure observations and teardown
+
+One owner per coordinator binding, group and incarnation tracks `pending → dispatching → finishing → settled`.
+Canonical root outcome publishes completion proof before fallible projections. Pending-row removal can leave explicit cursor/coverage finishing debt.
+The protocol claim remains held until finishing settles or ownership transfers. Handler dispatch never repeats merely because finishing failed.
+Successful inventories reconcile every owner-active record, including absent unindexed records and predecessors when a successor is selected.
+Failed reads have discovery scope and cannot reconcile absence or erase record failure.
+Fingerprint-based delivery-failed events retain the latest error and emit one resume at final settlement.
+Unknown-protocol, ciphertext, observation, safety and fatal persistence causes remain distinct.
+
+Health joins observe current scoped failure and can reject while the executor retries.
+A fresh join re-evaluates current state. Terminal drains fence producers and register their outstanding opens before sealing the work scope.
+Only successful preparation and the sealed scope are cached, never a rejected health observation.
+Ownership joins wait independently of health. Portable teardown joins local protected roots and retains local delivery failure.
+Registry teardown transfers durable debt through entry capability and revokes volatile captures before detaching and closing peer capabilities.
+No finishing retry calls a closed peer facade. Registry health cannot reject a successfully transferred peer teardown.
+Repeated teardown preserves the first peer-owned failure, including undefined or null, and closes/detaches once.
+A protected root that never settles keeps teardown pending, while its health failure remains separately observable.
+
+These boundaries close both delivery Minors rather than accepting teardown cost or premature recovery.
+The first Minor is closed because removing a pending projection cannot resume unfinished cursor/coverage work.
+The second is closed because fail-fast health no longer releases protected work or permits retries through a closed peer.
+No persistence schema change or durable failure ledger is introduced.
+
+### 24.2 Generation replacement and deferred finishing
+
+`OpenedDeliveryBinding.generation` and `delivery` are required, with matching completion, delegates, key and optional failure signal.
+Replacement joins protected old executor work, roots and stable claims before hydrating durable rows and debt.
+Publication replaces complete bindings for every pending facade together. Old captured facades reject before invoking stale capability delegates.
+Hosts reconstruct peers and adapters under the replacement authority. Aborting an owner never fabricates a resume for undelivered rows.
+
+Finishing samples its generation-bound revision before reading proof.
+A deferred result retains that revision, and wait registration rechecks it to avoid a lost wake.
+Coverage changes, projection attachment and canonical cursor commits automatically wake finishing without polling.
+Revoked volatile captures cannot authorise writes. Entry-capability reconstruction supplies durable finishing evidence.
+
+### 24.3 Traversal freshness and operation ownership
+
+In §23.1, “coverage is rebuilt from scratch” means rebuilding current completed/head proof under the new observation-health generation.
+It does not discard monotonic traversed frontiers. Earlier completed obligations lose head proof when health changes during a later traversal.
+The newly traversed obligation retains its fresh proof. Finite give-up retains the original frontier, including `after: '005'` in the bounded witness.
+Capacity-paused intake still permits staging held bytes after storage recovers. Request debt and retained bytes remain independently accounted.
+
+Operation handles own immutable reports, obligations, frontiers, proof generations, give-up queues, retry state and checkpoint leases.
+Scheduling focus does not supersede valid operations or reset their progress.
+Host detail falls back to the most recently selected unresolved or failed operation. Host skip captures the displayed operation.
+Control abandonment captures control work. Source give-up captures the source-slot operation, preserving concurrent control work regardless of selection order.
+Slot-specific peer paths retain captured handles. General retry kicks reset and enqueue every live waiting operation.
+Early wakes rearm the remaining delay. Actual slot replacement or obsolete authority retires only the affected operation.
+Give-up captures its operation at invocation and freezes all scopes/frontiers before the first decision write.
+It rechecks identity across awaits and before writes.
+Submitted decisions and notice debt survive replacement. Notice acknowledgement leaves exemptions intact.
+Checkpoint suppression transfers acquire-before-release and yields after one protected retry, with a bounded no-caller backstop.
+Fair turns serialize host I/O across operations, one bounded turn at a time. Source-held ciphertext accounting remains shared.
+
+### 24.4 Preserved submission and cleanup boundaries
+
+Ordinary commit progress waits for durable staging, never handler completion.
+Preparation remains reversible and never calls terminal helpers (§23.3).
+Phase-2 revocation keeps the synchronous source-stop latch, including `stopOpening()`, immediately before backend submission.
+Full handoff, teardown hooks and peer disposal follow proven commit and ownership release.
+Cleanup retains the source key, build token, source peer or creation promise and teardown callbacks captured under §23.2.
+A retry never recaptures destination resources.
+
+Switch IDs remain stable across positively identified fence aborts (§22.4). Removal uses fresh attempt IDs.
+Submission validation still runs before non-throwing closure, with zero writes and closure actions on phase-1 refusal.
+Ambiguous outcomes retain D7 ownership until proven. Obligated custom access without its submission fence fails closed.
+Received admission settles after the full mutate outcome, including two-phase roots whose persist callback returned before submission.
+Public admission data and durable schemas are unchanged. This note adds no runtime API.

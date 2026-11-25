@@ -202,9 +202,10 @@ to drop a sealed frame behind an earlier pending or sealed frame, because the du
 record that drop until the earlier frame is settled.
 
 App pulls, opens and handlers run outside the commit queue. App notices and delivery starts share
-one self-draining FIFO. `AppLane.idle()` awaits a snapshot of durable record completions already
-in flight, including cursor saves. After `dispose()`, `GroupPeer.drained()` awaits the peer boundary,
-then app idle, then the commit tail. It does not guarantee delivery of every retained frame.
+one self-draining FIFO. `AppLane.idle()` observes admitted delivery work, including cursor finishing.
+It rejects on current scoped failure while retry ownership continues.
+After `dispose()`, `GroupPeer.drained()` joins peer effects and protected delivery work before closing peer capabilities.
+It does not guarantee delivery of every retained frame.
 
 `peer.drainOpened()` permanently stops new pulls and opens on that peer, then waits for already
 persisted opened records and in-flight handler completions. It never opens sealed backlog.
@@ -220,7 +221,7 @@ records remain pending and the join reports the missing handler. `deliverOpened`
 A delivery fault rejects current drain/idle joins with its error while durable retries continue.
 Call the drain again to join recovery; a failed join does not discard saved plaintext.
 `createOpenedAppHandler({ localDID, protocols, handlers, completion, openedDeliveryContext, suppress? })` builds a storage dispatcher.
-Custom `OpenedDeliveryBinding.attach` sources supply `prepare()`, `deliver(record)`, `handoff()` and `completed(id)`.
+Custom `OpenedDeliveryBinding.attach` sources supply `prepare()`, `handoff()`, `completed(id)` and either a matching `handler` or `deliver(record)`.
 Unknown protocols/procedures or handler failures retain records and retry.
 
 `OpenedDeliveryReentryError` refuses a handler joining its own peer drain/disposal or same-group
@@ -268,9 +269,10 @@ Finite skips cover exactly `(after, targetHead]`. Later relevant frames open ano
 An unknown target or lost observation requires `await peer.skipAppDrain({ unknownExtent: true })`.
 An unknown-extent skip covering every open obligation writes one atomic source decision and one notice.
 A partial multi-topic unknown-extent skip commits each topic separately. If a later topic fails, retry the same selection.
-The retry preserves completed topic decisions and writes only the remaining topics. If selection changes
-during a skip, it rejects with `AppDrainSupersededError` and stops writing. Earlier decisions remain
-bound to the original transition; inspect the new drain before authorizing another skip.
+The retry preserves completed topic decisions and writes only the remaining topics.
+Actual replacement during a skip rejects with `AppDrainSupersededError` and stops unsubmitted writes.
+A scheduling focus change preserves the captured decision and its operation.
+Earlier submitted decisions remain bound to their original transition and retain durable notice debt.
 Without this explicit authority, the call rejects with `AppDrainUnknownExtentError`.
 Unknown-extent exemptions apply only to the selected source and transition.
 `abandon()`, manual recovery and successor imply unknown extent and cancel the drain without waiting for readiness.
@@ -358,6 +360,74 @@ aged out unread and the optional `onAppWindowPruned` callback says so. It is a n
 the frames that survived are delivered either way. It over-reports (a peer whose own cursor frame has
 aged out cannot prove nothing was published between it and the floor) and never stays quiet about a
 real gap.
+
+### Delivery ownership and the 0.14 migration
+
+Public peer method signatures remain unchanged:
+
+```ts
+drainOpened(): Promise<void>
+drainSource(report: EvictionReport): Promise<DrainOutcome>
+appDrain(): PendingAppDrain | null
+skipAppDrain(params?: AppDrainSkipParams): Promise<void>
+retryAppDelivery(topicID?: string): Promise<void>
+dispose(): Promise<void>
+drained(): Promise<void>
+```
+
+Each record follows `pending → dispatching → finishing → settled` under one owner for its binding, group and incarnation.
+Durable completion proves the handler's saved work committed. Cursor coverage and projection acknowledgements can still remain as finishing debt.
+Row removal cannot emit a resume or cause handler reinvocation while that debt remains.
+The shared protocol claim lasts through finishing, excluding live and storage dispatch of a same-protocol successor.
+Other protocols and groups can progress independently.
+
+A rejected join observes current record or discovery failure. It neither cancels retries nor releases protocol ownership.
+Recovery requires a fresh join against current state. Starting a retry, reset, topic expiry or handoff cannot clear delivery failure.
+Successful authoritative inventories reconcile every active ID, including vanished records absent from live indexes.
+Discovery read failures remain distinct from selected-record failures.
+`delivery-failed` notices deduplicate by diagnostic fingerprint, retaining the latest error even for equivalent fresh `Error` objects.
+Changed diagnostics update the episode. Final settlement emits one resume. Unknown-protocol and ciphertext blockers keep their separate causes.
+
+`OpenedDeliveryBinding` requires `generation` and `delivery: { owner, executor }`.
+Its key, canonical completion, optional `failureSignal`, and `list`, `complete`, `claim` and `attach` delegates belong to that same generation.
+Custom adapters must construct these together and preserve the shared `openedDeliveryContext`.
+Failed-generation recovery joins protected old work, hydrates durable rows and debt, then publishes complete replacement bindings for every pending facade.
+Replacing only the owner or signal is invalid. Old captured facades refuse calls before invoking stale capability delegates.
+Existing peers capture their binding, so hosts reconstruct peers and adapters after replacement.
+
+Deferred finishing captures a generation-bound revision before reading proof and waits for a newer revision when coverage is unavailable.
+Wait registration rechecks that revision, preventing a lost wake between the read and subscription.
+Coverage changes, canonical cursor commits and projection attachment wake finishing automatically without polling or host retry.
+Revoked volatile captures supply no authority. Durable finishing is reconstructed through the entry capability.
+
+Terminal `drainOpened()` fences opening producers and registers their outstanding opens before sealing its scope, including dormant saved records.
+Only successful producer preparation and the sealed scope are cached. Each call makes a fresh health observation, allowing recovery after rejection.
+`dispose()` stops local retry admission. Hosts must then await `drained()` to release completion coverage and protected calls.
+Portable teardown joins local completion roots and retains local delivery failure.
+Registry-bound teardown transfers durable finishing debt and revokes peer projection captures before closing the peer settlement boundary.
+Registry-owned record/discovery failure stays observable through the registry and does not reject a successful peer transfer.
+Peer-owned join, detach, release or close faults still reject teardown.
+Repeated `drained()` calls share teardown and preserve its first peer-owned failure, including `throw undefined` or `throw null`.
+No retry calls a closed peer facade. A protected root that never settles keeps teardown pending despite separately observable health failure.
+
+Drain operation handles identify ownership. Scheduling focus only chooses execution and compatibility detail.
+Selecting a different valid operation preserves each operation's frontiers, attempt/backoff state, timers and checkpoint leases.
+`appDrain()` falls back to the most recently selected unresolved or failed operation when focus no longer has pending work.
+Host skip targets that displayed operation. Control abandonment captures the control operation, while source give-up captures the source-slot operation.
+Slot-specific peer paths use captured handles. `retryAppDelivery()` and general retry kicks reset and enqueue every live waiting operation.
+Early wakes rearm the remaining delay. Actual same-slot replacement or obsolete source authority retires only the affected operation.
+Give-up captures the operation at invocation, including queued calls, and freezes every scope/frontier before the first decision write.
+It checks handle identity across awaits and before each write.
+Submitted partial decisions retain their notice debt. Notice acknowledgement leaves exemptions intact.
+
+Fair scheduling gives eligible operations bounded turns, but host I/O remains serial across operations, one bounded turn at a time.
+A pending host I/O call can therefore delay another operation's turn. Retained ciphertext accounting remains shared across operations.
+Capacity-paused intake still permits staging known bytes. Request debt and retained bytes remain independently bounded.
+Health recovery rebuilds head/completion proof without resetting monotonic traversed frontiers.
+
+Retention staging permits ordinary commit progress without waiting for handlers.
+Reversible preparation calls no terminal helper. Phase-2 revocation synchronously latches `stopOpening()` before backend submission.
+Full handoff and teardown follow proven outcome and ownership release.
 
 ## Durable application publication
 

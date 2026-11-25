@@ -191,7 +191,7 @@ All log sends, commits, recovery and revoke runs use the owning peer.
 A host switches ownership by calling `dispose()`, awaiting `drained()`, then constructing the replacement.
 Calling `drained()` before disposal rejects. Disposal remains non-blocking with respect to host callbacks.
 
-`drained()` waits for disposal teardown and every already invoked host effect to settle, including abandoned promises and returned callbacks.
+`drained()` waits for disposal teardown, protected delivery roots and already invoked host effects, including abandoned promises and returned callbacks.
 New host calls after disposal reject synchronously. Parked hub receive/close work and runtime work do not hold the drain.
 WARNING: never await `drained()` inside that peer's counted callback or port invocation, because it would wait on itself.
 
@@ -255,3 +255,39 @@ Live and restarted workers deliver already saved plaintext through both policies
 No decryption, fetch or publication is needed for this drain. Failure retains pending rows and delays clearing indefinitely.
 The key-neutral registry `openedHandler({ key, completion, openedDeliveryContext })` resolver preserves exact-key delivery across groups and incarnations.
 Every dispatcher path shares that delivery context. The optional ownership context separately diagnoses after-await root-store reentry.
+
+## Delivery ownership and competing drains
+
+Opened records follow `pending → dispatching → finishing → settled` under one generation-scoped owner shared by live and stored delivery.
+Completion proof and cursor finishing are separate. A removed pending row can still owe finishing under its protocol claim.
+Same-protocol successors wait until finishing settles. Other protocols remain independent.
+Health joins reject current failures while background retries continue. Recovery requires a fresh join, and only final settlement resumes a failed record.
+Diagnostic fingerprints deduplicate delivery-failed notices. Unknown-protocol and ciphertext causes remain distinct.
+
+Terminal drains fence opening producers before sealing a scope that includes dormant saved rows.
+Cached successful preparation does not cache a rejected health observation.
+Portable teardown joins local completion roots. Registry teardown transfers durable finishing debt and revokes volatile captures before peer closure.
+The first peer-owned teardown failure survives repeated calls, including undefined or null.
+Registry-owned delivery health remains independently observable without rejecting a successful transfer.
+No retry calls a closed peer facade. A never-settling protected root keeps teardown pending.
+
+Bindings publish `generation`, `delivery`, matching completion, delegates and failure signal together.
+Failed-generation replacement waits for old protected work and hydrates durable state before publishing fresh bindings to every pending facade.
+Captured old facades refuse stale calls. Hosts reconstruct peers and adapters against fresh authority.
+Deferred finishing waits on generation-bound revisions, with a registration-time recheck that prevents lost wakes.
+Coverage publication and canonical cursor commits trigger automatic recovery without polling or host retry.
+
+Drain handles own progress, retry state and checkpoint leases. Scheduling focus can move without retiring valid work.
+Host detail falls back to the most recently selected unresolved or failed operation. Host skip captures that operation.
+Control abandon and source give-up capture their respective candidate-slot operations.
+General retry kicks reset and enqueue every live waiting operation. Early retry wakes rearm the remaining delay.
+Actual replacement fences only the affected operation, preserving already submitted decisions and durable notice debt.
+Give-up freezes scopes and frontiers before writing. Acknowledging a notice does not remove its exemption.
+Fair scheduling still serializes host I/O across operations, one bounded turn at a time.
+
+Observation-health changes invalidate completed/head proof, preserving monotonic traversed frontiers.
+Revalidation reconstructs current heads rather than restarting traversal. Finite skips retain their original `after` frontier.
+Capacity-paused intake permits staging known bytes, with separate request and retained-byte accounting shared across operations.
+Ordinary commits require staging, not handler completion. Reversible preparation never calls terminal helpers.
+Phase-2 source revocation synchronously latches `stopOpening()` before backend submission.
+Full handoff and teardown follow proven outcome and ownership release, using captured source resources.
