@@ -389,19 +389,19 @@ Discovery read failures remain distinct from selected-record failures.
 Changed diagnostics update the episode. Final settlement emits one resume. Unknown-protocol and ciphertext blockers keep their separate causes.
 
 `OpenedDeliveryBinding` requires `generation` and `delivery: { owner, executor }`.
-Its key, canonical completion, optional `failureSignal`, and `list`, `complete`, `claim` and `attach` delegates belong to that same generation.
-Custom adapters must construct these together and preserve the shared `openedDeliveryContext`.
+Its key, optional `completion` and `failureSignal`, and `list`, `complete`, `claim` and `attach` delegates belong to that same generation.
+When `completion` is absent the peer uses its supplied completion; registry adapters provide generation-bound canonical completion.
+Construct these together with the shared `openedDeliveryContext`.
 Failed-generation recovery joins protected old work, hydrates durable rows and debt, then publishes complete replacement bindings for every pending facade.
-Replacing only the owner or signal is invalid. Old captured facades refuse calls before invoking stale capability delegates.
+Old captured facades refuse calls before invoking stale capability delegates.
 Existing peers capture their binding, so hosts reconstruct peers and adapters after replacement.
 
 Deferred finishing captures a generation-bound revision before reading proof and waits for a newer revision when coverage is unavailable.
-Wait registration rechecks that revision, preventing a lost wake between the read and subscription.
-Coverage changes, canonical cursor commits and projection attachment wake finishing automatically without polling or host retry.
+Registration rechecks the revision to prevent lost wakes; coverage changes, canonical cursor commits and projection attachment wake finishing automatically.
 Revoked volatile captures supply no authority. Durable finishing is reconstructed through the entry capability.
 
 Terminal `drainOpened()` fences opening producers and registers their outstanding opens before sealing its scope, including dormant saved records.
-Only successful producer preparation and the sealed scope are cached. Each call makes a fresh health observation, allowing recovery after rejection.
+Only successful preparation and the sealed scope are cached; health observations remain fresh.
 `dispose()` stops local retry admission. Hosts must then await `drained()` to release completion coverage and protected calls.
 Portable teardown joins local completion roots and retains local delivery failure.
 Registry-bound teardown transfers durable finishing debt and revokes peer projection captures before closing the peer settlement boundary.
@@ -410,18 +410,17 @@ Peer-owned join, detach, release or close faults still reject teardown.
 Repeated `drained()` calls share teardown and preserve its first peer-owned failure, including `throw undefined` or `throw null`.
 No retry calls a closed peer facade. A protected root that never settles keeps teardown pending despite separately observable health failure.
 
-Drain operation handles identify ownership. Scheduling focus only chooses execution and compatibility detail.
-Selecting a different valid operation preserves each operation's frontiers, attempt/backoff state, timers and checkpoint leases.
+Drain operation handles own frontiers, attempt/backoff state, timers and checkpoint leases.
+Scheduling focus chooses execution and compatibility detail without retiring valid operations.
 `appDrain()` falls back to the most recently selected unresolved or failed operation when focus no longer has pending work.
 Host skip targets that displayed operation. Control abandonment captures the control operation, while source give-up captures the source-slot operation.
 Slot-specific peer paths use captured handles. `retryAppDelivery()` and general retry kicks reset and enqueue every live waiting operation.
 Early wakes rearm the remaining delay. Actual same-slot replacement or obsolete source authority retires only the affected operation.
-Give-up captures the operation at invocation, including queued calls, and freezes every scope/frontier before the first decision write.
-It checks handle identity across awaits and before each write.
+Give-up captures the operation at invocation, including queued calls, freezes scopes/frontiers before writing, and checks handle identity across awaits and before each write.
 Submitted partial decisions retain their notice debt. Notice acknowledgement leaves exemptions intact.
 
-Fair scheduling gives eligible operations bounded turns, but host I/O remains serial across operations, one bounded turn at a time.
-A pending host I/O call can therefore delay another operation's turn. Retained ciphertext accounting remains shared across operations.
+Fair scheduling gives eligible operations bounded turns with serial host I/O; a pending call can delay another turn.
+Retained ciphertext accounting remains shared across operations.
 Capacity-paused intake still permits staging known bytes. Request debt and retained bytes remain independently bounded.
 Health recovery rebuilds head/completion proof without resetting monotonic traversed frontiers.
 

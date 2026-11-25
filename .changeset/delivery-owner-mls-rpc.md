@@ -3,7 +3,8 @@
 ---
 
 Prepare the 0.14 breaking host migration to shared generation-scoped live and stored delivery ownership.
-Construct opened bindings with matching generation, owner/executor, canonical completion, failure signal and delegates.
+Construct opened bindings with required generation and owner/executor, plus matching optional completion, failure signal and delegates.
+Absent binding completion falls back to the peer-supplied completion; registry adapters always supply generation-bound canonical completion.
 Failed-generation replacement joins protected work, hydrates durable rows and debt, and publishes complete bindings to every pending facade.
 Hosts reconstruct peers and adapters under fresh authority. Captured retired facades refuse before invoking stale capability delegates.
 

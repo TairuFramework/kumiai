@@ -938,61 +938,37 @@ this refusal across awaits independently of the ownership context.
 
 Public peer signatures remain unchanged: `drainOpened(): Promise<void>`, `dispose(): Promise<void>` and `drained(): Promise<void>`.
 `registry.drainOpened(key)` and `drainStoredOpened({ persistence, key, deliver, openedDeliveryContext })` continue to drain saved plaintext.
-Registry and live delivery share one generation-scoped owner/executor for each coordinator binding and exact group incarnation.
-Records follow `pending → dispatching → finishing → settled`.
-Canonical completion publishes durable proof after root outcome, before fallible projection notification.
-Removing a row can leave cursor coverage or projection acknowledgements unfinished. Finishing retries never reinvoke the handler.
-The shared protocol claim excludes same-protocol successors through final finishing, while other protocols and groups can proceed.
 
-Health joins and ownership joins have different purposes.
-Current handler, discovery or finishing failure rejects a health observation while background retries retain ownership.
-A fresh join re-evaluates current failure and can succeed after recovery. Retry start, reset, expiry and handoff cannot manufacture recovery.
-Successful inventories reconcile all owner-active IDs, including absent unindexed records and predecessors when a successor is selected.
-A failed inventory read cannot reconcile records or attribute its failure to the previously completed record.
-`delivery-failed` notices deduplicate diagnostic fingerprints and retain the latest error object.
-Changed diagnostics update the episode, and final settlement emits one resume. Unknown-protocol and ciphertext blockers remain separate causes.
+The [rpc delivery ownership contract](../rpc/README.md#delivery-ownership-and-the-014-migration) defines
+`pending → dispatching → finishing → settled`, completion versus cursor finishing, same-protocol exclusion,
+rejected observations versus background retry, fresh rejoin and scope caching. It also covers
+`delivery-failed` fingerprint dedupe versus unknown-protocol/ciphertext causes, automatic deferred-finishing
+recovery through generation-bound revision waits, and operation handles, scheduling focus and fair turns.
 
-Custom `OpenedDeliveryBinding` implementations must supply required `generation` and `delivery: { owner, executor }`.
-The key, canonical completion, optional `failureSignal`, and `list`, `complete`, `claim` and `attach` delegates must match that generation.
+Registry and live delivery share one owner/executor per coordinator binding and exact group incarnation.
+Custom `OpenedDeliveryBinding` implementations require `generation` and `delivery: { owner, executor }`;
+the key, optional `completion` and `failureSignal`, and `list`, `complete`, `claim` and `attach` delegates must match that generation.
+When `completion` is absent the peer uses its supplied completion; registry adapters always provide generation-bound canonical completion.
 Sources attach with `prepare`, `handoff`, `completed`, and a matching `handler` or `deliver` callback.
-Coverage publishers provide `subscribeFinishChanges`; protected projection work can be joined through `joinStarted`.
+Coverage publishers provide `subscribeFinishChanges`; `joinStarted` joins protected projection work.
 Detach may return a promise and must join protected work before revoking remaining projection authority.
-The same `openedDeliveryContext` binds registry, peer and storage dispatch. Wrong keys or contexts refuse before work registration.
+Use the same `openedDeliveryContext` for registry, peer and storage dispatch; wrong keys or contexts refuse before work registration.
 
-A failed service remains failed until explicit replacement with healthy capability authority.
-Replacement joins old executor work, started roots and stable protocol claims before hydrating durable rows and finishing debt.
-It publishes complete immutable bindings, matching signals, completion and delegates to every registered pending facade together.
-It never resets the failed owner in place. Old captured facades refuse before invoking stale capability delegates.
-Hosts reconstruct peers and adapters against the replacement binding. Late old proofs and notifications cannot mutate the new generation.
+Failed-generation replacement joins old executor work, started roots and protocol claims, then hydrates durable rows and finishing debt through entry capability.
+It publishes complete immutable bindings with matching signals, completion and delegates to every pending facade.
+Captured stale facades refuse before invoking capability delegates; hosts reconstruct peers and adapters against the replacement.
+Durable debt reconstruction uses rows, receipts and cursor evidence, never detached peer callbacks.
 
-Deferred finishing records its generation-bound revision before reading coverage, then waits for a later revision.
-The waiter rechecks the revision when registering, so coverage changes between read and registration cannot be lost.
-Projection attachment, coverage updates and canonical cursor commits automatically wake deferred finishing without host retry or polling.
-Missing ordered prefix proof defers cursor advancement. Revoked volatile captures cannot bridge a gap.
-Entry-capability reads reconstruct durable debt from rows, receipts and cursor evidence without using detached peer callbacks.
-
-Terminal drains fence producers and register outstanding opens before sealing their scope, including dormant saved records.
-Only successful preparation and that sealed scope are cached. Each call makes a fresh health observation after any earlier rejection.
 Hosts call `dispose()` and await `drained()` before replacing a peer.
-Portable peers join local roots and retain local delivery failure. Registry-bound peers transfer durable debt before closing peer capabilities.
-Teardown revokes volatile projection captures, joins protected started roots, detaches once and closes the settlement boundary once.
-Registry-owned record/discovery failure remains observable through registry joins and does not reject a successful peer transfer.
-Peer-owned join, detach, release and close failures still reject teardown. Repeated calls preserve the first such failure, including undefined or null.
-No retry calls a closed peer facade. A never-settling protected root keeps teardown pending even when a health join has already rejected.
+Portable teardown joins local roots and retains local delivery failure. Registry teardown transfers durable debt and revokes volatile captures before closing peer capabilities.
+Registry-owned record/discovery failure remains observable through registry joins without rejecting a successful transfer.
+The rpc contract specifies first-error preservation for peer-owned teardown faults and never-settling protected-root behavior.
+No retry calls a closed peer facade.
 
-Drain handles retain operation ownership independently of scheduling focus.
-Focus changes preserve per-operation progress, backoff and checkpoint leases. Actual candidate-slot replacement or obsolete authority retires the affected operation.
-Host detail falls back to the most recently selected unresolved or failed operation. Host skip captures that displayed operation.
-Control abandonment captures control work. Source give-up captures the source-slot operation, preserving concurrent control work in either selection order.
-Slot-specific peer paths retain captured handles. General retry kicks and `retryAppDelivery()` reset and enqueue every live waiting operation.
-Give-up freezes scopes/frontiers and preserves submitted decisions and notice debt across replacement. Notice acknowledgement never deletes an exemption.
-Fair turns serialize host I/O across operations. Shared ciphertext is charged once, and capacity-paused intake still allows staging already known bytes.
-Health changes invalidate head proof while preserving monotonic traversed frontiers.
-
-Ordinary commits can progress after durable staging without waiting for handlers.
-Preparation stays reversible and uses no terminal helper. Phase-2 revocation synchronously calls the source-stop latch before backend submission.
-Full handoff, teardown hooks and peer disposal remain source-captured cleanup after proven commit and ownership release.
-Custom obligated access still fails closed without submission fencing. Switch IDs remain stable across positively identified fence aborts.
+Retention staging permits ordinary commit progress without waiting for handlers; preparation stays reversible.
+Phase-2 revocation synchronously calls the source-stop latch before backend submission.
+Full handoff, teardown hooks and disposal use source-captured cleanup after proven commit and ownership release.
+Custom obligated access fails closed without submission fencing. Switch IDs remain stable across positively identified fence aborts.
 
 ## Captured registry recovery
 
