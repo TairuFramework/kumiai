@@ -28,6 +28,7 @@ import { admissionExecutionOf } from '../src/registry/admission-configuration.js
 import { registryRecoveryCoordinator } from '../src/registry/recovery-coordinator.js'
 import { registryRetirement } from '../src/registry/retirement.js'
 import { registrySourceExecutor } from '../src/registry/source-executor.js'
+import { registryPeerAppDrainGiveUp } from '../src/registry-peer-build.js'
 import { destination, groupID, setupLiveSwitch, source } from './fixtures/live-switch.js'
 import { openedDeliveryContext } from './fixtures/ownership-context.js'
 import { createPeerDouble } from './fixtures/peerDouble.js'
@@ -1218,3 +1219,83 @@ test('registry warm accept captures inert abandonment after source disposal', as
     await s.close()
   }
 })
+
+test.each(['control-first', 'source-first'] as const)(
+  'registry successor give-up preserves pending control A and releases source B (%s)',
+  async (order) => {
+    const module = (await import(
+      new URL('../../rpc/lib/drain-coordinator.js', import.meta.url).href
+    )) as typeof import('../../rpc/lib/drain-coordinator.js')
+    const create = module.createDrainCoordinator
+    let coordinator: ReturnType<typeof create> | undefined
+    let holds = 0
+    const creating = vi.spyOn(module, 'createDrainCoordinator').mockImplementation((params) => {
+      const created = create({
+        ...params,
+        holdCheckpoints: () => {
+          holds++
+          const release = params.holdCheckpoints?.()
+          return () => {
+            holds--
+            release?.()
+          }
+        },
+      })
+      coordinator ??= created
+      return created
+    })
+    const s = await live()
+    creating.mockRestore()
+    if (coordinator === undefined) throw new Error('Missing source coordinator')
+    const owned = coordinator
+    const fetch = vi.spyOn(s.hub, 'fetchTopic').mockRejectedValue(new Error('backlog offline'))
+    const report: EvictionReport = {
+      key: source,
+      lifecycleGeneration: 0,
+      transition: 'source-give-up-B',
+      path: 'replacement',
+      fromEpoch: 1,
+      toEpoch: 2,
+      removal: false,
+      evicted: [0, 1],
+    }
+    const control = { ...report, transition: 'pending-control-A' }
+    const lifecycle = removalLifecycle(sourceDrainAdmission(s.peer))
+    if (lifecycle === undefined) throw new Error('Missing source lifecycle')
+    const startControl = () => {
+      expect(sourceDrainAdmission(s.peer)?.admit(control)).toBeNull()
+      lifecycle.retry(control, new Error('Control A retry'))
+    }
+    let draining: ReturnType<typeof s.peer.drainSource> | undefined
+    try {
+      if (order === 'control-first') startControl()
+      draining = s.peer.drainSource(report)
+      await vi.waitFor(() => expect(s.peer.appDrain()?.transition).toBe(report.transition))
+      lifecycle.retry(report, new Error('Source B retry'))
+      if (order === 'source-first') startControl()
+      await vi.waitFor(() => expect(holds).toBe(2))
+      const a = owned.candidate('control')
+      expect(s.peer.appDrain()?.transition).toBe(
+        order === 'control-first' ? report.transition : control.transition,
+      )
+      const giveUp = registryPeerAppDrainGiveUp.get(s.f.registry)?.get(groupID)
+      if (giveUp === undefined) throw new Error('Missing registry successor caller')
+      const finish = await giveUp(source, 'successor')
+      finish(false)
+      expect((await s.owner.listAppDrainNotices()).map((row) => row.exemption.transition)).toEqual([
+        report.transition,
+      ])
+      await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+      expect(holds, 'source B releases its lease while A retains its lease').toBe(1)
+      expect(owned.candidate('control')).toBe(a)
+      expect(s.peer.appDrain()?.transition).toBe(control.transition)
+      expect(s.owner.appDrain()?.transition).toBe(control.transition)
+    } finally {
+      const b = owned.candidate('source')
+      if (b !== undefined) owned.cancel(b)
+      await draining
+      fetch.mockRestore()
+      await s.close()
+    }
+  },
+)

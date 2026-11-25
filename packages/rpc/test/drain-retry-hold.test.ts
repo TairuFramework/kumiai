@@ -32,7 +32,7 @@ afterEach(async () => {
 async function fixture(clock?: () => number) {
   vi.useFakeTimers()
   const now = clock ?? Date.now
-  const key = { groupID: 'retry-hold', incarnation: 1 }
+  const key = { groupID: 'memory-group', incarnation: 1 }
   const report: EvictionReport = {
     key,
     lifecycleGeneration: 1,
@@ -1120,6 +1120,7 @@ test.each(['manual-recovery', 'successor'] as const)(
   'peer give-up completion fences only its retired source handle (%s)',
   async (cause) => {
     const f = await peerFixture()
+    f.coordinator.selectCandidate('source', f.report)
     f.setUnreadable()
     const b = { ...f.report, transition: 'peer-B' }
     let settled = false
@@ -1395,3 +1396,42 @@ test('covered control A exposes source B and host skip releases only B retry lea
   await f.peer.skipAppDrain({ unknownExtent: true })
   expect(f.holds(), 'host skip reaches B and releases its retry lease').toBe(0)
 })
+
+test.each(['control-first', 'source-first'] as const)(
+  'source recovery give-up releases only B retry lease (%s)',
+  async (order) => {
+    const f = await peerFixture()
+    const a = f.coordinator.candidate('control')
+    const bReport = { ...f.report, transition: 'give-up-source-B' }
+    const b = f.coordinator.selectCandidate('source', bReport)
+    const context = f.coordinator.contextFor(b)
+    const token = context.admit(bReport)
+    if (token === null) throw new Error('Missing B token')
+    f.foreignWrite()
+    expect(context.validate(token, f.fenceContext)).toBe(false)
+    context.settled?.(token)
+    f.setUnreadable()
+    const draining = f.peer.drainSource(bReport)
+    await vi.waitFor(() => expect(f.holds()).toBe(2))
+    if (order === 'source-first') {
+      f.coordinator.yielded(f.coordinator.selectCandidate('control', f.report))
+    }
+    expect(f.peer.appDrain()?.transition).toBe(
+      order === 'control-first' ? bReport.transition : f.report.transition,
+    )
+    const abandon = vi.spyOn(f.pending, 'abandon')
+    await giveUpAppDrain(f.peer, 'manual-recovery')
+    expect(abandon).toHaveBeenCalledWith(
+      expect.objectContaining({
+        exemption: expect.objectContaining({ transition: bReport.transition }),
+      }),
+    )
+    expect(abandon).toHaveBeenCalledTimes(1)
+    expect(f.holds(), 'only B releases its retry lease').toBe(1)
+    expect(f.coordinator.candidate('control')).toBe(a)
+    expect(f.peer.appDrain()?.transition).toBe(f.report.transition)
+    if (b === undefined) throw new Error('Missing source B')
+    f.coordinator.cancel(b)
+    await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+  },
+)

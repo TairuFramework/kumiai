@@ -463,6 +463,7 @@ for (const path of ['received', 'replacement'] as const) {
 for (const cause of ['manual-recovery', 'successor'] as const) {
   test(`${cause} writes exemption and notice`, async () => {
     const f = await fixture()
+    f.coordinator.selectCandidate('source', f.report)
     await giveUpAppDrain(f.member.peer, cause)
     expect(await f.store.exemptions(f.key)).toMatchObject([
       { cause, scope: { kind: 'source', key: f.key } },
@@ -823,6 +824,8 @@ for (const state of ['epoch', 'applied'] as const) {
     test(`external ${state} adoption settles unadmitted coordinator before ${entry}`, async () => {
       const f = await fixture()
       expect(f.context.admit(f.report)).toBeNull()
+      if (entry === 'manual-recovery' || entry === 'successor')
+        f.coordinator.selectCandidate('source', f.report)
       if (state === 'epoch') {
         const candidate = createMemoryGroupMLS({ epoch: 100, localDID: 'bob' }).serializeState()
         await f.member.database.saveState('bob', candidate)
@@ -1706,6 +1709,41 @@ test('control abandon captures A while source B is selected last', async () => {
   await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
 })
 
+test.each(['control-first', 'source-first'] as const)(
+  'source give-up exempts B and preserves pending control A (%s)',
+  async (order) => {
+    const f = await fixture({ select: false })
+    const aReport = f.report
+    const bReport = { ...f.report, transition: 'give-up-source-B' }
+    const startControl = () => {
+      expect(f.context.admit(aReport)).toBeNull()
+      f.coordinator.yielded(f.coordinator.selectCandidate('control', aReport))
+    }
+    if (order === 'control-first') startControl()
+    const draining = f.member.peer.drainSource(bReport)
+    const b = f.coordinator.candidate('source')
+    await vi.waitFor(() => expect(f.member.peer.appDrain()?.transition).toBe(bReport.transition))
+    if (order === 'source-first') startControl()
+    const a = f.coordinator.candidate('control')
+    await vi.waitFor(() =>
+      expect(f.member.peer.appDrain()?.transition).toBe(
+        order === 'control-first' ? bReport.transition : aReport.transition,
+      ),
+    )
+    await giveUpAppDrain(f.member.peer, 'successor')
+    expect((await f.store.exemptions(f.key)).map((row) => row.transition)).toEqual([
+      bReport.transition,
+    ])
+    await expect(draining).resolves.toEqual({ kind: 'aborted', reason: 'fenced' })
+    expect(f.coordinator.candidate('control')).toBe(a)
+    expect(f.capturedOperations.find((operation) => operation.handle === a)?.phase()).toBe(
+      'collecting',
+    )
+    expect(f.capturedOperations.find((operation) => operation.handle === b)?.phase()).toBe('closed')
+    expect(f.member.peer.appDrain()?.transition).toBe(aReport.transition)
+  },
+)
+
 test('refused scoped admit leaves the operation inventory unchanged', async () => {
   const f = await fixture()
   const handle = f.coordinator.operation(f.report)
@@ -1780,3 +1818,17 @@ test('host skip reaches an unresolved admitted candidate before its first yield'
   ])
   expect(f.member.peer.appDrain()).toBeNull()
 })
+
+test.each(['manual-recovery', 'successor'] as const)(
+  '%s without a source candidate leaves pending control A untouched',
+  async (cause) => {
+    const f = await fixture()
+    const a = f.coordinator.candidate('control')
+    expect(f.coordinator.candidate('source')).toBeUndefined()
+    await giveUpAppDrain(f.member.peer, cause)
+    expect(await f.store.exemptions(f.key)).toEqual([])
+    expect(await f.store.listAppDrainNotices()).toEqual([])
+    expect(f.coordinator.candidate('control')).toBe(a)
+    expect(f.member.peer.appDrain()?.transition).toBe(f.report.transition)
+  },
+)

@@ -7429,6 +7429,7 @@ export function createGroupPeerWithControlWalk<
     appDrain: () => drainCoordinator.detail(),
     skipAppDrain: rootEntry(async (options) => {
       assertNotDisposed()
+      // Host skip targets the drain displayed by appDrain(), including registry delegation.
       await drainCoordinator.giveUp('skip', options)
     }, true),
     listAppDrainNotices: rootEntry(
@@ -7721,7 +7722,13 @@ export function createGroupPeerWithControlWalk<
   bindAppDrainGiveUp(
     peer,
     async (cause) => {
-      await drainCoordinator.giveUp(cause, { unknownExtent: true })
+      const handle = drainCoordinator.candidate('source')
+      if (
+        handle !== undefined &&
+        handle.selection.key.groupID === completion.key.groupID &&
+        handle.selection.key.incarnation === completion.key.incarnation
+      )
+        await drainCoordinator.giveUp(cause, { unknownExtent: true }, handle)
       for (const wake of sourceDrainWaiters) wake()
     },
     [...relevantProtocols],
