@@ -24,6 +24,7 @@ say there that implementing them obliges running this suite. If you arrived here
 
 - `testGroupCryptoConformance({ label, createGroup })`
 - `testGroupMLSConformance({ label, createGroup })`
+- `testDeliveryOwnerConformance`, `testDeliveryExecutorConformance` and `testDeliveryAdapterConformance` cover delivery ownership, execution and adapter/binding contracts; `testEmptyDeliveryConformance` covers hosts without pending storage.
 - `testControlStoreConformance`, `testControlConsumptionConformance` and `testControlSafetyInputConformance` cover atomic control storage and build saving.
 - `testLegacyControlMapping` and `testControlMigrationActivation` cover legacy activation.
 - `testRegistryLeaseConformance` covers reservation, send admission and receive bounds.

@@ -130,6 +130,10 @@ export {
   testControlStoreConformance,
   testOwnAdmissionConformance,
 } from './control-store.js'
+export * from './delivery-adapter.js'
+export * from './delivery-executor.js'
+export * from './delivery-owner.js'
+export * from './delivery-types.js'
 export { testDeviceStorageConformance } from './device-storage.js'
 export {
   type ConformanceForkNotice,

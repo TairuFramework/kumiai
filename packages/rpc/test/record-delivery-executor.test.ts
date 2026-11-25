@@ -7,12 +7,12 @@ import { createLocalDeliveryAdapter } from '../src/local-delivery-adapter.js'
 import {
   createDeliveryExecutor,
   createFinishChanges,
-  type DeliveryAdapter,
   DeliveryAttemptStopped,
   DeliverySnapshotPending,
   type FinishResult,
 } from '../src/record-delivery-executor.js'
 import { createRecordDeliveryOwner, type DeliveryEvent } from '../src/record-delivery-owner.js'
+import { createDeliveryAdapterDouble } from './fixtures/delivery-adapter.js'
 
 const key = { groupID: 'group', incarnation: 1 }
 function record(id: string, protocol = 'chat'): PendingAppFrame {
@@ -41,29 +41,7 @@ function fixture(records = [record('one')]) {
   const delivered = new Set<string>()
   const events: Array<DeliveryEvent> = []
   owner.subscribe((event) => events.push(event))
-  const adapter: DeliveryAdapter = {
-    snapshot: vi.fn(async (protocol: string, known: ReadonlyArray<string>, read: number) => ({
-      protocol,
-      read,
-      writeVersion: 1,
-      pending: [...rows.values()].filter((entry) => entry.frame.protocol === protocol),
-      absent: known
-        .filter((id) => !rows.has(id))
-        .map((id) => ({
-          id,
-          outcome: delivered.has(id) ? ('delivered' as const) : ('removed' as const),
-        })),
-    })),
-    claim: (protocol, work) => queue.run(protocol, work),
-    deliver: vi.fn(async (entry) => {
-      rows.delete(entry.frame.id)
-      delivered.add(entry.frame.id)
-    }),
-    finish: vi.fn(async () => ({ kind: 'settled' as const })),
-    finishRevision: () => changes.current(),
-    waitForFinishChange: (revision, signal) => changes.wait(revision, signal),
-    failureSignal: failure.signal,
-  }
+  const adapter = createDeliveryAdapterDouble({ key, rows, delivered, changes, failure, queue })
   const executor = createDeliveryExecutor({
     owner,
     adapter,
