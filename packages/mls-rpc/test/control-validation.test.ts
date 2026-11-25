@@ -2624,3 +2624,25 @@ test.each(['ordinary', 'validation-shaped'] as const)(
     expect(encodeClientState(f.member.handle.state)).toEqual(f.state)
   },
 )
+
+test.each([undefined, null])(
+  'resolver rejection %s retains its diagnostic authority',
+  async (failure) => {
+    const f = await fixture()
+    const ledger = await publicLedger(f)
+    const validation = await f.port.restoreValidation(f.built)
+    const open = vi.spyOn(entryCrypto, 'openEntries').mockImplementation(() => {
+      throw failure
+    })
+    try {
+      expect(await validation?.validateFrame(ledger.frame, f.built)).toEqual({
+        kind: 'unavailable',
+        reason: 'resolver',
+      })
+      expect(open).toHaveBeenCalled()
+      expect(encodeClientState(f.member.handle.state)).toEqual(f.state)
+    } finally {
+      open.mockRestore()
+    }
+  },
+)

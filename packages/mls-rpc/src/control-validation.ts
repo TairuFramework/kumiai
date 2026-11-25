@@ -444,7 +444,7 @@ export function createControlValidationPort(params: {
               removed: false,
             }
           }
-          let resolverError: unknown
+          let resolverFailure: { error: unknown } | undefined
           let localFailure: { error: unknown } | undefined
           slot.install(async () => {
             let key: Uint8Array
@@ -468,7 +468,7 @@ export function createControlValidationPort(params: {
                 })
               }
             } catch (error) {
-              resolverError = error
+              resolverFailure = { error }
               throw error
             } finally {
               key.fill(0)
@@ -502,8 +502,8 @@ export function createControlValidationPort(params: {
             }
           } catch (error) {
             if (localFailure !== undefined) throw localFailure.error
-            if (resolverError !== undefined) {
-              const result = diagnostic(resolverError)
+            if (resolverFailure !== undefined) {
+              const result = diagnostic(resolverFailure.error)
               return result.kind === 'unavailable' && result.reason === 'unrecognised'
                 ? { kind: 'unavailable', reason: 'resolver' }
                 : result

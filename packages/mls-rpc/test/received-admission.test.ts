@@ -1382,6 +1382,48 @@ test('a failed later submission fence remains refused after an earlier successfu
   submit.settle('rolled-back')
 })
 
+test.each([
+  { failure: undefined, previouslyClosed: false },
+  { failure: null, previouslyClosed: false },
+  { failure: undefined, previouslyClosed: true },
+  { failure: null, previouslyClosed: true },
+])(
+  'a later $failure validator rejection keeps the submission fence refused (previously closed: $previouslyClosed)',
+  ({ failure, previouslyClosed }) => {
+    let valid = true
+    const close = vi.fn()
+    const tracker = trackEvictionSubmission({
+      validate() {
+        if (!valid) throw failure
+      },
+      close,
+    })
+    const context = { startVersion: () => 0 }
+    tracker.submit.validate?.(context)
+    if (previouslyClosed) tracker.submit.close?.()
+    close.mockClear()
+    valid = false
+    let rejected = false
+    try {
+      tracker.submit.validate?.(context)
+    } catch (error) {
+      rejected = true
+      expect(error).toBe(failure)
+    }
+    expect(rejected).toBe(true)
+    tracker.submit.close?.()
+    expect(close).not.toHaveBeenCalled()
+    expect(() => tracker.assertComplete()).toThrow(SubmissionFenceError)
+    try {
+      tracker.assertComplete()
+    } catch (error) {
+      expect(error).toBeInstanceOf(SubmissionFenceError)
+      expect(error).toHaveProperty('cause', failure)
+    }
+    tracker.settle('rolled-back')
+  },
+)
+
 test('root commit and rollback callbacks settle one submission hook exactly once', () => {
   const hook: SubmitHook = {}
   const settled = vi.fn()

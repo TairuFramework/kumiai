@@ -224,7 +224,7 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
             throw new AppFrameStorageError('failed to persist opened app frame', { cause: error })
           }
         }
-        let openError: unknown
+        let openFailure: { error: unknown } | undefined
         const open = async (group: GroupHandle, persistStaged: typeof persistOpened) => {
           assertDurableCryptoSafety(access)
           const ciphertext = Uint8Array.from(bytes)
@@ -272,7 +272,7 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
               try {
                 return await open(group, persistStaged)
               } catch (error) {
-                openError = error
+                openFailure = { error }
                 throw error
               }
             },
@@ -282,7 +282,7 @@ function createLegacyGroupCrypto(params: GroupCryptoParams): GroupCrypto {
           // The open's own refusal says whether the frame is dead. Anything the adapter raised
           // around it (a restore, a read) left the key unspent, so the lane must retry.
           if (
-            error === openError ||
+            (openFailure !== undefined && error === openFailure.error) ||
             isAppFrameStorageError(error) ||
             error instanceof GroupSafetyHeldError ||
             error instanceof PeerRemovedError

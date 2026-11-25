@@ -1,4 +1,5 @@
 import {
+  AppFrameStorageError,
   asLogPosition,
   GroupSafetyHeldError,
   PeerRemovedError,
@@ -220,3 +221,17 @@ test('ordinary lapsed control entry reads remain available', async () => {
   const sealed = await f.crypto.sealEntries(bytes)
   expect(await f.crypto.openEntries(sealed.sealed)).toEqual(bytes)
 })
+
+test.each([undefined, null])(
+  'durable unwrap treats adapter rejection %s as storage failure',
+  async (failure) => {
+    const f = await fixture()
+    f.access.open = async () => {
+      throw failure
+    }
+    const work = f.crypto.unwrap({ bytes, frame })
+    await expect(work).rejects.toBeInstanceOf(AppFrameStorageError)
+    await expect(work).rejects.toHaveProperty('cause', failure)
+    f.assertUnused()
+  },
+)

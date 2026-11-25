@@ -68,6 +68,7 @@ export function trackEvictionSubmission(submit: SubmitHook) {
   let validated = false
   let closed = false
   let active = true
+  let refused = false
   let refusal: unknown
   let rootOutcome: 'committed' | 'rolled-back' | undefined
   const tracked: SubmitHook = {
@@ -77,12 +78,13 @@ export function trackEvictionSubmission(submit: SubmitHook) {
         submit.validate?.(context)
         validated = true
       } catch (error) {
+        refused = true
         refusal = error
         throw error
       }
     },
     close() {
-      if (!active || !validated || refusal !== undefined || closed) return
+      if (!active || !validated || refused || closed) return
       submit.close?.()
       closed = true
     },
@@ -93,7 +95,7 @@ export function trackEvictionSubmission(submit: SubmitHook) {
   return {
     submit: tracked,
     assertComplete() {
-      if (!validated || !closed || refusal !== undefined)
+      if (!validated || !closed || refused)
         throw new SubmissionFenceError('Mutation resolved without calling its submission fence', {
           cause: refusal,
         })
