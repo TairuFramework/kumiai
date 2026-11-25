@@ -54,6 +54,7 @@ export type RegistryDelivery = {
   attachProjection(projection: DeliveryProjection): () => Promise<void>
   committed(proof: CompletionProof, debts: ReadonlyArray<FinishDebt>): void
 }
+/** Checked by rpc-conformance testDeliveryBindingConformance (real MLS and double). */
 export type RegistryOpenedDeliveryBinding = Readonly<OpenedDeliveryBinding & { generation: number }>
 export class DeliveryGenerationRetiredError extends Error {
   constructor(key: GroupKey, generation: number) {

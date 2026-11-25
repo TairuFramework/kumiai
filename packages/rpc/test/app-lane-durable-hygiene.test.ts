@@ -892,12 +892,12 @@ test('local teardown retains the first health failure while an admitted finishin
     .mockImplementation((params) =>
       createAdapter({
         ...params,
-        finish: async (debt) => {
+        finish: async (debt, pendingAbsent) => {
           attempts++
           if (attempts === 1) throw error
           entered.resolve()
           await gate.promise
-          return params.finish(debt)
+          return params.finish(debt, pendingAbsent)
         },
       }),
     )

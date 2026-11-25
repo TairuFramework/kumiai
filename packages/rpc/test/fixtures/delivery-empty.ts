@@ -1,5 +1,5 @@
 import { createMemorySourceWire, type DeliveryAdapterFixture } from '@kumiai/rpc-conformance'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 
 import { createAppLane } from '../../src/app-lane.js'
 import type { PendingAppFrame } from '../../src/crypto.js'
@@ -12,7 +12,8 @@ import { DurableFakeHub } from './durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fake-crypto.js'
 import { chat } from './peer.js'
 
-export async function createEmptyDeliveryFixture(durable = false) {
+export async function createEmptyDeliveryFixture(durable = false, opened = false) {
+  let listCalls = 0
   const rows = new Map<string, PendingAppFrame>()
   let handler = async (_record: PendingAppFrame) => {}
   const key = { groupID: 'empty', incarnation: 1 }
@@ -38,7 +39,10 @@ export async function createEmptyDeliveryFixture(durable = false) {
           pendingKey: key,
           pending: durable
             ? {
-                list: async () => [...rows.values()],
+                list: async () => {
+                  listCalls++
+                  return [...rows.values()]
+                },
                 complete,
                 persistOpened: async (_state, record) => {
                   rows.set(record.frame.id, record)
@@ -46,6 +50,12 @@ export async function createEmptyDeliveryFixture(durable = false) {
               }
             : undefined,
         }),
+        claimOpened: opened
+          ? async (_record, work) => {
+              await work()
+              return true
+            }
+          : undefined,
         deliver: (record) => handler(record),
         appliedEpoch: () => 1,
         localDID: 'bob',
@@ -56,12 +66,14 @@ export async function createEmptyDeliveryFixture(durable = false) {
         groupID: () => 'empty',
       }),
     )
+    expect(capture).toHaveBeenCalledTimes(1)
     const input = capture.mock.calls[0]?.[0]
     if (!input) throw new Error('Missing executor construction')
     const executor: execution.DeliveryExecutor = capture.mock.results[0]?.value
     const finish: execution.FinishChanges = changes.mock.results[0]?.value
     return {
       key,
+      listCalls: () => listCalls,
       plant: async (records: Array<PendingAppFrame>) => {
         for (const record of records) rows.set(record.frame.id, record)
       },

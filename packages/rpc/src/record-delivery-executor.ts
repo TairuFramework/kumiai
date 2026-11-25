@@ -71,7 +71,9 @@ export class DeliverySnapshotPending extends Error {
     this.name = 'DeliverySnapshotPending'
   }
 }
-/** Hosts must run testDeliveryAdapterConformance from @kumiai/rpc-conformance. */
+/** Hosts must run testDeliveryAdapterConformance from @kumiai/rpc-conformance.
+ * Hosts without pending storage must pass testEmptyDeliveryConformance.
+ */
 export type DeliveryAdapter = {
   /** Withdrawing a local projection stops new turns; an admitted claim finishes its turn. */
   isActive?(): boolean

@@ -1256,12 +1256,14 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
     })
   }
 
+  const appLaneClaims = createKeyedQueue<string>()
+  const pending = crypto.pending
   const localAdapter =
-    params.deliveryExecutor !== undefined || crypto.pending === undefined
+    params.deliveryExecutor !== undefined || pending === undefined
       ? undefined
       : createLocalDeliveryAdapter({
           key: params.groupKey,
-          pending: crypto.pending,
+          pending,
           completion: params.completion,
           deliver: (record) => deliverSaved(record),
           completedByDeliver: true,
@@ -1269,28 +1271,32 @@ export function createAppLane<TTx extends GroupTransaction = GroupTransaction>(
           claim:
             params.claimOpened === undefined
               ? undefined
-              : async (protocol, work) => {
-                  const record = orderedRecords(protocol)[0]
-                  if (!record) return work()
-                  let result: Awaited<ReturnType<typeof work>> | undefined
-                  let invoked = false
-                  await params.claimOpened?.(record, async () => {
-                    invoked = true
-                    result = await work()
-                  })
-                  if (!invoked) {
-                    if (
-                      (await crypto.pending?.list())?.some(
-                        (saved) => saved.frame.id === record.frame.id,
+              : (protocol, work) =>
+                  appLaneClaims.run(protocol, async () => {
+                    const record = orderedRecords(protocol)[0]
+                    if (!record) return work()
+                    let result: Awaited<ReturnType<typeof work>> | undefined
+                    let invoked = false
+                    await params.claimOpened?.(record, async () => {
+                      invoked = true
+                      result = await work()
+                    })
+                    if (!invoked) {
+                      if (
+                        (await pending.list()).some((saved) => saved.frame.id === record.frame.id)
                       )
-                    )
-                      throw new Error('Claim refused while record remains pending')
-                    return work()
-                  }
-                  return result as Awaited<ReturnType<typeof work>>
-                },
-          finish: async (debt) => {
-            if ((await crypto.pending?.list())?.some((record) => record.frame.id === debt.id))
+                        throw new Error('Claim refused while record remains pending')
+                      return work()
+                    }
+                    return result as Awaited<ReturnType<typeof work>>
+                  }),
+          finish: async (debt, pendingAbsent) => {
+            // Reuse the executor's authoritative post-dispatch read for this immutable ID.
+            // Direct callers without absence evidence still require a durable read.
+            if (
+              !pendingAbsent &&
+              (await pending.list()).some((record) => record.frame.id === debt.id)
+            )
               throw new Error('Delivery record remains pending')
             await finishRecord(debt.record)
             return { kind: 'settled' }

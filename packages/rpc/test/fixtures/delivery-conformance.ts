@@ -1,7 +1,7 @@
 import type { DeliveryAdapterFixture, DeliveryExecutorFixture } from '@kumiai/rpc-conformance'
 import { createDeliveryControls, createPendingDrainDouble } from '@kumiai/rpc-conformance'
 import { createKeyedQueue } from '@sozai/async'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 
 import type { PendingAppFrame } from '../../src/crypto.js'
 import type { GroupTransaction, HandlerCompletion } from '../../src/handler-completion.js'
@@ -88,6 +88,7 @@ export async function createDeliveryConformanceFixture(
           attached = false
         },
       })
+      expect(construction).toHaveBeenCalledTimes(1)
       adapter = capture.mock.results[0]?.value
 
       changes = watch.mock.results[0]?.value

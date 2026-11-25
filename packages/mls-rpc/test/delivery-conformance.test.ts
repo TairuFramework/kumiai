@@ -9,7 +9,7 @@ import {
   testDeliveryExecutorConformance,
   testDeliveryOwnerConformance,
 } from '@kumiai/rpc-conformance'
-import { vi } from 'vitest'
+import { expect, vi } from 'vitest'
 
 import {
   createRegistryOpenedBinding,
@@ -35,6 +35,7 @@ async function create(
   try {
     f = await completionFixture(mode, true)
     delivery = registryDeliveryForEntry(f)
+    expect(capture).toHaveBeenCalledTimes(1)
   } finally {
     capture.mockRestore()
   }

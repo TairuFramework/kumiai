@@ -13,7 +13,8 @@ export function createLocalDeliveryAdapter(params: {
   deliver(record: PendingAppFrame): Promise<void>
   completedByDeliver?: boolean
   claim?<T>(protocol: string, work: () => Promise<T>): Promise<T>
-  finish(debt: FinishDebt): Promise<FinishResult>
+  /** A supplied absence proof comes from the latest snapshot for this immutable record ID. */
+  finish(debt: FinishDebt, pendingAbsent?: boolean): Promise<FinishResult>
   finishChanges: FinishChanges
   writeVersion(): number
   failureSignal?: AbortSignal
@@ -23,6 +24,7 @@ export function createLocalDeliveryAdapter(params: {
   if (completion.key.groupID !== key.groupID || completion.key.incarnation !== key.incarnation)
     throw new TypeError('Local delivery completion key mismatch')
   const claims = createKeyedQueue<string>()
+  let absent = new Set<string>()
   const completed = new Set<string>()
   const completionChecks = new Map<string, string>()
   return {
@@ -31,6 +33,9 @@ export function createLocalDeliveryAdapter(params: {
       const writeVersion = params.writeVersion()
       const records = await pending.list()
       const present = new Set(records.map((record) => record.frame.id))
+      // Pending IDs identify immutable opened occurrences: once removed they cannot
+      // be reinserted. Keep only this read's known absences, bounded by active work.
+      absent = new Set(known.filter((id) => !present.has(id)))
       const active = new Set(known)
       for (const [id, checkedProtocol] of completionChecks) {
         if (checkedProtocol === protocol && !active.has(id)) completionChecks.delete(id)
@@ -62,6 +67,7 @@ export function createLocalDeliveryAdapter(params: {
     async deliver(record) {
       if (record.frame.groupID !== key.groupID || record.frame.incarnation !== key.incarnation)
         throw new TypeError('Local delivery record key mismatch')
+      absent.delete(record.frame.id)
       try {
         await params.deliver(record)
         if (!params.completedByDeliver) await completion.complete([record.frame.id])
@@ -74,8 +80,11 @@ export function createLocalDeliveryAdapter(params: {
     },
     async finish(debt) {
       const revision = finishChanges.current()
-      const result = await params.finish(debt)
-      if (result.kind === 'settled') completed.delete(debt.id)
+      const result = await params.finish(debt, absent.has(debt.id))
+      if (result.kind === 'settled') {
+        completed.delete(debt.id)
+        absent.delete(debt.id)
+      }
       return result.kind === 'deferred' ? { ...result, revision } : result
     },
     finishRevision: () => finishChanges.current(),

@@ -86,7 +86,9 @@ export function requireOpenedDeliveryContext(
   return context
 }
 
-/** A registry-bound pending facade hands admitted completion to its exact storage key. */
+/** A registry-bound pending facade hands admitted completion to its exact storage key.
+ * Implementations and doubles must pass rpc-conformance testDeliveryBindingConformance.
+ */
 export type OpenedDeliveryBinding = {
   generation: number
   delivery: { owner: RecordDeliveryOwner; executor: DeliveryExecutor }
