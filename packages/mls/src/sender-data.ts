@@ -49,7 +49,7 @@ function uint64(n: bigint): Uint8Array {
 }
 
 /** RFC 9420 opaque<V>: QUIC-style variable-length prefix (RFC 9000 §16), then the bytes. */
-function varLen(data: Uint8Array): Uint8Array {
+export function varLen(data: Uint8Array): Uint8Array {
   const len = data.length
   let prefix: Uint8Array
   if (len < 64) {

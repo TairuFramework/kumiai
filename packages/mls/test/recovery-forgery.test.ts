@@ -493,3 +493,67 @@ describe('a forged GroupInfo reply is refused', () => {
     await expect(refusedDave).rejects.toMatchObject({ reason: 'unauthenticated' })
   })
 })
+
+describe('the attester must be the GroupInfo signer', () => {
+  test('a member attesting a GroupInfo signed by another leaf is refused', async () => {
+    const { bob, carol, aliceGroup, bobGroup } = await threeMemberGroup('attester-not-signer')
+    const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'heal-1',
+    })
+
+    // Carol holds a leaf in bob's tree, but the GroupInfo she vouches for is alice's,
+    // validly signed by alice's leaf.
+    const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
+    const sealed = await sealForgedReply({
+      requesterGroup: bobGroup,
+      signer: carol,
+      ephemeralPublicKey,
+      groupID: bobGroup.groupID,
+      requesterDID: bob.id,
+      requestID: 'heal-1',
+      groupInfo,
+    })
+
+    const opening = openSealedGroupInfo({
+      group: bobGroup,
+      sealed,
+      requestID: 'heal-1',
+      ephemeralPrivateKey,
+    })
+    await expect(opening).rejects.toThrow(SealedGroupInfoError)
+    await expect(opening).rejects.toMatchObject({
+      reason: 'unauthenticated',
+      message: 'responder attestation signer did not sign the GroupInfo',
+    })
+  })
+
+  test('a member attesting its own GroupInfo is accepted', async () => {
+    const { bob, carol, bobGroup, carolGroup } = await threeMemberGroup('attester-is-signer')
+    const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'heal-1',
+    })
+
+    const { groupInfo } = await exportGroupInfo({ group: carolGroup })
+    const sealed = await sealForgedReply({
+      requesterGroup: bobGroup,
+      signer: carol,
+      ephemeralPublicKey,
+      groupID: bobGroup.groupID,
+      requesterDID: bob.id,
+      requestID: 'heal-1',
+      groupInfo,
+    })
+
+    const opened = await openSealedGroupInfo({
+      group: bobGroup,
+      sealed,
+      requestID: 'heal-1',
+      ephemeralPrivateKey,
+    })
+    expect(opened).toEqual(groupInfo)
+  })
+})

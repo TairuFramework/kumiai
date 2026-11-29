@@ -10,7 +10,7 @@ import {
   verifyToken,
 } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
+import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE, readGroupAnchorExtension } from './anchor.js'
 import {
@@ -21,6 +21,7 @@ import {
 } from './group.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
 import { ledgerEntryDigest } from './ledger.js'
+import { varLen } from './sender-data.js'
 
 const utf8 = new TextEncoder()
 
@@ -622,6 +623,35 @@ export type OpenSealedGroupInfoParams = {
 
 export type OpenSealedReplyParams = OpenSealedGroupInfoParams & { kind: SealedReplyKind }
 
+const GROUP_INFO_TBS_LABEL = utf8.encode('MLS 1.0 GroupInfoTBS')
+
+/**
+ * Whether `publicKey` signed this framed GroupInfo (RFC 9420 §12.4.3). ts-mls exports
+ * no GroupInfoTBS encoder, so the TBS is the canonical re-encoding minus its trailing
+ * `signature<V>` field.
+ */
+async function isSignedBy(
+  groupInfo: Uint8Array,
+  publicKey: Uint8Array,
+  group: GroupHandle,
+): Promise<boolean> {
+  const message = decode(mlsMessageDecoder, groupInfo)
+  if (message?.wireformat !== wireformats.mls_group_info) return false
+  const { signature } = message.groupInfo
+  const encoded = encode(mlsMessageEncoder, message)
+  const tail = varLen(signature)
+  // 4 bytes of MLSMessage header: version and wireformat.
+  if (encoded.length < 4 + tail.length) return false
+  const tbsEnd = encoded.length - tail.length
+  if (!bytesEqual(encoded.subarray(tbsEnd), tail)) return false
+  const content = concat([varLen(GROUP_INFO_TBS_LABEL), varLen(encoded.subarray(4, tbsEnd))])
+  try {
+    return await group.context.cipherSuite.signature.verify(publicKey, content, signature)
+  } catch {
+    return false
+  }
+}
+
 type AssertResponderIsMemberParams = {
   attestation: string
   group: GroupHandle
@@ -686,6 +716,14 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
     throw new SealedGroupInfoError({
       reason: 'unauthenticated',
       message: 'responder attestation does not bind this group, request, and GroupInfo',
+    })
+  }
+  // The attester must have signed the GroupInfo itself: otherwise the membership and
+  // eligibility checks judge one leaf while the join trusts another.
+  if (!(await isSignedBy(groupInfo, verified.verifiedPublicKey, group))) {
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'responder attestation signer did not sign the GroupInfo',
     })
   }
   // Lifecycle authority is judged against the derived pending tree and joined registry.
