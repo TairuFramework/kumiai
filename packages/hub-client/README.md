@@ -25,12 +25,44 @@ await hub.subscribe({ topicID, retention: 86400 })
 await hub.publish({ topicID, payload: bytes, retain: 'log' })
 ```
 
-It is a wrapper and nothing more: it holds no state, opens no connection, and retries nothing. The
-caller supplies a connected enkaku client, and every method returns that client's own call object —
-a `RequestCall`, or a `ChannelCall` for `receive`.
+Construct with an HTTP URL for bounded response decoding:
 
-There is no accessor for the wrapped client: the caller constructed it and already holds it, so
-reaching it back through `HubClient` bought nothing and let a caller bypass the typed surface —
+```ts
+const hub = new HubClient({ url, identity, serverID })
+try {
+  const page = await hub.fetchTopic({ topicID, limit: 500 })
+} finally {
+  await hub.dispose()
+}
+```
+
+The HTTP reader counts UTF-8 bytes before decoding each chunk.
+The same bounds apply per SSE event, including replies delivered through an open receive stream.
+It refuses JSON bodies and SSE events above 16 MiB by default.
+Set `maxResponseBytes` to a positive safe integer for a different byte budget.
+It counts collection entries and nesting before JSON parsing, refusing collections above 500 entries or nesting above 16 containers.
+Refusal cancels the remaining body and rejects the pending call.
+Content-Length can reject a body early, but absent or understated headers never bypass the streamed byte count.
+For large frames, request smaller pages or set an explicit byte budget.
+
+Hosts supplying an Enkaku client can enable the same bounds with `createHubFetch` at its HTTP decoder boundary:
+
+```ts
+import { ClientTransport } from '@enkaku/http-fetch'
+import { createHubFetch } from '@kumiai/hub-client'
+
+const transport = new ClientTransport({ url, fetch: createHubFetch({ fetch: hostFetch }) })
+```
+
+The injected `{ client }` form also supports trusted in-process transports.
+The injected-client API remains accepted without transport branding or migration.
+Hosts using other encoded transports configure bounds at their decoder boundary.
+`fetchTopic` additionally refuses decoded pages above 500 messages on every transport.
+Methods retain their `RequestCall` metadata, or return a `ChannelCall` for `receive`.
+`dispose()` disposes the underlying Enkaku client in either construction form.
+
+There is no accessor for the wrapped client. Injected clients remain accessible to their host.
+Reaching it back through `HubClient` bought nothing and let a caller bypass the typed surface —
 along with any authorization or retry layered onto it later.
 
 ## Payloads are bytes; the client encodes them

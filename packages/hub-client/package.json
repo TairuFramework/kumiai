@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@enkaku/client": "catalog:",
+    "@enkaku/http-fetch": "catalog:",
     "@kumiai/hub-protocol": "workspace:^",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",

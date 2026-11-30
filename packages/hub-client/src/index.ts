@@ -6,6 +6,7 @@ export {
   type FetchTopicResult,
   HubClient,
   type HubClientParams,
+  type HubHTTPClientParams,
   type PublishParams,
   type ReceiveOptions,
   type RegisterWakeParams,
@@ -14,4 +15,5 @@ export {
   type UploadKeyPackagesParams,
   type UploadLastResortKeyPackageParams,
 } from './client.js'
+export { createHubFetch, type HubFetchParams } from './fetch.js'
 export { createWakeKeys, type WakeKeys } from './wake-keys.js'

@@ -1,10 +1,16 @@
-import type { ChannelCall, Client, RequestCall } from '@enkaku/client'
+import { type ChannelCall, Client, type ClientParams, type RequestCall } from '@enkaku/client'
+import { ClientTransport } from '@enkaku/http-fetch'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
 
-export type HubClientParams = {
-  client: Client<HubProtocol>
-}
+import { createHubFetch, type HubFetchParams } from './fetch.js'
+
+export type HubHTTPClientParams = HubFetchParams &
+  Pick<ClientParams<HubProtocol>, 'identity' | 'serverID' | 'requestTimeoutMs'> & {
+    url: string
+  }
+
+export type HubClientParams = { client: Client<HubProtocol> } | HubHTTPClientParams
 
 export type PublishParams = {
   topicID: string
@@ -88,7 +94,22 @@ export class HubClient {
   #client: Client<HubProtocol>
 
   constructor(params: HubClientParams) {
-    this.#client = params.client
+    this.#client =
+      'client' in params
+        ? params.client
+        : new Client<HubProtocol>({
+            identity: params.identity,
+            serverID: params.serverID,
+            requestTimeoutMs: params.requestTimeoutMs,
+            transport: new ClientTransport<HubProtocol>({
+              url: params.url,
+              fetch: createHubFetch(params),
+            }),
+          })
+  }
+
+  dispose(reason?: unknown): Promise<void> {
+    return this.#client.dispose(reason)
   }
 
   publish(params: PublishParams): RequestCall<{ sequenceID: string }> {
@@ -120,6 +141,7 @@ export class HubClient {
     })
     return Object.assign(
       call.then((result) => {
+        if (result.messages.length > 500) throw new Error('Topic fetch exceeds message limit')
         if (typeof result.gap !== 'boolean') throw new Error('Topic fetch requires a boolean gap')
         return result
       }),
