@@ -2725,6 +2725,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
         emitRecovery({ ...base, phase: 'failed', reason: 'disposed' })
         throw error instanceof PeerDisposedError ? error : new PeerDisposedError('Peer is disposed')
       }
+      // The cursor may already be past the frame that asked for this heal: nothing re-asks.
+      retryRecovery()
       emitRecovery({ ...base, phase: 'failed', reason: 'error', error })
       throw error
     }
@@ -2778,8 +2780,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
   /**
    * Run a heal the lane asked for, never from inside the lane. `recover()` takes the commit mutex,
    * so the trigger records and the caller runs this once it releases the mutex. A heal already in
-   * flight absorbs any trigger raised while it runs: the frame that raised it is still in the log,
-   * and the next pull raises it again if the heal did not settle it.
+   * flight absorbs any trigger raised while it runs. A pull may have stepped past the frame that
+   * raised it, so nothing re-asks: each failure path schedules its own follow-up.
    */
   const healIfRequested = async (): Promise<void> => {
     if (disposed || !healRequested || activeRecovery != null || renewalHeld() || refusalHeld) return
@@ -2787,8 +2789,8 @@ export function createGroupPeer<Protocols extends Record<string, ProtocolDefinit
     try {
       await runRecovery('automatic')
     } catch {
-      // No responder, or a reply that would not open. The peer stays degraded, and the frame that
-      // asked for the heal is still in the log: the next pull asks again.
+      // Reported through `onRecovery`. The peer stays degraded until the follow-up the failed
+      // attempt scheduled.
     }
   }
 
