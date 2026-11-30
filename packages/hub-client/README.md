@@ -45,7 +45,9 @@ Refusal cancels the remaining body and rejects the pending call.
 Content-Length can reject a body early, but absent or understated headers never bypass the streamed byte count.
 For large frames, request smaller pages or set an explicit byte budget.
 
-Hosts supplying an Enkaku client can enable the same bounds with `createHubFetch` at its HTTP decoder boundary:
+The injected `{ client }` form bypasses automatic wire protection.
+Callers supplying encoded transports must bound bytes and collection lengths before decoding.
+For HTTP, apply `createHubFetch` at the Enkaku client's decoder boundary:
 
 ```ts
 import { ClientTransport } from '@enkaku/http-fetch'
@@ -56,8 +58,8 @@ const transport = new ClientTransport({ url, fetch: createHubFetch({ fetch: host
 
 The injected `{ client }` form also supports trusted in-process transports.
 The injected-client API remains accepted without transport branding or migration.
-Hosts using other encoded transports configure bounds at their decoder boundary.
 `fetchTopic` additionally refuses decoded pages above 500 messages on every transport.
+The decoded 500-message check cannot provide this protection.
 Methods retain their `RequestCall` metadata, or return a `ChannelCall` for `receive`.
 `dispose()` disposes the underlying Enkaku client in either construction form.
 

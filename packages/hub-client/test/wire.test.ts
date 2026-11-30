@@ -1,3 +1,6 @@
+import { createTransportStream } from '@enkaku/http-fetch'
+import { createUnsignedToken } from '@kokuin/token'
+import type { HubProtocol } from '@kumiai/hub-protocol'
 import { fromUTF } from '@sozai/codec'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -6,7 +9,7 @@ import { createHubFetch } from '../src/fetch.js'
 
 afterEach(() => vi.restoreAllMocks())
 
-function sourceResponse(params: { chunks: Array<string>; headers?: HeadersInit }) {
+function sourceByteResponse(params: { chunks: Array<Uint8Array>; headers?: HeadersInit }) {
   let reads = 0
   let cancelled = false
   const response = new Response(
@@ -15,7 +18,7 @@ function sourceResponse(params: { chunks: Array<string>; headers?: HeadersInit }
         pull(controller) {
           const chunk = params.chunks[reads++]
           if (chunk == null) controller.close()
-          else controller.enqueue(fromUTF(chunk))
+          else controller.enqueue(chunk)
         },
         cancel() {
           cancelled = true
@@ -26,7 +29,14 @@ function sourceResponse(params: { chunks: Array<string>; headers?: HeadersInit }
     { headers: params.headers },
   )
   const fetch: typeof globalThis.fetch = async () => response
-  return { fetch, text: params.chunks.join(''), reads: () => reads, cancelled: () => cancelled }
+  return { fetch, reads: () => reads, cancelled: () => cancelled }
+}
+
+function sourceResponse(params: { chunks: Array<string>; headers?: HeadersInit }) {
+  return {
+    ...sourceByteResponse({ ...params, chunks: params.chunks.map((chunk) => fromUTF(chunk)) }),
+    text: params.chunks.join(''),
+  }
 }
 
 describe('hub HTTP response decoding', () => {
@@ -398,3 +408,104 @@ test.each(['request', 'response'])(
     await expect(response.text()).rejects.toThrow('Hub response exceeds collection limit')
   },
 )
+
+describe.each(['whole', 'split', 'bytewise'])('raw SSE UTF-8 (%s chunks)', (chunking) => {
+  function chunks(bytes: Uint8Array): Array<Uint8Array> {
+    if (chunking === 'whole') return [bytes]
+    if (chunking === 'bytewise') return Array.from(bytes, (byte) => Uint8Array.of(byte))
+    const split = bytes.indexOf(0xc3) + 1
+    return [bytes.subarray(0, split), bytes.subarray(split)]
+  }
+
+  test.each(['\n', '\r', '\r\n'])(
+    'refuses malformed UTF-8 before forwarding %j',
+    async (ending) => {
+      const source = sourceByteResponse({
+        chunks: chunks(Uint8Array.of(0xc3, ...fromUTF(ending), 0xa9)),
+      })
+      const fetch = createHubFetch({ fetch: source.fetch })
+      const response = await fetch('https://hub.example/rpc', {
+        headers: { accept: 'text/event-stream' },
+      })
+      if (response.body == null) throw new Error('Missing SSE response body')
+      const reader = response.body.getReader()
+      try {
+        // Even an incomplete lead byte must stay behind the decoder boundary.
+        await expect(reader.read()).rejects.toBeInstanceOf(TypeError)
+        await vi.waitFor(() => expect(source.cancelled()).toBe(true))
+      } finally {
+        reader.releaseLock()
+      }
+    },
+  )
+
+  test('refuses truncated UTF-8 at EOF before forwarding it', async () => {
+    const source = sourceByteResponse({ chunks: chunks(Uint8Array.of(0xc3)) })
+    const fetch = createHubFetch({ fetch: source.fetch })
+    const response = await fetch('https://hub.example/rpc', {
+      headers: { accept: 'text/event-stream' },
+    })
+    if (response.body == null) throw new Error('Missing SSE response body')
+    const reader = response.body.getReader()
+    try {
+      await expect(reader.read()).rejects.toBeInstanceOf(TypeError)
+    } finally {
+      reader.releaseLock()
+    }
+  })
+
+  test.each(['bytes', 'collections'])(
+    'refuses raw-byte %s bypasses before Enkaku parses them',
+    async (bound) => {
+      const count = bound === 'bytes' ? 4 : 501
+      const entry = bound === 'bytes' ? JSON.stringify('x'.repeat(96)) : '0'
+      const lines = [
+        'data: {"payload":{"typ":"result","rid":"raw-response","val":[',
+        ...Array.from({ length: count }, (_, index) => {
+          return `data: ${entry}${index === count - 1 ? ']}}' : ','}`
+        }),
+      ]
+      const wire = lines.map((line) => line.slice(6)).join('\n')
+      const parts = lines.flatMap((line) => [fromUTF(`${line}\n`), Uint8Array.of(0xc3, 10)])
+      parts.push(fromUTF('\n'))
+      const bytes = Uint8Array.from(parts.flatMap((part) => Array.from(part)))
+      const source = sourceByteResponse({
+        chunks: chunks(bytes),
+        headers: { 'enkaku-session-id': 'raw-byte-session' },
+      })
+      const parse = vi.spyOn(JSON, 'parse')
+      const stream = createTransportStream<HubProtocol>({
+        url: 'https://hub.example/rpc',
+        fetch: createHubFetch({
+          fetch: source.fetch,
+          maxResponseBytes: bound === 'bytes' ? 256 : 64 * 1024,
+        }),
+      })
+      const reader = stream.readable.getReader()
+      const writer = stream.writable.getWriter()
+      try {
+        await writer.write(
+          createUnsignedToken({
+            payload: { typ: 'channel', prc: 'hub/v1/receive', rid: 'raw-channel', prm: {} },
+          }),
+        )
+        await expect(reader.read()).rejects.toThrow('SSE session disconnected')
+        expect(parse.mock.calls.map(([text]) => text)).not.toContain(wire)
+        await vi.waitFor(() => expect(source.cancelled()).toBe(true))
+      } finally {
+        reader.releaseLock()
+        await writer.close()
+      }
+    },
+  )
+
+  test('accepts split multibyte UTF-8 and preserves delimiters', async () => {
+    const text = 'data: {"value":"é😀"}\r\n\r\ndata: [1]\n\n'
+    const source = sourceByteResponse({ chunks: chunks(fromUTF(text)) })
+    const fetch = createHubFetch({ fetch: source.fetch, maxResponseBytes: 64 })
+    const response = await fetch('https://hub.example/rpc', {
+      headers: { accept: 'text/event-stream' },
+    })
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(fromUTF(text))
+  })
+})

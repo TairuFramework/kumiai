@@ -84,7 +84,8 @@ async function readHubResponse(params: { response: Response; maxBytes: number })
 }
 
 function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const encoder = new TextEncoder()
   let guard = createCollectionGuard()
   let bytes = 0
   let line = ''
@@ -96,8 +97,8 @@ function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
   }
   const finishLine = () => {
     if (firstLine) {
-      // Match eventsource-parser's extra BOM removal after TextDecoder's own removal.
-      line = line.replace(/^(?:\uFEFF|\xEF\xBB\xBF)/, '')
+      // Match Enkaku's decoder BOM removal, then eventsource-parser's extra removal.
+      line = line.replace(/^\uFEFF/, '').replace(/^(?:\uFEFF|\xEF\xBB\xBF)/, '')
       firstLine = false
     }
     if (line === '') {
@@ -114,6 +115,7 @@ function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
   }
   return new TransformStream({
     transform(chunk, controller) {
+      let decoded = ''
       let start = 0
       for (let index = 0; index < chunk.byteLength; index++) {
         const byte = chunk[index]
@@ -121,6 +123,7 @@ function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
           afterCR = false
           if (byte === 10) {
             countByte()
+            decoded += decoder.decode(chunk.subarray(start, index + 1), { stream: true })
             if (resetAfterCR) bytes = 0
             resetAfterCR = false
             start = index + 1
@@ -131,7 +134,9 @@ function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
         }
         countByte()
         if (byte === 10 || byte === 13) {
-          line += decoder.decode(chunk.subarray(start, index), { stream: true })
+          const text = decoder.decode(chunk.subarray(start, index + 1), { stream: true })
+          decoded += text
+          line += text.slice(0, -1)
           const empty = finishLine()
           afterCR = byte === 13
           resetAfterCR = empty && afterCR
@@ -139,8 +144,11 @@ function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
           start = index + 1
         }
       }
-      line += decoder.decode(chunk.subarray(start), { stream: true })
-      controller.enqueue(chunk)
+      const tail = decoder.decode(chunk.subarray(start), { stream: true })
+      decoded += tail
+      line += tail
+      // Re-encode only validated text so an incomplete UTF-8 sequence never reaches Enkaku.
+      if (decoded !== '') controller.enqueue(encoder.encode(decoded))
     },
     flush() {
       line += decoder.decode()
