@@ -856,6 +856,9 @@ importers:
       '@kumiai/hub-client':
         specifier: workspace:^
         version: link:../../packages/hub-client
+      '@kumiai/hub-conformance':
+        specifier: workspace:^
+        version: link:../../packages/hub-conformance
       '@kumiai/hub-http':
         specifier: workspace:^
         version: link:../../packages/hub-http

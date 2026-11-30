@@ -1,6 +1,8 @@
 import type { ConformanceLogHub, ConformanceMailboxHub } from '@kumiai/hub-conformance'
 import { testMailboxHubConformance } from '@kumiai/hub-conformance'
+import { afterEach } from 'vitest'
 
+import { createSharedHub } from '../src/shared-hub.js'
 import type {
   HubReceiveOptions,
   HubReceiveSubscription,
@@ -73,6 +75,22 @@ const MAX_DEPTH = 6
 testMailboxHubConformance({
   label: 'hub-tunnel FakeHub',
   createHub: (options) => new FakeHub(options),
+  maxRetention: MAX_RETENTION,
+  maxDepth: MAX_DEPTH,
+})
+
+const sharedDisposals: Array<() => void> = []
+afterEach(() => {
+  for (const dispose of sharedDisposals.splice(0)) dispose()
+})
+
+testMailboxHubConformance({
+  label: 'shared hub-tunnel FakeHub',
+  createHub: (options) => {
+    const shared = createSharedHub({ hub: new FakeHub(options) })
+    sharedDisposals.push(shared.dispose)
+    return shared.hub
+  },
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
 })
