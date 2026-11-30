@@ -1,6 +1,8 @@
+import { randomIdentity } from '@kokuin/token'
+import { createGroup, GroupHandle } from '@kumiai/mls'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
 import type { Runtime } from '@sozai/runtime'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, expectTypeOf, test, vi } from 'vitest'
 
 import type { HandleAccess } from '../src/access.js'
 import { simpleHandleAccess } from '../src/access.js'
@@ -42,16 +44,20 @@ test('standalone entry helpers preserve the factory blob format in both directio
   expect(key).toEqual(Uint8Array.from({ length: 32 }, (_, index) => index))
   expect(oldSealed.length).toBe(1 + 24 + entries.length + 16)
 
-  const handle = {
-    epoch: 0n,
-    sendAdmission: () => ({ epoch: 0, admissible: true }),
-    exportSecret: async () => Uint8Array.from(key),
-  } as unknown as import('@kumiai/mls').GroupHandle
+  const { group: handle } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'standalone-entry-format',
+  })
+  vi.spyOn(handle, 'exportSecret').mockImplementation(async () => Uint8Array.from(key))
+  expect(handle).toBeInstanceOf(GroupHandle)
   const crypto = createGroupCrypto({
     access: simpleHandleAccess({ handle: () => handle, adopt: () => {} }),
     runtime,
   })
-  expect((await crypto.sealEntries(entries)).sealed).toEqual(oldSealed)
+  const result = await crypto.sealEntries(entries)
+  expect(result.sealed).toEqual(oldSealed)
+  expect(result.epoch).toBe(Number(handle.epoch))
   expect(await crypto.openEntries(sealEntries({ key, entries, runtime }))).toEqual(entries)
 })
 
@@ -74,15 +80,17 @@ test('factory seals after releasing access and wipes the derived key on a seal e
   const keys: Array<Uint8Array> = []
   let inRead = false
   let failRandom = false
-  const handle = {
-    epoch: 0n,
-    sendAdmission: () => ({ epoch: 0, admissible: true }),
-    exportSecret: async () => {
-      const key = new Uint8Array(32).fill(7)
-      keys.push(key)
-      return key
-    },
-  } as unknown as import('@kumiai/mls').GroupHandle
+  const { group: handle } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'entry-key-seal-error',
+  })
+  vi.spyOn(handle, 'exportSecret').mockImplementation(async () => {
+    const key = new Uint8Array(32).fill(7)
+    keys.push(key)
+    return key
+  })
+  expect(handle).toBeInstanceOf(GroupHandle)
   const base = simpleHandleAccess({ handle: () => handle, adopt: () => {} })
   const access: HandleAccess = {
     ...base,
@@ -104,7 +112,8 @@ test('factory seals after releasing access and wipes the derived key on a seal e
     },
   } as Runtime
   const crypto = createGroupCrypto({ access, runtime })
-  const { sealed } = await crypto.sealEntries(new Uint8Array([1]))
+  const { sealed, epoch } = await crypto.sealEntries(new Uint8Array([1]))
+  expect(epoch).toBe(Number(handle.epoch))
   expect(await crypto.openEntries(sealed)).toEqual(new Uint8Array([1]))
   expect(keys.every((key) => key.every((byte) => byte === 0))).toBe(true)
   failRandom = true
@@ -210,4 +219,11 @@ test('injected clock expires pending keys without advancing global time', () => 
   } finally {
     pending.delete('clock')
   }
+})
+
+test('epoch and exporter methods alone do not satisfy the nominal handle boundary', () => {
+  expectTypeOf<
+    Pick<GroupHandle, 'epoch' | 'exportSecret' | 'sendAdmission'>
+  >().not.toExtend<GroupHandle>()
+  expectTypeOf<{ [Key in keyof GroupHandle]: GroupHandle[Key] }>().not.toExtend<GroupHandle>()
 })
