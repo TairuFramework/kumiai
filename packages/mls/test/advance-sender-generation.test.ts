@@ -3,6 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { randomIdentity } from '@kokuin/token'
 import {
+  type ClientConfig,
   type CryptoProvider,
   clientStateEncoder,
   createCommit,
@@ -29,7 +30,7 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  type GroupHandle,
+  GroupHandle,
   processWelcome,
   removeMember,
   restoreGroup,
@@ -42,6 +43,7 @@ import {
 } from '../src/index.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
 import { expandWithLabel } from '../src/sender-data.js'
+import { createClientPolicyContext } from '../src/testing.js'
 import type { Invite } from '../src/types.js'
 import {
   agent,
@@ -104,15 +106,40 @@ async function twoMemberGroup(groupID: string) {
 }
 
 /** An independent handle over a byte-for-byte copy of `group`'s persisted state. */
-async function reload(group: GroupHandle): Promise<GroupHandle> {
+async function reload(group: GroupHandle, clientConfig?: ClientConfig): Promise<GroupHandle> {
   const state = decodeClientState(encodeClientState(group.state))
   if (state == null) throw new Error('state did not round-trip')
-  return await restoreGroup({
+  if (clientConfig == null) {
+    return restoreGroup({ state, credential: group.credential, ledgerEntries: group.ledgerTokens })
+  }
+  const restored = await GroupHandle.create({
     state,
     credential: group.credential,
-    ledgerEntries: group.ledgerTokens,
+    context: await createClientPolicyContext({ clientConfig }),
   })
+  await restored.applyLedgerEntries(group.ledgerTokens)
+  return restored
 }
+
+test('test contexts and restored handles use an isolated supplied client configuration', async () => {
+  const clientConfig = {
+    ...defaultClientConfig,
+    keyRetentionConfig: { ...defaultKeyRetentionConfig },
+  }
+  const { group } = await createGroup({
+    now: Date.now,
+    identity: randomIdentity(),
+    groupID: 'configured-receiver',
+  })
+  const context = await createClientPolicyContext({ clientConfig })
+  expect(context.clientConfig?.keyRetentionConfig).toEqual(defaultKeyRetentionConfig)
+  const restored = await reload(group, clientConfig)
+  expect(restored.context.clientConfig?.keyRetentionConfig).toEqual(defaultKeyRetentionConfig)
+  clientConfig.keyRetentionConfig.maximumForwardRatchetSteps = 1
+  expect(context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(200)
+  expect(group.context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(512)
+  expect(restored.context.clientConfig?.keyRetentionConfig.maximumForwardRatchetSteps).toBe(200)
+})
 
 /** This member's own application ratchet, or undefined before its leaf secret is derived. */
 function ownApplication(group: GroupHandle): GenerationSecret | undefined {
@@ -618,11 +645,9 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
 
   test('the pinned receiver accepts its exact forward window and rejects the next generation', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup('receiver-forward-window')
-    const otherReceiver = await reload(aliceGroup)
+    const otherReceiver = await reload(aliceGroup, defaultClientConfig)
+    Object.freeze(otherReceiver.context.clientConfig)
     // Pinned to ts-mls's defaults: a peer on a release before kumiai widened the window.
-    const config = otherReceiver.context.clientConfig
-    if (config == null) throw new Error('missing client config')
-    config.keyRetentionConfig = { ...defaultKeyRetentionConfig }
     const window = defaultKeyRetentionConfig.maximumForwardRatchetSteps
     expect(window).toBe(200)
     let state = bobGroup.state
