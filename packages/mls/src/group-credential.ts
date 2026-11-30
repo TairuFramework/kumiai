@@ -1,4 +1,4 @@
-import { isPeer4, type OwnIdentity } from '@kokuin/token'
+import { isPeer4, type MultiKeyIdentity, type OwnIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 import {
   type Credential,
@@ -21,25 +21,22 @@ import { registryForLog } from './registry.js'
 import type { GroupOptions, KeyPackageBundle } from './types.js'
 
 export type MakeMLSCredentialParams = {
-  identity: OwnIdentity
+  identity: OwnIdentity | MultiKeyIdentity
   controller?: ControllerBinding
 }
 
 export function makeMLSCredential({ identity, controller }: MakeMLSCredentialParams): Credential {
   const id = identity.id
   const isPeer = isPeer4(id)
-  if (
-    isPeer &&
-    !('longForm' in identity && typeof (identity as { longForm?: unknown }).longForm === 'string')
-  ) {
-    throw new Error(
-      'peer:4 identity is missing longForm; only identities from createIdentity can be used as MLS members',
-    )
-  }
   const payload: MLSCredentialIdentity = { v: 1, id }
   if (controller != null) payload.controller = controller
   if (isPeer) {
-    payload.longForm = (identity as unknown as { longForm: string }).longForm
+    if (!('longForm' in identity) || typeof identity.longForm !== 'string') {
+      throw new Error(
+        'peer:4 identity is missing longForm; only identities from createIdentity can be used as MLS members',
+      )
+    }
+    payload.longForm = identity.longForm
   }
   return {
     credentialType: defaultCredentialTypes.basic,
