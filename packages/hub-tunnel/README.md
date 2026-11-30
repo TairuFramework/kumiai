@@ -38,5 +38,5 @@ A later receive opens a fresh lane. Wire errors and normal endings reach every a
 The host owns reconnection. `dispose()` closes all lanes without unsubscribing durable topics.
 
 `inboxCapacity` defaults to 1024 queued or unacknowledged frames per consumer.
-The same bound applies to unmatched startup frames. Exceeding that bound ends the wire lane without acknowledging those frames.
+The same bound applies to unmatched frames. Past it, the lane drops the oldest local copy without acknowledging it, so a reconnect can redeliver that durable frame. The lane and its consumers stay live.
 An overflowing consumer fails with `BackpressureError`, leaving other consumers live and lost frames unacknowledged.
