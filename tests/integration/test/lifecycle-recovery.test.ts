@@ -66,7 +66,10 @@ const fixture = (await import(
   }) => Promise<ControllerBinding>
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 type Setup = {
   alice: OwnIdentity
@@ -759,6 +762,17 @@ test('a reply-ledger floor ends peer recovery without publication and holds late
   })
   s.installAlice(ahead.newGroup)
   vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  // The outcome needs Alice's reply, so her seal time must not race the responder window.
+  const immediateTimeout = globalThis.setTimeout
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance'],
+  })
+  const timedTimeout = globalThis.setTimeout
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
+    delay === 0
+      ? immediateTimeout(callback, delay, ...args)
+      : timedTimeout(callback, delay, ...args),
+  )
   const hub = createWireHub()
   const events: Array<RecoveryEvent> = []
   const aliceAccess = simpleHandleAccess({ handle: s.aliceGroup, adopt: s.installAlice })
