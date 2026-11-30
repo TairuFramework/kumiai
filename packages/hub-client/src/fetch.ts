@@ -6,9 +6,14 @@ export type HubFetchParams = {
   maxResponseBytes?: number
 }
 
+export type HubResponseErrorParams = {
+  status: number
+  type: ResponseType
+}
+
 /** The HTTP response cannot expose a readable hub RPC result. */
 export class HubResponseError extends Error {
-  constructor(params: { status: number; type: ResponseType }) {
+  constructor(params: HubResponseErrorParams) {
     super(`Unreadable hub response: type ${params.type}, status ${params.status}`)
     this.name = 'HubResponseError'
   }

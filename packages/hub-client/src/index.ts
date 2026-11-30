@@ -15,5 +15,10 @@ export {
   type UploadKeyPackagesParams,
   type UploadLastResortKeyPackageParams,
 } from './client.js'
-export { createHubFetch, type HubFetchParams, HubResponseError } from './fetch.js'
+export {
+  createHubFetch,
+  type HubFetchParams,
+  HubResponseError,
+  type HubResponseErrorParams,
+} from './fetch.js'
 export { createWakeKeys, type WakeKeys } from './wake-keys.js'
