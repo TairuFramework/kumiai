@@ -2,7 +2,6 @@ import { encodeEventFrame } from '@kumiai/broadcast'
 import { expect, test } from 'vitest'
 
 import { encodeAppAAD } from '../src/app-aad.js'
-import type { GroupCrypto } from '../src/crypto.js'
 import { APP_TOPIC_LABEL, protocolTopic } from '../src/topic.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { createFakeCrypto, fakeEpochSecret } from './fixtures/fake-crypto.js'
@@ -33,14 +32,24 @@ test('the app-log drain never opens a frame the hub attributes to this member', 
   })
   await hub.publish({ senderDID: 'carol', topicID, payload: carolSealed, retain: 'log' })
 
-  const base = createFakeCrypto({ epoch: 1, localDID: 'bob' })
+  const base = Object.freeze(createFakeCrypto({ epoch: 1, localDID: 'bob' }))
   const opened: Array<Uint8Array> = []
-  const crypto: typeof base = Object.assign(Object.create(base) as typeof base, {
-    unwrap: (({ bytes, ...opts }) => {
-      opened.push(bytes)
-      return base.unwrap({ bytes, ...opts })
-    }) satisfies GroupCrypto['unwrap'],
-  })
+  const crypto: typeof base = {
+    epoch: () => base.epoch(),
+    exportSecret: (params) => base.exportSecret(params),
+    wrap: (params) => base.wrap(params),
+    unwrap: (params) => {
+      opened.push(params.bytes)
+      return base.unwrap(params)
+    },
+    frameAAD: (bytes) => base.frameAAD(bytes),
+    frameEpoch: (bytes) => base.frameEpoch(bytes),
+    sealEntries: (bytes) => base.sealEntries(bytes),
+    openEntries: (bytes) => base.openEntries(bytes),
+    setEpoch: (epoch) => base.setEpoch(epoch),
+    saveState: () => base.saveState(),
+    forceUnnamedSender: () => base.forceUnnamedSender(),
+  }
   const seen: Array<unknown> = []
   const bob = makeMLSPeer(hub, 'bob', new Uint8Array(32).fill(0x77), {
     epoch: 1,
