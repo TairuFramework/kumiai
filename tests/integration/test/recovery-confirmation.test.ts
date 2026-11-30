@@ -70,8 +70,9 @@ function gate() {
 
 function controlRecoveryClock() {
   const immediateTimeout = globalThis.setTimeout
+  // Faking `performance` puts recovery deadlines on this clock too: only advances exhaust them.
   vi.useFakeTimers({
-    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
     shouldClearNativeTimers: true,
   })
   const timedTimeout = globalThis.setTimeout
