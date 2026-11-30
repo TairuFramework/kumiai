@@ -3,19 +3,17 @@ import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
 import { DirectTransports } from '@enkaku/transport'
 import { randomIdentity } from '@kokuin/token'
 import { HubClient } from '@kumiai/hub-client'
-import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
-import { createHub, createMemoryStore } from '@kumiai/hub-server'
-import { createSharedHub } from '@kumiai/hub-tunnel'
-import { fromB64, fromUTF, toB64U } from '@sozai/codec'
-import { afterEach, expect, test } from 'vitest'
-
-// hub-server already declares the conformance dependency, so its build orders these declarations.
 import {
   type ConformanceLogHub,
   type ConformanceReceiveSubscription,
   testAckConformance,
   testLogHubConformance,
-} from '../../../packages/hub-conformance/lib/index.js'
+} from '@kumiai/hub-conformance'
+import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
+import { createHub, createMemoryStore } from '@kumiai/hub-server'
+import { createSharedHub } from '@kumiai/hub-tunnel'
+import { fromB64, fromUTF, toB64U } from '@sozai/codec'
+import { afterEach, expect, test } from 'vitest'
 
 const MAX_RETENTION = 30 * 24 * 60 * 60
 const MAX_DEPTH = 6
