@@ -59,6 +59,31 @@ function createTestClient(testHub: ReturnType<typeof createTestHub>, identity = 
 }
 
 describe('HubClient', () => {
+  test('fetch refuses more messages than the wire page maximum', async () => {
+    const testHub = createTestHub()
+    const { client, transports } = createTestClient(testHub)
+    testHub.store.fetchTopic = async () => ({
+      messages: Array.from({ length: 501 }, (_, index) => ({
+        sequenceID: String(index).padStart(20, '0'),
+        senderDID: randomIdentity().id,
+        topicID: TOPIC,
+        payload: fromUTF('message'),
+      })),
+      head: '00000000000000000500',
+      oldest: '00000000000000000000',
+      gap: false,
+    })
+    try {
+      await expect(client.fetchTopic({ topicID: TOPIC })).rejects.toThrow(
+        'Invalid topic fetch response',
+      )
+    } finally {
+      await testHub.hub.server.dispose()
+      await transports.dispose()
+      await testHub.transports.dispose()
+    }
+  })
+
   test.each([undefined, 'false', 0, null])(
     'fetch refuses a wire result without boolean coverage (%s)',
     async (gap) => {
@@ -71,7 +96,7 @@ describe('HubClient', () => {
         expect(call.id).toEqual(expect.any(String))
         expect(call.abort).toEqual(expect.any(Function))
         expect(call.signal).toBeInstanceOf(AbortSignal)
-        await expect(call).rejects.toThrow('Topic fetch requires a boolean gap')
+        await expect(call).rejects.toThrow('Invalid topic fetch response')
       } finally {
         await testHub.hub.server.dispose()
         await transports.dispose()

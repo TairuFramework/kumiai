@@ -5,6 +5,7 @@ import { MemoryReplayCache } from '@enkaku/server'
 import { DirectTransports } from '@enkaku/transport'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
 import type { HubAttribution, HubProtocol, HubStore } from '@kumiai/hub-protocol'
+import { MAX_TOPIC_PAGE_SIZE } from '@kumiai/hub-protocol'
 import { fromB64, fromUTF, toB64, toB64U } from '@sozai/codec'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -974,4 +975,38 @@ describe('subscription fencing at the signed wire boundary', () => {
       await ctx.dispose()
     }
   })
+})
+
+test('topic fetch defaults to the protocol cap and rejects oversized requests', async () => {
+  const testHub = createTestHub()
+  const { client, identity } = testHub.connect()
+  try {
+    await testHub.store.subscribe({ subscriberDID: identity.id, topicID: TOPIC })
+    for (let index = 0; index <= MAX_TOPIC_PAGE_SIZE; index++) {
+      await testHub.store.publish({
+        senderDID: identity.id,
+        topicID: TOPIC,
+        payload: fromUTF('log'),
+        retain: 'log',
+      })
+    }
+    const page = await client.request('hub/v1/topic/fetch', { param: { topicID: TOPIC } })
+    expect(page.messages).toHaveLength(MAX_TOPIC_PAGE_SIZE)
+    const next = await client.request('hub/v1/topic/fetch', {
+      param: { topicID: TOPIC, after: page.messages.at(-1)?.sequenceID },
+    })
+    expect(next.messages).toHaveLength(1)
+    expect(next.head).toBe(page.head)
+    await expect(
+      client.request('hub/v1/topic/fetch', {
+        param: { topicID: TOPIC, limit: MAX_TOPIC_PAGE_SIZE + 1 },
+      }),
+    ).rejects.toThrow()
+    const small = await client.request('hub/v1/topic/fetch', {
+      param: { topicID: TOPIC, limit: 2 },
+    })
+    expect(small.messages).toHaveLength(2)
+  } finally {
+    await testHub.dispose()
+  }
 })

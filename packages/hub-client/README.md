@@ -25,12 +25,40 @@ await hub.subscribe({ topicID, retention: 86400 })
 await hub.publish({ topicID, payload: bytes, retain: 'log' })
 ```
 
-It is a wrapper and nothing more: it holds no state, opens no connection, and retries nothing. The
-caller supplies a connected enkaku client, and every method returns that client's own call object —
-a `RequestCall`, or a `ChannelCall` for `receive`.
+Construct with an HTTP URL for bounded response decoding:
 
-There is no accessor for the wrapped client: the caller constructed it and already holds it, so
-reaching it back through `HubClient` bought nothing and let a caller bypass the typed surface —
+```ts
+const hub = new HubClient({ url, identity, serverID })
+try {
+  const page = await hub.fetchTopic({ topicID, limit: 500 })
+} finally {
+  await hub.dispose()
+}
+```
+
+The HTTP transport uses `@enkaku/http-fetch` to bound each JSON response body and each SSE
+event to 16 MiB by default, before JSON parsing. Set `maxResponseBytes` and `maxEventBytes`
+independently to positive safe integers to change these budgets. The transport validates UTF-8,
+refuses redirects by default, and rejects unreadable responses. Supply `fetch` to use a host fetch
+implementation while retaining Enkaku's transport limits.
+
+Every request result and the receive channel's final result is validated against hub-protocol;
+invalid results reject the call with an exported `HubProtocolError`. Invalid receive frames error
+the readable stream with the same type, rejecting pending reads so hosts can reconnect or recover.
+The error carries `procedure` and validation `issues` (message and path), without retaining payload
+values or the original validation error. These checks also apply to injected clients.
+Topic pages contain at most `MAX_TOPIC_PAGE_SIZE` (500) messages and require boolean `gap`;
+key-package results contain at most 10 packages. The server defaults an omitted topic limit to
+500 and rejects larger limits through its request schema. These checks run after JSON parsing.
+Methods preserve `RequestCall` and `ChannelCall` metadata and controls.
+`dispose()` disposes the underlying Enkaku client in either construction form.
+
+The injected `{ client }` form also supports trusted in-process transports. Hosts supplying an
+encoded transport configure its byte limits themselves; for HTTP, use `maxResponseBytes` and
+`maxEventBytes` on Enkaku's `ClientTransport`.
+
+There is no accessor for the wrapped client. Injected clients remain accessible to their host.
+Reaching it back through `HubClient` bought nothing and let a caller bypass the typed surface —
 along with any authorization or retry layered onto it later.
 
 ## Payloads are bytes; the client encodes them

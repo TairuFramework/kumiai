@@ -178,7 +178,13 @@ describe('HubClient.registerWake', () => {
     const stubClient = {
       request: (procedure: string, options: { param: unknown }) => {
         calls.push({ procedure, param: options.param })
-        return Promise.resolve({ registered: true })
+        return Object.assign(Promise.resolve({ registered: true }), {
+          procedure,
+          type: 'request',
+          id: crypto.randomUUID(),
+          abort: () => {},
+          signal: new AbortController().signal,
+        })
       },
     } as unknown as Client<HubProtocol>
     const client = new HubClient({ client: stubClient })

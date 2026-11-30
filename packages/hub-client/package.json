@@ -35,11 +35,14 @@
   },
   "dependencies": {
     "@enkaku/client": "catalog:",
+    "@enkaku/http-fetch": "catalog:",
     "@kumiai/hub-protocol": "workspace:^",
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@sozai/codec": "catalog:",
-    "@sozai/runtime": "catalog:"
+    "@sozai/runtime": "catalog:",
+    "@sozai/schema": "catalog:",
+    "@sozai/stream": "catalog:"
   },
   "devDependencies": {
     "@enkaku/protocol": "catalog:",

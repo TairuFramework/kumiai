@@ -1,5 +1,8 @@
 import type { ProtocolDefinition } from '@enkaku/protocol'
 
+/** Maximum messages in a wire topic page, including when the request omits limit. */
+export const MAX_TOPIC_PAGE_SIZE = 500
+
 /**
  * Every topicID is `toB64U(32 bytes)` — the group's epoch secret run through HKDF/SHA-256 by
  * `@kumiai/broadcast`'s `deriveTopicID` (called by `@kumiai/rpc`'s topic helpers), and
@@ -112,7 +115,7 @@ export const hubProtocol = {
         topicID: topicIDSchema,
         /** Exclusive cursor: entries after this sequenceID. Absent: from the oldest retained. */
         after: { type: 'string', maxLength: 64 },
-        limit: { type: 'integer', minimum: 1, maximum: 500 },
+        limit: { type: 'integer', minimum: 1, maximum: MAX_TOPIC_PAGE_SIZE },
       },
       required: ['topicID'],
       additionalProperties: false,
@@ -122,6 +125,7 @@ export const hubProtocol = {
       properties: {
         messages: {
           type: 'array',
+          maxItems: MAX_TOPIC_PAGE_SIZE,
           items: {
             type: 'object',
             properties: {
@@ -255,7 +259,7 @@ export const hubProtocol = {
     result: {
       type: 'object',
       properties: {
-        keyPackages: { type: 'array', items: { type: 'string' } },
+        keyPackages: { type: 'array', items: { type: 'string' }, maxItems: 10 },
       },
       required: ['keyPackages'],
       additionalProperties: false,

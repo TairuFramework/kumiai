@@ -1,10 +1,60 @@
-import type { ChannelCall, Client, RequestCall } from '@enkaku/client'
-import type { HubProtocol } from '@kumiai/hub-protocol'
+import { type ChannelCall, Client, type ClientParams, type RequestCall } from '@enkaku/client'
+import { ClientTransport, type ClientTransportParams } from '@enkaku/http-fetch'
+import { type HubProtocol, hubProtocol } from '@kumiai/hub-protocol'
 import { toB64 } from '@sozai/codec'
+import { createValidator } from '@sozai/schema'
+import { transform } from '@sozai/stream'
 
-export type HubClientParams = {
-  client: Client<HubProtocol>
+import { HubProtocolError } from './errors.js'
+
+const resultValidators = new Map(
+  Object.entries(hubProtocol).map(([procedure, definition]) => [
+    procedure,
+    createValidator(definition.result),
+  ]),
+)
+const validateReceive = createValidator(hubProtocol['hub/v1/receive'].receive)
+
+function validateCall<Result>(call: RequestCall<Result>): RequestCall<Result> {
+  const validate = resultValidators.get(call.procedure)
+  return Object.assign(
+    call.then((result) => {
+      if (validate == null) throw new Error(`Unknown hub procedure: ${call.procedure}`)
+      const validation = validate(result)
+      if (validation.issues != null) {
+        const label =
+          call.procedure === 'hub/v1/topic/fetch'
+            ? 'topic fetch'
+            : call.procedure === 'hub/v1/keypackage/fetch'
+              ? 'key package fetch'
+              : call.procedure
+        throw new HubProtocolError({
+          procedure: call.procedure,
+          message: `Invalid ${label} response`,
+          issues: validation.issues,
+        })
+      }
+      return result
+    }),
+    {
+      id: call.id,
+      abort: call.abort,
+      signal: call.signal,
+      type: call.type,
+      procedure: call.procedure,
+    },
+  )
 }
+
+export type HubHTTPClientParams = Pick<
+  ClientTransportParams,
+  'fetch' | 'maxResponseBytes' | 'maxEventBytes'
+> &
+  Pick<ClientParams<HubProtocol>, 'identity' | 'serverID' | 'requestTimeoutMs'> & {
+    url: string
+  }
+
+export type HubClientParams = { client: Client<HubProtocol> } | HubHTTPClientParams
 
 export type PublishParams = {
   topicID: string
@@ -88,29 +138,50 @@ export class HubClient {
   #client: Client<HubProtocol>
 
   constructor(params: HubClientParams) {
-    this.#client = params.client
+    this.#client =
+      'client' in params
+        ? params.client
+        : new Client<HubProtocol>({
+            identity: params.identity,
+            serverID: params.serverID,
+            requestTimeoutMs: params.requestTimeoutMs,
+            transport: new ClientTransport<HubProtocol>({
+              url: params.url,
+              fetch: params.fetch,
+              maxResponseBytes: params.maxResponseBytes,
+              maxEventBytes: params.maxEventBytes,
+            }),
+          })
+  }
+
+  dispose(reason?: unknown): Promise<void> {
+    return this.#client.dispose(reason)
   }
 
   publish(params: PublishParams): RequestCall<{ sequenceID: string }> {
-    return this.#client.request('hub/v1/publish', {
-      param: {
-        topicID: params.topicID,
-        // Standard Base64 — the wire schema declares contentEncoding 'base64' and the server
-        // decodes with fromB64; toB64U's -/_ alphabet would fail that decode.
-        payload: toB64(params.payload),
-        retain: params.retain,
-        // Absent and null are different requests — null is the empty-topic sentinel — so the key
-        // is only sent when the caller actually set it.
-        ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
-        publishID: params.publishID,
-      },
-    })
+    return validateCall(
+      this.#client.request('hub/v1/publish', {
+        param: {
+          topicID: params.topicID,
+          // Standard Base64 — the wire schema declares contentEncoding 'base64' and the server
+          // decodes with fromB64; toB64U's -/_ alphabet would fail that decode.
+          payload: toB64(params.payload),
+          retain: params.retain,
+          // Absent and null are different requests — null is the empty-topic sentinel — so the key
+          // is only sent when the caller actually set it.
+          ...('expectedHead' in params ? { expectedHead: params.expectedHead } : {}),
+          publishID: params.publishID,
+        },
+      }),
+    )
   }
 
   subscribe(params: SubscribeParams): RequestCall<{ subscribed: boolean; generation: string }> {
-    return this.#client.request('hub/v1/subscribe', {
-      param: { topicID: params.topicID, retention: params.retention },
-    })
+    return validateCall(
+      this.#client.request('hub/v1/subscribe', {
+        param: { topicID: params.topicID, retention: params.retention },
+      }),
+    )
   }
 
   /** Pull a topic's log. The hub gates this on the caller's own subscription. */
@@ -118,34 +189,46 @@ export class HubClient {
     const call = this.#client.request('hub/v1/topic/fetch', {
       param: { topicID: params.topicID, after: params.after, limit: params.limit },
     })
-    return Object.assign(
-      call.then((result) => {
-        if (typeof result.gap !== 'boolean') throw new Error('Topic fetch requires a boolean gap')
-        return result
-      }),
-      {
-        id: call.id,
-        abort: call.abort,
-        signal: call.signal,
-        type: call.type,
-        procedure: call.procedure,
-      },
-    )
+    return validateCall(call)
   }
 
   unsubscribe(params: UnsubscribeParams): RequestCall<{ unsubscribed: boolean }> {
-    return this.#client.request('hub/v1/unsubscribe', {
-      param: { topicID: params.topicID, expectedGeneration: params.expectedGeneration },
-    })
+    return validateCall(
+      this.#client.request('hub/v1/unsubscribe', {
+        param: { topicID: params.topicID, expectedGeneration: params.expectedGeneration },
+      }),
+    )
   }
 
   receive(
     options?: ReceiveOptions,
   ): ChannelCall<ReceiveMessage, ReceiveAck, Record<string, never>> {
-    return this.#client.createChannel('hub/v1/receive', {
+    const channel = this.#client.createChannel('hub/v1/receive', {
       param: {
         after: options?.after,
       },
+    })
+    const readable = channel.readable.pipeThrough(
+      transform<ReceiveMessage, ReceiveMessage>(
+        (frame: ReceiveMessage, controller: { enqueue(value: ReceiveMessage): void }) => {
+          const validation = validateReceive(frame)
+          if (validation.issues != null) {
+            throw new HubProtocolError({
+              procedure: channel.procedure,
+              message: 'Invalid receive frame',
+              issues: validation.issues,
+            })
+          }
+          controller.enqueue(frame)
+        },
+      ),
+    )
+    return Object.assign(validateCall(channel), {
+      readable,
+      writable: channel.writable,
+      send: channel.send,
+      close: channel.close,
+      dispose: channel.dispose,
     })
   }
 
@@ -158,14 +241,16 @@ export class HubClient {
    * key package pool passes it for you.
    */
   uploadKeyPackages(params: UploadKeyPackagesParams): RequestCall<{ stored: number }> {
-    return this.#client.request('hub/v1/keypackage/upload', {
-      // An explicit `notAfter: undefined` fails the wire schema's `integer` check on some
-      // transports (unlike JSON, they don't drop `undefined` properties) — omit the key instead.
-      param: {
-        keyPackages: params.keyPackages,
-        ...(params.notAfter != null ? { notAfter: params.notAfter } : {}),
-      },
-    })
+    return validateCall(
+      this.#client.request('hub/v1/keypackage/upload', {
+        // An explicit `notAfter: undefined` fails the wire schema's `integer` check on some
+        // transports (unlike JSON, they don't drop `undefined` properties) — omit the key instead.
+        param: {
+          keyPackages: params.keyPackages,
+          ...(params.notAfter != null ? { notAfter: params.notAfter } : {}),
+        },
+      }),
+    )
   }
 
   /**
@@ -186,9 +271,11 @@ export class HubClient {
   uploadLastResortKeyPackage(
     params: UploadLastResortKeyPackageParams,
   ): RequestCall<{ stored: number }> {
-    return this.#client.request('hub/v1/keypackage/upload', {
-      param: { keyPackages: [params.keyPackage], lastResort: true },
-    })
+    return validateCall(
+      this.#client.request('hub/v1/keypackage/upload', {
+        param: { keyPackages: [params.keyPackage], lastResort: true },
+      }),
+    )
   }
 
   /**
@@ -203,13 +290,14 @@ export class HubClient {
    * something else.
    */
   keyPackageStatus(): RequestCall<{ count: number; lastResort: string | null }> {
-    return this.#client.request('hub/v1/keypackage/status', { param: {} })
+    return validateCall(this.#client.request('hub/v1/keypackage/status', { param: {} }))
   }
 
   fetchKeyPackages(params: FetchKeyPackagesParams): RequestCall<{ keyPackages: Array<string> }> {
-    return this.#client.request('hub/v1/keypackage/fetch', {
+    const call = this.#client.request('hub/v1/keypackage/fetch', {
       param: { did: params.did, count: params.count },
     })
+    return validateCall(call)
   }
 
   /**
@@ -220,21 +308,23 @@ export class HubClient {
    * code rather than accepting a registration it would never act on.
    */
   registerWake(params: RegisterWakeParams): RequestCall<{ registered: boolean }> {
-    return this.#client.request('hub/v1/wake/register', {
-      param: {
-        kind: params.kind,
-        endpoint: params.endpoint,
-        publicKey: params.publicKey,
-        authSecret: params.authSecret,
-        // An explicit `undefined` fails the wire schema's `integer` check on transports that do
-        // not drop undefined properties — omit the key instead.
-        ...(params.expiresAt != null ? { expiresAt: params.expiresAt } : {}),
-      },
-    })
+    return validateCall(
+      this.#client.request('hub/v1/wake/register', {
+        param: {
+          kind: params.kind,
+          endpoint: params.endpoint,
+          publicKey: params.publicKey,
+          authSecret: params.authSecret,
+          // An explicit `undefined` fails the wire schema's `integer` check on transports that do
+          // not drop undefined properties — omit the key instead.
+          ...(params.expiresAt != null ? { expiresAt: params.expiresAt } : {}),
+        },
+      }),
+    )
   }
 
   /** Remove this device's push endpoint. `unregistered: false` means there was nothing stored. */
   unregisterWake(): RequestCall<{ unregistered: boolean }> {
-    return this.#client.request('hub/v1/wake/unregister', { param: {} })
+    return validateCall(this.#client.request('hub/v1/wake/unregister', { param: {} }))
   }
 }
