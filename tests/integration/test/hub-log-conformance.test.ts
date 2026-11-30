@@ -7,11 +7,13 @@ import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import { createSharedHub } from '@kumiai/hub-tunnel'
 import { fromB64, fromUTF, toB64U } from '@sozai/codec'
-import { afterEach } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 
 // hub-server already declares the conformance dependency, so its build orders these declarations.
 import {
   type ConformanceLogHub,
+  type ConformanceReceiveSubscription,
+  testAckConformance,
   testLogHubConformance,
 } from '../../../packages/hub-conformance/lib/index.js'
 
@@ -23,7 +25,9 @@ afterEach(async () => {
   await Promise.all(wireDisposals.splice(0).map((dispose) => dispose()))
 })
 
-function createWireLogHub(options: { maxRetention: number; maxDepth: number }): ConformanceLogHub {
+type WireLogHub = ConformanceLogHub & { redeliver: (subscriberDID: string) => void }
+
+function createWireLogHub(options: { maxRetention: number; maxDepth: number }): WireLogHub {
   const store = createMemoryStore({
     maxDepth: options.maxDepth,
     retention: { max: options.maxRetention },
@@ -133,12 +137,42 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
             stopped = true
             channel?.close()
           },
+          ack: async (sequenceID) => {
+            await channel?.send({ ack: [sequenceID] })
+          },
         }
       },
     },
   })
   wireDisposals.push(async () => shared.dispose())
-  return shared.hub
+  const active = new Map<ConformanceReceiveSubscription, string>()
+  return {
+    ...shared.hub,
+    receive: (params) => {
+      let subscription: ConformanceReceiveSubscription | undefined
+      return {
+        [Symbol.asyncIterator]: () => {
+          subscription = shared.hub.receive(params)
+          active.set(subscription, params.subscriberDID)
+          return subscription[Symbol.asyncIterator]()
+        },
+        ack: (sequenceID) => subscription?.ack?.(sequenceID),
+        return: () => {
+          if (subscription == null) return
+          subscription.return?.()
+          active.delete(subscription)
+        },
+      }
+    },
+    redeliver: (subscriberDID) => {
+      // The suite creates its next receive before reconnecting. Open that lane on first read.
+      for (const [subscription, did] of active) {
+        if (did !== subscriberDID) continue
+        subscription.return?.()
+        active.delete(subscription)
+      }
+    },
+  }
 }
 
 testLogHubConformance({
@@ -146,6 +180,56 @@ testLogHubConformance({
   createHub: createWireLogHub,
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
+})
+
+testAckConformance({
+  label: 'shared HubClient over hub-server wire',
+  createHub: createWireLogHub,
+  maxRetention: MAX_RETENTION,
+  maxDepth: MAX_DEPTH,
+  redeliver: ({ hub, subscriberDID }) => hub.redeliver(subscriberDID),
+})
+
+test('shared wire claims preserve abandoned mail across lane reopening', async () => {
+  const hub = createWireLogHub({ maxRetention: MAX_RETENTION, maxDepth: MAX_DEPTH })
+  const subscriberDID = 'did:key:bob'
+  const topicID = 'topic:shared-claims'
+  await hub.subscribe({ subscriberDID, topicID })
+  const first = hub.receive({ subscriberDID, topicID })
+  const second = hub.receive({ subscriberDID, topicID })
+  const firstIterator = first[Symbol.asyncIterator]()
+  const secondIterator = second[Symbol.asyncIterator]()
+  const publish = (byte: number) => {
+    return hub.publish({ senderDID: 'did:key:alice', topicID, payload: new Uint8Array([byte]) })
+  }
+  const acknowledged = await publish(1)
+  const abandoned = await publish(2)
+  const lateAcknowledged = await publish(3)
+  for (const frame of [acknowledged, abandoned, lateAcknowledged]) {
+    expect((await firstIterator.next()).value?.sequenceID).toBe(frame.sequenceID)
+    expect((await secondIterator.next()).value?.sequenceID).toBe(frame.sequenceID)
+  }
+  await first.ack?.(acknowledged.sequenceID)
+  await second.ack?.(acknowledged.sequenceID)
+  await first.ack?.(abandoned.sequenceID)
+  second.return?.()
+  // A late ack by the survivor cannot turn an abandoned fan-out into durable success.
+  await first.ack?.(lateAcknowledged.sequenceID)
+  hub.redeliver(subscriberDID)
+  const reopened = hub.receive({ subscriberDID, topicID })
+  const iterator = reopened[Symbol.asyncIterator]()
+  const sentinel = await publish(4)
+  expect((await iterator.next()).value?.sequenceID).toBe(abandoned.sequenceID)
+  await reopened.ack?.(abandoned.sequenceID)
+  expect((await iterator.next()).value?.sequenceID).toBe(lateAcknowledged.sequenceID)
+  await reopened.ack?.(lateAcknowledged.sequenceID)
+  expect((await iterator.next()).value?.sequenceID).toBe(sentinel.sequenceID)
+  await reopened.ack?.(sentinel.sequenceID)
+  hub.redeliver(subscriberDID)
+  const final = hub.receive({ subscriberDID, topicID })
+  const finalIterator = final[Symbol.asyncIterator]()
+  const fresh = await publish(5)
+  expect((await finalIterator.next()).value?.sequenceID).toBe(fresh.sequenceID)
 })
 
 type HubTransports = DirectTransports<

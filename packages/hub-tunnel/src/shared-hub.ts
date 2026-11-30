@@ -11,7 +11,7 @@ import type {
 
 export type SharedHubParams<Hub extends MailboxHub = MailboxHub> = {
   hub: Hub
-  /** Maximum frames per consumer and unmatched startup buffer. Default: 1024. */
+  /** Maximum frames per consumer and live views' startup buffer. Default: 1024. */
   inboxCapacity?: number
 }
 
@@ -30,6 +30,7 @@ type Claim = {
 
 type Sink = {
   accepts: (topicID: string) => boolean
+  buffers: (topicID: string) => boolean
   ended: boolean
   controller: ReadableStreamDefaultController<StoredMessage>
   pending: Map<string, Claim>
@@ -70,6 +71,11 @@ export function createSharedHub({
     sink.failure = failure
     lane.sinks.delete(sink)
     consumers.delete(sink)
+    for (const [sequenceID, message] of lane.unmatched) {
+      if (![...lane.sinks].some((other) => other.buffers(message.topicID))) {
+        lane.unmatched.delete(sequenceID)
+      }
+    }
     // A partial fan-out cannot acknowledge mail another consumer abandoned.
     for (const claim of sink.pending.values()) {
       for (const holder of claim.holders) holder.pending.delete(claim.sequenceID)
@@ -107,11 +113,13 @@ export function createSharedHub({
   const deliver = (lane: Lane, message: StoredMessage): void => {
     const sinks = [...lane.sinks].filter((sink) => sink.accepts(message.topicID))
     if (sinks.length === 0) {
+      // Only live views can claim startup copies. Detached mail stays unacked at the hub.
+      if (![...lane.sinks].some((sink) => sink.buffers(message.topicID))) return
       lane.unmatched.set(message.sequenceID, message)
       if (lane.unmatched.size > inboxCapacity) {
-        throw new BackpressureError(
-          `Shared hub unmatched inbox capacity exceeded: ${inboxCapacity}`,
-        )
+        // Release only the local copy. A reconnect can still redeliver this durable frame.
+        const oldest = lane.unmatched.keys().next().value
+        if (oldest != null) lane.unmatched.delete(oldest)
       }
       return
     }
@@ -157,6 +165,7 @@ export function createSharedHub({
   const receive = (
     { subscriberDID, topicID }: HubBaseReceiveParams,
     accepts: (topicID: string) => boolean = () => true,
+    bufferUnmatched = false,
   ): HubReceiveSubscription => {
     if (disposed) throw new Error('Shared hub is disposed')
     let lane = lanes.get(subscriberDID)
@@ -180,6 +189,7 @@ export function createSharedHub({
         start(controller) {
           sink = {
             accepts: (topic) => (topicID == null || topicID === topic) && accepts(topic),
+            buffers: (topic) => bufferUnmatched && (topicID == null || topicID === topic),
             controller,
             pending: new Map(),
             stopped: false,
@@ -276,10 +286,13 @@ export function createSharedHub({
               if (member?.size === 0) topics.delete(subscription.subscriberDID)
             },
           }),
-      receive: (subscription) =>
-        receive(subscription, (topicID) => {
-          return topics.get(subscription.subscriberDID)?.has(topicID) === true
-        }),
+      receive: (subscription) => {
+        return receive(
+          subscription,
+          (topicID) => topics.get(subscription.subscriberDID)?.has(topicID) === true,
+          true,
+        )
+      },
     }
   }
   return {

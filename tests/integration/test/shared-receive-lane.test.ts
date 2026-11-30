@@ -175,3 +175,104 @@ test('one host connection keeps peers and directed tunnels live across rotation 
     await wire.dispose()
   }
 })
+
+test('traffic for a disposed peer stays durable without ending a surviving tunnel', async () => {
+  const wire = createWireHub()
+  const aliceID = randomIdentity()
+  const bobID = randomIdentity()
+  const aliceWire = wire.connect(aliceID)
+  const bobWire = wire.connect(bobID)
+  const receive = vi.spyOn(aliceWire, 'receive')
+  const unsubscribe = vi.spyOn(aliceWire, 'unsubscribe')
+  const shared = createSharedHub({ hub: aliceWire, inboxCapacity: 4 })
+  const view = shared.createView()
+  const peerTopics = new Set<string>()
+  const peerHub = {
+    ...aliceWire,
+    ...view,
+    subscribe: async (params: Parameters<typeof view.subscribe>[0]) => {
+      await view.subscribe(params)
+      peerTopics.add(params.topicID)
+    },
+  }
+  const entrySlot = createLedgerEntrySlot()
+  const group = await createFoundingGroup(aliceID, 'disposed-peer-tunnel', entrySlot)
+  const alice = makeMember({
+    hub: { ...wire, connect: () => peerHub },
+    identity: aliceID,
+    group,
+    entrySlot,
+  })
+  const requestTopic = fixtureTopic('disposed-peer-request')
+  const replyTopic = fixtureTopic('disposed-peer-reply')
+  const aliceTunnel = createHubTunnelTransport<HubFrameMessageBody, HubFrameMessageBody>({
+    hub: shared.hub,
+    localDID: aliceID.id,
+    sessionID: 'disposed-peer',
+    sendTopicID: requestTopic,
+    receiveTopicID: replyTopic,
+  })
+  const bobTunnel = createHubTunnelTransport<HubFrameMessageBody, HubFrameMessageBody>({
+    hub: bobWire,
+    localDID: bobID.id,
+    sessionID: 'disposed-peer',
+    sendTopicID: replyTopic,
+    receiveTopicID: requestTopic,
+  })
+  try {
+    await alice.peer.resync()
+    await Promise.all([
+      shared.hub.subscribe({ subscriberDID: aliceID.id, topicID: replyTopic }),
+      bobWire.subscribe({ subscriberDID: bobID.id, topicID: requestTopic }),
+    ])
+    await alice.peer.dispose()
+    await alice.peer.drained()
+    expect(peerTopics.size).toBeGreaterThan(0)
+    expect(unsubscribe).not.toHaveBeenCalled()
+
+    const abandoned: Array<string> = []
+    for (const topicID of peerTopics) {
+      for (let index = 0; index < 6; index++) {
+        const result = await bobWire.publish({
+          senderDID: bobID.id,
+          topicID,
+          payload: new Uint8Array([index]),
+        })
+        abandoned.push(result.sequenceID)
+      }
+    }
+    await aliceTunnel.write(message('request after peer disposal'))
+    expect((await within(bobTunnel.read(), 'surviving request')).value).toEqual(
+      message('request after peer disposal'),
+    )
+    await bobTunnel.write(message('reply after peer disposal'))
+    expect((await within(aliceTunnel.read(), 'surviving reply')).value).toEqual(
+      message('reply after peer disposal'),
+    )
+    expect(receive).toHaveBeenCalledTimes(1)
+
+    aliceTunnel.dispose()
+    bobTunnel.dispose()
+    const reopened = aliceWire.receive({ subscriberDID: aliceID.id })
+    const iterator = reopened[Symbol.asyncIterator]()
+    const replayed: Array<string> = []
+    try {
+      while (replayed.length < abandoned.length) {
+        const next = await within(iterator.next(), 'abandoned peer backlog')
+        expect(next.done).toBe(false)
+        if (next.value != null && abandoned.includes(next.value.sequenceID)) {
+          replayed.push(next.value.sequenceID)
+        }
+      }
+      expect(replayed).toEqual(abandoned)
+    } finally {
+      reopened.return?.()
+    }
+  } finally {
+    aliceTunnel.dispose()
+    bobTunnel.dispose()
+    await alice.peer.dispose()
+    shared.dispose()
+    await wire.dispose()
+  }
+})

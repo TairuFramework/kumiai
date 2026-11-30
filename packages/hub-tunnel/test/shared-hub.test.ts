@@ -219,3 +219,55 @@ test('a peer view replays durable backlog that arrives before it subscribes', as
     f.dispose()
   }
 })
+
+test('startup copies are bounded and released unacked without ending another consumer', async () => {
+  const f = fixture({ inboxCapacity: 2 })
+  const view = f.createView()
+  const peer = view.receive({ subscriberDID: 'did:key:member' })
+  const tunnel = f.hub.receive({ subscriberDID: 'did:key:member', topicID: 'topic:tunnel' })
+  try {
+    f.push()
+    f.push()
+    const third = f.push()
+    const fourth = f.push()
+    const directed = f.push('topic:tunnel')
+    expect((await tunnel[Symbol.asyncIterator]().next()).value).toEqual(directed)
+    expect(f.ack).not.toHaveBeenCalled()
+    await view.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control' })
+    const iterator = peer[Symbol.asyncIterator]()
+    expect((await iterator.next()).value).toEqual(third)
+    expect((await iterator.next()).value).toEqual(fourth)
+    await peer.ack?.(third.sequenceID)
+    await peer.ack?.(fourth.sequenceID)
+    expect(f.ack.mock.calls).toEqual([[third.sequenceID], [fourth.sequenceID]])
+  } finally {
+    f.dispose()
+  }
+})
+
+test('detached traffic is not kept as startup copies for a later peer', async () => {
+  const f = fixture({ inboxCapacity: 2 })
+  const view = f.createView()
+  const peer = view.receive({ subscriberDID: 'did:key:member' })
+  const tunnel = f.hub.receive({ subscriberDID: 'did:key:member', topicID: 'topic:tunnel' })
+  try {
+    // An unmatched startup copy must also be released when its view detaches.
+    f.push()
+    const firstBarrier = f.push('topic:tunnel')
+    const tunnelIterator = tunnel[Symbol.asyncIterator]()
+    expect((await tunnelIterator.next()).value).toEqual(firstBarrier)
+    peer.return?.()
+    f.push()
+    const secondBarrier = f.push('topic:tunnel')
+    expect((await tunnelIterator.next()).value).toEqual(secondBarrier)
+    const later = f.createView()
+    await later.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control' })
+    const subscription = later.receive({ subscriberDID: 'did:key:member' })
+    const fresh = f.push()
+    expect((await subscription[Symbol.asyncIterator]().next()).value).toEqual(fresh)
+    expect(f.ack).not.toHaveBeenCalled()
+    expect(f.close).not.toHaveBeenCalled()
+  } finally {
+    f.dispose()
+  }
+})
