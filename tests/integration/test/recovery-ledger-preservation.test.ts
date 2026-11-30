@@ -24,7 +24,8 @@ import {
   simpleHandleAccess,
 } from '@kumiai/mls-rpc'
 import { createGroupPeer, type GroupMLS, type RecoveryEvent } from '@kumiai/rpc'
-import { afterEach, expect, test, vi } from 'vitest'
+import { createRecoveryClock } from '@kumiai/rpc/testing'
+import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 
 import {
   chat,
@@ -169,10 +170,29 @@ function recoveryPeer(params: {
 }
 
 test('peer recovery and restore retain authenticated revocations, reset history and time floors without ledger replies', async () => {
-  const { controlRecoveryClock } = await import(
-    new URL('../../../packages/rpc/test/fixtures/recovery-clock.ts', import.meta.url).href
-  )
-  controlRecoveryClock()
+  const clock = createRecoveryClock({
+    install: () => {
+      vi.useFakeTimers({
+        toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+        shouldClearNativeTimers: true,
+      })
+    },
+    restore: () => {
+      vi.useRealTimers()
+    },
+    advance: async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms)
+    },
+    interceptTimeout: (schedule) => {
+      const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation(schedule)
+      return () => {
+        timeout.mockRestore()
+      }
+    },
+  })
+  onTestFinished(() => {
+    clock.dispose()
+  })
   let fresh: ControllerBinding
   const s = await setup(async () => fresh)
   const pipeline = await import(

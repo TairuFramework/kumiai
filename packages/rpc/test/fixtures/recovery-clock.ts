@@ -1,24 +1,33 @@
 import { setImmediate } from 'node:timers/promises'
 import { onTestFinished, vi } from 'vitest'
 
+import { createRecoveryClock } from '../../src/testing.js'
+
 /** Keep transport and reply jitter live; deadlines advance only when the test asks. */
 export function controlRecoveryClock(replyDelayMs = 0) {
-  const nativeTimeout = globalThis.setTimeout
-  vi.useFakeTimers({
-    toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
-    shouldClearNativeTimers: true,
+  const clock = createRecoveryClock({
+    replyDelayMs,
+    install: () => {
+      vi.useFakeTimers({
+        toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+        shouldClearNativeTimers: true,
+      })
+    },
+    restore: () => {
+      vi.useRealTimers()
+    },
+    advance: async (ms) => {
+      await vi.advanceTimersByTimeAsync(ms)
+    },
+    interceptTimeout: (schedule) => {
+      const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation(schedule)
+      return () => {
+        timeout.mockRestore()
+      }
+    },
   })
-  const timedTimeout = globalThis.setTimeout
-  const timeout = vi
-    .spyOn(globalThis, 'setTimeout')
-    .mockImplementation((callback, delay, ...args) => {
-      return delay != null && delay <= replyDelayMs
-        ? nativeTimeout(callback, delay, ...args)
-        : timedTimeout(callback, delay, ...args)
-    })
   onTestFinished(() => {
-    timeout.mockRestore()
-    vi.useRealTimers()
+    clock.dispose()
   })
 }
 

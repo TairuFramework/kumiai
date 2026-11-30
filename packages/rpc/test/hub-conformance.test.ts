@@ -7,6 +7,7 @@ import type { MailboxHub } from '@kumiai/hub-tunnel'
 import { afterEach } from 'vitest'
 
 import { createHubMux, type HubMux } from '../src/hub-mux.js'
+import { createMailboxScenario } from '../src/testing.js'
 import { DurableFakeHub } from './fixtures/durable-fake-hub.js'
 import { FakeHub } from './fixtures/fake-hub.js'
 
@@ -59,7 +60,8 @@ testAckConformance({
  */
 const MUX_LOCAL_DID = 'did:key:mux-mailbox-subject'
 
-type MuxMailboxTestHub = MailboxHub & { redeliver: () => void }
+type MuxMailboxTestHub = MailboxHub
+const mailboxScenarios: Array<ReturnType<typeof createMailboxScenario>> = []
 
 // The conformance suite's `createHub` has no matching disposal hook — each case's mux would
 // otherwise leak a live drain loop for the rest of the process. Tracked here and torn down in
@@ -77,15 +79,19 @@ function createMuxMailboxHub(options: {
     onSubscribeFailed: () => {},
   })
   muxInstances.push(mux)
-  return Object.assign(mux.mailbox, {
+  const scenario = createMailboxScenario({
+    mailbox: Object.freeze(mux.mailbox),
     // Same mechanism the suite uses for DurableFakeHub directly: push the subject's unacked
     // retained messages back into the SAME upstream subscription the mux drains, which is what a
     // reconnect's backlog replay looks like from underneath a mux that never itself reconnects.
     redeliver: () => inner.redeliver(MUX_LOCAL_DID),
   })
+  mailboxScenarios.push(scenario)
+  return scenario.hub
 }
 
 afterEach(async () => {
+  mailboxScenarios.splice(0)
   await Promise.all(muxInstances.splice(0).map((mux) => mux.dispose()))
 })
 
@@ -94,5 +100,9 @@ testMailboxAckConformance({
   createHub: (options) => createMuxMailboxHub(options),
   maxRetention: MAX_RETENTION,
   maxDepth: MAX_DEPTH,
-  redeliver: ({ hub }) => hub.redeliver(),
+  redeliver: ({ hub }) => {
+    const scenario = mailboxScenarios.find((scenario) => scenario.hub === hub)
+    if (scenario == null) throw new Error('Mailbox scenario missing')
+    scenario.redeliver()
+  },
 })

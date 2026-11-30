@@ -131,9 +131,9 @@ test('real MLS delivers accepted plaintext after a commit overtakes publication'
   const { hub, alice, bob, received } = await setup()
   const secret = await deriveRecoverySecret(alice.handle())
   const topic = commitTopic(secret)
-  const publish = hub.log.publish.bind(hub.log)
+  const publish = hub.hub.publish.bind(hub.hub)
   let injected = false
-  vi.spyOn(hub.log, 'publish').mockImplementation(async (params) => {
+  vi.spyOn(hub.hub, 'publish').mockImplementation(async (params) => {
     if (
       params.senderDID === bob.identity.id &&
       params.topicID !== topic &&
@@ -207,7 +207,7 @@ test.each([
       })
     await commit('floor')
     await vi.waitFor(() => expect(bob.handle().epoch).toBe(alice.handle().epoch))
-    hub.log.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
+    hub.hub.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
     await commit('gap')
     hub.log.trim(topic, '999999999999')
     if (fresh) {
@@ -231,7 +231,7 @@ test.each([
       await bob.peer.resync()
       await vi.waitFor(() => expect(events.some((event) => event.phase === 'started')).toBe(true))
     } else {
-      hub.log.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
+      hub.hub.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
       if (expired) now.mockReturnValue(250_000)
     }
     await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'bound recovery' } })
@@ -265,9 +265,9 @@ test('real MLS holds removed senders and clears their accepted plaintext', async
   const { hub, alice, bob, received } = await setup()
   const secret = await deriveRecoverySecret(alice.handle())
   const topic = commitTopic(secret)
-  hub.log.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
+  hub.hub.unsubscribe?.({ subscriberDID: bob.identity.id, topicID: topic })
   await alice.peer.commit({ build: buildRemoveCommit(alice, bob.identity.id) })
-  hub.log.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
+  hub.hub.subscribe({ subscriberDID: bob.identity.id, topicID: topic })
   await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'removed' } })
   await vi.waitFor(async () => expect(await bob.appOutbox.list()).toEqual([]), { timeout: 1500 })
   expect(received).toEqual([])
