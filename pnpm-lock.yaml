@@ -886,6 +886,9 @@ importers:
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../../packages/rpc-conformance
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4

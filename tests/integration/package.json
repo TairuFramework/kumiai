@@ -31,6 +31,7 @@
     "@kumiai/mls-rpc": "workspace:^",
     "@kumiai/rpc": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@noble/hashes": "catalog:",
     "@sozai/codec": "catalog:",
     "@testcontainers/postgresql": "catalog:",
     "vitest": "catalog:"
