@@ -36,6 +36,14 @@ try {
 }
 ```
 
+The hub RPC endpoint must not redirect. `createHubFetch` defaults URL requests to `redirect: 'error'`.
+An explicit `RequestInit.redirect` takes precedence. Otherwise, a supplied `Request` retains its `redirect` policy, including its default `follow`.
+Callers overriding the policy accept redirect handling by their fetch implementation.
+Opaque, opaque-redirect, error-type and status-zero responses reject with the exported `HubResponseError` before body wrapping.
+Readable responses preserve status, status text and headers, with a bounded body.
+The constructed response has native `url: ''`, `redirected: false` and `type: 'default'` metadata.
+HubClient and Enkaku use the configured endpoint URL and do not read those response fields.
+
 The HTTP reader counts UTF-8 bytes before decoding each chunk.
 The same bounds apply per SSE event, including replies delivered through an open receive stream.
 It refuses JSON bodies and SSE events above 16 MiB by default.

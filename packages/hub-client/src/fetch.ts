@@ -6,6 +6,14 @@ export type HubFetchParams = {
   maxResponseBytes?: number
 }
 
+/** The HTTP response cannot expose a readable hub RPC result. */
+export class HubResponseError extends Error {
+  constructor(params: { status: number; type: ResponseType }) {
+    super(`Unreadable hub response: type ${params.type}, status ${params.status}`)
+    this.name = 'HubResponseError'
+  }
+}
+
 const MAX_COLLECTION_LENGTH = 500
 const MAX_DEPTH = 16
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -177,7 +185,16 @@ export function createHubFetch(params: HubFetchParams = {}): typeof globalThis.f
     throw new Error('Hub response byte limit must be a positive safe integer')
   }
   return async (input, init) => {
-    const response = await fetch(input, init)
+    const redirect = init?.redirect ?? (input instanceof Request ? input.redirect : 'error')
+    const response = await fetch(input, { ...init, redirect })
+    if (
+      response.status === 0 ||
+      response.type === 'opaque' ||
+      response.type === 'opaqueredirect' ||
+      response.type === 'error'
+    ) {
+      throw new HubResponseError({ status: response.status, type: response.type })
+    }
     // SSE can carry replies for concurrent requests as well as receive frames.
     const headers = init?.headers ?? (input instanceof Request ? input.headers : undefined)
     const accept = new Headers(headers).get('accept')?.toLowerCase()
