@@ -42,6 +42,9 @@
     "@sozai/runtime": "catalog:"
   },
   "devDependencies": {
+    "@kumiai/hub-conformance": "workspace:^",
+    "@kumiai/hub-protocol": "workspace:^",
+    "@kumiai/hub-tunnel": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
     "ts-mls": "catalog:",
     "vitest": "catalog:"
