@@ -9,7 +9,6 @@ export type HubFetchParams = {
 const MAX_COLLECTION_LENGTH = 500
 const MAX_DEPTH = 16
 const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
-const responseByteLimits = new WeakMap<Response, number>()
 
 // Count containers without materialising attacker-controlled arrays or objects.
 function createCollectionGuard(): (text: string) => void {
@@ -49,38 +48,51 @@ function createCollectionGuard(): (text: string) => void {
   }
 }
 
-async function readHubResponse(params: { response: Response; maxBytes: number }): Promise<unknown> {
-  const { response, maxBytes } = params
-  if (Number(response.headers.get('content-length')) > maxBytes) {
-    void response.body?.cancel().catch(() => {})
-    throw new Error('Hub response exceeds byte limit')
-  }
-  if (response.body == null) throw new Error('Hub response body is missing')
+function guardJSON(response: Response, maxBytes: number): ReadableStream<Uint8Array> | null {
+  if (response.body == null) return null
   const reader = response.body.getReader()
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  const encoder = new TextEncoder()
   const guard = createCollectionGuard()
   let bytes = 0
-  let text = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      bytes += value.byteLength
-      if (bytes > maxBytes) throw new Error('Hub response exceeds byte limit')
-      const chunk = decoder.decode(value, { stream: true })
-      guard(chunk)
-      text += chunk
-    }
-    const tail = decoder.decode()
-    guard(tail)
-    return JSON.parse(text + tail)
-  } catch (error) {
-    // A hostile body's cancellation must not hold up refusal.
-    void reader.cancel().catch(() => {})
-    throw error
-  } finally {
-    reader.releaseLock()
-  }
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          if (Number(response.headers.get('content-length')) > maxBytes) {
+            throw new Error('Hub response exceeds byte limit')
+          }
+          // Keep incomplete UTF-8 behind the validation boundary.
+          while (true) {
+            const { done, value } = await reader.read()
+            if (!done) {
+              bytes += value.byteLength
+              if (bytes > maxBytes) throw new Error('Hub response exceeds byte limit')
+            }
+            const text = done ? decoder.decode() : decoder.decode(value, { stream: true })
+            guard(text)
+            if (text !== '') controller.enqueue(encoder.encode(text))
+            if (done) {
+              controller.close()
+              reader.releaseLock()
+            }
+            if (done || text !== '') return
+          }
+        } catch (error) {
+          // A hostile body's cancellation must not hold up refusal.
+          void reader.cancel().catch(() => {})
+          reader.releaseLock()
+          controller.error(error)
+        }
+      },
+      cancel(reason) {
+        const cancelled = reader.cancel(reason)
+        reader.releaseLock()
+        return cancelled
+      },
+    },
+    { highWaterMark: 0 },
+  )
 }
 
 function guardSSE(maxBytes: number): TransformStream<Uint8Array, Uint8Array> {
@@ -165,27 +177,21 @@ export function createHubFetch(params: HubFetchParams = {}): typeof globalThis.f
     throw new Error('Hub response byte limit must be a positive safe integer')
   }
   return async (input, init) => {
-    let response = await fetch(input, init)
-    const responseMaxBytes = Math.min(maxBytes, responseByteLimits.get(response) ?? maxBytes)
+    const response = await fetch(input, init)
     // SSE can carry replies for concurrent requests as well as receive frames.
     const headers = init?.headers ?? (input instanceof Request ? input.headers : undefined)
     const accept = new Headers(headers).get('accept')?.toLowerCase()
     const contentType = response.headers.get('content-type')?.toLowerCase()
-    if (
-      (accept?.includes('text/event-stream') || contentType?.includes('text/event-stream')) &&
-      response.body != null
-    ) {
-      response = new Response(response.body.pipeThrough(guardSSE(responseMaxBytes)), {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      })
-    }
-    responseByteLimits.set(response, responseMaxBytes)
-    Object.defineProperty(response, 'json', {
-      configurable: true,
-      value: () => readHubResponse({ response, maxBytes: responseMaxBytes }),
+    const isSSE =
+      accept?.includes('text/event-stream') || contentType?.includes('text/event-stream')
+    const boundedBody =
+      isSSE && response.body != null
+        ? response.body.pipeThrough(guardSSE(maxBytes))
+        : guardJSON(response, maxBytes)
+    return new Response(boundedBody, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
     })
-    return response
   }
 }

@@ -40,6 +40,30 @@ function sourceResponse(params: { chunks: Array<string>; headers?: HeadersInit }
 }
 
 describe('hub HTTP response decoding', () => {
+  test.each(['json', 'text'] as const)(
+    'native %s enforces the byte budget without an instance override',
+    async (method) => {
+      const source = sourceResponse({ chunks: ['"', 'x'.repeat(65), '"'] })
+      const fetch = createHubFetch({ fetch: source.fetch, maxResponseBytes: 64 })
+      const response = await fetch('https://hub.example/rpc')
+      expect(Object.hasOwn(response, method)).toBe(false)
+      expect(response[method]).toBe(Response.prototype[method])
+      await expect(response[method]()).rejects.toThrow('Hub response exceeds byte limit')
+      expect(source.cancelled()).toBe(true)
+    },
+  )
+
+  test.each([Uint8Array.of(34, 0xc3, 10, 34), Uint8Array.of(34, 0xc3)])(
+    'refuses malformed or truncated HTTP UTF-8 (%j)',
+    async (bytes) => {
+      const source = sourceByteResponse({ chunks: [bytes] })
+      const fetch = createHubFetch({ fetch: source.fetch })
+      await expect((await fetch('https://hub.example/rpc')).text()).rejects.toBeInstanceOf(
+        TypeError,
+      )
+    },
+  )
+
   test.each([undefined, '1'])(
     'refuses chunked bytes before parsing (content-length: %s)',
     async (length) => {
