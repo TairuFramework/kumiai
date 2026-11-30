@@ -75,7 +75,7 @@ describe('HubClient', () => {
     })
     try {
       await expect(client.fetchTopic({ topicID: TOPIC })).rejects.toThrow(
-        'Topic fetch exceeds message limit',
+        'Invalid topic fetch response',
       )
     } finally {
       await testHub.hub.server.dispose()
@@ -96,7 +96,7 @@ describe('HubClient', () => {
         expect(call.id).toEqual(expect.any(String))
         expect(call.abort).toEqual(expect.any(Function))
         expect(call.signal).toBeInstanceOf(AbortSignal)
-        await expect(call).rejects.toThrow('Topic fetch requires a boolean gap')
+        await expect(call).rejects.toThrow('Invalid topic fetch response')
       } finally {
         await testHub.hub.server.dispose()
         await transports.dispose()

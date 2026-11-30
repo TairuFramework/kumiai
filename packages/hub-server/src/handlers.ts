@@ -17,6 +17,7 @@ import {
   InvalidPayloadError,
   KeyPackageFetchLimitError,
   keyPackageDigest,
+  MAX_TOPIC_PAGE_SIZE,
   wakeRecipientKeyProblem,
 } from '@kumiai/hub-protocol'
 import { fromB64, toB64 } from '@sozai/codec'
@@ -600,7 +601,7 @@ export function createHandlers(params: CreateHandlersParams): ProcedureHandlers<
     }) as RequestHandler<HubProtocol, 'hub/v1/subscribe'>,
 
     'hub/v1/topic/fetch': (async (ctx) => {
-      const { topicID, after, limit } = ctx.param
+      const { topicID, after, limit = MAX_TOPIC_PAGE_SIZE } = ctx.param
       // subscriberDID is the authenticated caller (verified issuer), never a wire field — or any
       // member could read another's topic log by naming them.
       const subscriberDID = getClientDID(ctx)

@@ -23,7 +23,7 @@ export {
   WakeNotSupportedError,
 } from './errors.js'
 export type { HubProtocol } from './protocol.js'
-export { hubProtocol } from './protocol.js'
+export { hubProtocol, MAX_TOPIC_PAGE_SIZE } from './protocol.js'
 export type {
   AckParams,
   CountKeyPackagesParams,

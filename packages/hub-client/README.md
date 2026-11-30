@@ -36,40 +36,26 @@ try {
 }
 ```
 
-The hub RPC endpoint must not redirect. `createHubFetch` defaults URL requests to `redirect: 'error'`.
-An explicit `RequestInit.redirect` takes precedence. Otherwise, a supplied `Request` retains its `redirect` policy, including its default `follow`.
-Callers overriding the policy accept redirect handling by their fetch implementation.
-Opaque, opaque-redirect, error-type and status-zero responses reject with the exported `HubResponseError` before body wrapping.
-Readable responses preserve status, status text and headers, with a bounded body.
-The constructed response has native `url: ''`, `redirected: false` and `type: 'default'` metadata.
-HubClient and Enkaku use the configured endpoint URL and do not read those response fields.
+The HTTP transport uses `@enkaku/http-fetch` to bound each JSON response body and each SSE
+event to 16 MiB by default, before JSON parsing. Set `maxResponseBytes` and `maxEventBytes`
+independently to positive safe integers to change these budgets. The transport validates UTF-8,
+refuses redirects by default, and rejects unreadable responses. Supply `fetch` to use a host fetch
+implementation while retaining Enkaku's transport limits.
 
-The HTTP reader counts UTF-8 bytes before decoding each chunk.
-The same bounds apply per SSE event, including replies delivered through an open receive stream.
-It refuses JSON bodies and SSE events above 16 MiB by default.
-Set `maxResponseBytes` to a positive safe integer for a different byte budget.
-It counts collection entries and nesting before JSON parsing, refusing collections above 500 entries or nesting above 16 containers.
-Refusal cancels the remaining body and rejects the pending call.
-Content-Length can reject a body early, but absent or understated headers never bypass the streamed byte count.
-For large frames, request smaller pages or set an explicit byte budget.
-
-The injected `{ client }` form bypasses automatic wire protection.
-Callers supplying encoded transports must bound bytes and collection lengths before decoding.
-For HTTP, apply `createHubFetch` at the Enkaku client's decoder boundary:
-
-```ts
-import { ClientTransport } from '@enkaku/http-fetch'
-import { createHubFetch } from '@kumiai/hub-client'
-
-const transport = new ClientTransport({ url, fetch: createHubFetch({ fetch: hostFetch }) })
-```
-
-The injected `{ client }` form also supports trusted in-process transports.
-The injected-client API remains accepted without transport branding or migration.
-`fetchTopic` additionally refuses decoded pages above 500 messages on every transport.
-The decoded 500-message check cannot provide this protection.
-Methods retain their `RequestCall` metadata, or return a `ChannelCall` for `receive`.
+Every request result and the receive channel's final result is validated against hub-protocol;
+invalid results reject the call with an exported `HubProtocolError`. Invalid receive frames error
+the readable stream with the same type, rejecting pending reads so hosts can reconnect or recover.
+The error carries `procedure` and validation `issues` (message and path), without retaining payload
+values or the original validation error. These checks also apply to injected clients.
+Topic pages contain at most `MAX_TOPIC_PAGE_SIZE` (500) messages and require boolean `gap`;
+key-package results contain at most 10 packages. The server defaults an omitted topic limit to
+500 and rejects larger limits through its request schema. These checks run after JSON parsing.
+Methods preserve `RequestCall` and `ChannelCall` metadata and controls.
 `dispose()` disposes the underlying Enkaku client in either construction form.
+
+The injected `{ client }` form also supports trusted in-process transports. Hosts supplying an
+encoded transport configure its byte limits themselves; for HTTP, use `maxResponseBytes` and
+`maxEventBytes` on Enkaku's `ClientTransport`.
 
 There is no accessor for the wrapped client. Injected clients remain accessible to their host.
 Reaching it back through `HubClient` bought nothing and let a caller bypass the typed surface —
@@ -117,3 +103,11 @@ the subscriber DID is the authenticated identity, never a wire field, so naming 
 read their topics. Draining terminates on the `head` / `oldest` pair the result already carries —
 there is no `hasMore`. A frame pushed on `receive` carries `logPosition` for the topic's log
 alongside the delivery-queue `sequenceID`; advance a log cursor with the former and never the latter.
+
+## Sharing receive with peers and tunnels
+
+A host running a group peer and external directed tunnels shares one receive lane per DID.
+Adapt this client's channel to a `LogHub` or `MailboxHub`, then wrap that adapter once with
+[`createSharedHub` from `@kumiai/hub-tunnel`](../hub-tunnel/README.md#sharing-a-host-receive-lane).
+Give each peer a separate `shared.createView()` and external tunnels `shared.hub`.
+The wrapper handles local fan-out, topic filtering, acknowledgement ownership and consumer teardown.

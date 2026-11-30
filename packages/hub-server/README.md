@@ -34,6 +34,10 @@ DID from the **verified issuer** of the signed message, never from a wire field 
 `hub/v1/topic/fetch` cannot be pointed at someone else's subscription, and a publish cannot claim
 another sender. The `identity` param is required for that reason.
 
+Topic fetch pages are capped at `MAX_TOPIC_PAGE_SIZE` (500), exported by `@kumiai/hub-protocol`.
+An omitted `limit` defaults to that cap before calling either the memory or SQL store; the request
+schema rejects limits above the cap. Use the last returned sequence ID as `after` to continue.
+
 Authorization is two layers, and only the second one knows about topics: `accessRules` gate the
 procedures (the default lets any authenticated DID call them), and the optional
 `authorize(request)` hook decides the rest. It takes one discriminated `AuthorizeRequest` — narrow

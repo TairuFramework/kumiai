@@ -18,7 +18,7 @@ catalog:
   'ts-mls': 2.0.0-rc.13
   'vitest': ^5.1.2
   '@enkaku/client': ^0.23.7
-  '@enkaku/http-fetch': ^0.23.3
+  '@enkaku/http-fetch': ^0.23.4
   '@enkaku/http-serve': ^0.23.3
   '@enkaku/protocol': ^0.23.4
   '@enkaku/server': ^0.23.4

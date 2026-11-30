@@ -40,7 +40,9 @@
     "@noble/curves": "catalog:",
     "@noble/hashes": "catalog:",
     "@sozai/codec": "catalog:",
-    "@sozai/runtime": "catalog:"
+    "@sozai/runtime": "catalog:",
+    "@sozai/schema": "catalog:",
+    "@sozai/stream": "catalog:"
   },
   "devDependencies": {
     "@enkaku/protocol": "catalog:",

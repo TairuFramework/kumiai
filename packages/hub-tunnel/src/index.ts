@@ -36,6 +36,7 @@ export {
   hubFrameSchema,
 } from './frame.js'
 export { precedesSequenceID } from './sequence.js'
+export { createSharedHub, type SharedHub, type SharedHubParams } from './shared-hub.js'
 export type {
   HubBaseReceiveParams,
   HubBaseSubscribeParams,

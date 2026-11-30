@@ -1,4 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
+import { encodeEventFrame } from '@kumiai/broadcast'
 import { commitInvite, commitLedgerEntries, signLedgerEntry } from '@kumiai/mls'
 import { createLedgerEntrySlot } from '@kumiai/mls-rpc'
 import {
@@ -28,10 +29,6 @@ import {
 } from './app-lane-e2e.js'
 import { drainUntil } from './fixtures/drain.js'
 import { createWireHub } from './log-hub-over-wire.js'
-
-const { encodeEventFrame } = (await import(
-  new URL('../../../packages/broadcast/src/event-frame.ts', import.meta.url).href
-)) as { encodeEventFrame(params: { prc: string; data: Record<string, unknown> }): Uint8Array }
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {

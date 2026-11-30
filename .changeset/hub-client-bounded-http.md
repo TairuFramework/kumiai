@@ -1,11 +1,20 @@
 ---
 '@kumiai/hub-client': patch
+'@kumiai/hub-protocol': patch
+'@kumiai/hub-server': patch
 ---
 
-Bound HTTP response bytes, collections and nesting before JSON parsing, and reject topic pages exceeding 500 messages.
-Return a new Response with a bounded, fatal UTF-8 validated body so native JSON and text readers enforce the limits.
-Provide an HTTP construction option and a fetch adapter for custom clients.
-Reject malformed UTF-8 in SSE responses before forwarding data to Enkaku, preserving event limits across chunk boundaries.
-Clarify that callers injecting clients must bound encoded responses before decoding.
-Default hub HTTP requests to redirect refusal, preserving explicit caller redirect policies.
-Reject opaque, error-type and status-zero responses with HubResponseError before wrapping the body, while preserving readable response status and headers.
+Use @enkaku/http-fetch ^0.23.4 for bounded HTTP response decoding. HubClient forwards
+maxResponseBytes and maxEventBytes (each defaults to 16 MiB) and preserves fetch injection.
+Enkaku validates UTF-8, refuses redirects by default, and rejects unreadable responses.
+
+Export MAX_TOPIC_PAGE_SIZE (500) for topic request and response schemas and server defaults.
+The server applies that limit when omitted and rejects larger limits through request validation,
+so both memory and SQL stores return bounded pages over the wire. Key-package response arrays
+are capped at 10, matching the request maximum.
+
+Validate every HubClient request result and receive channel result against hub-protocol schemas;
+reject invalid results and error invalid receive streams with the exported HubProtocolError.
+It carries the procedure and validation issues without payload values, allowing hosts to recover
+promptly. Retain call metadata and channel controls.
+Correct the SSE byte-budget witness and remove the redundant upstream redirect-default test.
