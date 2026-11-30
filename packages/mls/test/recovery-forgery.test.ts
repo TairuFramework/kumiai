@@ -9,13 +9,18 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import {
   type ClientState,
   createCommit,
+  createGroupInfoWithExternalPubAndRatchetTree,
   defaultProposalTypes,
+  encode,
   type GroupContextExtension,
   generateKeyPackageWithKey,
   type KeyPackage,
   type MlsContext,
   makeCustomExtension,
   createGroup as mlsCreateGroup,
+  mlsMessageEncoder,
+  protocolVersions,
+  wireformats,
 } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
@@ -491,5 +496,165 @@ describe('a forged GroupInfo reply is refused', () => {
       ephemeralPrivateKey: daveRequest.ephemeralPrivateKey,
     })
     await expect(refusedDave).rejects.toMatchObject({ reason: 'unauthenticated' })
+  })
+})
+
+describe('the attester must be the GroupInfo signer', () => {
+  test('a member attesting a GroupInfo signed by another leaf is refused', async () => {
+    const { bob, carol, aliceGroup, bobGroup } = await threeMemberGroup('attester-not-signer')
+    const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'heal-1',
+    })
+
+    // Carol holds a leaf in bob's tree, but the GroupInfo she vouches for is alice's,
+    // validly signed by alice's leaf.
+    const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
+    const sealed = await sealForgedReply({
+      requesterGroup: bobGroup,
+      signer: carol,
+      ephemeralPublicKey,
+      groupID: bobGroup.groupID,
+      requesterDID: bob.id,
+      requestID: 'heal-1',
+      groupInfo,
+    })
+
+    const opening = openSealedGroupInfo({
+      group: bobGroup,
+      sealed,
+      requestID: 'heal-1',
+      ephemeralPrivateKey,
+    })
+    await expect(opening).rejects.toThrow(SealedGroupInfoError)
+    await expect(opening).rejects.toMatchObject({
+      reason: 'unauthenticated',
+      message: 'responder attestation signer did not sign the GroupInfo',
+    })
+  })
+
+  test('a member attesting its own GroupInfo is accepted', async () => {
+    const { bob, carol, bobGroup, carolGroup } = await threeMemberGroup('attester-is-signer')
+    const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'heal-1',
+    })
+
+    const { groupInfo } = await exportGroupInfo({ group: carolGroup })
+    const sealed = await sealForgedReply({
+      requesterGroup: bobGroup,
+      signer: carol,
+      ephemeralPublicKey,
+      groupID: bobGroup.groupID,
+      requesterDID: bob.id,
+      requestID: 'heal-1',
+      groupInfo,
+    })
+
+    const opened = await openSealedGroupInfo({
+      group: bobGroup,
+      sealed,
+      requestID: 'heal-1',
+      ephemeralPrivateKey,
+    })
+    expect(opened).toEqual(groupInfo)
+  })
+})
+
+describe('a recovery GroupInfo must be canonically encoded', () => {
+  /** Seal `groupInfo` from carol, a member of bob's tree, attesting exactly these bytes. */
+  async function carolReply(groupID: string, mutate: (groupInfo: Uint8Array) => Uint8Array) {
+    const { bob, carol, bobGroup, carolGroup } = await threeMemberGroup(groupID)
+    const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'heal-1',
+    })
+    const groupInfo = mutate((await exportGroupInfo({ group: carolGroup })).groupInfo)
+    const sealed = await sealForgedReply({
+      requesterGroup: bobGroup,
+      signer: carol,
+      ephemeralPublicKey,
+      groupID: bobGroup.groupID,
+      requesterDID: bob.id,
+      requestID: 'heal-1',
+      groupInfo,
+    })
+    return {
+      groupInfo,
+      open: () =>
+        openSealedGroupInfo({ group: bobGroup, sealed, requestID: 'heal-1', ephemeralPrivateKey }),
+    }
+  }
+
+  test('a nonminimal signature length prefix is malformed', async () => {
+    const { open } = await carolReply('canonical-nonminimal', (honest) => {
+      // Ed25519: 64-byte signature behind the minimal 2-byte prefix 0x40 0x40.
+      const signature = honest.subarray(honest.length - 64)
+      expect(Array.from(honest.subarray(honest.length - 66, honest.length - 64))).toEqual([
+        0x40, 0x40,
+      ])
+      const out = new Uint8Array(honest.length + 2)
+      out.set(honest.subarray(0, honest.length - 66))
+      out.set([0x80, 0x00, 0x00, 0x40], honest.length - 66)
+      out.set(signature, honest.length - 62)
+      return out
+    })
+    await expect(open()).rejects.toThrow(SealedGroupInfoError)
+    await expect(open()).rejects.toMatchObject({ reason: 'malformed' })
+  })
+
+  test('trailing bytes after the GroupInfo are malformed', async () => {
+    const { open } = await carolReply('canonical-trailing', (honest) => {
+      const out = new Uint8Array(honest.length + 1)
+      out.set(honest)
+      return out
+    })
+    await expect(open()).rejects.toThrow(SealedGroupInfoError)
+    await expect(open()).rejects.toMatchObject({ reason: 'malformed' })
+  })
+
+  test('an honest GroupInfo with unknown extensions at length boundaries is accepted', async () => {
+    const { bob, carol, bobGroup, carolGroup } = await threeMemberGroup('canonical-extensions')
+    const { ephemeralPublicKey, ephemeralPrivateKey } = await createRecoveryRequest({
+      group: bobGroup,
+      identity: bob,
+      requestID: 'heal-1',
+    })
+    // opaque<V> prefix boundaries: 1 byte below 64, 2 below 16384, 4 from there.
+    const extensions = [63, 64, 16383, 16384].map((length, index) =>
+      makeCustomExtension({
+        extensionType: 0xf0a0 + index,
+        extensionData: new Uint8Array(length).fill(index + 1),
+      }),
+    )
+    const info = await createGroupInfoWithExternalPubAndRatchetTree(
+      carolGroup.state,
+      extensions,
+      carolGroup.context.cipherSuite,
+    )
+    const groupInfo = encode(mlsMessageEncoder, {
+      version: protocolVersions.mls10,
+      wireformat: wireformats.mls_group_info,
+      groupInfo: info,
+    })
+    const sealed = await sealForgedReply({
+      requesterGroup: bobGroup,
+      signer: carol,
+      ephemeralPublicKey,
+      groupID: bobGroup.groupID,
+      requesterDID: bob.id,
+      requestID: 'heal-1',
+      groupInfo,
+    })
+    const opened = await openSealedGroupInfo({
+      group: bobGroup,
+      sealed,
+      requestID: 'heal-1',
+      ephemeralPrivateKey,
+    })
+    expect(opened).toEqual(groupInfo)
   })
 })

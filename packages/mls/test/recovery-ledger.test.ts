@@ -727,3 +727,89 @@ test('a lifecycle reply authenticates the complete ordered ledger', async () => 
     clock.mockRestore()
   }
 })
+
+test('a lifecycle reply with a valid ledger is refused when the attester did not sign the GroupInfo', async () => {
+  const { pipelineGroup } = await import('./fixtures/lifecycle-pipeline.js')
+  const { openRecoveryGroupInfo, RECOVERY_GROUPINFO_TYPE } = await import('../src/recovery.js')
+  const { decodeMultibase, encodeMultibase, stringifyToken } = await import('@kokuin/token')
+  const { sha256 } = await import('@noble/hashes/sha2.js')
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  try {
+    const { group, identity } = await pipelineGroup()
+    const requestID = 'lifecycle-attester'
+    const { request, ephemeralPrivateKey } = await createRecoveryRequest({
+      group,
+      identity,
+      requestID,
+    })
+    const honest = await sealGroupInfo({ group, identity, request })
+    // The honest reply opens: same GroupInfo, same ledger, signer == attester.
+    await expect(
+      openRecoveryGroupInfo({ group, sealed: honest, requestID, ephemeralPrivateKey }),
+    ).resolves.toMatchObject({ signer: identity.id })
+
+    const { hpke } = group.context.cipherSuite
+    const utf8 = new TextEncoder()
+    const aad = ledgerAAD(group.groupID, identity.id, requestID)
+    const infoAAD = concatBytes(
+      utf8.encode('kumiai/mls/recovery-aad/v1'),
+      aad.slice(utf8.encode('kumiai/mls/recovery-ledger-aad/v1').length),
+    )
+    const info = utf8.encode('kumiai/mls/recovery/v1')
+    const plaintext = await hpke.open(
+      await hpke.importPrivateKey(ephemeralPrivateKey),
+      honest.slice(1, 33),
+      honest.slice(33),
+      info,
+      infoAAD,
+    )
+    // [len][attestation][len][GroupInfo][ledger]: keep the GroupInfo and ledger, re-attest.
+    const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength)
+    const tokenLength = view.getUint32(0, false)
+    const groupInfoLength = view.getUint32(4 + tokenLength, false)
+    const groupInfo = plaintext.slice(8 + tokenLength, 8 + tokenLength + groupInfoLength)
+    const ledger = plaintext.slice(8 + tokenLength + groupInfoLength)
+
+    const other = randomIdentity()
+    const token = utf8.encode(
+      stringifyToken(
+        await other.signToken({
+          payload: {
+            type: RECOVERY_GROUPINFO_TYPE,
+            groupID: group.groupID,
+            requestID,
+            groupInfoDigest: encodeMultibase(sha256(groupInfo)),
+            ledgerDigest: encodeMultibase(sha256(ledger)),
+          },
+          embedLongForm: true,
+        }),
+      ),
+    )
+    const framed = new Uint8Array(8 + token.length + groupInfo.length + ledger.length)
+    const framedView = new DataView(framed.buffer)
+    framedView.setUint32(0, token.length, false)
+    framed.set(token, 4)
+    framedView.setUint32(4 + token.length, groupInfo.length, false)
+    framed.set(groupInfo, 8 + token.length)
+    framed.set(ledger, 8 + token.length + groupInfo.length)
+
+    const parsed = JSON.parse(
+      new TextDecoder().decode(Buffer.from(request.split('.')[1] ?? '', 'base64url')),
+    ) as { ephemeralKey: string }
+    const forged = await hpke.seal(
+      await hpke.importPublicKey(decodeMultibase(parsed.ephemeralKey)),
+      framed,
+      info,
+      infoAAD,
+    )
+    const reply = concatBytes(new Uint8Array([1]), forged.enc, forged.ct)
+    await expect(
+      openRecoveryGroupInfo({ group, sealed: reply, requestID, ephemeralPrivateKey }),
+    ).rejects.toMatchObject({
+      reason: 'unauthenticated',
+      message: 'responder attestation signer did not sign the GroupInfo',
+    })
+  } finally {
+    clock.mockRestore()
+  }
+})

@@ -10,17 +10,20 @@ import {
   verifyToken,
 } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { decode, mlsMessageDecoder, wireformats } from 'ts-mls'
+import {
+  decode,
+  encode,
+  type GroupInfo,
+  mlsMessageDecoder,
+  mlsMessageEncoder,
+  wireformats,
+} from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE, readGroupAnchorExtension } from './anchor.js'
-import {
-  exportGroupInfo,
-  type GroupHandle,
-  inspectGroupInfo,
-  readGroupInfoBinding,
-} from './group.js'
+import { exportGroupInfo, type GroupHandle, readGroupInfoBinding } from './group.js'
 import { assertHeadMatches, computeHead, decodeLedgerHead } from './head.js'
 import { ledgerEntryDigest } from './ledger.js'
+import { varLen } from './sender-data.js'
 
 const utf8 = new TextEncoder()
 
@@ -622,11 +625,52 @@ export type OpenSealedGroupInfoParams = {
 
 export type OpenSealedReplyParams = OpenSealedGroupInfoParams & { kind: SealedReplyKind }
 
+const GROUP_INFO_TBS_LABEL = utf8.encode('MLS 1.0 GroupInfoTBS')
+
+/**
+ * Decode a framed MLSMessage(GroupInfo), refusing any encoding but the canonical one.
+ * ts-mls accepts nonminimal lengths and ignores trailing bytes; requiring the
+ * re-encoding to equal the input makes the bytes the attestation digests the bytes
+ * the signature covers.
+ */
+function decodeCanonicalGroupInfo(bytes: Uint8Array): GroupInfo {
+  const message = decode(mlsMessageDecoder, bytes)
+  if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Invalid GroupInfo')
+  if (!bytesEqual(encode(mlsMessageEncoder, message), bytes))
+    throw new Error('GroupInfo is not canonically encoded')
+  return message.groupInfo
+}
+
+/**
+ * Whether `publicKey` signed this canonical framed GroupInfo (RFC 9420 §12.4.3).
+ * ts-mls exports no GroupInfoTBS encoder; the TBS is the frame minus its 4-byte
+ * MLSMessage header and trailing `signature<V>` field.
+ */
+async function isSignedBy(
+  groupInfo: Uint8Array,
+  signature: Uint8Array,
+  publicKey: Uint8Array,
+  group: GroupHandle,
+): Promise<boolean> {
+  const tail = varLen(signature)
+  if (groupInfo.length < 4 + tail.length) return false
+  const tbsEnd = groupInfo.length - tail.length
+  if (!bytesEqual(groupInfo.subarray(tbsEnd), tail)) return false
+  const content = concat([varLen(GROUP_INFO_TBS_LABEL), varLen(groupInfo.subarray(4, tbsEnd))])
+  try {
+    return await group.context.cipherSuite.signature.verify(publicKey, content, signature)
+  } catch {
+    return false
+  }
+}
+
 type AssertResponderIsMemberParams = {
   attestation: string
   group: GroupHandle
   requestID: string
   groupInfo: Uint8Array
+  /** The signature of `groupInfo`, from its canonical decoding. */
+  signature: Uint8Array
   /** The framed ledger of a lifecycle reply, bound by the attestation's `ledgerDigest`. */
   ledger?: Uint8Array
 }
@@ -645,7 +689,7 @@ type AssertResponderIsMemberParams = {
  * in it (including one removed AFTER that epoch) is accepted.
  */
 async function assertResponderIsMember(params: AssertResponderIsMemberParams): Promise<string> {
-  const { attestation, group, requestID, groupInfo, ledger } = params
+  const { attestation, group, requestID, groupInfo, signature, ledger } = params
   let verified: Awaited<ReturnType<typeof verifyToken<ResponderAttestation>>>
   try {
     verified = await verifyToken<ResponderAttestation>({
@@ -686,6 +730,14 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
     throw new SealedGroupInfoError({
       reason: 'unauthenticated',
       message: 'responder attestation does not bind this group, request, and GroupInfo',
+    })
+  }
+  // The attester must have signed the GroupInfo itself: otherwise the membership and
+  // eligibility checks judge one leaf while the join trusts another.
+  if (!(await isSignedBy(groupInfo, signature, verified.verifiedPublicKey, group))) {
+    throw new SealedGroupInfoError({
+      reason: 'unauthenticated',
+      message: 'responder attestation signer did not sign the GroupInfo',
     })
   }
   // Lifecycle authority is judged against the derived pending tree and joined registry.
@@ -781,14 +833,15 @@ export async function openRecoveryGroupInfo(
     })
   }
 
-  // Parse as a GroupInfo before anything trusts its fields.
+  // Parse as a canonical GroupInfo before anything trusts its fields.
+  let decoded: GroupInfo
   try {
-    inspectGroupInfo(groupInfo)
+    decoded = decodeCanonicalGroupInfo(groupInfo)
   } catch (cause) {
     // biome-ignore lint/style/useErrorCause: cause IS passed; the rule only reads argument 1, and these take (reason, message, options).
     throw new SealedGroupInfoError({
       reason: 'malformed',
-      message: 'sealed plaintext is not a framed MLSMessage(GroupInfo)',
+      message: 'sealed plaintext is not a canonical framed MLSMessage(GroupInfo)',
       cause,
     })
   }
@@ -799,6 +852,7 @@ export async function openRecoveryGroupInfo(
     group,
     requestID,
     groupInfo,
+    signature: decoded.signature,
     ledger,
   })
   assertGroupInfoBoundToGroup(groupInfo, group)
@@ -807,9 +861,7 @@ export async function openRecoveryGroupInfo(
   let tokens: Array<string>
   try {
     tokens = decodeLedgerTokens(ledger)
-    const message = decode(mlsMessageDecoder, groupInfo)
-    if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Invalid GroupInfo')
-    const extension = message.groupInfo.groupContext.extensions.find(
+    const extension = decoded.groupContext.extensions.find(
       (held) => held.extensionType === LEDGER_HEAD_EXTENSION_TYPE,
     )
     const head =
