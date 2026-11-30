@@ -1,4 +1,5 @@
-import { createIdentity } from '@kokuin/token'
+import { readFileSync } from 'node:fs'
+import { createIdentity, type OwnIdentity } from '@kokuin/token'
 import { type Credential, defaultCredentialTypes } from 'ts-mls'
 import { describe, expect, it } from 'vitest'
 
@@ -71,6 +72,11 @@ describe('parseMLSCredentialIdentity', () => {
 })
 
 describe('makeMLSCredential', () => {
+  it('reads identity capabilities without hidden-member type assertions', () => {
+    const source = readFileSync(new URL('../src/group-credential.ts', import.meta.url), 'utf8')
+    expect(source).not.toMatch(/\bas\s+(?:unknown|\{)/)
+  })
+
   it('emits JSON { id } for a did:key identity', async () => {
     const identity = await createIdentity({
       keys: [{ purpose: 'sig', alg: 'EdDSA' }],
@@ -100,16 +106,19 @@ describe('makeMLSCredential', () => {
     expect(parsed.longForm).toBe(identity.longForm)
   })
 
-  it('throws when a peer4 identity has no longForm', () => {
-    const fake = {
-      id: 'did:peer:4zABC',
-      publicKey: new Uint8Array(32),
-      privateKey: new Uint8Array(32),
-      signToken: async () => {
-        throw new Error('not used')
-      },
-    } as unknown as Parameters<typeof makeMLSCredential>[0]['identity']
-    expect(() => makeMLSCredential({ identity: fake })).toThrow(/longForm/i)
+  it('throws when a peer4 identity has no longForm', async () => {
+    const generated = await createIdentity({
+      keys: [{ purpose: 'sig', alg: 'EdDSA' }],
+      didMethod: 'peer:4',
+    })
+    const identity: OwnIdentity = {
+      id: generated.id,
+      publicKey: generated.publicKey,
+      privateKey: generated.privateKey,
+      signToken: (params) => generated.signToken(params),
+      agreeKey: (params) => generated.agreeKey(params),
+    }
+    expect(() => makeMLSCredential({ identity })).toThrow(/longForm/i)
   })
 })
 
