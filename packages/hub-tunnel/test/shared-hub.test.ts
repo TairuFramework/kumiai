@@ -1,0 +1,221 @@
+import type { StoredMessage } from '@kumiai/hub-protocol'
+import { expect, test, vi } from 'vitest'
+
+import { createSharedHub } from '../src/shared-hub.js'
+import type { MailboxHub } from '../src/transport.js'
+import { FakeHub } from './fixtures/fake-hub.js'
+
+function fixture(options: { inboxCapacity?: number } = {}) {
+  let source: ReadableStreamDefaultController<StoredMessage> | undefined
+  const ack = vi.fn()
+  const close = vi.fn(() => source?.close())
+  const upstream: MailboxHub = {
+    subscribe: vi.fn(),
+    publish: vi.fn(),
+    receive: vi.fn(() => {
+      const stream = new ReadableStream<StoredMessage>({
+        start: (controller) => {
+          source = controller
+        },
+      })
+      return { [Symbol.asyncIterator]: () => stream[Symbol.asyncIterator](), return: close, ack }
+    }),
+  }
+  const shared = createSharedHub({ hub: upstream, ...options })
+  let position = 0
+  const push = (topicID = 'topic:control') => {
+    const message = {
+      sequenceID: String(++position).padStart(12, '0'),
+      senderDID: 'did:key:sender',
+      topicID,
+      payload: new Uint8Array([position]),
+    }
+    source?.enqueue(message)
+    return message
+  }
+  return { ...shared, upstream, ack, close, push, fail: (error: Error) => source?.error(error) }
+}
+
+test('one receive per DID fans out by topic and waits for all matching acknowledgements', async () => {
+  const f = fixture()
+  const all = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const control = f.hub.receive({ subscriberDID: 'did:key:member', topicID: 'topic:control' })
+  const tunnel = f.hub.receive({ subscriberDID: 'did:key:member', topicID: 'topic:tunnel' })
+  try {
+    const allIterator = all[Symbol.asyncIterator]()
+    const controlIterator = control[Symbol.asyncIterator]()
+    const tunnelIterator = tunnel[Symbol.asyncIterator]()
+    expect(f.upstream.receive).toHaveBeenCalledTimes(1)
+    expect(f.upstream.receive).toHaveBeenCalledWith({ subscriberDID: 'did:key:member' })
+    const message = f.push()
+    expect((await allIterator.next()).value).toEqual(message)
+    expect((await controlIterator.next()).value).toEqual(message)
+    await all.ack?.(message.sequenceID)
+    await all.ack?.(message.sequenceID)
+    await tunnel.ack?.(message.sequenceID)
+    expect(f.ack).not.toHaveBeenCalled()
+    await control.ack?.(message.sequenceID)
+    expect(f.ack).toHaveBeenCalledExactlyOnceWith(message.sequenceID)
+    const directed = f.push('topic:tunnel')
+    expect((await tunnelIterator.next()).value).toEqual(directed)
+    expect((await allIterator.next()).value).toEqual(directed)
+  } finally {
+    f.dispose()
+  }
+})
+
+test('closing an unread holder never acknowledges its claim or ends another consumer', async () => {
+  const f = fixture()
+  const first = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const second = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const iterator = second[Symbol.asyncIterator]()
+  try {
+    const message = f.push()
+    await iterator.next()
+    first.return?.()
+    await second.ack?.(message.sequenceID)
+    expect(f.ack).not.toHaveBeenCalled()
+    expect(f.close).not.toHaveBeenCalled()
+    const next = f.push()
+    expect((await iterator.next()).value).toEqual(next)
+    await second.ack?.(next.sequenceID)
+    expect(f.ack).toHaveBeenCalledExactlyOnceWith(next.sequenceID)
+  } finally {
+    f.dispose()
+  }
+})
+
+test('return settles a parked read and the last consumer releases the wire lane', async () => {
+  const f = fixture()
+  const first = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const iterator = first[Symbol.asyncIterator]()
+  const read = iterator.next()
+  await iterator.return?.()
+  expect(await read).toMatchObject({ done: true })
+  expect(f.close).toHaveBeenCalledTimes(1)
+  const second = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const secondRead = second[Symbol.asyncIterator]().next()
+  f.dispose()
+  expect(await secondRead).toMatchObject({ done: true })
+  expect(f.close).toHaveBeenCalledTimes(2)
+  expect(() => f.hub.receive({ subscriberDID: 'did:key:member' })).toThrow('disposed')
+})
+
+test('a wire failure reaches every consumer', async () => {
+  const f = fixture()
+  const first = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const second = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const error = new Error('wire failed')
+  const reads = [first, second].map((sub) =>
+    expect(sub[Symbol.asyncIterator]().next()).rejects.toBe(error),
+  )
+  f.fail(error)
+  await Promise.all(reads)
+  f.dispose()
+})
+
+test('an overflowing consumer fails without acknowledging lost frames or stopping its neighbour', async () => {
+  const f = fixture({ inboxCapacity: 1 })
+  const slow = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const fast = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const iterator = fast[Symbol.asyncIterator]()
+  try {
+    const first = f.push()
+    await iterator.next()
+    await fast.ack?.(first.sequenceID)
+    const second = f.push()
+    expect((await iterator.next()).value).toEqual(second)
+    await expect(slow[Symbol.asyncIterator]().next()).rejects.toThrow('capacity')
+    await fast.ack?.(second.sequenceID)
+    expect(f.ack).not.toHaveBeenCalled()
+    const third = f.push()
+    expect((await iterator.next()).value).toEqual(third)
+    await fast.ack?.(third.sequenceID)
+    expect(f.ack).toHaveBeenCalledExactlyOnceWith(third.sequenceID)
+  } finally {
+    f.dispose()
+  }
+})
+
+test('different DIDs keep separate lanes and class methods retain their receiver', async () => {
+  const upstream = new FakeHub()
+  const shared = createSharedHub({ hub: upstream })
+  try {
+    await shared.hub.subscribe({ subscriberDID: 'did:key:alice', topicID: 'topic:one' })
+    await shared.hub.subscribe({ subscriberDID: 'did:key:bob', topicID: 'topic:one' })
+    const alice = shared.hub.receive({ subscriberDID: 'did:key:alice' })
+    const bob = shared.hub.receive({ subscriberDID: 'did:key:bob' })
+    const position = await shared.hub.publish({
+      senderDID: 'did:key:alice',
+      topicID: 'topic:one',
+      payload: new Uint8Array([1]),
+    })
+    expect((await bob[Symbol.asyncIterator]().next()).value?.sequenceID).toBe(position.sequenceID)
+    expect(upstream.subscriberCount('did:key:alice')).toBe(1)
+    expect(shared.hub.events).toBe(upstream.events)
+    alice.return?.()
+    expect(upstream.subscriberCount('did:key:alice')).toBe(0)
+    expect(upstream.subscriberCount('did:key:bob')).toBe(1)
+  } finally {
+    shared.dispose()
+  }
+})
+
+test('a peer view never claims unrelated tunnel traffic and remains live after a burst', async () => {
+  const f = fixture({ inboxCapacity: 2 })
+  const peerHub = f.createView()
+  const peer = peerHub.receive({ subscriberDID: 'did:key:member' })
+  await peerHub.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control' })
+  const tunnel = f.hub.receive({ subscriberDID: 'did:key:member', topicID: 'topic:tunnel' })
+  const iterator = tunnel[Symbol.asyncIterator]()
+  try {
+    for (let index = 0; index < 3; index++) {
+      const message = f.push('topic:tunnel')
+      expect((await iterator.next()).value).toEqual(message)
+      await tunnel.ack?.(message.sequenceID)
+    }
+    expect(f.ack).toHaveBeenCalledTimes(3)
+    const control = f.push()
+    expect((await peer[Symbol.asyncIterator]().next()).value).toEqual(control)
+  } finally {
+    f.dispose()
+  }
+})
+
+test('a normal wire ending drains queued frames before ending the consumer', async () => {
+  const f = fixture()
+  const subscription = f.hub.receive({ subscriberDID: 'did:key:member' })
+  const message = f.push()
+  f.close()
+  // Let the source's queued frame and terminal next settle before the consumer reads.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const iterator = subscription[Symbol.asyncIterator]()
+  try {
+    expect((await iterator.next()).value).toEqual(message)
+    await subscription.ack?.(message.sequenceID)
+    expect(f.ack).toHaveBeenCalledExactlyOnceWith(message.sequenceID)
+    expect(await iterator.next()).toMatchObject({ done: true })
+  } finally {
+    f.dispose()
+  }
+})
+
+test('a peer view replays durable backlog that arrives before it subscribes', async () => {
+  const f = fixture()
+  const view = f.createView()
+  const subscription = view.receive({ subscriberDID: 'did:key:member' })
+  const first = f.push()
+  const second = f.push()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  try {
+    await view.subscribe({ subscriberDID: 'did:key:member', topicID: 'topic:control' })
+    const iterator = subscription[Symbol.asyncIterator]()
+    expect((await iterator.next()).value).toEqual(first)
+    expect((await iterator.next()).value).toEqual(second)
+    await subscription.ack?.(first.sequenceID)
+    await subscription.ack?.(second.sequenceID)
+    expect(f.ack.mock.calls).toEqual([[first.sequenceID], [second.sequenceID]])
+  } finally {
+    f.dispose()
+  }
+})

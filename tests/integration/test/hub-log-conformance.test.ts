@@ -5,6 +5,7 @@ import { randomIdentity } from '@kokuin/token'
 import { HubClient } from '@kumiai/hub-client'
 import { type HubProtocol, hubErrorFromCode, type StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
+import { createSharedHub } from '@kumiai/hub-tunnel'
 import { fromB64, fromUTF, toB64U } from '@sozai/codec'
 import { afterEach } from 'vitest'
 
@@ -94,46 +95,50 @@ function createWireLogHub(options: { maxRetention: number; maxDepth: number }): 
     await hub.server.dispose()
     await Promise.all(transports.map((connection) => connection.dispose()))
   })
-  return {
-    subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
-      await request(client(did).subscribe({ topicID: topic(label), ...subscription }))
-    },
-    unsubscribe: async ({ subscriberDID: did, topicID: label }) => {
-      await request(client(did).unsubscribe({ topicID: topic(label) }))
-    },
-    publish: (params) =>
-      request(client(params.senderDID).publish({ ...params, topicID: topic(params.topicID) })),
-    fetchTopic: async (params) => {
-      const result = await request(
-        client(params.subscriberDID).fetchTopic({ ...params, topicID: topic(params.topicID) }),
-      )
-      return { ...result, messages: result.messages.map(message) }
-    },
-    receive: ({ subscriberDID: did }) => {
-      let stopped = false
-      let channel: ReturnType<HubClient['receive']> | undefined
-      return {
-        async *[Symbol.asyncIterator]() {
-          channel = client(did).receive()
-          void Promise.resolve(channel).catch(() => {})
-          const reader = channel.readable.getReader()
-          try {
-            while (!stopped) {
-              const next = await reader.read()
-              if (next.done || next.value == null) return
-              yield message(next.value)
+  const shared = createSharedHub({
+    hub: {
+      subscribe: async ({ subscriberDID: did, topicID: label, ...subscription }) => {
+        await request(client(did).subscribe({ topicID: topic(label), ...subscription }))
+      },
+      unsubscribe: async ({ subscriberDID: did, topicID: label }) => {
+        await request(client(did).unsubscribe({ topicID: topic(label) }))
+      },
+      publish: (params) =>
+        request(client(params.senderDID).publish({ ...params, topicID: topic(params.topicID) })),
+      fetchTopic: async (params) => {
+        const result = await request(
+          client(params.subscriberDID).fetchTopic({ ...params, topicID: topic(params.topicID) }),
+        )
+        return { ...result, messages: result.messages.map(message) }
+      },
+      receive: ({ subscriberDID: did }) => {
+        let stopped = false
+        let channel: ReturnType<HubClient['receive']> | undefined
+        return {
+          async *[Symbol.asyncIterator]() {
+            channel = client(did).receive()
+            void Promise.resolve(channel).catch(() => {})
+            const reader = channel.readable.getReader()
+            try {
+              while (!stopped) {
+                const next = await reader.read()
+                if (next.done || next.value == null) return
+                yield message(next.value)
+              }
+            } finally {
+              reader.releaseLock()
             }
-          } finally {
-            reader.releaseLock()
-          }
-        },
-        return: () => {
-          stopped = true
-          channel?.close()
-        },
-      }
+          },
+          return: () => {
+            stopped = true
+            channel?.close()
+          },
+        }
+      },
     },
-  }
+  })
+  wireDisposals.push(async () => shared.dispose())
+  return shared.hub
 }
 
 testLogHubConformance({

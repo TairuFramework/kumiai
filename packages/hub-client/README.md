@@ -75,3 +75,11 @@ the subscriber DID is the authenticated identity, never a wire field, so naming 
 read their topics. Draining terminates on the `head` / `oldest` pair the result already carries —
 there is no `hasMore`. A frame pushed on `receive` carries `logPosition` for the topic's log
 alongside the delivery-queue `sequenceID`; advance a log cursor with the former and never the latter.
+
+## Sharing receive with peers and tunnels
+
+A host running a group peer and external directed tunnels shares one receive lane per DID.
+Adapt this client's channel to a `LogHub` or `MailboxHub`, then wrap that adapter once with
+[`createSharedHub` from `@kumiai/hub-tunnel`](../hub-tunnel/README.md#sharing-a-host-receive-lane).
+Give each peer a separate `shared.createView()` and external tunnels `shared.hub`.
+The wrapper handles local fan-out, topic filtering, acknowledgement ownership and consumer teardown.
