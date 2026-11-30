@@ -8,6 +8,8 @@ import { rateLimitPlugin } from '@teikyo/rate-limit'
 import { type HubPluginParams, hubPlugin, KUMIAI_HUB, type KumiaiHub } from './plugin.js'
 
 export type CreateHubServerParams = HubPluginParams & {
+  /** HTTP server constructor used by this composition. */
+  serverFactory?: typeof createServer
   db: HozonDBInput
   tablePrefix?: string
   /** Extra plugins composed after the hub plugin. */
@@ -18,8 +20,9 @@ export type CreateHubServerParams = HubPluginParams & {
 
 export async function createHubServer(
   params: CreateHubServerParams,
-): Promise<HTTPServer & { hub: KumiaiHub }> {
+): Promise<{ server: HTTPServer; hub: KumiaiHub }> {
   const {
+    serverFactory = createServer,
     db,
     tablePrefix,
     plugins: extraPlugins = [],
@@ -68,7 +71,7 @@ export async function createHubServer(
     }),
   )
   plugins.push(...extraPlugins)
-  const server = await createServer({
+  const server = await serverFactory({
     port,
     hostname,
     trustProxy,
@@ -82,5 +85,5 @@ export async function createHubServer(
     plugins,
   })
   if (value == null) throw new Error('Hub plugin did not initialise')
-  return Object.assign(server, { hub: value })
+  return { server, hub: value }
 }

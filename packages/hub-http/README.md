@@ -2,6 +2,12 @@
 
 Production HTTP hosting for Kumiai hubs, using the Teikyo database, access and rate-limit plugins.
 
+`createHubServer` returns `{ server, hub }`. Use `server` for HTTP requests, listening and disposal,
+and `hub` for the registry and optional access handles.
+`serverFactory` defaults to Sozai’s `createServer`; `hubFactory` defaults to Kumiai’s `createHub`
+and is also accepted by `hubPlugin`. Supply these public factory dependencies when composing
+custom construction or lifecycle behaviour.
+
 ```ts
 import { Client } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
@@ -11,7 +17,7 @@ import { createHubServer } from '@kumiai/hub-http'
 
 const identity = randomIdentity()
 const caller = randomIdentity()
-const server = await createHubServer({
+const { server, hub } = await createHubServer({
   identity,
   db: './hub.sqlite',
   port: 3000,
@@ -19,7 +25,7 @@ const server = await createHubServer({
   access: { grants: true, revocation: true },
 })
 
-const grants = server.hub.grants
+const grants = hub.grants
 if (grants == null) throw new Error('Grant plugin is required')
 await grants.store.grant({
   subject: caller.id,
@@ -39,8 +45,8 @@ await transport.dispose()
 ```
 
 The example trusts forwarded client addresses only from the listed proxy range.
-`server.hub.grants.store` grants clients access and removes it with `revoke({ subject, pattern? })`.
-`server.hub.revocation.backend` accepts issuer-signed records from Kokuin's `createRevocationRecord`.
+`hub.grants.store` grants clients access and removes it with `revoke({ subject, pattern? })`.
+`hub.revocation.backend` accepts issuer-signed records from Kokuin's `createRevocationRecord`.
 These handles are available when their corresponding access plugins are enabled.
 Revocation checks require a capability `jti` by default and look up its issuer's record at verification.
 

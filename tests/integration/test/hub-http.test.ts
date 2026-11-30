@@ -72,7 +72,7 @@ function backends(): Array<Backend> {
 }
 
 type RunningServer = {
-  server: Awaited<ReturnType<typeof createHubServer>>
+  server: Awaited<ReturnType<typeof createHubServer>>['server']
 }
 
 type ConnectedClient = {
@@ -113,7 +113,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
   })
 
   async function start(db: HozonDB, identity = randomIdentity()) {
-    const server = await createHubServer({
+    const { server } = await createHubServer({
       db,
       identity,
       port: 0,
@@ -193,7 +193,7 @@ describe.each(availableBackends)('hub HTTP deployment ($name)', (backend) => {
 })
 
 describe.skipIf(postgresBackend == null)('hub HTTP deployment (postgres)', () => {
-  const running: Array<Awaited<ReturnType<typeof createHubServer>>> = []
+  const running: Array<Awaited<ReturnType<typeof createHubServer>>['server']> = []
   const clients: Array<ConnectedClient> = []
 
   afterEach(async () => {
@@ -211,7 +211,7 @@ describe.skipIf(postgresBackend == null)('hub HTTP deployment (postgres)', () =>
     const open = await backend.createReopenable()
     const dbA = open()
     const identity = randomIdentity()
-    const serverA = await createHubServer({
+    const { server: serverA } = await createHubServer({
       db: dbA,
       identity,
       port: 0,
@@ -221,7 +221,7 @@ describe.skipIf(postgresBackend == null)('hub HTTP deployment (postgres)', () =>
     running.push(serverA)
     await serverA.listen()
     const dbB = open()
-    const serverB = await createHubServer({
+    const { server: serverB } = await createHubServer({
       db: dbB,
       identity,
       port: 0,
