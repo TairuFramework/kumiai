@@ -17,7 +17,7 @@ export async function pacedRequest<T>(
   tokens = 1,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
-    await pacer.acquire(tokens)
+    await pacer.acquire(tokens, signal)
     try {
       return await request()
     } catch (error) {

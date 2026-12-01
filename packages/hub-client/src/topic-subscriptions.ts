@@ -128,8 +128,7 @@ export class TopicSubscriptions {
 
   remove(topicID: string): Promise<void> {
     return this.#topicOperations.run(topicID, async () => {
-      await this.#pacer.acquire(1)
-      if (this.#isDisposed()) return
+      if (!(await this.#acquire()) || this.#isDisposed()) return
       if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) return
       const removal = this.#pendingRemovals.get(topicID)
       if (removal == null) return
@@ -143,7 +142,7 @@ export class TopicSubscriptions {
           const { generation } = await client.request('hub/v1/subscribe', { param: { topicID } })
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
-          await this.#pacer.acquire(1)
+          if (!(await this.#acquire())) return
           // The refresh fence remains valid even if pacing spans a connection change.
           client = this.#topicClient()
         }
@@ -201,6 +200,17 @@ export class TopicSubscriptions {
     if (!this.#activeTopics.has(topicID)) {
       this.#activeTopics.set(topicID, 0)
     }
+  }
+
+  /** False when disposed while queued: a release cut short by dispose has not failed. */
+  #acquire(): Promise<boolean> {
+    return this.#pacer.acquire(1, this.#signal).then(
+      () => true,
+      (error: unknown) => {
+        if (this.#signal.aborted) return false
+        throw error
+      },
+    )
   }
 
   #topicClient(): Client<HubProtocol> {

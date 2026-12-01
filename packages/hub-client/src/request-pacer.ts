@@ -1,5 +1,5 @@
 import { HUB_ERROR_CODES, RateLimitedError } from '@kumiai/hub-protocol'
-import { sleep } from '@sozai/async'
+import { createTokenBucket, type TokenBucket } from '@sozai/async'
 import type { Now } from '@sozai/runtime'
 
 /**
@@ -21,43 +21,21 @@ export type RequestPacerParams = {
   sleep?: (ms: number) => Promise<void>
 }
 
-export type RequestPacer = {
-  /**
-   * Resolves once a request costing `tokens` (default 1) may be sent; callers are served in order,
-   * so a request costing nothing still waits for every earlier one.
-   */
-  acquire(tokens?: number): Promise<void>
-}
+/**
+ * `acquire(tokens?, signal?)` resolves once a request costing `tokens` (default 1) may be sent;
+ * callers are served in order, so a request costing nothing still waits for every earlier one.
+ * An aborted acquire rejects with `signal.reason` and takes no token.
+ */
+export type RequestPacer = TokenBucket
 
 /** A token bucket: `burst` requests at once, then `rate` per second. */
 export function createRequestPacer(params: RequestPacerParams): RequestPacer {
-  const { rate, burst } = params
-  const monotonicNow = params.monotonicNow
-  const wait = params.sleep ?? sleep
-  let tokens = burst
-  let refilledAt = monotonicNow()
-  let queue: Promise<void> = Promise.resolve()
-
-  function refill(): void {
-    const at = monotonicNow()
-    tokens = Math.min(burst, tokens + ((at - refilledAt) * rate) / 1_000)
-    refilledAt = at
-  }
-
-  return {
-    acquire(cost = 1): Promise<void> {
-      const turn = queue.then(async () => {
-        refill()
-        while (tokens < cost) {
-          await wait(Math.ceil(((cost - tokens) * 1_000) / rate))
-          refill()
-        }
-        tokens -= cost
-      })
-      queue = turn.catch(() => {})
-      return turn
-    },
-  }
+  return createTokenBucket({
+    rate: params.rate,
+    burst: params.burst,
+    now: params.monotonicNow,
+    sleep: params.sleep,
+  })
 }
 
 /** What hubs answered a spent rate limit with before `HUB_RATE_LIMITED`, among other refusals. */

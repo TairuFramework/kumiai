@@ -2088,4 +2088,47 @@ describe('createHubLike — request pacing', () => {
     ])
     await adapter.dispose()
   }, 10000)
+
+  // The pacer's sleep never ends here, so only the adapter's signal can settle what is queued.
+  test('dispose settles requests still waiting for a token, logging none as failed', async () => {
+    const pacer = createRequestPacer({
+      rate: 1,
+      burst: 1,
+      monotonicNow: () => 0,
+      sleep: () => new Promise<void>(() => {}),
+    })
+    const warnings: Array<string> = []
+    const fake = createFakeClient()
+    const adapter = createHubLike({
+      runtime: createClockRuntime(),
+      createClient: () => fake.client,
+      localDID: 'did:test:device',
+      pacer,
+      logger: {
+        warn: (message: string) => {
+          warnings.push(message)
+        },
+        debug: () => {},
+      } as unknown as CreateHubLikeParams['logger'],
+    })
+    collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
+    await adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-queued' })
+
+    const published = adapter.publish({
+      senderDID: 'did:test:device',
+      topicID: 'topic-queued',
+      payload: new Uint8Array([1]),
+    })
+    const unsubscribed = req(adapter.unsubscribe)({
+      subscriberDID: 'did:test:device',
+      topicID: 'topic-queued',
+    })
+    await delay(20)
+    await adapter.dispose()
+
+    await expect(published).rejects.toBeDefined()
+    await unsubscribed
+    expect(fake.requests.map((r) => r.procedure)).toEqual(['hub/v1/subscribe'])
+    expect(warnings).toEqual([])
+  }, 10000)
 })
