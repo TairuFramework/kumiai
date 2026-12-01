@@ -24,6 +24,14 @@ export {
   createHTTPHubClient,
 } from './http-client.js'
 export {
+  type CreateHubLikeParams,
+  createHubLike,
+  type DeviceHub,
+  type DeviceHubReceiveOptions,
+  type DeviceHubReceiveParams,
+  type ReconnectingDeviceHub,
+} from './hub-like.js'
+export {
   createRequestPacer,
   HUB_REQUEST_PACE,
   type RequestPacer,
