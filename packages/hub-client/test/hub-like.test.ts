@@ -13,7 +13,7 @@ import {
 import { DEFAULT_RATE_LIMITS } from '@kumiai/hub-server'
 import type { MailboxHubEvent } from '@kumiai/hub-tunnel'
 import { toB64 } from '@sozai/codec'
-import { createRuntime as createClockRuntime } from '@sozai/runtime'
+import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { type CreateHubLikeParams, createHubLike } from '../src/hub-like.js'
@@ -233,7 +233,7 @@ describe('createHubLike — round-trip against a real relay', () => {
 
     // Alice's next publish fails at the network, as when the hub is briefly unreachable.
     let failPublish = false
-    const aliceFetch: typeof fetch = async (input, init) => {
+    const aliceFetch: Fetch = async (input, init) => {
       if (failPublish && typeof init?.body === 'string') {
         const message = JSON.parse(init.body) as { payload?: { prc?: string } }
         if (message.payload?.prc === 'hub/v1/publish') {

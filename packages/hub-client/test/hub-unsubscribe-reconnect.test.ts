@@ -13,7 +13,7 @@ import {
 } from '@kumiai/hub-protocol'
 import { getHubStore } from '@kumiai/hub-store'
 import { getLogger } from '@sozai/log'
-import { createRuntime as createClockRuntime } from '@sozai/runtime'
+import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createHubLike } from '../src/hub-like.js'
@@ -43,7 +43,7 @@ async function setup(backoffBaseMs = 5) {
   let dials = 0
   let pacing = 0
   let unsubscribeGate: ReturnType<typeof gate> | undefined
-  const transportFetch: typeof fetch = async (input, init) => {
+  const transportFetch: Fetch = async (input, init) => {
     if (typeof init?.body === 'string') {
       const message = JSON.parse(init.body) as {
         payload?: { prc?: string; prm?: { topicID?: string } }
@@ -123,7 +123,7 @@ async function setup(backoffBaseMs = 5) {
       responseGates.set(id, held)
       return held
     },
-    createClient: (transportFetch: typeof fetch = fetch, clientIdentity = identity) =>
+    createClient: (transportFetch: Fetch = fetch, clientIdentity = identity) =>
       new Client<HubProtocol>({
         transport: new ClientTransport<HubProtocol>({ url: relay.url, fetch: transportFetch }),
         identity: clientIdentity,

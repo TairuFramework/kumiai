@@ -1,5 +1,6 @@
 import { Client } from '@enkaku/client'
 import { randomIdentity } from '@kokuin/token'
+import type { Fetch } from '@sozai/runtime'
 import { describe, expect, test, vi } from 'vitest'
 
 import { createHTTPHubClient } from '../src/http-client.js'
@@ -26,7 +27,7 @@ function resultResponse(rid: string, val: unknown): Response {
   })
 }
 
-type FetchMock = ReturnType<typeof vi.fn> & typeof globalThis.fetch
+type FetchMock = ReturnType<typeof vi.fn> & Fetch
 
 function createResultFetch(): FetchMock {
   const fn = vi.fn(async (_url: unknown, init?: RequestInit) => {

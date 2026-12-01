@@ -1,14 +1,15 @@
+import type { Fetch } from '@sozai/runtime'
 import { describe, expect, test } from 'vitest'
 
 import { fetchHubInfo } from '../src/hub-info.js'
 
 /** A fetch that answers from `reply`, or hangs until its signal aborts when `reply` is null. */
 function routedFetch(reply: (url: string) => Response | null): {
-  fetch: typeof globalThis.fetch
+  fetch: Fetch
   reads: Array<string>
 } {
   const reads: Array<string> = []
-  const fetch: typeof globalThis.fetch = (input, init) => {
+  const fetch: Fetch = (input, init) => {
     const request = new Request(input, init)
     reads.push(request.url)
     const response = reply(request.url)

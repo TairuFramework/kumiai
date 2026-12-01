@@ -2,6 +2,7 @@ import { Client } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import type { Identity } from '@kokuin/token'
 import type { HubProtocol } from '@kumiai/hub-protocol'
+import type { Fetch } from '@sozai/runtime'
 
 export type CreateHubClientOptions = {
   /**
@@ -18,7 +19,7 @@ export type CreateHubClient = (
 
 export type CreateHTTPHubClientParams = {
   identity: Identity
-  fetch?: typeof globalThis.fetch
+  fetch?: Fetch
   /** Fallback audience for every client built here. Per-call `serverID` wins. */
   serverID?: string
 }

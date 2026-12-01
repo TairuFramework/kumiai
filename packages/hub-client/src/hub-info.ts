@@ -1,3 +1,5 @@
+import type { Fetch } from '@sozai/runtime'
+
 /**
  * What a hub advertises at `GET /info`: the DID its tokens must name, and where its protocols are
  * mounted. A device serves the same shape for its peer surface.
@@ -19,7 +21,7 @@ function isHubInfo(value: unknown): value is HubInfo {
 
 export type FetchHubInfoParams = {
   hubURL: string
-  fetch: typeof globalThis.fetch
+  fetch: Fetch
   timeoutMs?: number
   /** Caller's own signal, e.g. a connection being disposed mid-discovery. */
   signal?: AbortSignal
