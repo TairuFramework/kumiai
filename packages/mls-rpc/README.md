@@ -31,6 +31,28 @@ depend on both.
 - `deriveEntryKey`, `sealEntries`, `openEntries`, `ENTRY_SEAL_LABEL` — the ledger-entry seal.
 - `createRecoveryPending`, `deriveRecoverySecret`, `RECOVERY_LABEL` — recovery request keys and the
   default recovery secret.
+- `MLSEncryptor({ registry, groupID, peerDID, role })` — the `@kumiai/hub-tunnel` `Encryptor` for
+  one peer of a group, over an `MLSEncryptorRegistry` (see below).
+
+## `MLSEncryptor`
+
+The registry runs each `withSenderHandle` and `withReceiveHandle` callback under the group's mutex,
+shared by every encryptor of the group. Concurrent `decrypt` calls open in batches of up to 64 in
+one `withReceiveHandle` call, which reports how many frames advanced the ratchet.
+
+A `decrypt` rejects with:
+- `DuplicateFrameError` for a frame any encryptor of the same registry and group already opened. The
+  ratchet is not touched. The memory spans the last 1024 opened frames.
+- `ExpiredFrameError` for a frame whose key is no longer retained, with the ts-mls error as `cause`.
+- a plain `Error` when the MLS sender is not `peerDID`, when `peerDID` has left the group, or for a
+  past-epoch or nameless frame that is not a reply to an outstanding dialer request.
+
+Every failure except a duplicate goes to the optional `reportDecryptFailure`.
+
+`watchPeerRemoval(dispose)` calls `dispose` once, and forgets every outstanding request, when the
+peer may have left. That is an `onEpochChanged` epoch that is not the next one or does not name the
+peer, or a frame opened at a tree without it. Wrap the hub with `trackPublish(hub)`: a failed publish
+retires the request it carried, so a late reply to it is refused.
 
 ## Share one access instance
 

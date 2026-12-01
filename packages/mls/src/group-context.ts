@@ -57,6 +57,19 @@ export const KUMIAI_KEY_RETENTION_CONFIG: Readonly<KeyRetentionConfig> = Object.
   maximumForwardRatchetSteps: 512,
 })
 
+/**
+ * Whether a decrypt failed because the frame's generation fell out of the retained keys, or
+ * the frame already opened once: no later state opens it either. ts-mls raises a bare
+ * `ValidationError` with no code, so this matches the message.
+ */
+export function isGenerationExpired(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'ValidationError' &&
+    error.message === 'Desired gen in the past'
+  )
+}
+
 /** A context's client config, with kumiai's key retention when none is given. */
 export function kumiaiClientConfig(): ClientConfig {
   return {
