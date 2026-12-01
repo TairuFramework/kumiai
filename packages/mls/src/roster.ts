@@ -2,6 +2,8 @@ import { normalizeDID } from '@kokuin/token'
 
 import type { GroupAnchor } from './anchor.js'
 import { type FoldDrop, type FoldInput, foldLedger, type LedgerReducer } from './fold.js'
+import type { LedgerLogEntry } from './group-handle.js'
+import type { VerifiedLedgerEntry } from './ledger.js'
 
 /** The permission a DID holds in the group: full control, or membership only. */
 export type GroupPermission = 'admin' | 'member'
@@ -93,4 +95,73 @@ export function foldRoster({ entries, anchor, groupID, onDrop }: FoldRosterParam
     apply: roleReducer.apply,
   }
   return foldLedger({ entries, anchor, reducer: scoped, onDrop })
+}
+
+/**
+ * A fold input paired with its slot in the group's control ledger. The slot, not the
+ * entry, orders: a repeated token (a demotion back to a held role) shares its
+ * `entryID` with the earlier one.
+ */
+export type PositionedFoldInput<TValue> = FoldInput<TValue> & {
+  /** Index in the handle's ledger, in enactment order. */
+  position: number
+}
+
+/** Folded admin set: the normalized DIDs holding the admin role. */
+export type AdminRosterState = { admins: Set<string> }
+
+export type FoldAdminRosterParams = {
+  entries: Array<PositionedFoldInput<RoleValue>>
+  anchor: GroupAnchor
+  groupID: string
+  /** Fold only entries at or before this ledger position. */
+  throughPosition?: number
+}
+
+/**
+ * Fold role entries into the admin set, optionally as it stood at `throughPosition`.
+ * A position is assigned by the commit chain, not asserted by the signer, so it
+ * cannot be backdated.
+ */
+export function foldAdminRoster({
+  entries,
+  anchor,
+  groupID,
+  throughPosition,
+}: FoldAdminRosterParams): AdminRosterState {
+  const scoped =
+    throughPosition == null
+      ? entries
+      : entries.filter(({ position }) => position <= throughPosition)
+  const roster = foldRoster({ entries: scoped, anchor, groupID })
+  const admins = new Set<string>()
+  for (const [did, permission] of roster.roles) {
+    if (permission === 'admin') {
+      admins.add(did)
+    }
+  }
+  return { admins }
+}
+
+/**
+ * Select the role entries of a handle's ledger as positioned fold inputs. The
+ * position indexes the WHOLE ledger, so a role entry's slot compares with any
+ * other entry's.
+ */
+export function selectRoleEntries(
+  ledger: ReadonlyArray<LedgerLogEntry>,
+): Array<PositionedFoldInput<RoleValue>> {
+  const entries: Array<PositionedFoldInput<RoleValue>> = []
+  for (const [position, held] of ledger.entries()) {
+    if (held.verified.entry.type !== ROLE_ENTRY_TYPE) {
+      continue
+    }
+    entries.push({
+      // The log is typed over an unknown value; the entry type says it is a role.
+      verified: held.verified as VerifiedLedgerEntry<RoleValue>,
+      entryID: held.entryID,
+      position,
+    })
+  }
+  return entries
 }

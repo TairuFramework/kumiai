@@ -380,15 +380,19 @@ export {
   registrySeed,
   revocationOf,
 } from './registry.js'
-export type { FoldRosterParams } from './roster.js'
+export type { FoldAdminRosterParams, FoldRosterParams } from './roster.js'
 export {
+  type AdminRosterState,
   adminCount,
+  foldAdminRoster,
   foldRoster,
   type GroupPermission,
+  type PositionedFoldInput,
   ROLE_ENTRY_TYPE,
   type RoleValue,
   type RosterState,
   roleReducer,
+  selectRoleEntries,
 } from './roster.js'
 export type { MergeReceiveSecretTreeParams } from './secret-tree.js'
 export { mergeReceiveSecretTree } from './secret-tree.js'
