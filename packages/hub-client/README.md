@@ -25,6 +25,8 @@ procedure is a method with named parameters instead of a `request` call and a pa
   `BufferedPeerHubView`, `BufferedPeerHubViewParams`, `BufferedPeerHubViewError`,
   `BufferedEpochInspection` — views over a device hub that surface one peer's frames; the buffered
   view holds future-epoch frames until the `epochs` port reports that epoch, or they expire.
+  `publishWithin` (and the sender-scoped view's `publishTimeoutMs`) rejects with
+  `TimeoutInterruption` from `@sozai/async` when no hub accepts the send in time.
 - `fetchHubInfo`, `FetchHubInfoParams`, `HubInfo` — reads a hub's `GET /info` (`did`, `protocols`)
   against the URL's origin, with an injected `fetch`, `timeoutMs` (default 5000) and `signal`.
 

@@ -6,6 +6,7 @@ import { createIdentity, normalizeDID, type OwnIdentity, randomIdentity } from '
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
 import type { HubReceiveSubscription, MailboxHub } from '@kumiai/hub-tunnel'
+import { TimeoutInterruption } from '@sozai/async'
 import { createRuntime as createClockRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -272,14 +273,17 @@ describe('createSenderScopedHubView', () => {
     await iterator.return?.()
   })
 
-  test('publishWithin rejects after timeoutMs and clears its timer', async () => {
+  test('publishWithin rejects with TimeoutInterruption after timeoutMs and clears its timer', async () => {
     vi.useFakeTimers()
     const peerDID = 'did:key:peer'
 
     const pending = publishWithin(new Promise<never>(() => {}), 50, peerDID)
-    const settled = expect(pending).rejects.toThrow(
-      `hub tunnel publish to ${peerDID} did not reach a hub within 50ms`,
-    )
+    const settled = Promise.all([
+      expect(pending).rejects.toBeInstanceOf(TimeoutInterruption),
+      expect(pending).rejects.toThrow(
+        `hub tunnel publish to ${peerDID} did not reach a hub within 50ms`,
+      ),
+    ])
     expect(vi.getTimerCount()).toBe(1)
     await vi.advanceTimersByTimeAsync(49)
     expect(vi.getTimerCount()).toBe(1)

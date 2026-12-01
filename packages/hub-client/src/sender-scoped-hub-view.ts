@@ -1,4 +1,5 @@
 import type { MailboxHub, MailboxPublishParams } from '@kumiai/hub-tunnel'
+import { raceSignal, ScheduledTimeout } from '@sozai/async'
 
 import type { DeviceHub } from './hub-like.js'
 
@@ -50,8 +51,8 @@ export function createSenderScopedHubView({
 }
 
 /**
- * Fails a publish still waiting for a hub connection after `timeoutMs`. Omitted, it waits as long
- * as the hub does.
+ * Fails a publish still waiting for a hub connection after `timeoutMs`, rejecting with a
+ * `TimeoutInterruption` from `@sozai/async`. Omitted, it waits as long as the hub does.
  */
 export async function publishWithin<T>(
   sent: Promise<T>,
@@ -62,23 +63,12 @@ export async function publishWithin<T>(
   if (timeoutMs == null) {
     return await sent
   }
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = ScheduledTimeout.in(timeoutMs, {
+    message: `hub tunnel ${operation} to ${peerDID} did not reach a hub within ${timeoutMs}ms`,
+  })
   try {
-    return await Promise.race([
-      sent,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(
-            new Error(
-              `hub tunnel ${operation} to ${peerDID} did not reach a hub within ${timeoutMs}ms`,
-            ),
-          )
-        }, timeoutMs)
-      }),
-    ])
+    return await raceSignal(sent, timeout.signal)
   } finally {
-    if (timer != null) {
-      clearTimeout(timer)
-    }
+    timeout.cancel()
   }
 }
