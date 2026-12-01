@@ -18,9 +18,12 @@ export type CreateHubServerParams = HubPluginParams & {
   rateLimit?: { windowMs: number; limit: number } | false
 } & Omit<CreateServerParams, 'plugins'>
 
-export async function createHubServer(
+export type HubServerComposition = { server: HTTPServer; hub: KumiaiHub }
+
+/** Composes the hub HTTP server and returns the hub beside it, leaving the server unmodified. */
+export async function composeHubServer(
   params: CreateHubServerParams,
-): Promise<{ server: HTTPServer; hub: KumiaiHub }> {
+): Promise<HubServerComposition> {
   const {
     serverFactory = createServer,
     db,
@@ -86,4 +89,12 @@ export async function createHubServer(
   })
   if (value == null) throw new Error('Hub plugin did not initialise')
   return { server, hub: value }
+}
+
+/** @deprecated Use `composeHubServer`, which returns the hub beside the server instead of assigning it onto the server. */
+export async function createHubServer(
+  params: CreateHubServerParams,
+): Promise<HTTPServer & { hub: KumiaiHub }> {
+  const { server, hub } = await composeHubServer(params)
+  return Object.assign(server, { hub })
 }

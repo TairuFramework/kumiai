@@ -6,7 +6,7 @@ import { hozonDBPlugin } from '@teikyo/hozon'
 import { expect, test, vi } from 'vitest'
 
 import { hubPlugin, KUMIAI_HUB } from '../src/plugin.js'
-import { createHubServer } from '../src/server.js'
+import { composeHubServer, createHubServer } from '../src/server.js'
 
 test('handles hub disposal rejection during shutdown and reports it at close', async () => {
   const failure = new Error('hub disposal failed')
@@ -60,7 +60,7 @@ test('keeps HTTP server and hub options at their own factory boundaries', async 
   const signal = new AbortController().signal
   const serverFactory = vi.fn(createServer)
   const hubFactory = vi.fn(createHub)
-  const { server } = await createHubServer({
+  const { server } = await composeHubServer({
     db: ':memory:',
     serverFactory,
     hubFactory,
@@ -138,7 +138,7 @@ test('composes a frozen HTTP server with the hub handle', async () => {
     return supplied
   }
   try {
-    const composition = await createHubServer({
+    const composition = await composeHubServer({
       db: ':memory:',
       serverFactory,
       identity: randomIdentity(),
@@ -162,5 +162,32 @@ test('composes a frozen HTTP server with the hub handle', async () => {
     expect(response.status).toBe(204)
   } finally {
     await supplied?.dispose()
+  }
+})
+
+test('deprecated createHubServer still returns the server with the hub assigned', async () => {
+  let pluginHub: unknown
+  const server = await createHubServer({
+    db: ':memory:',
+    identity: randomIdentity(),
+    rateLimit: false,
+    plugins: [
+      definePlugin({
+        name: pluginName<void>()('test:hub-observer'),
+        dependsOn: [KUMIAI_HUB],
+        setup(ctx) {
+          pluginHub = ctx.use(KUMIAI_HUB)
+        },
+      }),
+    ],
+  })
+  try {
+    expect(server.hub).toBe(pluginHub)
+    const response = await server.app.fetch(
+      new Request('http://localhost/hub', { method: 'OPTIONS' }),
+    )
+    expect(response.status).toBe(204)
+  } finally {
+    await server.dispose()
   }
 })

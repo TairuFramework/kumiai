@@ -2,8 +2,9 @@
 
 Production HTTP hosting for Kumiai hubs, using the Teikyo database, access and rate-limit plugins.
 
-`createHubServer` returns `{ server, hub }`. Use `server` for HTTP requests, listening and disposal,
+`composeHubServer` returns `{ server, hub }`. Use `server` for HTTP requests, listening and disposal,
 and `hub` for the registry and optional access handles.
+`createHubServer` takes the same parameters and is deprecated: it returns the server with `hub` assigned onto it.
 `serverFactory` defaults to Sozai’s `createServer`; `hubFactory` defaults to Kumiai’s `createHub`
 and is also accepted by `hubPlugin`. Supply these public factory dependencies when composing
 custom construction or lifecycle behaviour.
@@ -13,11 +14,11 @@ import { Client } from '@enkaku/client'
 import { ClientTransport } from '@enkaku/http-fetch'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import { randomIdentity } from '@kokuin/token'
-import { createHubServer } from '@kumiai/hub-http'
+import { composeHubServer } from '@kumiai/hub-http'
 
 const identity = randomIdentity()
 const caller = randomIdentity()
-const { server, hub } = await createHubServer({
+const { server, hub } = await composeHubServer({
   identity,
   db: './hub.sqlite',
   port: 3000,

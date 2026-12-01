@@ -18,7 +18,7 @@ import { hozonDBPlugin } from '@teikyo/hozon'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { hubPlugin, KUMIAI_HUB } from '../src/plugin.js'
-import { createHubServer } from '../src/server.js'
+import { composeHubServer } from '../src/server.js'
 
 const TOPIC = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
@@ -28,8 +28,8 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function start(params: Parameters<typeof createHubServer>[0]) {
-  const composition = await createHubServer({ port: 0, hostname: '127.0.0.1', ...params })
+async function start(params: Parameters<typeof composeHubServer>[0]) {
+  const composition = await composeHubServer({ port: 0, hostname: '127.0.0.1', ...params })
   cleanups.push(() => composition.server.dispose())
   await composition.server.listen()
   return composition
@@ -287,7 +287,7 @@ describe('hub HTTP server', () => {
     })
   })
 
-  test('createHubServer composes grant and revocation plugins', async () => {
+  test('composeHubServer composes grant and revocation plugins', async () => {
     const identity = randomIdentity()
     const { server } = await start({
       db: ':memory:',
@@ -366,7 +366,7 @@ describe('hub HTTP server', () => {
 
   test('rejects caller access rules overlapping the gated hub patterns', async () => {
     await expect(
-      createHubServer({
+      composeHubServer({
         db: ':memory:',
         identity: randomIdentity(),
         access: { grants: true },

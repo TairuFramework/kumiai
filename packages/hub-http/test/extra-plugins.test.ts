@@ -8,7 +8,7 @@ import { HOZON_DB } from '@teikyo/hozon'
 import { afterEach, expect, test } from 'vitest'
 
 import { KUMIAI_HUB } from '../src/plugin.js'
-import { createHubServer } from '../src/server.js'
+import { composeHubServer } from '../src/server.js'
 
 const TOPIC = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const cleanups: Array<() => Promise<void>> = []
@@ -18,7 +18,7 @@ afterEach(async () => {
 })
 
 test('serves an extra plugin route beside the hub without listening', async () => {
-  const { server } = await createHubServer({
+  const { server } = await composeHubServer({
     db: ':memory:',
     identity: randomIdentity(),
     plugins: [
@@ -41,7 +41,7 @@ test('serves an extra plugin route beside the hub without listening', async () =
 test('an extra plugin reads HTTP publications from the hub database store', async () => {
   const identity = randomIdentity()
   const caller = randomIdentity()
-  const { server } = await createHubServer({
+  const { server } = await composeHubServer({
     db: ':memory:',
     identity,
     plugins: [
@@ -83,7 +83,7 @@ test('an extra plugin reads HTTP publications from the hub database store', asyn
 
 test('disposes extra plugins through their close hooks', async () => {
   let closed = false
-  const { server } = await createHubServer({
+  const { server } = await composeHubServer({
     db: ':memory:',
     identity: randomIdentity(),
     plugins: [
@@ -105,7 +105,7 @@ test('disposes extra plugins through their close hooks', async () => {
 
 test('preserves transport CORS preflight with extra plugins at a custom hub path', async () => {
   let setup = false
-  const { server } = await createHubServer({
+  const { server } = await composeHubServer({
     db: ':memory:',
     identity: randomIdentity(),
     path: '/custom-hub',
