@@ -1,3 +1,4 @@
+import { getBackoffDelay } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 import type { GetRandomValues } from '@sozai/runtime'
 
@@ -101,6 +102,7 @@ export class AckBatch {
   }
 }
 
+/** `base * 2 ** attempt` (0-based `attempt`), scaled by ±`jitter`, then capped to [0, `max`]. */
 export function computeBackoff({
   attempt,
   base,
@@ -108,10 +110,7 @@ export function computeBackoff({
   jitter,
   getRandomValues,
 }: ComputeBackoffParams): number {
-  const exponential = base * 2 ** attempt
-  const jittered =
-    exponential *
-    (1 + jitter * ((2 * (getRandomValues(new Uint32Array(1))[0] ?? 0)) / 0x1_0000_0000 - 1))
-  const clamped = Math.min(jittered, max)
-  return Math.max(clamped, 0)
+  return getBackoffDelay({ initialMs: base, maxMs: max, jitter: { ratio: jitter } }, attempt + 1, {
+    random: () => (getRandomValues(new Uint32Array(1))[0] ?? 0) / 0x1_0000_0000,
+  })
 }

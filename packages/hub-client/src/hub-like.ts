@@ -10,7 +10,7 @@ import type {
   MailboxHubEvent,
   MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
-import { defer, sleep } from '@sozai/async'
+import { assertRetryBackoff, defer, sleep } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
@@ -112,6 +112,12 @@ class HubLikeAdapter {
     this.#backoffBaseMs = params.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS
     this.#backoffMaxMs = params.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS
     this.#backoffJitter = params.backoffJitter ?? DEFAULT_BACKOFF_JITTER
+    // Here, not first inside the reconnect loop.
+    assertRetryBackoff({
+      initialMs: this.#backoffBaseMs,
+      maxMs: this.#backoffMaxMs,
+      jitter: { ratio: this.#backoffJitter },
+    })
     this.#pacer =
       params.pacer ??
       createRequestPacer({ ...HUB_REQUEST_PACE, monotonicNow: params.runtime.monotonicNow })

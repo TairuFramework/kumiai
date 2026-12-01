@@ -1,12 +1,12 @@
 import { RateLimitedError } from '@kumiai/hub-protocol'
-import { sleep } from '@sozai/async'
+import { getBackoffDelay, type RetryBackoff, sleep } from '@sozai/async'
 
 import { asHubError } from './hub-errors.js'
 import type { RequestPacer } from './request-pacer.js'
 
 // 0.5 s, 1 s, 2 s: inside a sync session's idle timeout, long enough for the hub bucket to refill.
 const RATE_LIMITED_RETRIES = 3
-const RATE_LIMITED_RETRY_MS = 500
+const RATE_LIMITED_BACKOFF: RetryBackoff = { initialMs: 500 }
 
 // Every request shares the pacer, so a fetch cannot overtake an earlier subscribe; only what the
 // hub counts costs a token. A rate-limited refusal took no effect, so it is resent later.
@@ -23,7 +23,8 @@ export async function pacedRequest<T>(
     } catch (error) {
       if (attempt >= RATE_LIMITED_RETRIES || !(asHubError(error) instanceof RateLimitedError))
         throw error
-      const waited = await sleep(RATE_LIMITED_RETRY_MS * 2 ** attempt, signal).then(
+      const wait = getBackoffDelay(RATE_LIMITED_BACKOFF, attempt + 1)
+      const waited = await sleep(wait, signal).then(
         () => true,
         () => false,
       )

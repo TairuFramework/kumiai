@@ -2132,3 +2132,16 @@ describe('createHubLike — request pacing', () => {
     expect(warnings).toEqual([])
   }, 10000)
 })
+
+describe('createHubLike — reconnect backoff', () => {
+  test('rejects backoff settings the delay cannot use at construction', () => {
+    const params = {
+      runtime: createClockRuntime(),
+      createClient: () => createFakeClient().client,
+      localDID: 'did:test:device',
+    }
+    expect(() => createHubLike({ ...params, backoffJitter: 1.5 })).toThrow(RangeError)
+    expect(() => createHubLike({ ...params, backoffBaseMs: 0.5 })).toThrow(RangeError)
+    expect(() => createHubLike({ ...params, backoffMaxMs: -1 })).toThrow(RangeError)
+  })
+})
