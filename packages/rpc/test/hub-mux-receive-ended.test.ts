@@ -23,9 +23,9 @@ const flush = () => new Promise((r) => setTimeout(r, 10))
  */
 describe('the mux reports a push lane that ended without being asked to', () => {
   /** A hub whose receive channel this test can end, in either of the two ways it can end. */
-  function endableHub(hub: FakeHub, end: 'done' | 'throw'): LogHub {
-    return {
-      ...hub,
+  function endableHub(hub: FakeHub, end: 'done' | 'throw'): { hub: LogHub; endLane: () => void } {
+    let ended = false
+    const wrapped: LogHub = {
       publish: hub.publish.bind(hub),
       subscribe: hub.subscribe.bind(hub),
       unsubscribe: hub.unsubscribe.bind(hub),
@@ -33,40 +33,40 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       receive({ subscriberDID }: HubBaseReceiveParams): HubReceiveSubscription {
         const inner = hub.receive({ subscriberDID })
         const innerIterator = inner[Symbol.asyncIterator]()
-        let ended = false
         return {
           [Symbol.asyncIterator]: () => ({
             async next(): Promise<IteratorResult<StoredMessage>> {
               if (ended) {
                 if (end === 'throw') throw new Error('receive writer already bound')
-                return { value: undefined as unknown as StoredMessage, done: true }
+                return { value: undefined, done: true }
               }
               return await innerIterator.next()
             },
           }),
           return: inner.return?.bind(inner) ?? (() => {}),
-          endLane: () => {
-            ended = true
-          },
-        } as HubReceiveSubscription & { endLane: () => void }
+        }
       },
-    } as unknown as LogHub
+    }
+    return {
+      hub: wrapped,
+      endLane: () => {
+        ended = true
+      },
+    }
   }
+
+  test('the receive controller is separate from the hub and subscription', () => {
+    const fixture = endableHub(new FakeHub(), 'done')
+    expect(fixture).toHaveProperty('hub')
+    expect(fixture).toHaveProperty('endLane', expect.any(Function))
+  })
 
   test('an ending channel is reported once, with no error', async () => {
     const hub = new FakeHub()
     const wrapped = endableHub(hub, 'done')
     const ended: Array<ReceiveLaneEnded> = []
-    let lane: { endLane: () => void } | undefined
     const mux = createHubMux({
-      hub: {
-        ...wrapped,
-        receive: ({ subscriberDID: did }) => {
-          const subscription = wrapped.receive({ subscriberDID: did })
-          lane = subscription as unknown as { endLane: () => void }
-          return subscription
-        },
-      } as LogHub,
+      hub: wrapped.hub,
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),
     })
@@ -80,7 +80,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     expect(ended).toEqual([])
 
     // The lane ends under the mux, the way a server handing it to a newer channel does.
-    lane?.endLane()
+    wrapped.endLane()
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
     await flush()
 
@@ -92,16 +92,8 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const hub = new FakeHub()
     const wrapped = endableHub(hub, 'throw')
     const ended: Array<ReceiveLaneEnded> = []
-    let lane: { endLane: () => void } | undefined
     const mux = createHubMux({
-      hub: {
-        ...wrapped,
-        receive: ({ subscriberDID: did }) => {
-          const subscription = wrapped.receive({ subscriberDID: did })
-          lane = subscription as unknown as { endLane: () => void }
-          return subscription
-        },
-      } as LogHub,
+      hub: wrapped.hub,
       localDID: 'bob',
       onReceiveEnded: (event) => ended.push(event),
     })
@@ -109,7 +101,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
     await flush()
 
-    lane?.endLane()
+    wrapped.endLane()
     await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
     await flush()
 
@@ -135,16 +127,8 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const warn = console.error
     console.error = (...args: Array<unknown>) => void warnings.push(args[0])
     try {
-      let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
-        hub: {
-          ...wrapped,
-          receive: ({ subscriberDID: did }) => {
-            const subscription = wrapped.receive({ subscriberDID: did })
-            lane = subscription as unknown as { endLane: () => void }
-            return subscription
-          },
-        } as LogHub,
+        hub: wrapped.hub,
         localDID: 'bob',
         // No onReceiveEnded.
       })
@@ -153,7 +137,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       await flush()
       expect(warnings).toEqual([])
 
-      lane?.endLane()
+      wrapped.endLane()
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
       await flush()
 
@@ -173,16 +157,8 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const warn = console.error
     console.error = (...args: Array<unknown>) => void warnings.push(args[0])
     try {
-      let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
-        hub: {
-          ...wrapped,
-          receive: ({ subscriberDID: did }) => {
-            const subscription = wrapped.receive({ subscriberDID: did })
-            lane = subscription as unknown as { endLane: () => void }
-            return subscription
-          },
-        } as LogHub,
+        hub: wrapped.hub,
         localDID: 'bob',
         onReceiveEnded: (event) => ended.push(event),
       })
@@ -190,7 +166,7 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
 
-      lane?.endLane()
+      wrapped.endLane()
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
       await flush()
 
@@ -233,23 +209,15 @@ describe('the mux reports a push lane that ended without being asked to', () => 
       ],
     })
     try {
-      let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
-        hub: {
-          ...wrapped,
-          receive: ({ subscriberDID: did }) => {
-            const subscription = wrapped.receive({ subscriberDID: did })
-            lane = subscription as unknown as { endLane: () => void }
-            return subscription
-          },
-        } as LogHub,
+        hub: wrapped.hub,
         localDID: 'bob',
       })
       mux.onInbound('topic:x', () => {})
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
 
-      lane?.endLane()
+      wrapped.endLane()
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
       await flush()
 
@@ -285,23 +253,15 @@ describe('the mux reports a push lane that ended without being asked to', () => 
     const error = vi.fn()
     setup(getDefaultConfig({ console: { error } as unknown as Console }))
     try {
-      let lane: { endLane: () => void } | undefined
       const mux = createHubMux({
-        hub: {
-          ...wrapped,
-          receive: ({ subscriberDID: did }) => {
-            const subscription = wrapped.receive({ subscriberDID: did })
-            lane = subscription as unknown as { endLane: () => void }
-            return subscription
-          },
-        } as LogHub,
+        hub: wrapped.hub,
         localDID: 'bob',
       })
       mux.onInbound('topic:x', () => {})
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([1]) })
       await flush()
 
-      lane?.endLane()
+      wrapped.endLane()
       await hub.publish({ senderDID: 'alice', topicID: 'topic:x', payload: new Uint8Array([2]) })
       await flush()
 

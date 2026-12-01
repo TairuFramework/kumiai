@@ -1,10 +1,9 @@
-import { expect, test, vi } from 'vitest'
+import { expect, expectTypeOf, test, vi } from 'vitest'
 
 import { PeerDisposedError } from '../src/errors.js'
-import type { EpochRuntime, EpochRuntimeParams } from '../src/peer-epoch.js'
 import * as epochRuntime from '../src/peer-epoch.js'
 import { FakeHub } from './fixtures/fake-hub.js'
-import { buildLedgerCommit, makeMLSPeer, type Protocols } from './fixtures/peer.js'
+import { buildLedgerCommit, makeMLSPeer } from './fixtures/peer.js'
 
 function gate() {
   const { promise, resolve } = Promise.withResolvers<void>()
@@ -16,12 +15,10 @@ test('dispose releases seal waiters while drained still waits for an accepted ho
   const accepting = gate()
   const waiting = gate()
   const createEpochRuntime = epochRuntime.createEpochRuntime
-  // Specialise the spy to this fixture's protocols to avoid recursive generic inference.
-  const observed = epochRuntime as unknown as {
-    createEpochRuntime: (params: EpochRuntimeParams<Protocols>) => EpochRuntime
-  }
+  const observed = epochRuntime
+  expectTypeOf(observed.createEpochRuntime).toEqualTypeOf<typeof createEpochRuntime>()
   // Observe the real seal loop entering its barrier, without changing the barrier's lifetime.
-  const runtime = vi.spyOn(observed, 'createEpochRuntime').mockImplementation((params) => {
+  const observe: typeof createEpochRuntime = (params) => {
     return createEpochRuntime({
       ...params,
       sealBarrier: () => {
@@ -30,7 +27,8 @@ test('dispose releases seal waiters while drained still waits for an accepted ho
         return barrier
       },
     })
-  })
+  }
+  const runtime = vi.spyOn(observed, 'createEpochRuntime').mockImplementation(observe)
   const alice = makeMLSPeer(new FakeHub(), 'alice', new Uint8Array(32).fill(0xc1))
   try {
     await alice.peer.replay()
