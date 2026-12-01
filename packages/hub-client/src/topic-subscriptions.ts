@@ -1,6 +1,7 @@
 import { type Client, RequestError } from '@enkaku/client'
 import type { HubProtocol } from '@kumiai/hub-protocol'
 import type { HubSubscribeOptions } from '@kumiai/hub-tunnel'
+import { createKeyedQueue } from '@sozai/async'
 import type { Logger } from '@sozai/log'
 
 import { asHubError, isPermanentSubscribeFailure } from './hub-errors.js'
@@ -31,7 +32,8 @@ export class TopicSubscriptions {
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
   >()
   #topicGenerations = new Map<string, string>()
-  #topicOperations = new Map<string, Promise<void>>()
+  // Per-topic FIFO; a failed operation does not block the next.
+  #topicOperations = createKeyedQueue<string>()
   // Unanswered subscribes, not yet counted: a release must not unsubscribe a topic one is taking.
   #subscribingTopics = new Map<string, number>()
 
@@ -57,7 +59,7 @@ export class TopicSubscriptions {
 
   /** `onAttempt` runs only if the topic is still registered when its turn comes. */
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
-    return this.#queueTopic(topicID, () =>
+    return this.#topicOperations.run(topicID, () =>
       pacedRequest(this.#pacer, this.#signal, async () => {
         if (this.#activeTopics.has(topicID)) {
           onAttempt?.(topicID)
@@ -73,7 +75,7 @@ export class TopicSubscriptions {
     try {
       // A queued removal must see this newer subscribe.
       this.#pendingRemovals.delete(topicID)
-      await this.#queueTopic(topicID, () =>
+      await this.#topicOperations.run(topicID, () =>
         pacedRequest(this.#pacer, this.#signal, async () => {
           if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
             await this.#subscribeTopic(topicID, options)
@@ -125,7 +127,7 @@ export class TopicSubscriptions {
   }
 
   remove(topicID: string): Promise<void> {
-    return this.#queueTopic(topicID, async () => {
+    return this.#topicOperations.run(topicID, async () => {
       await this.#pacer.acquire(1)
       if (this.#isDisposed()) return
       if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) return
@@ -199,18 +201,6 @@ export class TopicSubscriptions {
     if (!this.#activeTopics.has(topicID)) {
       this.#activeTopics.set(topicID, 0)
     }
-  }
-
-  #queueTopic(topicID: string, operation: () => Promise<void>): Promise<void> {
-    const previous = this.#topicOperations.get(topicID) ?? Promise.resolve()
-    const task = previous.then(operation)
-    // A failed operation must not poison later operations on this topic.
-    const tail = task.catch(() => {})
-    this.#topicOperations.set(topicID, tail)
-    void tail.then(() => {
-      if (this.#topicOperations.get(topicID) === tail) this.#topicOperations.delete(topicID)
-    })
-    return task
   }
 
   #topicClient(): Client<HubProtocol> {
