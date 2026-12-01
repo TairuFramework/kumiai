@@ -5,7 +5,7 @@ import {
   decodeSignedToken,
   normalizeDID,
 } from '@kokuin/token'
-import { maybeYield } from '@sozai/async'
+import { createMutex, type Mutex, maybeYield } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 import {
@@ -91,7 +91,6 @@ import {
   rejectionReason,
 } from './lifecycle.js'
 import type { ProofRef } from './member-root.js'
-import { createMutex, type Mutex } from './mutex.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,

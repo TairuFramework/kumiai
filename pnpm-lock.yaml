@@ -244,8 +244,8 @@ catalogs:
       specifier: ^2.4.0
       version: 2.4.0
     '@sozai/async':
-      specifier: ^0.4.5
-      version: 0.4.5
+      specifier: ^0.4.6
+      version: 0.4.6
     '@sozai/codec':
       specifier: ^0.4.4
       version: 0.4.4
@@ -325,7 +325,7 @@ importers:
         version: 2.4.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.5
+        version: 0.4.6
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4
@@ -368,7 +368,7 @@ importers:
         version: 2.4.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.5
+        version: 0.4.6
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4
@@ -602,7 +602,7 @@ importers:
         version: link:../hub-protocol
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.5
+        version: 0.4.6
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4
@@ -679,7 +679,7 @@ importers:
         version: 2.4.0
       '@sozai/async':
         specifier: 'catalog:'
-        version: 0.4.5
+        version: 0.4.6
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4
@@ -2346,8 +2346,8 @@ packages:
     resolution: {integrity: sha512-tlqY9xq5ukxTUZBmoOp+m61cqwQD5pHJtFY3Mn8CA8ps6yghLH/Hw8UPdqg4OLmFW3IFlcXnQNmo/dh8HzXYIQ==}
     engines: {node: '>=18'}
 
-  '@sozai/async@0.4.5':
-    resolution: {integrity: sha512-NdshdBGcm5IYjkwVPnOLszmb/6Hf3IFLEp0l5csbOpAmd3Jtb3mJ8tBqs32dGIIRU9/qad6ptQgXGaWOU40rjg==}
+  '@sozai/async@0.4.6':
+    resolution: {integrity: sha512-ljNwHqgJjp9CP0+1IJHriLDlTZmEczIOG67mpcPSGzcxWVMy+Fd5qRh9CBGfNSu8HBd5BWnWTlwkrVse6sNVBQ==}
 
   '@sozai/codec@0.4.4':
     resolution: {integrity: sha512-B4vSVd1XDC8hkeOQz48Q3ND8+CQsY5LEmnVbn36QKj5EnB5Oy3H9fWlctZxrtEtycdDa44fSD2fekkC5RnlStA==}
@@ -5600,7 +5600,7 @@ snapshots:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/event': 0.1.6(@logtape/logtape@2.4.2)
       '@sozai/execution': 0.2.3
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
@@ -5629,7 +5629,7 @@ snapshots:
       '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/transport': 0.23.3(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime': 0.1.1
       '@sozai/stream': 0.2.2
@@ -5658,7 +5658,7 @@ snapshots:
       '@kokuin/capability': 0.7.2(@logtape/logtape@2.4.2)
       '@kokuin/crypto': 0.7.1
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/event': 0.1.6(@logtape/logtape@2.4.2)
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
@@ -5670,7 +5670,7 @@ snapshots:
 
   '@enkaku/transport@0.23.3(@logtape/logtape@2.4.2)':
     dependencies:
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/event': 0.1.6(@logtape/logtape@2.4.2)
       '@sozai/stream': 0.2.2
     transitivePeerDependencies:
@@ -6153,7 +6153,7 @@ snapshots:
   '@hozon/db@0.5.4(@logtape/logtape@2.4.2)':
     dependencies:
       '@hozon/adapter': 0.3.4
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       kysely: 0.29.9
     transitivePeerDependencies:
@@ -6362,7 +6362,7 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
       '@scure/base': 2.4.0
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/codec': 0.4.4
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/schema': 0.1.6
@@ -6661,7 +6661,7 @@ snapshots:
 
   '@sindresorhus/merge-streams@4.0.0': {}
 
-  '@sozai/async@0.4.5': {}
+  '@sozai/async@0.4.6': {}
 
   '@sozai/codec@0.4.4':
     dependencies:
@@ -6673,19 +6673,19 @@ snapshots:
 
   '@sozai/event@0.1.6(@logtape/logtape@2.4.2)':
     dependencies:
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
     transitivePeerDependencies:
       - '@logtape/logtape'
 
   '@sozai/execution@0.2.3':
     dependencies:
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/result': 0.2.2
 
   '@sozai/http-client@0.1.1':
     dependencies:
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/codec': 0.4.5
       '@sozai/http-util': 0.1.0
       '@sozai/runtime': 0.1.1
@@ -6694,7 +6694,7 @@ snapshots:
     dependencies:
       '@hono/node-server': 2.1.11(hono@4.13.22)
       '@hono/otel': 1.4.0(hono@4.13.22)
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       get-port: 7.2.0
@@ -6720,7 +6720,7 @@ snapshots:
 
   '@sozai/result@0.2.2':
     dependencies:
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
 
   '@sozai/runtime-expo@0.3.1(expo@58.0.26(@babel/core@7.29.13(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
     dependencies:
@@ -6741,7 +6741,7 @@ snapshots:
 
   '@sozai/stream@0.2.2':
     dependencies:
-      '@sozai/async': 0.4.5
+      '@sozai/async': 0.4.6
 
   '@standard-schema/spec@1.1.0': {}
 
