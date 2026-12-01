@@ -3,12 +3,9 @@ import { sleep } from '@sozai/async'
 import type { Now } from '@sozai/runtime'
 
 /**
- * Hub requests a device sends per second, and at once. The hub counts publishes, subscribes and
- * unsubscribes against one per-DID bucket and refuses the excess; this stays under it with room
- * for its clock and ours to disagree.
- *
- * 90% of the rate and 80% of the burst of hub-server's `DEFAULT_RATE_LIMITS.perDID`, inlined so
- * the client does not depend on the server; a test pins them below it.
+ * Hub requests a device sends per second, and at once: 90% of the rate and 80% of the burst of
+ * hub-server's `DEFAULT_RATE_LIMITS.perDID`, leaving room for clock skew. Inlined so the client
+ * does not depend on the server; a test pins them below it.
  */
 export const HUB_REQUEST_PACE: { rate: number; burst: number } = {
   rate: 18,

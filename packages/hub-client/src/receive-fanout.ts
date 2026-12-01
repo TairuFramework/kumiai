@@ -7,21 +7,10 @@ import type { DeviceHubReceiveOptions } from './hub-like-types.js'
 type DoneResult = IteratorResult<StoredMessage>
 
 /**
- * One independent receive subscriber. The underlying single hub/receive drain
- * fans every decoded message to every active sink; each sink buffers in its own
- * queue and parks a single waiter when drained. Sinks are long-lived across
- * reconnects — only the draining channel is swapped, never the sinks.
+ * One receive subscriber: its own queue and a single parked waiter, surviving reconnects.
  *
- * A sink filters by sender and by topic, and both have to happen here rather
- * than in a wrapper around the iterator. A sink parks exactly one waiter, so a
- * layer that filters by calling `next()` on its behalf takes that slot from the
- * consumer — which is why an iterator-wrapping view starves a directed session
- * even when it drops nothing.
- *
- * A subscriber that asks for neither still gets everything: the group-peer mux
- * calls `receive(localDID)` unscoped and demuxes topics itself, after the frames
- * it holds have been decrypted for it. A directed tunnel cannot, which is what
- * both filters exist for.
+ * Filters by sender and topic here, not in an iterator wrapper: a wrapper calling `next()` takes
+ * the one waiter slot from the consumer and starves a directed session even when it drops nothing.
  */
 class ReceiveSink {
   #queue: Array<StoredMessage> = []
@@ -31,8 +20,7 @@ class ReceiveSink {
   #topicID: string | undefined
 
   constructor(options?: DeviceHubReceiveOptions) {
-    // Canonicalize the scope so a peer:4 sender attested by its long form (an
-    // embed-long-form hub client) still matches its short-form route DID.
+    // A peer:4 sender attested by its long form must match its short-form route DID.
     this.#senderDID = options?.senderDID == null ? undefined : normalizeDID(options.senderDID)
     this.#topicID = options?.topicID
   }
@@ -69,8 +57,7 @@ class ReceiveSink {
     })
   }
 
-  // Ends this sink only. Resolves a parked waiter as done and drops any buffer;
-  // the shared drain + connection keep running for the remaining sinks.
+  // Ends this sink only; the shared drain keeps running for the others.
   stop(): void {
     if (this.#stopped) {
       return
@@ -85,10 +72,7 @@ class ReceiveSink {
   }
 }
 
-// Fan-out receive: one underlying hub/receive drain feeds N independent
-// subscriber sinks (group-peer muxes + sync transports share one device DID
-// drain). Each sink owns its queue + waiter; sinks survive reconnects, only
-// the draining channel is replaced.
+// The hub delivers each frame to a DID once, so one device drain feeds every subscriber's sink.
 export class ReceiveFanout {
   #sinks = new Set<ReceiveSink>()
 
@@ -100,9 +84,6 @@ export class ReceiveFanout {
     const sink = new ReceiveSink(options)
     this.#sinks.add(sink)
 
-    // Removing one sink ends only that subscription; the shared drain,
-    // connection and AckBatch persist while any other sink remains. Full
-    // teardown happens only via the adapter's dispose().
     const removeSink = (): void => {
       if (this.#sinks.delete(sink)) {
         sink.stop()
@@ -126,17 +107,13 @@ export class ReceiveFanout {
     }
   }
 
-  // Fan the decoded message out to every active sink. Sinks whose mux has no
-  // listener for the topic simply never pull/ack it; that is expected and the
-  // hub redelivers such messages on reconnect.
+  // A frame no sink acks is redelivered by the hub on reconnect.
   push(message: StoredMessage): void {
     for (const sink of this.#sinks) {
       sink.push(message)
     }
   }
 
-  // End every subscription: stop each sink (resolving parked waiters as done)
-  // and drop them.
   close(): void {
     for (const sink of this.#sinks) {
       sink.stop()

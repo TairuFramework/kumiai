@@ -3,10 +3,8 @@ import { ErrorCodes } from '@enkaku/protocol'
 import { hubErrorFromCode, RetentionExceededError } from '@kumiai/hub-protocol'
 
 /**
- * Rebuild a named hub error from the wire code its reply carried, so callers
- * branch on the class: a lost compare-and-set is rebased and retried, a retention
- * refusal never is. A transport failure carries no hub code and passes through
- * untouched — that distinction is the point.
+ * Rebuild a named hub error from its reply's wire code, so callers branch on the class. A
+ * transport failure carries no code and passes through untouched: that distinction is the point.
  */
 export function asHubError(error: unknown): unknown {
   if (error instanceof RequestError) {
@@ -19,26 +17,16 @@ export function rethrowHubError(error: unknown): never {
   throw asHubError(error)
 }
 
-/**
- * The hub answered — with a result or with a refusal. Either way it is reachable,
- * which is the only thing this predicate is asked about. A transport failure
- * carries no reply and answers `false`.
- */
+/** The hub answered, with a result or a refusal: it is reachable. */
 export function hubAnswered(result: PromiseSettledResult<unknown>): boolean {
   return result.status === 'fulfilled' || result.reason instanceof RequestError
 }
 
 /**
- * Permanent means the hub ANSWERED, not that the call failed: a retention above the
- * operator's cap is a settled fact about the request, and no reconnect changes it.
- * Anything else — a dropped socket, a hub mid-restart — is transient, because the
- * cost of retrying a settled refusal is a busy loop while the cost of not retrying a
- * transient one is a peer that never comes back.
- *
- * Mirrors `isPermanentSubscribeFailure` in `@kumiai/rpc`'s hub mux, which is internal
- * to that package. Name as well as instance, for the same reason it gives: a host
- * bundling two copies of hub-protocol would break `instanceof` alone and silently turn
- * a permanent refusal back into a retry loop.
+ * A retention above the operator's cap is settled; no reconnect changes it. Everything else is
+ * transient: retrying a settled refusal costs a busy loop, not retrying a transient one costs a
+ * peer that never comes back. Mirrors `@kumiai/rpc`'s internal check. Matches the name too, since
+ * two bundled copies of hub-protocol break `instanceof` and turn the refusal into a retry loop.
  */
 export function isPermanentSubscribeFailure(error: unknown): boolean {
   return (
@@ -47,11 +35,7 @@ export function isPermanentSubscribeFailure(error: unknown): boolean {
   )
 }
 
-/**
- * The hub answered "no" on authorization. Keyed on the code, never the message:
- * a misaddressed token and a caller outside the allowlist arrive under the same
- * code with different text, and the text is not part of the wire contract.
- */
+/** Keyed on the code, never the message: the text is not part of the wire contract. */
 export function isAccessDenied(error: unknown): boolean {
   return error instanceof RequestError && error.code === ErrorCodes.ACCESS_DENIED
 }

@@ -4,15 +4,12 @@ import { sleep } from '@sozai/async'
 import { asHubError } from './hub-errors.js'
 import type { RequestPacer } from './request-pacer.js'
 
-// Retries of a request the hub refused as rate-limited, waiting 0.5 s, 1 s, then 2 s: well inside a
-// sync session's idle timeout, and long enough for the hub's per-DID bucket to refill.
+// 0.5 s, 1 s, 2 s: inside a sync session's idle timeout, long enough for the hub bucket to refill.
 const RATE_LIMITED_RETRIES = 3
 const RATE_LIMITED_RETRY_MS = 500
 
-// Requests share the pacer, so the hub receives them in call order: a fetch issued after a
-// subscribe must not overtake it. Only what the hub counts against the DID costs a token.
-// A rate-limited refusal took no effect, so it is sent again once the hub's bucket has had time
-// to refill. It goes behind the requests queued meanwhile.
+// Every request shares the pacer, so a fetch cannot overtake an earlier subscribe; only what the
+// hub counts costs a token. A rate-limited refusal took no effect, so it is resent later.
 export async function pacedRequest<T>(
   pacer: RequestPacer,
   signal: AbortSignal,

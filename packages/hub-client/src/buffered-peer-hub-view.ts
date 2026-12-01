@@ -50,10 +50,7 @@ export class BufferedPeerHubViewError extends Error {
 
 export type BufferedPeerHubView = MailboxHub & { dispose: () => void }
 
-/**
- * Epoch view of the one group this buffer serves: `currentEpoch` and `onEpochChanged` must refer to
- * the same group as the view's `groupID`. The adapter filters epoch events to that group.
- */
+/** Epoch view of this buffer's group: both calls must refer to the view's `groupID`. */
 export type BufferedEpochInspection = {
   /** Epoch a frame's ciphertext claims, or `undefined` when it carries none. */
   inspectEpoch(ciphertext: Uint8Array): bigint | undefined
@@ -83,8 +80,7 @@ export function createBufferedPeerHubView(params: BufferedPeerHubViewParams): Bu
     try {
       const epoch = params.epochs.inspectEpoch(fromB64(decodeEnvelope(message.payload).ciphertext))
       const localEpoch = params.epochs.currentEpoch()
-      // New-epoch frames can reach a listener or dialer before its commit. Hold until teardown or expiry.
-      // Listener replacement and dialer cancellation retire old sessions. MLS admission stays unchanged.
+      // A new-epoch frame can arrive before its commit. Hold it until teardown or expiry.
       return epoch == null || localEpoch == null || epoch <= BigInt(localEpoch)
     } catch {
       return true

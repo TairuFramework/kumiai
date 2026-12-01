@@ -46,20 +46,10 @@ type HubTransports = DirectTransports<
 type DeviceHub = LogHub & MailboxHub & { dispose: () => Promise<void> }
 
 /**
- * Present the real-hub client adapter as the single hub the suite drives.
- *
- * Two seams are adapted, both structural rather than behavioural:
- *
- * - One adapter is bound to ONE device identity, while the suite names two members.
- *   Each name gets its own adapter over its own client to the shared relay.
- * - The relay derives every caller from the signed `iss`, so a name the suite passes
- *   is an alias for a real DID. Delivered frames are mapped back so a clause reads
- *   the sender it published under; an unknown DID passes through untouched, so a
- *   dropped `senderDID` still fails instead of resolving to a member.
- *
- * Calls are chained because the suite fires a subscribe without awaiting it and then
- * publishes — over the wire each is its own awaited request, and a publish reaching
- * the relay first would find no subscriber to deliver to.
+ * The real-hub adapter as the suite's single hub. Each suite member gets its own adapter and
+ * identity; names alias real DIDs and are mapped back on delivery (an unknown DID passes
+ * through, so a dropped `senderDID` still fails). Calls are chained: the suite fires a
+ * subscribe unawaited and then publishes, and the publish must not reach the relay first.
  */
 function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
   const hubIdentity = randomIdentity()
@@ -77,12 +67,8 @@ function hubLikeOverRelay(limits: HubLimits): ConformanceLogHub {
   const devices = new Map<string, DeviceHub>()
   const transports: Array<HubTransports> = []
 
-  // A third structural seam (0.8): the relay pins `topicID` to `^[A-Za-z0-9_-]{43}$`
-  // (base64url of 32 bytes) at the wire, while the store-direct suite names topics
-  // readably (`topic:log-hub-conformance`). Like the DID seam above, a readable topic
-  // is an alias for a real wire topic — mint a stable 43-char base64url id per readable
-  // name on the way out and map delivered/fetched frames back, so clauses that assert on
-  // `topicID` read the name they published under.
+  // The relay pins `topicID` to 43 base64url chars, so readable suite topics are aliases too:
+  // each mints a stable wire id, mapped back on delivery and fetch.
   const wireTopics = new Map<string, string>()
   const readableTopics = new Map<string, string>()
   const toWireTopic = (readable: string): string => {
@@ -230,10 +216,8 @@ testLogHubConformance({
   label: 'hub-like over a relay',
 })
 
-// The suite pins the position on a PUSHED frame, which is the only one the wire can
-// carry it on: the fetch reply has no such field, so the served frames name their own
-// log position or nothing does — and a reader that fell back to the pushed frame's
-// sequence would be reading the delivery queue instead.
+// Only a pushed frame carries a position on the wire; a fetched frame must name its own,
+// or a reader falls back to the delivery-queue sequence.
 describe('hub-like over a relay', () => {
   test('a fetched log frame names the position it was served at', async () => {
     const hub = hubLikeOverRelay({ maxRetention: MAX_RETENTION, maxDepth: MAX_DEPTH })

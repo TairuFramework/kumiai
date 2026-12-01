@@ -1,7 +1,6 @@
 /**
- * What a hub advertises at `GET /info`: the DID every token addressed to it must
- * name, and where its protocols are mounted. Same shape a device serves for its
- * own peer surface, so one reader handles both.
+ * What a hub advertises at `GET /info`: the DID its tokens must name, and where its protocols are
+ * mounted. A device serves the same shape for its peer surface.
  */
 export type HubInfo = {
   did: string
@@ -29,9 +28,8 @@ export type FetchHubInfoParams = {
 const DEFAULT_INFO_TIMEOUT_MS = 5000
 
 /**
- * Read a hub's `/info`. Resolved against the origin, so it works whether the
- * configured URL is the origin or the relay mount path under it. Throws on an
- * unreachable hub, a non-2xx reply, or a body that is not the advertised shape.
+ * Read a hub's `/info`, resolved against the origin so a relay mount path works too. Throws on an
+ * unreachable hub, a non-2xx reply, or an unexpected body.
  */
 export async function fetchHubInfo(params: FetchHubInfoParams): Promise<HubInfo> {
   const infoURL = new URL('/info', params.hubURL).toString()

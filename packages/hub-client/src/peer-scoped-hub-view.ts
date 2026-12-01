@@ -10,44 +10,27 @@ export type PeerScopedHubViewParams = {
 }
 
 /**
- * A view over one device's hub that surfaces only the frames one peer sent.
+ * A view over one device's hub that surfaces only the frames one peer sent. Every responder on a
+ * device receives on the same topic, so the shared drain hands each of them every peer's frames.
  *
- * Every tunnel responder on a device receives on the same topic — this device's
- * responder topic for the epoch, shared by its listeners for every co-member —
- * so the shared drain hands each of them every peer's frames. Two hazards
- * follow.
+ * **Filter before decrypting.** MLS consumes a per-sender ratchet generation on open, so a
+ * responder that opens another peer's frame DESTROYS it and that peer's request vanishes with no
+ * error. Build this view over the device hub and hand the VIEW to the encrypting transport, never
+ * the other way around.
  *
- * **The filter has to run before the frames are decrypted.** MLS consumes a
- * per-sender ratchet generation on open, so a responder that opens a frame
- * addressed to a different peer has DESTROYED it: the responder it belonged to
- * can never open it, and that peer's request vanishes with no error raised
- * anywhere. Filtering already-decrypted frames leaves the defect untouched.
- * Build this view over the device hub and hand the VIEW to the encrypting
- * transport — never the other way around.
+ * `senderDID` is the hub's attestation, not an MLS identity. That is enough: the filter routes, MLS
+ * still authorizes, and a hub could only hide frames it can already drop.
  *
- * `senderDID` is the hub's attestation, taken from the signed publisher, not an
- * MLS-authenticated identity. That is enough: the filter routes, MLS still
- * authorizes, and a hostile hub could only hide frames it can already drop.
- *
- * Both sides are normalized before the match: a `did:peer:4` publisher whose hub
- * client embeds the long form is attested by its long form, while `peerDID` is
- * the roster's short form — a raw `===` would drop every such frame, and its
- * request would vanish with no error (the exact failure this filter is meant to
- * prevent for the OTHER peer's frames).
- *
- * **`unsubscribe` is dropped.** The responder topic belongs to the (group,
- * epoch), not to a session: every listener on the device shares it, one per
- * co-member, and each respawns independently — so a departing transport must not
- * take it away from them. Releasing it belongs to whoever owns the group's peer.
- * `subscribe` is
- * therefore issued once per topic and held for the life of the view.
+ * **`unsubscribe` is dropped.** The responder topic belongs to the (group, epoch) and every
+ * listener on the device shares it, so a departing transport must not take it away. Releasing it
+ * is the group peer owner's job; `subscribe` is issued once per topic and held for the view's life.
  */
 export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParams): MailboxHub & {
   isAcknowledged(sequenceID: string): boolean
 } {
   const armed = new Set<string>()
-  // A reconnect can replay an acknowledged ciphertext after MLS has consumed it.
-  // Keep recent hub IDs across session respawns so replay never reaches decrypt.
+  // A reconnect can replay an acknowledged ciphertext MLS already consumed. Remembered across
+  // session respawns so a replay never reaches decrypt.
   const acknowledged = new Set<string>()
   const maxAcknowledged = 4096
   const rememberAcknowledged = (sequenceID: string): void => {
@@ -56,8 +39,8 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
       acknowledged.delete(acknowledged.values().next().value as string)
     }
   }
-  // Match on the canonical form so a peer:4 sender attested by its long form
-  // (an embed-long-form hub client) still routes to its short-form roster entry.
+  // Canonical form: a peer:4 sender attested by its long form must match its short-form roster
+  // entry, or its request vanishes with no error.
   const scopedDID = normalizeDID(peerDID)
 
   const view: MailboxHub = {
@@ -79,10 +62,8 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
     unsubscribe: (): void => {},
 
     receive: ({ subscriberDID, ...options }): HubReceiveSubscription => {
-      // Forwarded, not dropped: the transport asks for its own `receiveTopicID`,
-      // and a responder handed the frames of the DIALING role on this same peer
-      // opens them — consuming the ratchet generation the dialer's own session
-      // was waiting on. Sender scope alone cannot tell those two apart.
+      // Options forwarded: sender scope alone cannot keep the DIALING role's frames on this peer
+      // from a responder, which would consume the dialer's ratchet generation.
       const inner = hub.receive({ subscriberDID, ...options })
       const innerIterator = inner[Symbol.asyncIterator]()
       const iterator: AsyncIterator<StoredMessage> = {
@@ -115,9 +96,8 @@ export function createPeerScopedHubView({ hub, peerDID }: PeerScopedHubViewParam
         return: () => {
           inner.return?.()
         },
-        // Forwarded, never synthesized: a frame this view filtered out belongs to
-        // another peer's responder, and acking it here would tell the hub it was
-        // handled by a subscriber that never saw it.
+        // Forwarded, never synthesized: acking a filtered-out frame would tell the hub another
+        // peer's responder handled it.
         ...(inner.ack != null
           ? {
               ack: (sequenceID: string) => {

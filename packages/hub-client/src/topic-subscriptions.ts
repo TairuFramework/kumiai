@@ -9,19 +9,13 @@ import type { RequestPacer } from './request-pacer.js'
 
 export type TopicSubscriptionsParams = {
   pacer: RequestPacer
-  /** The adapter's signal, cutting rate-limit retries short on dispose. */
   signal: AbortSignal
-  /** The adapter's current client, or null between connections. */
   getClient: () => Client<HubProtocol> | null
   isDisposed: () => boolean
   logger?: Logger
 }
 
-/**
- * The topics this device holds on the hub: holder counts, in-flight subscribes,
- * generation fences and deferred releases, with every wire operation on a topic
- * run through that topic's chain.
- */
+/** The device's hub topics: holders, in-flight subscribes, generation fences, deferred releases. */
 export class TopicSubscriptions {
   #pacer: RequestPacer
   #signal: AbortSignal
@@ -29,21 +23,16 @@ export class TopicSubscriptions {
   #isDisposed: () => boolean
   #logger?: Logger
 
-  // Refcounted, not a set: one device drain is shared by the group peer's mux
-  // and by every tunnel session, and several of them hold the same topic at
-  // once. Dropping the topic on the first unsubscribe deafens every other
-  // holder, and the hub has no way to tell them.
+  // Refcounted: several holders share a topic, and the first unsubscribe must not deafen the rest.
   #activeTopics = new Map<string, number>()
-  // Durable subscriptions outlive transports. Failed or offline releases retry
-  // once on the next recovery; every wire operation shares the topic chain.
+  // Failed or offline releases retry once on the next recovery.
   #pendingRemovals = new Map<
     string,
     { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
   >()
   #topicGenerations = new Map<string, string>()
   #topicOperations = new Map<string, Promise<void>>()
-  // Holders whose subscribe is on the wire, unanswered: `#activeTopics` counts a holder only once
-  // the hub accepts it. A release must not tell the hub to forget a topic one of them is taking.
+  // Unanswered subscribes, not yet counted: a release must not unsubscribe a topic one is taking.
   #subscribingTopics = new Map<string, number>()
 
   constructor(params: TopicSubscriptionsParams) {
@@ -54,7 +43,6 @@ export class TopicSubscriptions {
     this.#logger = params.logger
   }
 
-  /** Every registered topic, held or armed. */
   topics(): Array<string> {
     return [...this.#activeTopics.keys()]
   }
@@ -63,15 +51,11 @@ export class TopicSubscriptions {
     return this.#activeTopics.has(topicID)
   }
 
-  /** Stop re-issuing a topic the hub refused for good. */
   forget(topicID: string): void {
     this.#activeTopics.delete(topicID)
   }
 
-  /**
-   * Re-issue a registered topic on the current client. `onAttempt` runs only if
-   * the topic is still registered when its turn comes.
-   */
+  /** `onAttempt` runs only if the topic is still registered when its turn comes. */
   resubscribe(topicID: string, onAttempt?: (topicID: string) => void): Promise<void> {
     return this.#queueTopic(topicID, () =>
       pacedRequest(this.#pacer, this.#signal, async () => {
@@ -83,16 +67,11 @@ export class TopicSubscriptions {
     )
   }
 
-  /**
-   * Subscribe one holder on the current client. Resolves true once the hub
-   * accepted it, false on a transport failure (the topic stays armed for the
-   * next connection); a hub refusal rejects with the rebuilt hub error.
-   */
+  /** True once accepted; false on a transport failure, leaving the topic armed; rejects on a refusal. */
   async subscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
     this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
     try {
-      // In-flight acquiring holders count here even before acceptance. A later
-      // release cannot erase one, and a queued removal sees the newer subscribe.
+      // A queued removal must see this newer subscribe.
       this.#pendingRemovals.delete(topicID)
       await this.#queueTopic(topicID, () =>
         pacedRequest(this.#pacer, this.#signal, async () => {
@@ -102,13 +81,8 @@ export class TopicSubscriptions {
         }),
       )
     } catch (error) {
-      // Registration follows ACCEPTANCE, with one exception. The reconnect path
-      // re-issues every registered topic, so a transient failure has to stay
-      // registered or the reconnect that would heal it never asks again. A permanent
-      // refusal must not: it would be re-issued on every reconnect for the peer's
-      // whole life, each time answered the same way and logged as a warning nobody
-      // reads. Classified on the REBUILT error, since the refusal crosses the wire as
-      // a code and the classifier matches the class.
+      // A transient failure stays registered so the reconnect re-issues it; a permanent refusal
+      // must not, or every reconnect asks again. Classified on the REBUILT error (code to class).
       const hubError = asHubError(error)
       if (!(error instanceof RequestError)) {
         this.#armTopic(topicID)
@@ -119,11 +93,8 @@ export class TopicSubscriptions {
         return false
       }
       if (!isPermanentSubscribeFailure(hubError)) {
-        // Registered at zero holders, NOT retained: this caller is being told the
-        // subscribe failed, so it holds nothing and will not unsubscribe. Counting
-        // it as a holder here and again when it retries leaves a count no
-        // unsubscribe can drain, and "only the last holder tells the hub" then
-        // means the hub is never told at all.
+        // Armed, NOT retained: a caller told it failed will never unsubscribe, so counting it
+        // leaves a count no unsubscribe drains and the hub is never told.
         this.#armTopic(topicID)
       }
       throw hubError
@@ -139,20 +110,15 @@ export class TopicSubscriptions {
     return true
   }
 
-  /**
-   * Drop one holder. True when it was the last one and the hub has to be told,
-   * in which case the release is already recorded for `remove`.
-   */
+  /** True when the last holder left and `remove` must tell the hub. */
   release(topicID: string): boolean {
-    // Only the last holder tells the hub.
     const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
     if (remaining > 0) {
       this.#activeTopics.set(topicID, remaining)
       return false
     }
     this.#activeTopics.delete(topicID)
-    // A subscribe still unanswered is a holder the count does not show yet. The hub applies
-    // requests in order, so an unsubscribe sent now lands after it and deafens that holder.
+    // The hub applies requests in order: an unsubscribe now would deafen an unanswered subscribe.
     if (this.#subscribingTopics.has(topicID)) return false
     this.#pendingRemovals.set(topicID, { generation: this.#topicGenerations.get(topicID) })
     return true
@@ -171,7 +137,7 @@ export class TopicSubscriptions {
       this.#pendingRemovals.delete(topicID)
       try {
         if (removal.generation == null) {
-          // Claim inherited membership on this connection before removing it with a fence.
+          // Claim inherited membership first, so the unsubscribe carries a fence.
           const { generation } = await client.request('hub/v1/subscribe', { param: { topicID } })
           removal.generation = generation
           this.#topicGenerations.set(topicID, generation)
@@ -205,8 +171,7 @@ export class TopicSubscriptions {
 
   flushRemovals(): void {
     if (this.#getClient() == null || this.#isDisposed()) return
-    // Fixed snapshot outside readiness. Failures surface here and retry at the
-    // next recovery without holding unrelated topics or the reconnect gate.
+    // Fixed snapshot; failures retry next recovery without holding other topics or the gate.
     for (const topicID of [...this.#pendingRemovals.keys()]) {
       void this.remove(topicID).catch((reason) => {
         this.#logger?.warn('hub-like deferred unsubscribe failed', {
@@ -228,11 +193,7 @@ export class TopicSubscriptions {
     this.#topicGenerations.clear()
   }
 
-  /**
-   * Register a topic for re-issue on the next connection without counting a
-   * holder for it. A zero-count entry is re-subscribed like any other — the
-   * reconnect reads the keys — and is released by the first `unsubscribe`.
-   */
+  /** Register for re-issue without counting a holder; the first `unsubscribe` releases it. */
   #armTopic(topicID: string): void {
     this.#pendingRemovals.delete(topicID)
     if (!this.#activeTopics.has(topicID)) {

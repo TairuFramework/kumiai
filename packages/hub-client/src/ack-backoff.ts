@@ -9,14 +9,6 @@ export type ComputeBackoffParams = {
   getRandomValues: GetRandomValues
 }
 
-// Ack batching and reconnect-backoff utilities for the single-connection
-// `HubLike` adapter. These are intentionally duplicated from the older
-// per-group transport stack (`group-channel.ts`): that stack is removed in a
-// later phase, so the new adapter owns its own copy rather than importing
-// across a module that is about to disappear.
-
-// --- Ack batching ---
-
 export type AckBatchParams = {
   flushMs: number
   flushMax: number
@@ -60,9 +52,8 @@ export class AckBatch {
   }
 
   /**
-   * Send pending ids and await sends already in flight, so disposal cannot
-   * abort an earlier timer- or size-triggered send. Never rejects: send errors
-   * are logged, and the sender owns retaining failed ids for retry.
+   * Send pending ids and await sends already in flight, so disposal cannot abort an earlier send.
+   * Never rejects: errors are logged, and the sender keeps failed ids for retry.
    */
   async flush(): Promise<void> {
     if (this.#timer !== null) {
@@ -109,8 +100,6 @@ export class AckBatch {
     this.#ids.clear()
   }
 }
-
-// --- Backoff ---
 
 export function computeBackoff({
   attempt,

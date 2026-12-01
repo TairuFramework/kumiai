@@ -161,8 +161,6 @@ describe('createPeerScopedHubView', () => {
     await iterator.return?.()
   })
 
-  // Ported from Kubun `peer4-cache-and-scope.test.ts`; the scripted hub is typed as a
-  // `MailboxHub` rather than cast, and `isAcknowledged` is asserted as well.
   test('acknowledged frames replayed to a new receive session are skipped before decryption', async () => {
     const frame = (sequenceID: string): StoredMessage => ({
       senderDID: 'did:key:peer',

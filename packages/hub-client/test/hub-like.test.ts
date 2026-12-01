@@ -29,8 +29,7 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-// The 0.8 relay pins `topicID` to `^[A-Za-z0-9_-]{43}$` (base64url of 32 bytes) at the
-// wire, so tests that publish through a real hub mint a stable wire topic per seed.
+// The relay pins `topicID` to 43 base64url chars, so tests mint a stable wire topic per seed.
 function wireTopic(seed: string): string {
   return createHash('sha256').update(seed).digest('base64url')
 }
@@ -84,9 +83,8 @@ async function pollUntil(
 }
 
 /**
- * The frame carrying `text`, waited for under a bound and identified by its payload
- * rather than its arrival index — a frame that never arrives must fail naming itself,
- * not shift what the next assertion reads.
+ * The frame carrying `text`, matched by payload rather than arrival index: a missing frame
+ * fails naming itself instead of shifting what the next assertion reads.
  */
 async function frameWithPayload(
   messages: Array<StoredMessage>,
@@ -197,8 +195,7 @@ describe('createHubLike — round-trip against a real relay', () => {
     expect(received.senderDID).toBe(alice.id)
     expect(bytesEqual(received.payload, payload)).toBe(true)
 
-    // ack (ackFlushMax: 1 flushes immediately) so the hub marks it handled.
-    // The ack lives on the subscription object, not the individual message.
+    // ackFlushMax: 1 flushes at once. The ack lives on the subscription, not the message.
     bobSub.ack?.(received.sequenceID)
     await delay(200)
 
@@ -207,10 +204,8 @@ describe('createHubLike — round-trip against a real relay', () => {
       1,
     )
 
-    // A fresh receive channel for the same DID must NOT get the acked message
-    // redelivered — proving the ack reached the relay. The subscription is
-    // durable server-side (keyed by DID), so the new connection re-drains the
-    // inbox without re-subscribing; an unacked message would replay here.
+    // No redelivery on a fresh channel proves the ack reached the relay: the subscription is
+    // durable server-side, so an unacked message would replay here.
     bobStream.stop()
     await hubBob.dispose()
 
@@ -309,20 +304,11 @@ describe('createHubLike — round-trip against a real relay', () => {
   }, 20000)
 
   /**
-   * `logPosition` is OPTIONAL in the receive message's schema, and an optional field is
-   * what a serializer drops without anyone noticing. Every other suite proving the field
-   * runs over a double that passes objects by reference, so none of them serializes —
-   * and the wire is the production path.
-   *
-   * Both server push paths are covered, because either could drop the field alone: the
-   * frame published while nobody held the receive lane is delivered by the drain that
-   * runs when the channel opens, and only once THAT frame has landed — proving the
-   * writer is now bound — does the next publish take the live path.
-   *
-   * The mailbox clause is load-bearing rather than decorative. This store mints one
-   * global sequence, so a log frame's delivery `sequenceID` equals its log position and
-   * a client that wrongly fell back to `sequenceID` would satisfy the log clauses; it
-   * cannot satisfy this one, because a mailbox frame must carry no position at all.
+   * `logPosition` is optional in the schema, so a serializer can drop it unnoticed, and the
+   * other suites use by-reference doubles. Both push paths are covered: the drain on channel
+   * open, then the live path. The mailbox clause is load-bearing: this store's delivery
+   * `sequenceID` equals the log position, so only a mailbox frame (no position) catches a
+   * fallback to `sequenceID`.
    */
   test('a pushed log frame carries its log position across the wire, on the channel-open drain and the live push', async () => {
     const hubIdentity = await randomIdentity()
@@ -341,9 +327,8 @@ describe('createHubLike — round-trip against a real relay', () => {
     const topicID = wireTopic('wire-log-position')
     const encoder = new TextEncoder()
 
-    // Subscribed over a client that opens NO receive channel: the publish below then has
-    // no live writer to reach and waits in Bob's delivery queue. The subscription is
-    // durable server-side, so his hub view inherits it without re-subscribing.
+    // A client with NO receive channel: the publish waits in Bob's queue, and his hub view
+    // inherits the durable subscription.
     const bobSubscriber = makeClient(bob)
     await bobSubscriber.request('hub/v1/subscribe', { param: { topicID } })
     await bobSubscriber.dispose()
@@ -383,8 +368,7 @@ describe('createHubLike — round-trip against a real relay', () => {
     }
     expect(drained.logPosition).toBe(queued.sequenceID)
 
-    // The drained frame landing is what proves the receive writer is bound, so this
-    // publish is delivered live rather than re-drained.
+    // The drained frame proves the writer is bound, so this publish goes live.
     const pushed = await hubAlice.publish({
       senderDID: alice.id,
       topicID,
@@ -416,9 +400,7 @@ describe('createHubLike — round-trip against a real relay', () => {
     )
     expect('logPosition' in mailbox).toBe(false)
 
-    // Equal to the positions the same frames are SERVED at, not merely present: the
-    // pushed value is only usable as a cursor if it names the place a fetch of that
-    // topic would resume from.
+    // Equal to the SERVED positions: a pushed value is only a cursor if a fetch resumes there.
     const log = await hubBob.fetchTopic({ subscriberDID: bob.id, topicID })
     expect(log.messages.map((message) => message.logPosition)).toEqual([
       queued.sequenceID,
@@ -452,27 +434,19 @@ type FakeClient = {
 }
 
 /**
- * `subscribeError` lets a test make the hub say no to a named topic. It returns the
- * error the hub replies WITH — a `RequestError` carrying a hub code for a refusal the
- * hub answered, anything else for a transport failure — since the classification
- * under test reads the rebuilt class, not the raw reply.
+ * `subscribeError` returns what the hub replies: a `RequestError` with a hub code for a
+ * refusal, anything else for a transport failure. Classification reads the rebuilt class.
  */
 type FakeClientOptions = {
   /** The error the hub answers the `n`th publish with (from 0), if any. */
   publishError?: (n: number) => unknown
   subscribeError?: (topicID: string) => unknown
   /**
-   * Holds every `hub/v1/subscribe` until it settles, so a test can end the channel
-   * while the open is still issuing them. Disposing the client rejects what is held
-   * — with `undefined`, which is what an aborted request carries wherever
-   * `AbortSignal.reason` is unimplemented (React Native's polyfill).
+   * Holds every `hub/v1/subscribe` until it settles. Disposing the client rejects them with
+   * `undefined`, as an abort does where `AbortSignal.reason` is missing (React Native).
    */
   subscribeGate?: Promise<void>
-  /**
-   * Rejects the subscribes a dispose interrupts this long after the dispose, as an
-   * aborted HTTP request does when its abort surfaces on a later turn. Immediate
-   * when unset.
-   */
+  /** Rejects dispose-interrupted subscribes this much later, as a late-surfacing abort does. */
   heldRejectDelayMs?: number
   /** A client whose dispose leaves held subscribes pending forever. */
   heldSubscribesSurviveDispose?: boolean
@@ -568,8 +542,7 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
     },
     disposed,
     dispose: async () => {
-      // The real client aborts its in-flight controllers on dispose; a held
-      // subscribe must therefore reject rather than hang past its client.
+      // A real client's dispose aborts in-flight requests: a held subscribe must reject, not hang.
       const held = [...heldSubscribes]
       heldSubscribes.clear()
       if (options.heldSubscribesSurviveDispose === true) {
@@ -609,9 +582,8 @@ function createFakeClient(options: FakeClientOptions = {}): FakeClient {
 }
 
 /**
- * What an HTTP client pointed at a hub that is not there actually looks like:
- * construction and `createChannel` do no I/O and succeed, and the failure surfaces
- * only when a write is attempted — which ends the channel and rejects every request.
+ * An HTTP client with no hub behind it: construction and `createChannel` succeed, and the
+ * failure surfaces only on the first write, ending the channel and rejecting every request.
  */
 function createUnreachableClient(): Client<HubProtocol> {
   let resolveDisposed: () => void = () => {}
@@ -698,10 +670,8 @@ describe('createHubLike — ack batching', () => {
   })
 
   test('dispose sends the pending acks before it aborts the client', async () => {
-    // The real client rejects every send once the signal it was created with is
-    // aborted. Acks still pending at dispose that never reach the hub are
-    // redelivered to the next engine, which can no longer open them: MLS spent
-    // each frame's generation on the first open.
+    // A real client rejects sends once its signal aborts, and an ack lost at dispose is
+    // redelivered to an engine that cannot open it again.
     let signal: AbortSignal | undefined
     const fake = createFakeClient({
       beforeSend: () => {
@@ -873,7 +843,7 @@ describe('createHubLike — ack batching', () => {
     })
 
     const sub = adapter.receive({ subscriberDID: 'did:test:device' })
-    // Prime the connection so #ackBatch exists.
+    // Prime the connection so the ack batch exists.
     await delay(20)
 
     sub.ack?.('a')
@@ -890,11 +860,8 @@ describe('createHubLike — ack batching', () => {
 })
 
 describe('createHubLike — topic refcount', () => {
-  // One device drain is shared: the group peer's mux and every tunnel session
-  // subscribe the same inbox independently, and the hub cannot tell them apart.
-  // Both halves are asserted because either alone is satisfied by the wrong rule
-  // — never telling the hub leaks the subscription for the peer's whole life,
-  // and telling it on the first release deafens every remaining holder.
+  // One device drain is shared by several holders. Either half alone passes the wrong rule:
+  // never telling the hub leaks the subscription, telling it first deafens the rest.
   test('a shared topic reaches the hub as unsubscribed only from its last holder', async () => {
     const fakes: Array<FakeClient> = []
     const createClient = () => {
@@ -920,8 +887,7 @@ describe('createHubLike — topic refcount', () => {
     await adapter.unsubscribe?.({ subscriberDID: 'did:test:device', topicID: 'topic-shared' })
     expect(req(fakes[0]).requests.filter((r) => r.procedure === 'hub/v1/unsubscribe')).toEqual([])
 
-    // Still HELD, not merely un-dropped: the reconnect re-issues it, which is
-    // what a suppressed wire call alone would not prove.
+    // Still HELD: the reconnect re-issues it, which a suppressed wire call alone would not prove.
     req(fakes[0]).endChannel()
     await pollUntil(() => fakes.length >= 2, 2000)
     await pollUntil(
@@ -940,15 +906,12 @@ describe('createHubLike — topic refcount', () => {
     await adapter.dispose()
   }, 10000)
 
-  // A caller told its subscribe failed holds nothing, so it never unsubscribes.
-  // Counting it anyway leaves a topic one holder behind for the rest of the
-  // process — and the retry that heals the failure is what puts it there.
+  // A caller told its subscribe failed never unsubscribes, so counting it leaks a holder.
   test('a transiently failed subscribe leaves no holder behind when it is retried', async () => {
     let refuse = true
     const fake = createFakeClient({
-      // A refusal the hub ANSWERED, since that is the only kind a caller is told
-      // about: a subscribe that never reached the hub is registered for the next
-      // connection and reported as accepted, so no caller retries it.
+      // A refusal the hub ANSWERED: a subscribe that never reached the hub is deferred and
+      // reported as accepted.
       subscribeError: () =>
         refuse
           ? new RequestError({ code: ErrorCodes.HANDLER_LIMIT, message: 'hub is busy' })
@@ -979,9 +942,8 @@ describe('createHubLike — topic refcount', () => {
     await adapter.dispose()
   }, 10000)
 
-  // A dialer's session ends while the next one on the same inbox topic is still subscribing.
-  // The hub applies requests in order, so an unsubscribe sent after that subscribe deafens the
-  // new session: it never hears its peer's answers and reports a reachable peer unreachable.
+  // The hub applies requests in order: an unsubscribe after the next session's subscribe
+  // would deafen that session.
   test('a release while the next holder is still subscribing leaves the hub subscribed', async () => {
     const options: FakeClientOptions = {}
     const fake = createFakeClient(options)
@@ -1076,19 +1038,15 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  // Registration follows acceptance. The two halves are asserted together because
-  // either one alone is satisfied by the wrong rule: registering nothing that failed
-  // strands a topic whose socket merely dropped, and registering everything re-issues
-  // a settled refusal forever.
+  // Registration follows acceptance. Either half alone passes the wrong rule: a dropped
+  // socket strands the topic, or a settled refusal is re-issued forever.
   test('a permanently refused subscribe is not re-issued on reconnect, a transiently failed one is', async () => {
     const fakes: Array<FakeClient> = []
     const createClient = () => {
       const fake = createFakeClient({
         subscribeError: (topicID) => {
           if (topicID === 'topic-refused') {
-            // The hub's own answer, as it crosses the wire: a code the adapter rebuilds
-            // the named error from. Thrown as `RetentionExceededError` directly, the
-            // classification would pass without the rebuild ever being exercised.
+            // The wire code, so the rebuild into `RetentionExceededError` is exercised.
             return new RequestError({
               code: HUB_ERROR_CODES.retentionExceeded,
               message: 'retention 999999 exceeds the maximum 3600',
@@ -1135,8 +1093,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
 
     req(fakes[0]).endChannel()
     await pollUntil(() => fakes.length >= 2, 2000)
-    // Both re-subscribes are fired as one batch, so waiting for the pair is what
-    // makes an absent third one an absence rather than a race.
+    // One batch: waiting for the pair makes an absent third an absence, not a race.
     await pollUntil(
       () =>
         req(fakes[1]).requests.filter((request) => request.procedure === 'hub/v1/subscribe')
@@ -1202,21 +1159,16 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  // A re-subscribe that fails is not re-issued until the NEXT drop, and a
-  // connection can stay up for hours — so the device reports itself connected,
-  // publishes fine, and receives nothing on those topics the whole time. The
-  // connection is deliberately never dropped here: recovery has to come from the
-  // live one, since cycling it would hold the reconnect gate every publish waits on.
+  // A failed re-subscribe would otherwise wait for the next drop, leaving a connected device
+  // deaf on that topic. Never dropped here: cycling would hold the gate publishes wait on.
   test('re-subscribes that fail on a fresh connection are retried on that connection', async () => {
     const fakes: Array<FakeClient> = []
     const refusedOnce = new Set<string>()
     const createClient = () => {
       const index = fakes.length
       const fake = createFakeClient({
-        // Deaf on the reconnect's first attempt at one topic only. The other has
-        // to land: a connection whose subscribes ALL go unanswered is a connection
-        // the hub is not on the other end of, and cycling that one is right —
-        // this lane is for the connection that works apart from one topic.
+        // One topic fails once; the other must land, since a connection where ALL fail should
+        // be cycled instead.
         subscribeError: (topicID) => {
           if (index !== 1 || topicID !== 'topic-a' || refusedOnce.has(topicID)) {
             return undefined
@@ -1250,8 +1202,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     req(fakes[0]).endChannel()
     await pollUntil(() => fakes.length >= 2, 2000, 'the reconnect to build a client')
 
-    // The refused topic reaches the hub on the connection that refused it: three
-    // subscribes, the refused one, the one that landed, and the retry.
+    // Three subscribes on the refusing connection: refused, landed, retried.
     await pollUntil(
       () =>
         req(fakes[1]).requests.filter((request) => request.procedure === 'hub/v1/subscribe')
@@ -1266,10 +1217,8 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  // A subscribe interrupted by its connection's dispose is reported as accepted
-  // and left for the next connection to issue. The interruption can surface after
-  // that connection has read its topics, which leaves the topic registered but
-  // subscribed nowhere, and a later fetch of it refused as not subscribed.
+  // An interrupted subscribe is deferred to the next connection. Its interruption can surface
+  // after that connection read its topics, leaving the topic subscribed nowhere.
   test('a subscribe interrupted by a reconnect is carried by the connection that replaces it', async () => {
     const fakes: Array<FakeClient> = []
     const createClient = () => {
@@ -1323,17 +1272,15 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
       'the replacement connection to open',
     )
     await expect(subscribed).resolves.toBeUndefined()
-    // Carried before the connection reported itself open: whatever waits on the
-    // reconnect, a fetch of this topic among it, runs after this point.
+    // Carried before the open reported: anything waiting on the reconnect runs after this.
     expect(subscribedAtOpen[1]).toEqual(['topic-late'])
     expect(fakes).toHaveLength(2)
 
     await adapter.dispose()
   }, 10000)
 
-  // A subscribe made while a reconnect is in flight is registered and left to the
-  // connection being built. One made after that connection read its topics would
-  // otherwise be registered too late for it.
+  // A subscribe during a reconnect is left to the connection being built, which must not
+  // have read its topics already.
   test('a subscribe registered while the replacement connection re-subscribes is carried by it', async () => {
     const fakes: Array<FakeClient> = []
     let releaseSubscribes: () => void = () => {}
@@ -1394,10 +1341,8 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  // A refused channel leaves its client dead while the access-denied handler
-  // re-reads who the hub is. Anything sent on that client in the meantime signs
-  // the refused audience and is refused in turn, and a refused commit is not
-  // retried.
+  // After a refusal the client is dead while the handler re-reads the hub; anything sent
+  // then signs the refused audience, and a refused commit is not retried.
   test('nothing uses a refused connection while its refusal is being handled', async () => {
     const fakes: Array<FakeClient> = []
     const dialledWith: Array<string> = []
@@ -1466,9 +1411,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  // A hub that refuses every subscribe answered, but did not take the device
-  // back: resetting the backoff on that answer redials it at the base delay for
-  // as long as the refusal lasts, each redial re-issuing every held topic.
+  // A hub refusing every subscribe answered, but must not reset the backoff.
   test('a hub refusing every subscribe sees its redials spaced out', async () => {
     const fakes: Array<FakeClient> = []
     const dialledAt: Array<number> = []
@@ -1515,9 +1458,8 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 15000)
 
-  // The open waits for subscribes its dispose interrupted, but only as long as a
-  // client takes to abort them: one that never does must not hold every later
-  // connection back.
+  // The open waits for interrupted subscribes, but bounded: a client that never aborts must
+  // not hold later connections back.
   test('a subscribe its client never aborts does not stall the reconnect', async () => {
     const fakes: Array<FakeClient> = []
     const createClient = () => {
@@ -1564,10 +1506,8 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
     await adapter.dispose()
   }, 10000)
 
-  // The connection being built has its own drain, and that drain ending is a
-  // reconnect request like any other. Answered by a SECOND loop it disposes the
-  // client the first is still subscribing on — which aborts those subscribes and
-  // hands the next loop the same shape, so the churn feeds itself.
+  // The building connection's drain ending asks for a reconnect. A SECOND loop answering it
+  // would dispose the client the first is subscribing on, and the churn feeds itself.
   test('a channel that ends mid-open is retried once, not raced by a second connect', async () => {
     const fakes: Array<FakeClient> = []
     let releaseSubscribes: () => void = () => {}
@@ -1616,10 +1556,7 @@ describe('createHubLike — reconnect, re-subscribe, lifecycle', () => {
 })
 
 describe('createHubLike — fan-out to multiple subscribers', () => {
-  // One device runs one GroupPeer per group plus sync transports, all sharing a
-  // single hub/receive drain keyed by the device DID. receive() must therefore
-  // support N concurrent subscribers, each with its own iterator, all fed by the
-  // one drain; topic demux happens above this layer (in each mux).
+  // One device drain feeds every subscriber, each with its own iterator; topic demux is above.
 
   test('two receive() subscriptions both yield the same pushed message', async () => {
     const fake = createFakeClient()
@@ -1779,11 +1716,7 @@ describe('createHubLike — fan-out to multiple subscribers', () => {
 })
 
 describe('createHubLike — first connect', () => {
-  // A passive co-member booted during a hub outage never publishes, so nothing
-  // re-attempts the open on its behalf: the reconnect loop only ever started
-  // from the receive loop's tail, which requires a channel to have existed.
-  // That device had no drain and nothing retrying, and the bug hid behind any
-  // device that also wrote — a later publish or subscribe happened to re-attempt
+  // A passive device whose first connect fails never publishes, so nothing else re-attempts
   // the open.
   test('a first connect that fails is retried with no further call from the caller', async () => {
     let attempts = 0
@@ -1832,11 +1765,8 @@ describe('createHubLike — first connect', () => {
     await adapter.dispose()
   })
 
-  // The reconnect loop paces dialling a hub that is not answering. An operation
-  // that dials on its OWN account while that loop is running is not paced by
-  // anything: the device redials once per publish, for as long as the app keeps
-  // publishing, and each attempt logs. The backoff exists precisely so an
-  // unreachable hub costs a bounded amount of noise.
+  // While the reconnect loop runs, an operation dialling on its own account is unpaced: one
+  // redial and log line per publish.
   test('publishing at a dead hub does not dial it once per publish', async () => {
     let attempts = 0
     const createClient = () => {
@@ -1853,10 +1783,7 @@ describe('createHubLike — first connect', () => {
       backoffJitter: 0,
     })
 
-    // Issued one after another rather than in a burst: concurrent callers
-    // coalesce on a single in-flight open, so a burst hides this. The app's
-    // publishes arrive spread out — a presence refresh, a broadcast, the next
-    // screen — which is what used to re-dial.
+    // Sequential, not a burst: concurrent callers coalesce on one open and hide this.
     const settled: Array<string> = []
     for (let attempt = 0; attempt < 10; attempt++) {
       void adapter
@@ -1868,24 +1795,17 @@ describe('createHubLike — first connect', () => {
       await delay(15)
     }
 
-    // Every one is refused, and promptly: this adapter has never connected, so
-    // there is no live setup being repaired and nothing to park for. (A device
-    // that HAS connected parks instead, so a commit made while the hub is away
-    // lands when it returns — see `invite-parks-then-lands`.)
+    // Refused promptly: never connected, so nothing to park for. A connected device parks
+    // instead (see `invite-parks-then-lands`).
     expect(settled).toHaveLength(10)
     expect(settled.every((outcome) => outcome === 'rejected')).toBe(true)
-    // And nine of those refusals cost nothing. One dial for the caller that
-    // found the hub gone, plus whatever the loop was going to do on its own
-    // schedule — not one per publish.
+    // One dial for the caller that found the hub gone, not one per publish.
     expect(attempts).toBeLessThanOrEqual(2)
 
     await adapter.dispose()
   }, 10000)
 
-  // The backoff a device reaches after a few minutes offline is exactly the wait
-  // a person who has just started their hub cannot explain. `retryNow` is the
-  // way to say "now" — and it has to answer with what happened, or a button
-  // wired to it can only ever claim to have tried.
+  // `retryNow` must answer with what happened, or a button wired to it can only claim to try.
   test('retryNow cuts the backoff short and reports the attempt outcome', async () => {
     let reachable = false
     let attempts = 0
@@ -1933,11 +1853,8 @@ describe('createHubLike — first connect', () => {
     await adapter.dispose()
   }, 20000)
 
-  // Building a client is not reaching a hub. `new Client({ transport })` over HTTP
-  // does no I/O, and `createChannel` returns its channel synchronously — so an
-  // unreachable hub gets all the way to a "connected" the device then acts on:
-  // every listener fans out publishes that cannot land, and the attempt counter
-  // this reset is the backoff, so the cycle repeats at the base delay forever.
+  // An HTTP client does no I/O until it writes, so an unreachable hub reaches "connected";
+  // resetting the backoff there redials at the base delay forever.
   test('a hub that answers nothing is never reported connected', async () => {
     let dials = 0
     const createClient = () => {
@@ -1966,17 +1883,14 @@ describe('createHubLike — first connect', () => {
     })
 
     collectMessages(adapter.receive({ subscriberDID: 'did:test:device' }))
-    // What a device does on startup, and what makes every later open provable:
-    // the mux registers the group's topic, so each dial has a request the hub has
-    // to answer before the connection counts.
+    // As on startup: a held topic gives every later open a request the hub must answer.
     const subscribing = Promise.resolve(
       adapter.subscribe({ subscriberDID: 'did:test:device', topicID: 'topic-a' }),
     ).catch((error: unknown) => error)
     await pollUntil(() => dials >= 2, 2000, 'the connect to be retried')
     await delay(500)
 
-    // At most the very first open, which was issued before any topic was held and
-    // so had nothing to prove itself with. Every one after it is refuted.
+    // At most the first open, issued before any topic was held, is unproven.
     expect(events.filter((event) => event.type === 'connected').length).toBeLessThanOrEqual(1)
     // 20, 40, 80, 160, 320… — a handful over half a second. A counter reset by
     // each unproven connect gives one dial per 20ms instead.
