@@ -15,7 +15,7 @@ procedure is a method with named parameters instead of a `request` call and a pa
 - `createHubLike`, `CreateHubLikeParams`, `DeviceHub`, `DeviceHubReceiveOptions`,
   `DeviceHubReceiveParams`, `ReconnectingDeviceHub` — a reconnecting device hub over an injected
   `createClient(signal)`, with batched acks, reconnect backoff and request pacing.
-- `computeBackoff`, `ComputeBackoffParams`, `abortableSleep`, `createRequestPacer`, `RequestPacer`,
+- `computeBackoff`, `ComputeBackoffParams`, `createRequestPacer`, `RequestPacer`,
   `RequestPacerParams`, `HUB_REQUEST_PACE`, `rateLimitCode` — backoff and a token-bucket request
   pacer; `HUB_REQUEST_PACE` stays under the hub's per-DID rate limit.
 - `createHTTPHubClient`, `CreateHTTPHubClientParams`, `CreateHubClient`, `CreateHubClientOptions` —

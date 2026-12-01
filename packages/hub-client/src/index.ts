@@ -1,6 +1,6 @@
 export { openWakeHint, type WakeHint } from '@kumiai/hub-protocol'
 
-export { abortableSleep, type ComputeBackoffParams, computeBackoff } from './ack-backoff.js'
+export { type ComputeBackoffParams, computeBackoff } from './ack-backoff.js'
 export {
   type BufferedEpochInspection,
   type BufferedPeerHubView,

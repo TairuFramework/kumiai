@@ -21,12 +21,13 @@ import type {
   MailboxHubEvent,
   MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
+import { sleep } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
-import { AckBatch, abortableSleep, computeBackoff } from './ack-backoff.js'
+import { AckBatch, computeBackoff } from './ack-backoff.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from './request-pacer.js'
 
 export type CreateHubLikeParams = {
@@ -675,7 +676,7 @@ class HubLikeAdapter {
     let attempt = 0
     while (pending.length > 0 && this.#client === client && !this.#disposed) {
       try {
-        await abortableSleep(
+        await sleep(
           computeBackoff({
             attempt: attempt++,
             base: this.#backoffBaseMs,
@@ -876,7 +877,7 @@ class HubLikeAdapter {
           this.#wakeReconnect = resolve
         })
         try {
-          await Promise.race([abortableSleep(delay, this.#controller.signal), wake])
+          await Promise.race([sleep(delay, this.#controller.signal), wake])
         } catch {
           this.#settleAttempt(false)
           return
@@ -1047,7 +1048,7 @@ class HubLikeAdapter {
       } catch (error) {
         if (attempt >= RATE_LIMITED_RETRIES || !(asHubError(error) instanceof RateLimitedError))
           throw error
-        const waited = await abortableSleep(
+        const waited = await sleep(
           RATE_LIMITED_RETRY_MS * 2 ** attempt,
           this.#controller.signal,
         ).then(
