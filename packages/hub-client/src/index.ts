@@ -30,6 +30,7 @@ export {
   type CreateHubClientOptions,
   createHTTPHubClient,
 } from './http-client.js'
+export { type FetchHubInfoParams, fetchHubInfo, type HubInfo } from './hub-info.js'
 export {
   type CreateHubLikeParams,
   createHubLike,

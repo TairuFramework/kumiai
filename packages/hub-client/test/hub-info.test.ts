@@ -1,0 +1,82 @@
+import { describe, expect, test } from 'vitest'
+
+import { fetchHubInfo } from '../src/hub-info.js'
+
+/** A fetch that answers from `reply`, or hangs until its signal aborts when `reply` is null. */
+function routedFetch(reply: (url: string) => Response | null): {
+  fetch: typeof globalThis.fetch
+  reads: Array<string>
+} {
+  const reads: Array<string> = []
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const request = new Request(input, init)
+    reads.push(request.url)
+    const response = reply(request.url)
+    if (response != null) return Promise.resolve(response)
+    return new Promise<Response>((_resolve, reject) => {
+      const signal = init?.signal
+      if (signal == null) return
+      if (signal.aborted) {
+        reject(signal.reason)
+        return
+      }
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })
+  }
+  return { fetch, reads }
+}
+
+describe('fetchHubInfo', () => {
+  test('reads /info against the origin of a mounted hub URL', async () => {
+    const { fetch, reads } = routedFetch((url) =>
+      url === 'http://h.example:4321/info'
+        ? Response.json({ did: 'did:key:hub', protocols: { relay: '/relay' } })
+        : new Response(null, { status: 404 }),
+    )
+
+    const info = await fetchHubInfo({ hubURL: 'http://h.example:4321/relay', fetch })
+
+    expect(info).toEqual({ did: 'did:key:hub', protocols: { relay: '/relay' } })
+    expect(reads).toEqual(['http://h.example:4321/info'])
+  })
+
+  test('rejects a non-2xx reply', async () => {
+    const { fetch } = routedFetch(() => new Response(null, { status: 503 }))
+
+    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toThrow(
+      'hub /info at http://h.example/info responded with status 503',
+    )
+  })
+
+  test('rejects a body without a did', async () => {
+    const { fetch } = routedFetch(() => Response.json({ protocols: {} }))
+
+    await expect(fetchHubInfo({ hubURL: 'http://h.example', fetch })).rejects.toThrow(
+      'hub /info at http://h.example/info returned an unexpected shape',
+    )
+  })
+
+  test("aborts on the caller's signal", async () => {
+    const { fetch } = routedFetch(() => null)
+    const controller = new AbortController()
+    const reason = new Error('disposed')
+
+    const pending = fetchHubInfo({
+      hubURL: 'http://h.example',
+      fetch,
+      timeoutMs: 60_000,
+      signal: controller.signal,
+    })
+    controller.abort(reason)
+
+    await expect(pending).rejects.toBe(reason)
+  })
+
+  test('times out after timeoutMs', async () => {
+    const { fetch } = routedFetch(() => null)
+
+    await expect(
+      fetchHubInfo({ hubURL: 'http://h.example', fetch, timeoutMs: 20 }),
+    ).rejects.toMatchObject({ name: 'TimeoutError' })
+  })
+})

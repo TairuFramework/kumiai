@@ -12,6 +12,21 @@ procedure is a method with named parameters instead of a `request` call and a pa
   the hub can expire a stale batch instead of holding it against the per-DID cap forever.
 - `HubClientParams`, `PublishParams` — `PublishParams.payload` is `Uint8Array`; `publish` encodes
   it to base64 before sending, so callers never handle the wire encoding themselves.
+- `createHubLike`, `CreateHubLikeParams`, `DeviceHub`, `DeviceHubReceiveOptions`,
+  `DeviceHubReceiveParams`, `ReconnectingDeviceHub` — a reconnecting device hub over an injected
+  `createClient(signal)`, with batched acks, reconnect backoff and request pacing.
+- `computeBackoff`, `ComputeBackoffParams`, `abortableSleep`, `createRequestPacer`, `RequestPacer`,
+  `RequestPacerParams`, `HUB_REQUEST_PACE`, `rateLimitCode` — backoff and a token-bucket request
+  pacer; `HUB_REQUEST_PACE` stays under the hub's per-DID rate limit.
+- `createHTTPHubClient`, `CreateHTTPHubClientParams`, `CreateHubClient`, `CreateHubClientOptions` —
+  a factory building a `Client<HubProtocol>` per hub URL over HTTP, with an optional `serverID`.
+- `createSenderScopedHubView`, `SenderScopedHubViewParams`, `publishWithin`,
+  `createPeerScopedHubView`, `PeerScopedHubViewParams`, `createBufferedPeerHubView`,
+  `BufferedPeerHubView`, `BufferedPeerHubViewParams`, `BufferedPeerHubViewError`,
+  `BufferedEpochInspection` — views over a device hub that surface one peer's frames; the buffered
+  view holds future-epoch frames until the `epochs` port reports that epoch, or they expire.
+- `fetchHubInfo`, `FetchHubInfoParams`, `HubInfo` — reads a hub's `GET /info` (`did`, `protocols`)
+  against the URL's origin, with an injected `fetch`, `timeoutMs` (default 5000) and `signal`.
 
 ```ts
 import { HubClient } from '@kumiai/hub-client'
