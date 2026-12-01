@@ -1,5 +1,6 @@
 export { openWakeHint, type WakeHint } from '@kumiai/hub-protocol'
 
+export { abortableSleep, type ComputeBackoffParams, computeBackoff } from './ack-backoff.js'
 export {
   type FetchKeyPackagesParams,
   type FetchTopicParams,
@@ -16,4 +17,17 @@ export {
   type UploadLastResortKeyPackageParams,
 } from './client.js'
 export { HubProtocolError, type HubProtocolErrorParams } from './errors.js'
+export {
+  type CreateHTTPHubClientParams,
+  type CreateHubClient,
+  type CreateHubClientOptions,
+  createHTTPHubClient,
+} from './http-client.js'
+export {
+  createRequestPacer,
+  HUB_REQUEST_PACE,
+  type RequestPacer,
+  type RequestPacerParams,
+  rateLimitCode,
+} from './request-pacer.js'
 export { createWakeKeys, type WakeKeys } from './wake-keys.js'
