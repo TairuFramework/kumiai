@@ -41,6 +41,12 @@ export {
   openEntries,
   sealEntries,
 } from './crypto.js'
+export {
+  type DecryptFailure,
+  MLSEncryptor,
+  type MLSEncryptorParams,
+  type MLSEncryptorRegistry,
+} from './encryptor.js'
 export type { RecoveryPendingPutParams } from './mls.js'
 export {
   createGroupMLS,

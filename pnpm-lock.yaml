@@ -742,6 +742,9 @@ importers:
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.7.1(@logtape/logtape@2.4.2)
+      '@kumiai/hub-tunnel':
+        specifier: workspace:^
+        version: link:../hub-tunnel
       '@kumiai/mls':
         specifier: workspace:^
         version: link:../mls
@@ -751,6 +754,15 @@ importers:
       '@noble/ciphers':
         specifier: 'catalog:'
         version: 2.4.0
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.4.0
+      '@sozai/async':
+        specifier: 'catalog:'
+        version: 0.4.6
+      '@sozai/codec':
+        specifier: 'catalog:'
+        version: 0.4.5
       '@sozai/runtime':
         specifier: 'catalog:'
         version: 0.1.1
@@ -761,9 +773,6 @@ importers:
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
-      '@kumiai/hub-tunnel':
-        specifier: workspace:^
-        version: link:../hub-tunnel
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../rpc-conformance
@@ -6354,7 +6363,7 @@ snapshots:
       '@kokuin/crypto': 0.7.1
       '@kokuin/otel': 0.7.0(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/codec': 0.4.4
+      '@sozai/codec': 0.4.5
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       expo-crypto: 58.0.7(expo@58.0.26(@babel/core@7.29.13(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.13(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
@@ -6845,7 +6854,7 @@ snapshots:
       '@hozon/db': 0.5.4(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.7.2(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/codec': 0.4.4
+      '@sozai/codec': 0.4.5
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.22)
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@teikyo/hozon': 0.4.0(@logtape/logtape@2.4.2)(hono@4.13.22)

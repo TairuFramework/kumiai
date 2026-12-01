@@ -36,15 +36,18 @@
   },
   "dependencies": {
     "@kokuin/token": "catalog:",
+    "@kumiai/hub-tunnel": "workspace:^",
     "@kumiai/mls": "workspace:^",
     "@kumiai/rpc": "workspace:^",
     "@noble/ciphers": "catalog:",
+    "@noble/hashes": "catalog:",
+    "@sozai/async": "catalog:",
+    "@sozai/codec": "catalog:",
     "@sozai/runtime": "catalog:"
   },
   "devDependencies": {
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
-    "@kumiai/hub-tunnel": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
     "ts-mls": "catalog:",
     "vitest": "catalog:"
