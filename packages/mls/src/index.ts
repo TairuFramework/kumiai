@@ -161,7 +161,7 @@ export {
   type SendAdmission,
 } from './group.js'
 export type { CommitInviteParams, CommitLedgerEntriesParams } from './group-commit.js'
-export { KUMIAI_KEY_RETENTION_CONFIG } from './group-context.js'
+export { isGenerationExpired, KUMIAI_KEY_RETENTION_CONFIG } from './group-context.js'
 export type { CreateGroupParams } from './group-create.js'
 export type {
   CreateKeyPackageBundleParams,
