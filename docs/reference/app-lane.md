@@ -78,13 +78,14 @@ frames are not echoed back to it, as the live fan-out would not.
 >   path, and the **external-commit** path all initialize the history map from scratch, so a member
 >   that resyncs by external commit — which is how a stranded peer rejoins — can read nothing
 >   sealed before that rejoin, in principle and not merely in practice.
-> - **Within a single epoch the ordering slack is also bounded**: ts-mls keeps only the 10 most
->   recent skipped generations and caps forward jumps at 200. A drain reading one sender's frames
->   in generation order is unaffected; one reading them out of order can lose keys more than 10
->   generations behind the highest it has already consumed.
+> - **Within a single epoch the ordering slack is also bounded**: a kumiai context keeps the 256
+>   most recent skipped generations, caps forward jumps at 512 and retains one past epoch
+>   (`KUMIAI_KEY_RETENTION_CONFIG`, replacing ts-mls's 10, 200 and 4). A drain reading one sender's
+>   frames in generation order is unaffected; one reading them out of order can lose keys more
+>   than 256 generations behind the highest it has already consumed.
 
-> None of this is tunable from `@kumiai/mls` today: `resolveMlsContext` never sets `clientConfig`,
-> and `GroupOptions` exposes no knob, so the defaults always apply. Widening the window would be a
+> None of this is tunable from `@kumiai/mls` today: `resolveMlsContext` always applies
+> `KUMIAI_KEY_RETENTION_CONFIG`, and `GroupOptions` exposes no knob. Widening the window would be a
 > code change here, not a caller option — and would trade a hard bound for a tunable one while
 > keeping stale key material alive longer, which is the wrong direction.
 

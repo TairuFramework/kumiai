@@ -48,6 +48,7 @@ import {
   rawCommit,
   timedBinding,
 } from './fixtures/lifecycle-pipeline.js'
+import { freezeRegistry, groupAtFloor, registryScenario } from './fixtures/lifecycle-scenario.js'
 import { buildManagementCapability } from './fixtures/management-capability.js'
 
 afterEach(() => vi.restoreAllMocks())
@@ -617,11 +618,13 @@ async function membershipLeaf(lease = 1000) {
   }
   const leaf = (await rawBundle(group, member.identity, binding)).publicPackage.leafNode
   group.state.ratchetTree.push(undefined, { nodeType: nodeTypes.leaf, leaf })
-  const floor = (time: number) => {
-    const projection = group.registry.controllers.get(epoch.did)
-    if (projection == null) throw new Error('Missing projection')
-    Object.assign(projection, { timeFloor: time })
-  }
+  freezeRegistry(group.registry)
+  const floor = (timeFloor: number) =>
+    registryScenario({
+      registry: group.registry,
+      controller: epoch.did,
+      timeFloor,
+    })
   return { ...epoch, group, identity, member, binding, leaf, floor }
 }
 
@@ -639,8 +642,9 @@ test('judging the same projection again does not re-verify its controller log', 
       return nobleCrypto.verifyBatch(items)
     },
   }
+  let registry = registryScenario({ registry: f.group.registry, controller: f.did })
+  const live = structuredClone(f.group.registry)
   const judge = async () => {
-    const { registry } = f.group
     await attestedTreeTime({
       tree: f.group.state.ratchetTree,
       registry,
@@ -655,22 +659,28 @@ test('judging the same projection again does not re-verify its controller log', 
   expect(await judge()).toBe(1000)
   expect(verified).toBe(first)
 
-  const projection = f.group.registry.controllers.get(normalizeDID(f.did))
-  const log = projection?.recordedLog
-  if (projection == null || log == null) throw new Error('Missing recorded log')
-  // A replaced log is another log, even at the same length.
-  Object.assign(projection, { recordedLog: { ...log, chain: [...log.chain] } })
+  const log = registry.controllers.get(normalizeDID(f.did))?.recordedLog
+  if (log == null) throw new Error('Missing recorded log')
+  registry = registryScenario({ registry, controller: f.did, recordedLog: log })
   expect(await judge()).toBe(1000)
   const replaced = verified
   expect(replaced).toBeGreaterThan(first)
-  // Held logs are reachable through recordedLogOf, so growth in place must refold too.
-  const appended = log.chain.at(-1)
-  if (appended == null) throw new Error('Missing chain event')
-  const held = projection.recordedLog
+  const renew = await createRenew({
+    did: f.did,
+    head: f.head,
+    parents: await epochHeads({ did: f.did, log: f.log }),
+    signer: f.root,
+    add: f.member.add,
+    lease: 2000,
+  })
+  const held = registry.controllers.get(normalizeDID(f.did))?.recordedLog
   if (held == null) throw new Error('Missing recorded log')
-  ;(held.chain as Array<typeof appended>).push(appended)
-  await judge()
+  held.events.push(renew)
+  expect(await judge()).toBe(2000)
   expect(verified).toBeGreaterThan(replaced)
+  registry = registryScenario({ registry, controller: f.did, recordedLog: { ...log, events: [] } })
+  expect(await judge()).toBeUndefined()
+  expect(f.group.registry).toEqual(live)
 })
 
 test('membership leaf lapses at its lease end by tree time', async () => {
@@ -678,11 +688,13 @@ test('membership leaf lapses at its lease end by tree time', async () => {
   expect(
     await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
   ).toBe(1000)
-  f.floor(1000)
-  expect(await isLapsed(f.group, f.leaf)).toBe(false)
-  await expect(validateEntry(f.group, f.leaf)).rejects.toMatchObject({ reason: 'lapsed' })
-  f.floor(1001)
-  expect(await isLapsed(f.group, f.leaf)).toBe(true)
+  const registry = f.floor(1000)
+  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  await expect(
+    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+  ).rejects.toMatchObject({ reason: 'lapsed' })
+  expect(await isLapsed(f.group, f.leaf, f.floor(1001))).toBe(true)
+  expect(f.group.registry.controllers.get(f.did)?.timeFloor).toBe(0)
 })
 
 test('renewal reaches a membership leaf through a log entry', async () => {
@@ -706,19 +718,21 @@ test('renewal reaches a membership leaf through a log entry', async () => {
       },
     }),
   ])
-  f.floor(1500)
-  expect(
-    await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
-  ).toBe(2000)
-  expect(await isLapsed(f.group, f.leaf)).toBe(false)
-  await expect(validateEntry(f.group, f.leaf)).resolves.toBeUndefined()
+  const registry = f.floor(1500)
+  expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(2000)
+  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  await expect(
+    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+  ).resolves.toBeUndefined()
 })
 
 test('phone member keeps its leaf 30 days on a 90-day lease', async () => {
   const f = await membershipLeaf(7_776_000)
-  f.floor(2_592_000)
-  expect(await isLapsed(f.group, f.leaf)).toBe(false)
-  await expect(validateEntry(f.group, f.leaf)).resolves.toBeUndefined()
+  const registry = f.floor(2_592_000)
+  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  await expect(
+    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+  ).resolves.toBeUndefined()
 })
 
 test('membership leaf attests no tree time', async () => {
@@ -739,12 +753,12 @@ test('membership leaf attests no tree time', async () => {
 
 test('an unavailable membership lease keeps existing leaves and refuses admission', async () => {
   const f = await membershipLeaf()
-  ;(f.group.registry.controllers as Map<string, unknown>).clear()
-  expect(
-    await leafExpiry({ binding: f.binding, registry: f.group.registry, controller: f.did }),
-  ).toBeUndefined()
-  expect(await isLapsed(f.group, f.leaf)).toBe(false)
-  await expect(validateEntry(f.group, f.leaf)).rejects.toMatchObject({
+  const registry = { ...structuredClone(f.group.registry), controllers: new Map() }
+  expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBeUndefined()
+  expect(await isLapsed(f.group, f.leaf, registry)).toBe(false)
+  await expect(
+    validateEntry(f.group, f.leaf, undefined, { registry, stage: 'full', mode: 'admit' }),
+  ).rejects.toMatchObject({
     reason: 'member-unavailable',
   })
 })
@@ -833,13 +847,23 @@ test.each([
   '%s judges membership expiry with current floor %s and judging floor %s',
   async (path, currentFloor, judgingFloor, lapsed) => {
     const f = await stagedWelcome(true)
-    const { group } = await processWelcome(f.params)
-    const registry = structuredClone(group.registry)
+    const { group: source } = await processWelcome(f.params)
+    freezeRegistry(source.registry)
+    const sourceRegistry = structuredClone(source.registry)
+    const group = await groupAtFloor({
+      group: source,
+      identity: f.identity,
+      timeFloor: currentFloor,
+    })
+    freezeRegistry(group.registry)
+    const registry = registryScenario({
+      registry: group.registry,
+      controller: f.did,
+      timeFloor: judgingFloor,
+    })
     const current = group.registry.controllers.get(f.did)
     const judging = registry.controllers.get(f.did)
     if (current == null || judging == null) throw new Error('Missing projection')
-    Object.assign(current, { timeFloor: currentFloor })
-    Object.assign(judging, { timeFloor: judgingFloor })
     const leaf = leafAt(group.state.ratchetTree, group.state.privatePath.leafIndex)
     if (leaf == null) throw new Error('Missing joiner')
     expect(await leafExpiry({ binding: f.binding, registry, controller: f.did })).toBe(1000)
@@ -875,6 +899,7 @@ test.each([
     if (lapsed)
       await expect(result).rejects.toMatchObject({ name: 'LeafLapsedError', reason: 'lapsed' })
     else await expect(result).resolves.toBeUndefined()
+    expect(source.registry).toEqual(sourceRegistry)
     expect(current.timeFloor).toBe(currentFloor)
     expect(judging.timeFloor).toBe(judgingFloor)
   },
