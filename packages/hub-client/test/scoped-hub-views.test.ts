@@ -1,0 +1,254 @@
+import { createHash } from 'node:crypto'
+import { Client } from '@enkaku/client'
+import type { AnyClientMessageOf, AnyServerMessageOf } from '@enkaku/protocol'
+import { DirectTransports } from '@enkaku/transport'
+import { createIdentity, normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
+import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
+import { createHub, createMemoryStore } from '@kumiai/hub-server'
+import { createRuntime as createClockRuntime } from '@sozai/runtime'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import { createHubLike, type ReconnectingDeviceHub } from '../src/hub-like.js'
+import { createPeerScopedHubView } from '../src/peer-scoped-hub-view.js'
+import { createSenderScopedHubView, publishWithin } from '../src/sender-scoped-hub-view.js'
+
+type HubTransports = DirectTransports<
+  AnyServerMessageOf<HubProtocol>,
+  AnyClientMessageOf<HubProtocol>
+>
+
+const disposers: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  for (const dispose of disposers.splice(0)) {
+    await dispose()
+  }
+})
+
+// The hub pins `topicID` to `^[A-Za-z0-9_-]{43}$` (base64url of 32 bytes).
+function wireTopic(seed: string): string {
+  return createHash('sha256').update(seed).digest('base64url')
+}
+
+function text(message: StoredMessage | undefined): string | undefined {
+  return message == null ? undefined : new TextDecoder().decode(message.payload)
+}
+
+/** A peer:4 identity whose short (`.id`) and long (`.longForm`) forms differ. */
+async function peer4() {
+  return await createIdentity({
+    didMethod: 'peer:4',
+    keys: [
+      { purpose: 'sig', alg: 'EdDSA' },
+      { purpose: 'kem', alg: 'X25519' },
+    ],
+  })
+}
+
+type DeviceOptions = { embedLongForm?: boolean }
+
+/** A real `createHub` + `createMemoryStore` hub, reached by one `createHubLike` per device. */
+function startHub(): {
+  device: (identity: OwnIdentity, options?: DeviceOptions) => ReconnectingDeviceHub
+} {
+  const hubIdentity = randomIdentity()
+  const serverTransports: HubTransports = new DirectTransports()
+  const hub = createHub({
+    transport: serverTransports.server,
+    store: createMemoryStore(),
+    identity: hubIdentity,
+    purge: false,
+  })
+  const devices: Array<ReconnectingDeviceHub> = []
+  const transports: Array<HubTransports> = []
+
+  disposers.push(async () => {
+    for (const device of devices) {
+      await device.dispose()
+    }
+    for (const clientTransports of transports) {
+      await clientTransports.dispose().catch(() => {})
+    }
+    await serverTransports.dispose().catch(() => {})
+  })
+
+  return {
+    device: (identity, options = {}) => {
+      const device = createHubLike({
+        runtime: createClockRuntime(),
+        createClient: () => {
+          const clientTransports: HubTransports = new DirectTransports()
+          transports.push(clientTransports)
+          hub.server.handle(clientTransports.server)
+          return new Client<HubProtocol>({
+            transport: clientTransports.client,
+            identity,
+            serverID: hubIdentity.id,
+            ...(options.embedLongForm != null ? { embedLongForm: options.embedLongForm } : {}),
+          })
+        },
+        localDID: identity.id,
+        ackFlushMs: 10,
+        ackFlushMax: 1,
+      })
+      devices.push(device)
+      return device
+    },
+  }
+}
+
+async function publish(
+  device: ReconnectingDeviceHub,
+  sender: OwnIdentity,
+  topicID: string,
+  payload: string,
+): Promise<void> {
+  await device.publish({
+    senderDID: sender.id,
+    topicID,
+    payload: new TextEncoder().encode(payload),
+  })
+}
+
+describe('createPeerScopedHubView', () => {
+  test("peer-scoped view drops another sender's frame before the consumer sees it", async () => {
+    const hub = startHub()
+    const receiver = randomIdentity()
+    const peer = randomIdentity()
+    const other = randomIdentity()
+    const topicID = wireTopic('peer-scoped:drop')
+
+    const view = createPeerScopedHubView({ hub: hub.device(receiver), peerDID: peer.id })
+    await view.subscribe({ subscriberDID: receiver.id, topicID })
+    const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
+
+    await publish(hub.device(other), other, topicID, 'from-other')
+    await publish(hub.device(peer), peer, topicID, 'from-peer')
+
+    const first = await iterator.next()
+    expect(first.done).toBe(false)
+    expect(first.value?.senderDID).toBe(peer.id)
+    expect(text(first.value)).toBe('from-peer')
+    await iterator.return?.()
+  })
+
+  test('peer-scoped view matches a long-form attested sender against a short-form peerDID', async () => {
+    const hub = startHub()
+    const receiver = randomIdentity()
+    const peer = await peer4()
+    const other = await peer4()
+    const topicID = wireTopic('peer-scoped:long-form')
+
+    // The roster hands the view the SHORT form; the hub attests the signed (long-form) issuer.
+    const view = createPeerScopedHubView({
+      hub: hub.device(receiver),
+      peerDID: normalizeDID(peer.id),
+    })
+    await view.subscribe({ subscriberDID: receiver.id, topicID })
+    const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
+
+    await publish(hub.device(other, { embedLongForm: true }), other, topicID, 'from-other')
+    await publish(hub.device(peer, { embedLongForm: true }), peer, topicID, 'from-peer')
+
+    const first = await iterator.next()
+    expect(first.done).toBe(false)
+    expect(first.value?.senderDID).toBe(peer.longForm)
+    expect(first.value?.senderDID).not.toBe(normalizeDID(peer.id))
+    expect(text(first.value)).toBe('from-peer')
+    await iterator.return?.()
+  })
+
+  test('peer-scoped view subscribes once per topic and never unsubscribes', async () => {
+    const hub = startHub()
+    const receiver = randomIdentity()
+    const peer = randomIdentity()
+    const first = wireTopic('peer-scoped:armed-1')
+    const second = wireTopic('peer-scoped:armed-2')
+
+    const device = hub.device(receiver)
+    const subscribe = vi.spyOn(device, 'subscribe')
+    const unsubscribe = vi.spyOn(device, 'unsubscribe')
+    const view = createPeerScopedHubView({ hub: device, peerDID: peer.id })
+
+    await view.subscribe({ subscriberDID: receiver.id, topicID: first })
+    await view.subscribe({ subscriberDID: receiver.id, topicID: first })
+    await view.subscribe({ subscriberDID: receiver.id, topicID: second })
+    expect(subscribe.mock.calls.map(([params]) => params.topicID)).toEqual([first, second])
+
+    await view.unsubscribe?.({ subscriberDID: receiver.id, topicID: first })
+    expect(unsubscribe).not.toHaveBeenCalled()
+
+    // A later subscribe after the dropped unsubscribe is still a no-op for that topic.
+    await view.subscribe({ subscriberDID: receiver.id, topicID: first })
+    expect(subscribe).toHaveBeenCalledTimes(2)
+
+    // The hub subscription is still held: a frame on the topic still arrives.
+    const iterator = view.receive({ subscriberDID: receiver.id })[Symbol.asyncIterator]()
+    await publish(hub.device(peer), peer, first, 'after-unsubscribe')
+    const delivered = await iterator.next()
+    expect(delivered.value?.topicID).toBe(first)
+    expect(text(delivered.value)).toBe('after-unsubscribe')
+    await iterator.return?.()
+  })
+})
+
+describe('createSenderScopedHubView', () => {
+  test("sender-scoped view forwards the caller's topic scope and adds senderDID", async () => {
+    const hub = startHub()
+    const receiver = randomIdentity()
+    const peer = randomIdentity()
+    const other = randomIdentity()
+    const wanted = wireTopic('sender-scoped:wanted')
+    const elsewhere = wireTopic('sender-scoped:elsewhere')
+
+    const device = hub.device(receiver)
+    const receive = vi.spyOn(device, 'receive')
+    const view = createSenderScopedHubView({ hub: device, peerDID: peer.id })
+    await view.subscribe({ subscriberDID: receiver.id, topicID: wanted })
+    await view.subscribe({ subscriberDID: receiver.id, topicID: elsewhere })
+
+    const iterator = view
+      .receive({ subscriberDID: receiver.id, topicID: wanted })
+      [Symbol.asyncIterator]()
+    expect(receive).toHaveBeenCalledWith({
+      subscriberDID: receiver.id,
+      topicID: wanted,
+      senderDID: peer.id,
+    })
+
+    await publish(hub.device(other), other, wanted, 'other-on-wanted')
+    await publish(hub.device(peer), peer, elsewhere, 'peer-on-elsewhere')
+    await publish(hub.device(peer), peer, wanted, 'peer-on-wanted')
+
+    const first = await iterator.next()
+    expect(first.done).toBe(false)
+    expect(first.value?.senderDID).toBe(peer.id)
+    expect(first.value?.topicID).toBe(wanted)
+    expect(text(first.value)).toBe('peer-on-wanted')
+    await iterator.return?.()
+  })
+
+  test('publishWithin rejects after timeoutMs and clears its timer', async () => {
+    vi.useFakeTimers()
+    const peerDID = 'did:key:peer'
+
+    const pending = publishWithin(new Promise<never>(() => {}), 50, peerDID)
+    const settled = expect(pending).rejects.toThrow(
+      `hub tunnel publish to ${peerDID} did not reach a hub within 50ms`,
+    )
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(49)
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await settled
+    expect(vi.getTimerCount()).toBe(0)
+
+    // A send that settles first clears the timer as well.
+    await expect(publishWithin(Promise.resolve({ sequenceID: '1' }), 50, peerDID)).resolves.toEqual(
+      { sequenceID: '1' },
+    )
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

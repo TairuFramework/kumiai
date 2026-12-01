@@ -31,6 +31,7 @@ export {
   type DeviceHubReceiveParams,
   type ReconnectingDeviceHub,
 } from './hub-like.js'
+export { createPeerScopedHubView, type PeerScopedHubViewParams } from './peer-scoped-hub-view.js'
 export {
   createRequestPacer,
   HUB_REQUEST_PACE,
@@ -38,4 +39,9 @@ export {
   type RequestPacerParams,
   rateLimitCode,
 } from './request-pacer.js'
+export {
+  createSenderScopedHubView,
+  publishWithin,
+  type SenderScopedHubViewParams,
+} from './sender-scoped-hub-view.js'
 export { createWakeKeys, type WakeKeys } from './wake-keys.js'
