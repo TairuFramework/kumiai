@@ -3,8 +3,21 @@ import { describe, expect, test } from 'vitest'
 
 import type { GroupAnchor } from '../src/anchor.js'
 import type { FoldDrop, FoldInput } from '../src/fold.js'
-import { ledgerEntryDigest, signLedgerEntry, verifyLedgerEntry } from '../src/ledger.js'
-import { foldRoster, ROLE_ENTRY_TYPE, type RoleValue } from '../src/roster.js'
+import type { LedgerLogEntry } from '../src/group-handle.js'
+import {
+  type LedgerEntry,
+  ledgerEntryDigest,
+  signLedgerEntry,
+  verifyLedgerEntry,
+} from '../src/ledger.js'
+import {
+  foldAdminRoster,
+  foldRoster,
+  type PositionedFoldInput,
+  ROLE_ENTRY_TYPE,
+  type RoleValue,
+  selectRoleEntries,
+} from '../src/roster.js'
 
 const GROUP = 'group-1'
 
@@ -206,5 +219,81 @@ describe('foldRoster', () => {
 
     expect(roster.roles.get(normalizeDID(bob.id))).toBe('member')
     expect(roster.roles.get(normalizeDID(alice.id))).toBe('admin')
+  })
+})
+
+function positioned(input: FoldInput<RoleValue>, position: number): PositionedFoldInput<RoleValue> {
+  return { ...input, position }
+}
+
+/** A ledger log slot from a really signed and verified token. */
+async function logEntry(identity: OwnIdentity, entry: LedgerEntry): Promise<LedgerLogEntry> {
+  const token = await signLedgerEntry({ identity, entry })
+  const verified = await verifyLedgerEntry({ token })
+  if (verified == null) throw new Error('expected a verified entry')
+  return { token, verified, entryID: ledgerEntryDigest(token) }
+}
+
+describe('foldAdminRoster', () => {
+  test('the creator is the only admin at genesis', async () => {
+    const alice = await makeSigner()
+    const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
+
+    const { admins } = foldAdminRoster({ entries: [], anchor, groupID: GROUP })
+
+    expect(admins).toEqual(new Set([normalizeDID(alice.id)]))
+  })
+
+  test('a grant then a demotion, and the roster as it stood before the demotion', async () => {
+    const alice = await makeSigner()
+    const bob = await makeSigner()
+    const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
+    const entries = [
+      positioned(roleEntry(alice.id, GROUP, bob.id, 'admin', 'e1'), 0),
+      positioned(roleEntry(alice.id, GROUP, bob.id, 'member', 'e2'), 1),
+    ]
+
+    expect(foldAdminRoster({ entries, anchor, groupID: GROUP }).admins).toEqual(
+      new Set([normalizeDID(alice.id)]),
+    )
+    expect(foldAdminRoster({ entries, anchor, groupID: GROUP, throughPosition: 0 }).admins).toEqual(
+      new Set([normalizeDID(alice.id), normalizeDID(bob.id)]),
+    )
+  })
+})
+
+describe('selectRoleEntries', () => {
+  test('keeps whole-ledger positions across non-role entries', async () => {
+    const alice = await makeSigner()
+    const bob = await makeSigner()
+    const anchor: GroupAnchor = { creatorDID: alice.id, version: 1 }
+    const ledger = [
+      await logEntry(alice, {
+        type: ROLE_ENTRY_TYPE,
+        groupID: GROUP,
+        subject: bob.id,
+        value: 'admin',
+      }),
+      await logEntry(alice, { type: 'test.other', groupID: GROUP, subject: bob.id, value: 1 }),
+      await logEntry(alice, { type: 'test.other', groupID: GROUP, subject: bob.id, value: 2 }),
+      await logEntry(alice, {
+        type: ROLE_ENTRY_TYPE,
+        groupID: GROUP,
+        subject: bob.id,
+        value: 'member',
+      }),
+    ]
+
+    const entries = selectRoleEntries(ledger)
+
+    expect(entries.map(({ position }) => position)).toEqual([0, 3])
+    expect(entries.map(({ entryID }) => entryID)).toEqual([ledger[0]?.entryID, ledger[3]?.entryID])
+    // A non-role slot between the two still sees Bob as admin.
+    expect(foldAdminRoster({ entries, anchor, groupID: GROUP, throughPosition: 2 }).admins).toEqual(
+      new Set([normalizeDID(alice.id), normalizeDID(bob.id)]),
+    )
+    expect(foldAdminRoster({ entries, anchor, groupID: GROUP, throughPosition: 3 }).admins).toEqual(
+      new Set([normalizeDID(alice.id)]),
+    )
   })
 })

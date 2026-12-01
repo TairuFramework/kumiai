@@ -46,6 +46,11 @@ Decoding requires the body's canonical re-encoding to match its stored bytes bef
   a host has atomically saved that state and its pending delivery record
 - `readMessageAAD(bytes)` — read a PrivateMessage's cleartext authenticated data without a key;
   returns `null` for unreadable bytes and never throws
+- `decryptFramed(handle, { message, expectedAAD })` — `GroupHandle.decrypt` that throws when the
+  authenticated leaf has no nameable sender, so `senderDID` is always a string
+- `foldAdminRoster({ entries, anchor, groupID, throughPosition })` + `selectRoleEntries(ledger)` —
+  the admin set folded from a handle's ledger, optionally as it stood at a ledger position.
+  Positions index the whole ledger, so they compare with non-role entries
 
 ## Persisting a staged app open
 
