@@ -26,6 +26,8 @@ export type KumiaiHub = {
 export const KUMIAI_HUB: PluginName<'kumiai:hub', KumiaiHub> = pluginName<KumiaiHub>()('kumiai:hub')
 
 export type HubPluginParams = Omit<CreateHubParams, 'transport' | 'store' | 'verifyToken'> & {
+  /** Hub constructor used by the HTTP plugin. */
+  hubFactory?: typeof createHub
   /** HTTP transport path. Defaults to /hub. */
   path?: string
   store?: HubStoreOptions
@@ -38,6 +40,7 @@ export type HubPluginParams = Omit<CreateHubParams, 'transport' | 'store' | 'ver
 
 export function hubPlugin(params: HubPluginParams): AnyHTTPPlugin {
   const {
+    hubFactory = createHub,
     path = '/hub',
     store: storeOptions,
     transport: transportOptions,
@@ -78,7 +81,7 @@ export function hubPlugin(params: HubPluginParams): AnyHTTPPlugin {
             })
       const verifyToken = revocation?.verifyToken
       const transport = mountTransport<HubProtocol>(ctx, path, transportOptions)
-      const hub = createHub({ ...hubParams, store, transport, accessRules, verifyToken })
+      const hub = hubFactory({ ...hubParams, store, transport, accessRules, verifyToken })
       let disposing: Promise<void> | undefined
       ctx.onShutdown(async () => {
         disposing = hub.dispose()

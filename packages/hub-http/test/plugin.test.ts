@@ -18,7 +18,7 @@ import { hozonDBPlugin } from '@teikyo/hozon'
 import { afterEach, describe, expect, test } from 'vitest'
 
 import { hubPlugin, KUMIAI_HUB } from '../src/plugin.js'
-import { createHubServer } from '../src/server.js'
+import { composeHubServer } from '../src/server.js'
 
 const TOPIC = 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE'
 const PAYLOAD = 'aGVsbG8='
@@ -28,11 +28,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function start(params: Parameters<typeof createHubServer>[0]) {
-  const server = await createHubServer({ port: 0, hostname: '127.0.0.1', ...params })
-  cleanups.push(() => server.dispose())
-  await server.listen()
-  return server
+async function start(params: Parameters<typeof composeHubServer>[0]) {
+  const composition = await composeHubServer({ port: 0, hostname: '127.0.0.1', ...params })
+  cleanups.push(() => composition.server.dispose())
+  await composition.server.listen()
+  return composition
 }
 
 function connect(url: string, serverID: string) {
@@ -52,7 +52,7 @@ describe('hub HTTP server', () => {
     const calls: Array<string> = []
     const writtenBytes: Array<number> = []
     let invocationMessage: unknown
-    const server = await start({
+    const { server } = await start({
       db: ':memory:',
       identity,
       onInvocation: (ctx) => {
@@ -79,7 +79,7 @@ describe('hub HTTP server', () => {
 
   test('publishes and fetches over HTTP', async () => {
     const identity = randomIdentity()
-    const server = await start({ db: ':memory:', identity })
+    const { server } = await start({ db: ':memory:', identity })
     const { client } = connect(server.url, identity.id)
     await client.request('hub/v1/subscribe', { param: { topicID: TOPIC } })
     const published = await client.request('hub/v1/publish', {
@@ -93,7 +93,7 @@ describe('hub HTTP server', () => {
     'factory exposes access stores and accepts plugin options (%s)',
     async (grantOptions) => {
       const identity = randomIdentity()
-      const server = await start({
+      const { server, hub } = await start({
         db: ':memory:',
         identity,
         access: { grants: grantOptions, revocation: { requireJTI: false } },
@@ -102,8 +102,8 @@ describe('hub HTTP server', () => {
       await expect(
         client.request('hub/v1/subscribe', { param: { topicID: TOPIC } }),
       ).rejects.toThrow('Access denied')
-      const grants = server.hub.grants
-      const revocation = server.hub.revocation
+      const grants = hub.grants
+      const revocation = hub.revocation
       if (grants == null || revocation == null) throw new Error('access stores unavailable')
       await grants.store.grant({ subject: caller.id, pattern: 'hub/*', createdBy: identity.id })
       await expect(
@@ -154,7 +154,7 @@ describe('hub HTTP server', () => {
     const directory = await mkdtemp(join(tmpdir(), 'kumiai-http-prefix-'))
     cleanups.push(() => rm(directory, { recursive: true, force: true }))
     const database = join(directory, 'hub.sqlite')
-    const server = await start({
+    const { server } = await start({
       db: database,
       tablePrefix: 'isolated',
       identity: randomIdentity(),
@@ -175,7 +175,7 @@ describe('hub HTTP server', () => {
   })
 
   test('readiness reflects the database', async () => {
-    const server = await start({ db: ':memory:', identity: randomIdentity() })
+    const { server } = await start({ db: ':memory:', identity: randomIdentity() })
     const response = await fetch(`${server.url}/health/ready`)
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ checks: { 'hozon:db': true } })
@@ -287,9 +287,9 @@ describe('hub HTTP server', () => {
     })
   })
 
-  test('createHubServer composes grant and revocation plugins', async () => {
+  test('composeHubServer composes grant and revocation plugins', async () => {
     const identity = randomIdentity()
-    const server = await start({
+    const { server } = await start({
       db: ':memory:',
       identity,
       access: { grants: true, revocation: true },
@@ -332,7 +332,7 @@ describe('hub HTTP server', () => {
 
   test('supports a custom path and configurable HTTP rate limiting', async () => {
     const identity = randomIdentity()
-    const server = await start({
+    const { server } = await start({
       db: ':memory:',
       identity,
       path: '/custom-hub',
@@ -358,7 +358,7 @@ describe('hub HTTP server', () => {
   })
 
   test('disables HTTP rate limiting when false', async () => {
-    const server = await start({ db: ':memory:', identity: randomIdentity(), rateLimit: false })
+    const { server } = await start({ db: ':memory:', identity: randomIdentity(), rateLimit: false })
     const response = await fetch(`${server.url}/missing`)
     expect(response.status).toBe(404)
     expect(response.headers.get('RateLimit')).toBeNull()
@@ -366,7 +366,7 @@ describe('hub HTTP server', () => {
 
   test('rejects caller access rules overlapping the gated hub patterns', async () => {
     await expect(
-      createHubServer({
+      composeHubServer({
         db: ':memory:',
         identity: randomIdentity(),
         access: { grants: true },

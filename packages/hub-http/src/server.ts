@@ -8,6 +8,8 @@ import { rateLimitPlugin } from '@teikyo/rate-limit'
 import { type HubPluginParams, hubPlugin, KUMIAI_HUB, type KumiaiHub } from './plugin.js'
 
 export type CreateHubServerParams = HubPluginParams & {
+  /** HTTP server constructor used by this composition. */
+  serverFactory?: typeof createServer
   db: HozonDBInput
   tablePrefix?: string
   /** Extra plugins composed after the hub plugin. */
@@ -16,10 +18,14 @@ export type CreateHubServerParams = HubPluginParams & {
   rateLimit?: { windowMs: number; limit: number } | false
 } & Omit<CreateServerParams, 'plugins'>
 
-export async function createHubServer(
+export type HubServerComposition = { server: HTTPServer; hub: KumiaiHub }
+
+/** Composes the hub HTTP server and returns the hub beside it, leaving the server unmodified. */
+export async function composeHubServer(
   params: CreateHubServerParams,
-): Promise<HTTPServer & { hub: KumiaiHub }> {
+): Promise<HubServerComposition> {
   const {
+    serverFactory = createServer,
     db,
     tablePrefix,
     plugins: extraPlugins = [],
@@ -68,7 +74,7 @@ export async function createHubServer(
     }),
   )
   plugins.push(...extraPlugins)
-  const server = await createServer({
+  const server = await serverFactory({
     port,
     hostname,
     trustProxy,
@@ -82,5 +88,13 @@ export async function createHubServer(
     plugins,
   })
   if (value == null) throw new Error('Hub plugin did not initialise')
-  return Object.assign(server, { hub: value })
+  return { server, hub: value }
+}
+
+/** @deprecated Use `composeHubServer`, which returns the hub beside the server instead of assigning it onto the server. */
+export async function createHubServer(
+  params: CreateHubServerParams,
+): Promise<HTTPServer & { hub: KumiaiHub }> {
+  const { server, hub } = await composeHubServer(params)
+  return Object.assign(server, { hub })
 }

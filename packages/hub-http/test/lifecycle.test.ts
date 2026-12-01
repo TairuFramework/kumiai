@@ -1,38 +1,22 @@
 import { randomIdentity } from '@kokuin/token'
-import type * as HubServerModule from '@kumiai/hub-server'
 import { createHub } from '@kumiai/hub-server'
-import type * as HTTPServerModule from '@sozai/http-server'
+import type { HTTPServer } from '@sozai/http-server'
 import { createServer, definePlugin, pluginName } from '@sozai/http-server'
 import { hozonDBPlugin } from '@teikyo/hozon'
-import { afterEach, expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
-import { hubPlugin } from '../src/plugin.js'
-import { createHubServer } from '../src/server.js'
-
-// Keep real factories, with spies for boundary assertions and disposal fault injection.
-vi.mock('@kumiai/hub-server', async (importOriginal) => {
-  const actual = await importOriginal<typeof HubServerModule>()
-  return { ...actual, createHub: vi.fn(actual.createHub) }
-})
-vi.mock('@sozai/http-server', async (importOriginal) => {
-  const actual = await importOriginal<typeof HTTPServerModule>()
-  return { ...actual, createServer: vi.fn(actual.createServer) }
-})
-
-afterEach(() => {
-  vi.clearAllMocks()
-})
+import { hubPlugin, KUMIAI_HUB } from '../src/plugin.js'
+import { composeHubServer, createHubServer } from '../src/server.js'
 
 test('handles hub disposal rejection during shutdown and reports it at close', async () => {
-  const actual = await vi.importActual<typeof HubServerModule>('@kumiai/hub-server')
   const failure = new Error('hub disposal failed')
-  vi.mocked(createHub).mockImplementationOnce((params) => {
-    const hub = actual.createHub(params)
+  const hubFactory = vi.fn((params: Parameters<typeof createHub>[0]) => {
+    const hub = createHub(params)
     const dispose = hub.dispose
-    hub.dispose = async () => {
+    vi.spyOn(hub, 'dispose').mockImplementation(async () => {
       await dispose()
       throw failure
-    }
+    })
     return hub
   })
   const unhandled: Array<unknown> = []
@@ -51,7 +35,11 @@ test('handles hub disposal rejection during shutdown and reports it at close', a
     },
   })
   const server = await createServer({
-    plugins: [hozonDBPlugin({ db: ':memory:' }), hubPlugin({ identity: randomIdentity() }), drain],
+    plugins: [
+      hozonDBPlugin({ db: ':memory:' }),
+      hubPlugin({ identity: randomIdentity(), hubFactory }),
+      drain,
+    ],
   })
   try {
     await server.dispose()
@@ -70,8 +58,12 @@ test('handles hub disposal rejection during shutdown and reports it at close', a
 test('keeps HTTP server and hub options at their own factory boundaries', async () => {
   const identity = randomIdentity()
   const signal = new AbortController().signal
-  const server = await createHubServer({
+  const serverFactory = vi.fn(createServer)
+  const hubFactory = vi.fn(createHub)
+  const { server } = await composeHubServer({
     db: ':memory:',
+    serverFactory,
+    hubFactory,
     rateLimit: false,
     identity,
     path: '/custom',
@@ -86,7 +78,7 @@ test('keeps HTTP server and hub options at their own factory boundaries', async 
     limits: { bodyBytes: 1000, requestTimeoutMs: 2000, cleanupTimeoutMs: 3000 },
   })
   try {
-    const httpParams = vi.mocked(createServer).mock.calls[0]?.[0]
+    const httpParams = serverFactory.mock.calls[0]?.[0]
     expect(httpParams).toMatchObject({
       port: 0,
       hostname: '127.0.0.1',
@@ -106,10 +98,12 @@ test('keeps HTTP server and hub options at their own factory boundaries', async 
       'access',
       'store',
       'transport',
+      'serverFactory',
+      'hubFactory',
     ]) {
       expect(httpParams).not.toHaveProperty(key)
     }
-    const hubParams = vi.mocked(createHub).mock.calls[0]?.[0]
+    const hubParams = hubFactory.mock.calls[0]?.[0]
     expect(hubParams).toMatchObject({ identity, purge: false })
     expect(hubParams?.limits).toEqual({ cleanupTimeoutMs: 3000 })
     for (const key of [
@@ -125,9 +119,74 @@ test('keeps HTTP server and hub options at their own factory boundaries', async 
       'logger',
       'tracer',
       'plugins',
+      'serverFactory',
+      'hubFactory',
     ]) {
       expect(hubParams).not.toHaveProperty(key)
     }
+  } finally {
+    await server.dispose()
+  }
+})
+
+test('composes a frozen HTTP server with the hub handle', async () => {
+  let supplied: HTTPServer | undefined
+  let pluginHub: unknown
+  const serverFactory = async (params: Parameters<typeof createServer>[0]) => {
+    supplied = await createServer(params)
+    Object.freeze(supplied)
+    return supplied
+  }
+  try {
+    const composition = await composeHubServer({
+      db: ':memory:',
+      serverFactory,
+      identity: randomIdentity(),
+      rateLimit: false,
+      plugins: [
+        definePlugin({
+          name: pluginName<void>()('test:hub-observer'),
+          dependsOn: [KUMIAI_HUB],
+          setup(ctx) {
+            pluginHub = ctx.use(KUMIAI_HUB)
+          },
+        }),
+      ],
+    })
+    expect(composition.server).toBe(supplied)
+    expect(composition.hub).toBe(pluginHub)
+    expect(supplied).not.toHaveProperty('hub')
+    const response = await composition.server.app.fetch(
+      new Request('http://localhost/hub', { method: 'OPTIONS' }),
+    )
+    expect(response.status).toBe(204)
+  } finally {
+    await supplied?.dispose()
+  }
+})
+
+test('deprecated createHubServer still returns the server with the hub assigned', async () => {
+  let pluginHub: unknown
+  const server = await createHubServer({
+    db: ':memory:',
+    identity: randomIdentity(),
+    rateLimit: false,
+    plugins: [
+      definePlugin({
+        name: pluginName<void>()('test:hub-observer'),
+        dependsOn: [KUMIAI_HUB],
+        setup(ctx) {
+          pluginHub = ctx.use(KUMIAI_HUB)
+        },
+      }),
+    ],
+  })
+  try {
+    expect(server.hub).toBe(pluginHub)
+    const response = await server.app.fetch(
+      new Request('http://localhost/hub', { method: 'OPTIONS' }),
+    )
+    expect(response.status).toBe(204)
   } finally {
     await server.dispose()
   }
