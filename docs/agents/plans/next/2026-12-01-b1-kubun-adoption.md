@@ -83,6 +83,8 @@ renewal,revocation-retry}`, `peer-sync-listener-fanout`, `peer-sync-tunnel-route
 - `test/buffered-peer-hub-view.test.ts`'s epoch adapter coverage, as one new case in a Kubun
   test: "buffered view epochs adapter ignores another group's epoch change".
 
+**Timeout logging:** `publishWithin` now rejects with `TimeoutInterruption` from `@sozai/async`. Its message names the publish ("hub tunnel publish to <peer> did not reach a hub within <ms>ms"), but `failureMetadata` records only `error.name`, so a publish timeout and the transport idle timeout log the same. Record the message too, or wrap the timeout as the `cause` of a named Kubun error.
+
 **Verify:** Kubun's `test:types` repo-wide and the plugin-p2p unit suite. Kubun commits run a
 heavy hook, so request a heavy run first.
 
