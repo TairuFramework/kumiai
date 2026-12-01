@@ -1,5 +1,13 @@
 export { openWakeHint, type WakeHint } from '@kumiai/hub-protocol'
 
+export { type ComputeBackoffParams, computeBackoff } from './ack-backoff.js'
+export {
+  type BufferedEpochInspection,
+  type BufferedPeerHubView,
+  BufferedPeerHubViewError,
+  type BufferedPeerHubViewParams,
+  createBufferedPeerHubView,
+} from './buffered-peer-hub-view.js'
 export {
   type FetchKeyPackagesParams,
   type FetchTopicParams,
@@ -16,4 +24,32 @@ export {
   type UploadLastResortKeyPackageParams,
 } from './client.js'
 export { HubProtocolError, type HubProtocolErrorParams } from './errors.js'
+export {
+  type CreateHTTPHubClientParams,
+  type CreateHubClient,
+  type CreateHubClientOptions,
+  createHTTPHubClient,
+} from './http-client.js'
+export { type FetchHubInfoParams, fetchHubInfo, type HubInfo } from './hub-info.js'
+export {
+  type CreateHubLikeParams,
+  createHubLike,
+  type DeviceHub,
+  type DeviceHubReceiveOptions,
+  type DeviceHubReceiveParams,
+  type ReconnectingDeviceHub,
+} from './hub-like.js'
+export { createPeerScopedHubView, type PeerScopedHubViewParams } from './peer-scoped-hub-view.js'
+export {
+  createRequestPacer,
+  HUB_REQUEST_PACE,
+  type RequestPacer,
+  type RequestPacerParams,
+  rateLimitCode,
+} from './request-pacer.js'
+export {
+  createSenderScopedHubView,
+  publishWithin,
+  type SenderScopedHubViewParams,
+} from './sender-scoped-hub-view.js'
 export { createWakeKeys, type WakeKeys } from './wake-keys.js'
