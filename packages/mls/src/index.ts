@@ -104,6 +104,11 @@ export {
   type LedgerReducer,
 } from './fold.js'
 export {
+  type DecryptedFrame,
+  type DecryptFramedParams,
+  decryptFramed,
+} from './frame.js'
+export {
   addDevice,
   announceControllerBeacon,
   type CommitInviteResult,

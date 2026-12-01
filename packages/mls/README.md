@@ -46,6 +46,8 @@ Decoding requires the body's canonical re-encoding to match its stored bytes bef
   a host has atomically saved that state and its pending delivery record
 - `readMessageAAD(bytes)` — read a PrivateMessage's cleartext authenticated data without a key;
   returns `null` for unreadable bytes and never throws
+- `decryptFramed(handle, { message, expectedAAD })` — `GroupHandle.decrypt` that throws when the
+  authenticated leaf has no nameable sender, so `senderDID` is always a string
 
 ## Persisting a staged app open
 
