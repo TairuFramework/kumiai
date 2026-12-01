@@ -1,13 +1,5 @@
-import { type ChannelCall, type Client, RequestError } from '@enkaku/client'
-import { ErrorCodes } from '@enkaku/protocol'
-import { normalizeDID } from '@kokuin/token'
-import {
-  type HubProtocol,
-  hubErrorFromCode,
-  RateLimitedError,
-  RetentionExceededError,
-  type StoredMessage,
-} from '@kumiai/hub-protocol'
+import type { Client } from '@enkaku/client'
+import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import type {
   HubBaseSubscribeParams,
   HubBaseUnsubscribeParams,
@@ -15,9 +7,6 @@ import type {
   HubFetchTopicResult,
   HubPublishParams,
   HubReceiveSubscription,
-  HubSubscribeOptions,
-  LogHub,
-  MailboxHub,
   MailboxHubEvent,
   MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
@@ -27,52 +16,36 @@ import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
 import type { Runtime } from '@sozai/runtime'
 
-import { AckBatch, computeBackoff } from './ack-backoff.js'
+import { computeBackoff } from './ack-backoff.js'
+import { AckLedger } from './ack-ledger.js'
+import {
+  asHubError,
+  hubAnswered,
+  isAccessDenied,
+  isPermanentSubscribeFailure,
+  rethrowHubError,
+} from './hub-errors.js'
+import type {
+  CreateHubLikeParams,
+  DeviceHubReceiveParams,
+  ReceiveChannel,
+  ReconnectingDeviceHub,
+} from './hub-like-types.js'
+import { pacedRequest } from './paced-request.js'
+import { ReceiveFanout } from './receive-fanout.js'
 import { createRequestPacer, HUB_REQUEST_PACE, type RequestPacer } from './request-pacer.js'
+import { TopicSubscriptions } from './topic-subscriptions.js'
 
-export type CreateHubLikeParams = {
-  runtime: Runtime
-  /**
-   * Builds a fresh `Client<HubProtocol>` bound to one hub URL + device identity.
-   * Called once on the first connect and again on every reconnect. Injected
-   * rather than constructed here so the adapter is testable against a fake
-   * client without standing up HTTP. The signal is the adapter's own: a factory
-   * that reaches the network (hub discovery) must abandon it on dispose, or
-   * teardown waits out a request to a hub that is not answering.
-   */
-  createClient: (signal: AbortSignal) => Client<HubProtocol> | Promise<Client<HubProtocol>>
-  /** Authenticated DID of this device — drains receive and stamps publishes. */
-  localDID: string
-  /**
-   * Called when the hub refused a request with `ACCESS_DENIED`, awaited before
-   * the reconnect backoff so anything it corrects is in place for the next dial.
-   * That code conflates a refused audience with a refused caller, so which one it
-   * was is the handler's to work out, not the adapter's.
-   */
-  onAccessDenied?: () => Promise<void>
-  logger?: Logger
-  ackFlushMs?: number
-  ackFlushMax?: number
-  backoffBaseMs?: number
-  backoffMaxMs?: number
-  backoffJitter?: number
-  /**
-   * Paces every request the hub counts against this device's DID: publish, subscribe and
-   * unsubscribe. Defaults to {@link HUB_REQUEST_PACE}.
-   */
-  pacer?: RequestPacer
-}
+export type {
+  CreateHubLikeParams,
+  DeviceHub,
+  DeviceHubReceiveOptions,
+  DeviceHubReceiveParams,
+  ReconnectingDeviceHub,
+} from './hub-like-types.js'
 
-// Retries of a request the hub refused as rate-limited, waiting 0.5 s, 1 s, then 2 s: well inside a
-// sync session's idle timeout, and long enough for the hub's per-DID bucket to refill.
-const RATE_LIMITED_RETRIES = 3
-const RATE_LIMITED_RETRY_MS = 500
 const DEFAULT_ACK_FLUSH_MS = 500
 const DEFAULT_ACK_FLUSH_MAX = 10
-// Unsent acks kept for the next connection; past this the hub's redelivery is the fallback.
-const MAX_UNSENT_ACKS = 4096
-// How long a dispose waits for its last ack batch before aborting the client.
-const DISPOSE_ACK_FLUSH_TIMEOUT_MS = 1000
 const DEFAULT_BACKOFF_BASE_MS = 1000
 // Half a minute, not a minute. This is the longest a device sits doing nothing
 // after a hub comes back — and on a phone the person is usually watching, so a
@@ -87,206 +60,6 @@ const DEFAULT_BACKOFF_JITTER = 0.25
 const INTERRUPTED_SUBSCRIBE_WAIT_MS = DEFAULT_BACKOFF_BASE_MS
 
 const DISPOSED_SENTINEL = Symbol('disposed')
-
-// The wire shape pushed by the hub over `hub/receive`: `payload` is a base64
-// string on the wire, decoded to bytes before it reaches a consumer.
-type HubReceiveMessage = {
-  sequenceID: string
-  senderDID: string
-  topicID: string
-  payload: string
-  // Present iff the frame is log-class. `sequenceID` above names a place in THIS
-  // device's delivery queue — a different sequence, which the recipient cannot
-  // translate into a log position, so the hub reports it or nobody can.
-  logPosition?: string
-}
-
-/**
- * Rebuild a named hub error from the wire code its reply carried, so callers
- * branch on the class: a lost compare-and-set is rebased and retried, a retention
- * refusal never is. A transport failure carries no hub code and passes through
- * untouched — that distinction is the point.
- */
-function asHubError(error: unknown): unknown {
-  if (error instanceof RequestError) {
-    return hubErrorFromCode({ code: error.code, message: error.message }) ?? error
-  }
-  return error
-}
-
-function rethrowHubError(error: unknown): never {
-  throw asHubError(error)
-}
-
-/**
- * The hub answered — with a result or with a refusal. Either way it is reachable,
- * which is the only thing this predicate is asked about. A transport failure
- * carries no reply and answers `false`.
- */
-function hubAnswered(result: PromiseSettledResult<unknown>): boolean {
-  return result.status === 'fulfilled' || result.reason instanceof RequestError
-}
-
-/**
- * Permanent means the hub ANSWERED, not that the call failed: a retention above the
- * operator's cap is a settled fact about the request, and no reconnect changes it.
- * Anything else — a dropped socket, a hub mid-restart — is transient, because the
- * cost of retrying a settled refusal is a busy loop while the cost of not retrying a
- * transient one is a peer that never comes back.
- *
- * Mirrors `isPermanentSubscribeFailure` in `@kumiai/rpc`'s hub mux, which is internal
- * to that package. Name as well as instance, for the same reason it gives: a host
- * bundling two copies of hub-protocol would break `instanceof` alone and silently turn
- * a permanent refusal back into a retry loop.
- */
-function isPermanentSubscribeFailure(error: unknown): boolean {
-  return (
-    error instanceof RetentionExceededError ||
-    (error instanceof Error && error.name === 'RetentionExceededError')
-  )
-}
-
-/**
- * The hub answered "no" on authorization. Keyed on the code, never the message:
- * a misaddressed token and a caller outside the allowlist arrive under the same
- * code with different text, and the text is not part of the wire contract.
- */
-function isAccessDenied(error: unknown): boolean {
-  return error instanceof RequestError && error.code === ErrorCodes.ACCESS_DENIED
-}
-
-type ReceiveChannel = ChannelCall<HubReceiveMessage, { ack: Array<string> }, Record<string, never>>
-
-type DoneResult = IteratorResult<StoredMessage>
-
-/** What a subscriber may narrow its own drain to, beyond its DID. */
-export type DeviceHubReceiveOptions = {
-  /**
-   * Deliver only frames the hub attested as sent by this DID.
-   *
-   * The narrowing happens on the fan-out, before anything is queued and long
-   * before anything is decrypted, which is what a directed session needs: MLS
-   * consumes a per-sender ratchet generation on open, so a session that opens a
-   * frame belonging to another has DESTROYED it — the session it was for waits
-   * out its idle timeout with nothing raised anywhere.
-   */
-  senderDID?: string
-  /**
-   * Deliver only frames published to this topic.
-   *
-   * The tunnel transport already asks for this (`hub.receive({ subscriberDID: localDID,
-   * topicID: receiveTopicID })`), and until it was honoured here the request
-   * went nowhere. It has to be applied on the fan-out for the same reason
-   * `senderDID` does: the encrypting transport decrypts a frame before the
-   * topic demux one layer in ever sees it, so a sink handed another lane's
-   * frame has consumed a ratchet generation and destroyed it.
-   */
-  topicID?: string
-}
-
-export type DeviceHubReceiveParams = { subscriberDID: string } & DeviceHubReceiveOptions
-
-/**
- * The device hub as this package uses it: a `MailboxHub` whose `receive` also
- * takes {@link DeviceHubReceiveOptions}. Declared because the tunnel transport
- * takes the narrower `MailboxHub`, so a caller that needs a filtered drain has
- * to hold this type to ask for one.
- */
-export type DeviceHub = MailboxHub & {
-  receive: (params: DeviceHubReceiveParams) => HubReceiveSubscription
-}
-
-/**
- * The reconnecting adapter itself, as its owner holds it: a hub, plus the two
- * things only whoever built the connection can do — retry it now, and close it.
- * Kept off {@link DeviceHub} because that is the surface a tunnel session
- * consumes, and a session has no connection of its own to retry.
- */
-export type ReconnectingDeviceHub = LogHub &
-  DeviceHub & {
-    /** Try the hub now rather than when the backoff says so. */
-    retryNow: () => Promise<boolean>
-    dispose: () => Promise<void>
-  }
-
-/**
- * One independent receive subscriber. The underlying single hub/receive drain
- * fans every decoded message to every active sink; each sink buffers in its own
- * queue and parks a single waiter when drained. Sinks are long-lived across
- * reconnects — only the draining channel is swapped, never the sinks.
- *
- * A sink filters by sender and by topic, and both have to happen here rather
- * than in a wrapper around the iterator. A sink parks exactly one waiter, so a
- * layer that filters by calling `next()` on its behalf takes that slot from the
- * consumer — which is why an iterator-wrapping view starves a directed session
- * even when it drops nothing.
- *
- * A subscriber that asks for neither still gets everything: the group-peer mux
- * calls `receive(localDID)` unscoped and demuxes topics itself, after the frames
- * it holds have been decrypted for it. A directed tunnel cannot, which is what
- * both filters exist for.
- */
-class ReceiveSink {
-  #queue: Array<StoredMessage> = []
-  #waiter: ((result: DoneResult) => void) | null = null
-  #stopped = false
-  #senderDID: string | undefined
-  #topicID: string | undefined
-
-  constructor(options?: DeviceHubReceiveOptions) {
-    // Canonicalize the scope so a peer:4 sender attested by its long form (an
-    // embed-long-form hub client) still matches its short-form route DID.
-    this.#senderDID = options?.senderDID == null ? undefined : normalizeDID(options.senderDID)
-    this.#topicID = options?.topicID
-  }
-
-  push(message: StoredMessage): void {
-    if (this.#stopped) {
-      return
-    }
-    if (this.#senderDID != null && normalizeDID(message.senderDID) !== this.#senderDID) {
-      return
-    }
-    if (this.#topicID != null && message.topicID !== this.#topicID) {
-      return
-    }
-    const waiter = this.#waiter
-    if (waiter != null) {
-      this.#waiter = null
-      waiter({ value: message, done: false })
-      return
-    }
-    this.#queue.push(message)
-  }
-
-  next(): Promise<DoneResult> {
-    if (this.#queue.length > 0) {
-      const value = this.#queue.shift() as StoredMessage
-      return Promise.resolve({ value, done: false })
-    }
-    if (this.#stopped) {
-      return Promise.resolve({ value: undefined, done: true })
-    }
-    return new Promise<DoneResult>((resolve) => {
-      this.#waiter = resolve
-    })
-  }
-
-  // Ends this sink only. Resolves a parked waiter as done and drops any buffer;
-  // the shared drain + connection keep running for the remaining sinks.
-  stop(): void {
-    if (this.#stopped) {
-      return
-    }
-    this.#stopped = true
-    this.#queue = []
-    const waiter = this.#waiter
-    if (waiter != null) {
-      this.#waiter = null
-      waiter({ value: undefined, done: true })
-    }
-  }
-}
 
 /**
  * A single reconnecting `HubLike` over one `Client<HubProtocol>`, one per
@@ -314,8 +87,6 @@ class HubLikeAdapter {
   #localDID: string
   #onAccessDenied?: () => Promise<void>
   #logger?: Logger
-  #ackFlushMs: number
-  #ackFlushMax: number
   #backoffBaseMs: number
   #backoffMaxMs: number
   #backoffJitter: number
@@ -324,29 +95,13 @@ class HubLikeAdapter {
   #channel: ReceiveChannel | null = null
   // Why the current `hub/receive` call ended, when it ended by being refused.
   #channelFailure: unknown = null
-  #ackBatch: AckBatch | null = null
   #receiveTask: Promise<void> | null = null
   #controller = new AbortController()
-  // Refcounted, not a set: one device drain is shared by the group peer's mux
-  // and by every tunnel session, and several of them hold the same topic at
-  // once. Dropping the topic on the first unsubscribe deafens every other
-  // holder, and the hub has no way to tell them.
-  #activeTopics = new Map<string, number>()
-  // Durable subscriptions outlive transports. Failed or offline releases retry
-  // once on the next recovery; every wire operation shares the topic chain.
-  #pendingRemovals = new Map<
-    string,
-    { generation?: string; failedClient?: Client<HubProtocol>; error?: unknown }
-  >()
-  #topicGenerations = new Map<string, string>()
-  #topicOperations = new Map<string, Promise<void>>()
+  #topics: TopicSubscriptions
   // Subscribes still waiting on a reply, each settling only after it has updated
   // `#activeTopics`. A dispose interrupts them, and an open waits for that before
   // reading the topics it re-issues.
   #pendingSubscribes = new Set<Promise<void>>()
-  // Holders whose subscribe is on the wire, unanswered: `#activeTopics` counts a holder only once
-  // the hub accepts it. A release must not tell the hub to forget a topic one of them is taking.
-  #subscribingTopics = new Map<string, number>()
   #reconnectAttempt = 0
   // Operations wait for recovery. Subscribe declarations are retained until
   // the fresh-client cutover, then await their own online acceptance.
@@ -372,21 +127,8 @@ class HubLikeAdapter {
   #openPromise: Promise<void> | null = null
   #disposed = false
 
-  // Fan-out receive: one underlying hub/receive drain feeds N independent
-  // subscriber sinks (group-peer muxes + sync transports share one device DID
-  // drain). Each sink owns its queue + waiter; sinks survive reconnects, only
-  // the draining channel is replaced.
-  #sinks = new Set<ReceiveSink>()
-  // Ack dedupe: ack the hub at most once per sequenceID across all sinks. Holds
-  // sequenceIDs fed to the current AckBatch but not yet flushed; pruned when the
-  // batch flushes (see the send wrapper in #openInner) and cleared whenever the
-  // AckBatch is reset on reconnect/dispose so redelivered messages can re-ack.
-  // Bounded by the in-flight (unflushed) ack count.
-  #ackedPending = new Set<string>()
-  // Acks the hub never received: pending when a connection ended, or in a send that failed. A frame
-  // left unacked is redelivered, and MLS cannot open a frame twice, so they go out first on the
-  // next connection. Oldest dropped past the bound.
-  #unsentAcks = new Set<string>()
+  #fanout = new ReceiveFanout()
+  #acks: AckLedger
   #pacer: RequestPacer
 
   #runtime: Runtime
@@ -397,14 +139,25 @@ class HubLikeAdapter {
     this.#localDID = params.localDID
     this.#onAccessDenied = params.onAccessDenied
     this.#logger = params.logger
-    this.#ackFlushMs = params.ackFlushMs ?? DEFAULT_ACK_FLUSH_MS
-    this.#ackFlushMax = params.ackFlushMax ?? DEFAULT_ACK_FLUSH_MAX
     this.#backoffBaseMs = params.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS
     this.#backoffMaxMs = params.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS
     this.#backoffJitter = params.backoffJitter ?? DEFAULT_BACKOFF_JITTER
     this.#pacer =
       params.pacer ??
       createRequestPacer({ ...HUB_REQUEST_PACE, monotonicNow: params.runtime.monotonicNow })
+    this.#acks = new AckLedger({
+      flushMs: params.ackFlushMs ?? DEFAULT_ACK_FLUSH_MS,
+      flushMax: params.ackFlushMax ?? DEFAULT_ACK_FLUSH_MAX,
+      signal: this.#controller.signal,
+      logger: params.logger,
+    })
+    this.#topics = new TopicSubscriptions({
+      pacer: this.#pacer,
+      signal: this.#controller.signal,
+      getClient: () => this.#client,
+      isDisposed: () => this.#disposed,
+      logger: params.logger,
+    })
   }
 
   // --- lifecycle events ---
@@ -442,7 +195,7 @@ class HubLikeAdapter {
       .then(async () => {
         this.#opened = true
         await this.#emit({ type: 'connected' })
-        this.#startRemovalFlush()
+        this.#topics.flushRemovals()
         // The channel this open built ended while it was still being built, so
         // the connection now reported is already dead. Nothing else retries it:
         // its drain asked while the open held the exclusion.
@@ -534,80 +287,29 @@ class HubLikeAdapter {
     void channel.catch((error) => {
       this.#channelFailure = error
     })
-    // A fresh AckBatch means the prior batch's pending acks (if any) were
-    // dropped without flushing; clear the dedupe set so the hub's redelivered
-    // messages can be acked again on this connection.
-    this.#ackedPending.clear()
-    const ackBatch = new AckBatch({
-      flushMs: this.#ackFlushMs,
-      flushMax: this.#ackFlushMax,
-      send: async (ids) => {
-        try {
-          await channel.send({ ack: ids })
-          // A successful retry must not survive in the carry-over set.
-          for (const id of ids) {
-            this.#unsentAcks.delete(id)
-          }
-        } catch (error) {
-          this.#keepUnsentAcks(ids)
-          throw error
-        } finally {
-          // Forget flushed sequenceIDs so the dedupe set stays bounded; a future
-          // redelivery (after reconnect) is then free to ack again.
-          for (const id of ids) {
-            this.#ackedPending.delete(id)
-          }
-        }
-      },
-      logger: this.#logger,
-    })
-    this.#ackBatch = ackBatch
-    if (this.#unsentAcks.size > 0) {
-      const carried = [...this.#unsentAcks]
-      this.#unsentAcks.clear()
-      for (const id of carried) {
-        this.#ackedPending.add(id)
-        ackBatch.add(id)
-      }
-      void ackBatch.flush()
-    }
+    this.#acks.connect((ids) => channel.send({ ack: ids }))
     this.#receiveTask = this.#runReceiveLoop(client, channel).catch((error) => {
       this.#logger?.debug('hub-like receive task tail error', { error })
     })
 
     // Recover a fixed snapshot, then capture declarations made during its await.
-    const topics = [...this.#activeTopics.keys()]
+    const topics = this.#topics.topics()
     const attempted = new Set<string>()
     const results = await Promise.allSettled(
       topics.map((topicID) =>
-        this.#queueTopic(topicID, () =>
-          this.#paced(async () => {
-            if (this.#activeTopics.has(topicID)) {
-              attempted.add(topicID)
-              await this.#subscribeTopic(topicID)
-            }
-          }),
-        ),
+        this.#topics.resubscribe(topicID, (attemptedID) => {
+          attempted.add(attemptedID)
+        }),
       ),
     )
     // From this synchronous cutover, new subscribes await their own acceptance
     // on the fresh client. They cannot extend recovery's fixed second snapshot.
     this.#recoveryClient =
       this.#reconnectGate != null && this.#channel === channel && !this.#disposed ? client : null
-    const declared = [...this.#activeTopics.keys()].filter((topicID) => !attempted.has(topicID))
+    const declared = this.#topics.topics().filter((topicID) => !attempted.has(topicID))
     topics.push(...declared)
     results.push(
-      ...(await Promise.allSettled(
-        declared.map((topicID) =>
-          this.#queueTopic(topicID, () =>
-            this.#paced(async () => {
-              if (this.#activeTopics.has(topicID)) {
-                await this.#subscribeTopic(topicID)
-              }
-            }),
-          ),
-        ),
-      )),
+      ...(await Promise.allSettled(declared.map((topicID) => this.#topics.resubscribe(topicID)))),
     )
     if (topics.length === 0) return
     // Not one of them reached the hub, so this connection is a socket to nowhere.
@@ -650,7 +352,7 @@ class HubLikeAdapter {
       if (isPermanentSubscribeFailure(error)) {
         // Same rule `subscribe` applies: a settled refusal must stop being asked,
         // or every reconnect for the device's life re-issues it.
-        this.#activeTopics.delete(topicID)
+        this.#topics.forget(topicID)
       } else {
         failed.push(topicID)
       }
@@ -666,6 +368,16 @@ class HubLikeAdapter {
     }
   }
 
+  #backoff(attempt: number): number {
+    return computeBackoff({
+      attempt,
+      base: this.#backoffBaseMs,
+      max: this.#backoffMaxMs,
+      jitter: this.#backoffJitter,
+      getRandomValues: this.#runtime.getRandomValues,
+    })
+  }
+
   /**
    * Re-issue subscribes the open could not land, on the connection that failed
    * them, until they land or that connection is gone. Bounded by the client: a
@@ -676,16 +388,7 @@ class HubLikeAdapter {
     let attempt = 0
     while (pending.length > 0 && this.#client === client && !this.#disposed) {
       try {
-        await sleep(
-          computeBackoff({
-            attempt: attempt++,
-            base: this.#backoffBaseMs,
-            max: this.#backoffMaxMs,
-            jitter: this.#backoffJitter,
-            getRandomValues: this.#runtime.getRandomValues,
-          }),
-          this.#controller.signal,
-        )
+        await sleep(this.#backoff(attempt++), this.#controller.signal)
       } catch {
         return
       }
@@ -693,15 +396,7 @@ class HubLikeAdapter {
         return
       }
       const results = await Promise.allSettled(
-        pending.map((topicID) =>
-          this.#queueTopic(topicID, () =>
-            this.#paced(async () => {
-              if (this.#activeTopics.has(topicID)) {
-                await this.#subscribeTopic(topicID)
-              }
-            }),
-          ),
-        ),
+        pending.map((topicID) => this.#topics.resubscribe(topicID)),
       )
       const stillFailing: Array<string> = []
       for (const [i, result] of results.entries()) {
@@ -710,8 +405,8 @@ class HubLikeAdapter {
           continue
         }
         if (isPermanentSubscribeFailure(asHubError(result.reason))) {
-          this.#activeTopics.delete(topicID)
-        } else if (this.#activeTopics.has(topicID)) {
+          this.#topics.forget(topicID)
+        } else if (this.#topics.has(topicID)) {
           stillFailing.push(topicID)
         }
         // A topic no longer registered was unsubscribed while this lane ran; it
@@ -863,13 +558,7 @@ class HubLikeAdapter {
     })
     try {
       while (!this.#controller.signal.aborted && !this.#disposed) {
-        const delay = computeBackoff({
-          attempt: this.#reconnectAttempt++,
-          base: this.#backoffBaseMs,
-          max: this.#backoffMaxMs,
-          jitter: this.#backoffJitter,
-          getRandomValues: this.#runtime.getRandomValues,
-        })
+        const delay = this.#backoff(this.#reconnectAttempt++)
         // Raced against a wake rather than simply slept: a person who has just
         // started their hub should not wait out a backoff that has grown to
         // half a minute, and `retryNow` is how they say so.
@@ -889,9 +578,7 @@ class HubLikeAdapter {
         }
         await this.#emit({ type: 'reconnecting' })
         try {
-          this.#keepUnsentAcks(this.#ackBatch?.take() ?? [])
-          this.#ackBatch?.dispose()
-          this.#ackBatch = null
+          this.#acks.detach()
           this.#channel = null
           await this.#openInner()
           // A reconnect that follows a failed FIRST connect is the open: without
@@ -927,7 +614,7 @@ class HubLikeAdapter {
       this.#recoveryClient = null
       this.#reconnectGate = null
       resolveGate()
-      if (this.#opened) this.#startRemovalFlush()
+      if (this.#opened) this.#topics.flushRemovals()
       // Settled here rather than at the moment the open succeeded: a caller told
       // "connected" while the gate is still up would have its very next publish
       // refused as "a reconnect is in progress". Also catches waiters parked past
@@ -1036,30 +723,6 @@ class HubLikeAdapter {
     return await attempt
   }
 
-  // Requests share the pacer, so the hub receives them in call order: a fetch issued after a
-  // subscribe must not overtake it. Only what the hub counts against the DID costs a token.
-  // A rate-limited refusal took no effect, so it is sent again once the hub's bucket has had time
-  // to refill. It goes behind the requests queued meanwhile.
-  async #paced<T>(request: () => Promise<T>, tokens = 1): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
-      await this.#pacer.acquire(tokens)
-      try {
-        return await request()
-      } catch (error) {
-        if (attempt >= RATE_LIMITED_RETRIES || !(asHubError(error) instanceof RateLimitedError))
-          throw error
-        const waited = await sleep(
-          RATE_LIMITED_RETRY_MS * 2 ** attempt,
-          this.#controller.signal,
-        ).then(
-          () => true,
-          () => false,
-        )
-        if (!waited) throw error
-      }
-    }
-  }
-
   // --- HubLike surface ---
 
   publish = async ({
@@ -1083,7 +746,7 @@ class HubLikeAdapter {
     // The log-class fields (`retain`, `expectedHead`, `publishID`) ride through to
     // the wire so a caller can drive the CAS commit lane; a mailbox publish simply
     // leaves them undefined.
-    const result = await this.#paced(() =>
+    const result = await pacedRequest(this.#pacer, this.#controller.signal, () =>
       client.request('hub/v1/publish', {
         param: { topicID, payload: toB64(payload), retain, expectedHead, publishID },
       }),
@@ -1099,7 +762,9 @@ class HubLikeAdapter {
     // The hub gates the read on subscription and derives the caller from the
     // signed `iss`, so `subscriberDID` is never a wire field.
     const client = await this.#ready()
-    const result = await this.#paced(
+    const result = await pacedRequest(
+      this.#pacer,
+      this.#controller.signal,
       () => client.request('hub/v1/topic/fetch', { param: { topicID, after, limit } }),
       0,
     ).catch(rethrowHubError)
@@ -1133,13 +798,13 @@ class HubLikeAdapter {
     // standing a group's lane up for as long as the hub stays away, and that
     // caller is usually a device starting while its hub is off.
     if (this.#reconnectGate != null && this.#recoveryClient == null) {
-      this.#retainTopic(topicID)
+      this.#topics.retain(topicID)
       return
     }
     if (this.#recoveryClient == null) await this.#ready()
     for (;;) {
       const connectionEnded = this.#receiveTask
-      const pending = this.#issueSubscribe(topicID, options)
+      const pending = this.#topics.subscribe(topicID, options)
       const settled = pending.then(
         () => {},
         () => {},
@@ -1158,185 +823,16 @@ class HubLikeAdapter {
     }
   }
 
-  async #issueSubscribe(topicID: string, options?: HubSubscribeOptions): Promise<boolean> {
-    this.#subscribingTopics.set(topicID, (this.#subscribingTopics.get(topicID) ?? 0) + 1)
-    try {
-      // In-flight acquiring holders count here even before acceptance. A later
-      // release cannot erase one, and a queued removal sees the newer subscribe.
-      this.#pendingRemovals.delete(topicID)
-      await this.#queueTopic(topicID, () =>
-        this.#paced(async () => {
-          if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) {
-            await this.#subscribeTopic(topicID, options)
-          }
-        }),
-      )
-    } catch (error) {
-      // Registration follows ACCEPTANCE, with one exception. The reconnect path
-      // re-issues every registered topic, so a transient failure has to stay
-      // registered or the reconnect that would heal it never asks again. A permanent
-      // refusal must not: it would be re-issued on every reconnect for the peer's
-      // whole life, each time answered the same way and logged as a warning nobody
-      // reads. Classified on the REBUILT error, since the refusal crosses the wire as
-      // a code and the classifier matches the class.
-      const hubError = asHubError(error)
-      if (!(error instanceof RequestError)) {
-        this.#armTopic(topicID)
-        this.#logger?.debug('hub-like subscribe deferred to the next connection', {
-          topicID,
-          error,
-        })
-        return false
-      }
-      if (!isPermanentSubscribeFailure(hubError)) {
-        // Registered at zero holders, NOT retained: this caller is being told the
-        // subscribe failed, so it holds nothing and will not unsubscribe. Counting
-        // it as a holder here and again when it retries leaves a count no
-        // unsubscribe can drain, and "only the last holder tells the hub" then
-        // means the hub is never told at all.
-        this.#armTopic(topicID)
-      }
-      throw hubError
-    } finally {
-      const subscribing = (this.#subscribingTopics.get(topicID) ?? 0) - 1
-      if (subscribing > 0) {
-        this.#subscribingTopics.set(topicID, subscribing)
-      } else {
-        this.#subscribingTopics.delete(topicID)
-      }
-    }
-    this.#retainTopic(topicID)
-    return true
-  }
-
   unsubscribe = async ({
     subscriberDID: _subscriberDID,
     topicID,
   }: HubBaseUnsubscribeParams): Promise<void> => {
     if (this.#disposed) throw new Error('hub-like adapter disposed')
-    // Only the last holder tells the hub.
-    const remaining = (this.#activeTopics.get(topicID) ?? 0) - 1
-    if (remaining > 0) {
-      this.#activeTopics.set(topicID, remaining)
-      return
-    }
-    this.#activeTopics.delete(topicID)
-    // A subscribe still unanswered is a holder the count does not show yet. The hub applies
-    // requests in order, so an unsubscribe sent now lands after it and deafens that holder.
-    if (this.#subscribingTopics.has(topicID)) return
-    this.#pendingRemovals.set(topicID, { generation: this.#topicGenerations.get(topicID) })
+    if (!this.#topics.release(topicID)) return
     // Release synchronously, before readiness can park behind a new reconnect.
     if (this.#reconnectGate != null) return
     await this.#ready()
-    await this.#removeTopic(topicID).catch(rethrowHubError)
-  }
-
-  #queueTopic(topicID: string, operation: () => Promise<void>): Promise<void> {
-    const previous = this.#topicOperations.get(topicID) ?? Promise.resolve()
-    const task = previous.then(operation)
-    // A failed operation must not poison later operations on this topic.
-    const tail = task.catch(() => {})
-    this.#topicOperations.set(topicID, tail)
-    void tail.then(() => {
-      if (this.#topicOperations.get(topicID) === tail) this.#topicOperations.delete(topicID)
-    })
-    return task
-  }
-
-  #topicClient(): Client<HubProtocol> {
-    if (this.#disposed) throw new Error('hub-like adapter disposed')
-    const client = this.#client
-    if (client == null) throw new Error('hub-like adapter not connected')
-    return client
-  }
-
-  async #subscribeTopic(topicID: string, options?: HubSubscribeOptions): Promise<void> {
-    const client = this.#topicClient()
-    const before = this.#pendingRemovals.get(topicID)
-    const { generation } = await client.request('hub/v1/subscribe', {
-      param: { topicID, retention: options?.retention },
-    })
-    this.#topicGenerations.set(topicID, generation)
-    const removal = this.#pendingRemovals.get(topicID)
-    // A release DURING this request owns its result. A release before it keeps its old fence.
-    if (removal != null && removal !== before) removal.generation = generation
-    if (this.#client !== client) throw new Error('hub-like connection replaced during subscribe')
-  }
-
-  #removeTopic(topicID: string): Promise<void> {
-    return this.#queueTopic(topicID, async () => {
-      await this.#pacer.acquire(1)
-      if (this.#disposed) return
-      if (this.#activeTopics.has(topicID) || this.#subscribingTopics.has(topicID)) return
-      const removal = this.#pendingRemovals.get(topicID)
-      if (removal == null) return
-      let client = this.#topicClient()
-      // Foreground and recovery cleanup may both have queued this release.
-      if (removal.failedClient === client) throw removal.error
-      this.#pendingRemovals.delete(topicID)
-      try {
-        if (removal.generation == null) {
-          // Claim inherited membership on this connection before removing it with a fence.
-          const { generation } = await client.request('hub/v1/subscribe', { param: { topicID } })
-          removal.generation = generation
-          this.#topicGenerations.set(topicID, generation)
-          await this.#pacer.acquire(1)
-          // The refresh fence remains valid even if pacing spans a connection change.
-          client = this.#topicClient()
-        }
-        await client.request('hub/v1/unsubscribe', {
-          param: { topicID, expectedGeneration: removal.generation },
-        })
-        if (
-          !this.#pendingRemovals.has(topicID) &&
-          this.#topicGenerations.get(topicID) === removal.generation
-        ) {
-          this.#topicGenerations.delete(topicID)
-        }
-      } catch (error) {
-        removal.failedClient = client
-        removal.error = error
-        if (
-          !this.#activeTopics.has(topicID) &&
-          !this.#subscribingTopics.has(topicID) &&
-          !this.#pendingRemovals.has(topicID)
-        ) {
-          this.#pendingRemovals.set(topicID, removal)
-        }
-        throw error
-      }
-    })
-  }
-
-  #startRemovalFlush(): void {
-    if (this.#client == null || this.#disposed) return
-    // Fixed snapshot outside readiness. Failures surface here and retry at the
-    // next recovery without holding unrelated topics or the reconnect gate.
-    for (const topicID of [...this.#pendingRemovals.keys()]) {
-      void this.#removeTopic(topicID).catch((reason) => {
-        this.#logger?.warn('hub-like deferred unsubscribe failed', {
-          topicID,
-          error: asHubError(reason),
-        })
-      })
-    }
-  }
-
-  #retainTopic(topicID: string): void {
-    this.#pendingRemovals.delete(topicID)
-    this.#activeTopics.set(topicID, (this.#activeTopics.get(topicID) ?? 0) + 1)
-  }
-
-  /**
-   * Register a topic for re-issue on the next connection without counting a
-   * holder for it. A zero-count entry is re-subscribed like any other — the
-   * reconnect reads the keys — and is released by the first `unsubscribe`.
-   */
-  #armTopic(topicID: string): void {
-    this.#pendingRemovals.delete(topicID)
-    if (!this.#activeTopics.has(topicID)) {
-      this.#activeTopics.set(topicID, 0)
-    }
+    await this.#topics.remove(topicID).catch(rethrowHubError)
   }
 
   receive = ({
@@ -1346,8 +842,9 @@ class HubLikeAdapter {
     if (this.#disposed) {
       throw new Error('hub-like adapter disposed')
     }
-    const sink = new ReceiveSink(options)
-    this.#sinks.add(sink)
+    const subscription = this.#fanout.open(options, (sequenceID) => {
+      this.#acks.ack(sequenceID)
+    })
     // The first receive() brings the connection up so the drain has a channel to
     // read from; later calls are idempotent. A late subscriber registers its
     // sink before this resolves, so no in-flight message is lost to it. Failures
@@ -1355,67 +852,14 @@ class HubLikeAdapter {
     void this.#ensureOpen().catch((error) => {
       this.#logger?.warn('hub-like open on receive failed', { error })
     })
-
-    // Removing one sink ends only that subscription; the shared drain,
-    // connection and AckBatch persist while any other sink remains. Full
-    // teardown happens only via the adapter's dispose().
-    const removeSink = (): void => {
-      if (this.#sinks.delete(sink)) {
-        sink.stop()
-      }
-    }
-
-    const iterator: AsyncIterator<StoredMessage> = {
-      next: (): Promise<DoneResult> => sink.next(),
-      return: (): Promise<DoneResult> => {
-        removeSink()
-        return Promise.resolve({ value: undefined, done: true })
-      },
-    }
-
-    return {
-      [Symbol.asyncIterator]: () => iterator,
-      return: () => {
-        removeSink()
-      },
-      ack: (sequenceID: string): void => {
-        // Dedupe across all sinks: the first ack for a sequenceID feeds the
-        // shared AckBatch; repeats (same or another sink) are no-ops until the
-        // batch flushes and prunes it. If no batch is live (mid-reconnect), skip
-        // recording so a post-reconnect re-ack still reaches the hub.
-        if (this.#ackedPending.has(sequenceID)) {
-          return
-        }
-        const ackBatch = this.#ackBatch
-        if (ackBatch == null) {
-          this.#keepUnsentAcks([sequenceID])
-          return
-        }
-        this.#ackedPending.add(sequenceID)
-        ackBatch.add(sequenceID)
-      },
-    }
+    return subscription
   }
 
-  #keepUnsentAcks(ids: Array<string>): void {
-    for (const id of ids) {
-      this.#unsentAcks.add(id)
-      if (this.#unsentAcks.size > MAX_UNSENT_ACKS) {
-        this.#unsentAcks.delete(this.#unsentAcks.values().next().value as string)
-      }
-    }
-  }
-
-  // Fan the decoded message out to every active sink. Sinks whose mux has no
-  // listener for the topic simply never pull/ack it; that is expected and the
-  // hub redelivers such messages on reconnect.
   #pushMessage(message: StoredMessage): void {
     if (this.#disposed) {
       return
     }
-    for (const sink of this.#sinks) {
-      sink.push(message)
-    }
+    this.#fanout.push(message)
   }
 
   // --- disposal ---
@@ -1432,47 +876,13 @@ class HubLikeAdapter {
     // An ack that never reaches the hub is redelivered to the next engine, which
     // cannot open it again: MLS spent the frame's generation on the first open.
     // Bounded, so a connection that is already dead cannot hold the dispose.
-    const ackBatch = this.#ackBatch
-    this.#ackBatch = null
-    if (ackBatch != null) {
-      const flushAcks = async (): Promise<void> => {
-        const queueUnsent = (): void => {
-          const carried = [...this.#unsentAcks]
-          this.#unsentAcks.clear()
-          for (const id of carried) {
-            this.#ackedPending.add(id)
-            ackBatch.add(id)
-          }
-        }
-        queueUnsent()
-        await ackBatch.flush()
-        // A send already in flight may have failed during the drain. Retry it
-        // once without spinning on a dead connection or extending the timeout.
-        if (!this.#controller.signal.aborted && this.#unsentAcks.size > 0) {
-          queueUnsent()
-          await ackBatch.flush()
-        }
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined
-      try {
-        await Promise.race([
-          flushAcks(),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, DISPOSE_ACK_FLUSH_TIMEOUT_MS)
-          }),
-        ])
-      } catch (error) {
-        this.#logger?.debug('hub-like ack flush during dispose failed', { error })
-      } finally {
-        clearTimeout(timer)
-      }
-      ackBatch.dispose()
-    }
+    const draining = this.#acks.drainForDispose()
+    if (draining != null) await draining
 
-    const unacknowledged = new Set([...this.#ackedPending, ...this.#unsentAcks])
-    if (unacknowledged.size > 0) {
+    const unacknowledged = this.#acks.unacknowledgedCount()
+    if (unacknowledged > 0) {
       this.#logger?.warn('hub-like disposed with unacknowledged frames', {
-        count: unacknowledged.size,
+        count: unacknowledged,
       })
     }
 
@@ -1480,10 +890,7 @@ class HubLikeAdapter {
 
     // End every subscription: stop each sink (resolving parked waiters as done)
     // and drop them. New receive() calls are rejected once disposed.
-    for (const sink of this.#sinks) {
-      sink.stop()
-    }
-    this.#sinks.clear()
+    this.#fanout.close()
 
     // Close the channel before awaiting the receive task so the reader unblocks.
     try {
@@ -1514,10 +921,8 @@ class HubLikeAdapter {
 
     this.#channel = null
     this.#receiveTask = null
-    this.#activeTopics.clear()
-    this.#pendingRemovals.clear()
-    this.#topicGenerations.clear()
-    this.#ackedPending.clear()
+    this.#topics.clear()
+    this.#acks.clear()
   }
 }
 
