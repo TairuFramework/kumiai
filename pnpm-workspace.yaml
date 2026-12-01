@@ -16,6 +16,7 @@ catalog:
   '@noble/curves': ^2.4.0
   '@noble/hashes': ^2.4.0
   'ts-mls': 2.0.0-rc.13
+  'yaml': ^2.9.1
   'vitest': ^5.1.2
   '@enkaku/client': ^0.23.7
   '@enkaku/http-fetch': ^0.23.4

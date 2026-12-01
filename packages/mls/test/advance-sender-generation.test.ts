@@ -1,6 +1,4 @@
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { dirname, join } from 'node:path'
 import { randomIdentity } from '@kokuin/token'
 import {
   type ClientConfig,
@@ -21,6 +19,7 @@ import {
   wireformats,
 } from 'ts-mls'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { parse, parseAllDocuments } from 'yaml'
 
 import { decodeClientState, encodeClientState } from '../src/codec.js'
 import { nobleCryptoProvider } from '../src/crypto.js'
@@ -380,12 +379,39 @@ describe('GroupHandle.advanceSenderGeneration', () => {
       expect(encodeClientState(group.state)).toEqual(before)
     })
 
-    test('the mirrored send check matches the ts-mls release it was copied from', () => {
-      const entry = createRequire(import.meta.url).resolve('ts-mls')
-      let directory = dirname(entry)
-      while (!directory.endsWith(join('node_modules', 'ts-mls'))) directory = dirname(directory)
-      const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'))
-      expect(manifest.version).toBe('2.0.0-rc.13')
+    test('the mirrored send check matches the declared and locked ts-mls release', () => {
+      const workspace: { catalog: Record<string, string> } = parse(
+        readFileSync(new URL('../../../pnpm-workspace.yaml', import.meta.url), 'utf8'),
+      )
+      // pnpm stores its package-manager lock in a separate YAML document.
+      const documents = parseAllDocuments(
+        readFileSync(new URL('../../../pnpm-lock.yaml', import.meta.url), 'utf8'),
+      )
+      for (const document of documents) {
+        if (document.errors.length > 0) throw document.errors[0]
+      }
+      const projectLock = documents.find((document) => document.has('catalogs'))
+      if (projectLock == null) throw new Error('missing project lock metadata')
+      const lock: {
+        catalogs: { default: Record<string, { specifier: string; version: string }> }
+        importers: Record<
+          string,
+          Record<string, Record<string, { specifier: string; version: string }>>
+        >
+        packages: Record<string, unknown>
+      } = projectLock.toJS()
+      const version = '2.0.0-rc.13'
+      expect(workspace.catalog['ts-mls']).toBe(version)
+      expect(lock.catalogs.default['ts-mls']).toEqual({ specifier: version, version })
+      for (const [name, section] of [
+        ['packages/mls', 'dependencies'],
+        ['packages/mls-rpc', 'devDependencies'],
+      ] as const) {
+        const dependency = lock.importers[name]?.[section]?.['ts-mls']
+        expect(dependency?.specifier).toBe('catalog:')
+        expect(dependency?.version.split('(')[0]).toBe(version)
+      }
+      expect(lock.packages[`ts-mls@${version}`]).toBeDefined()
     })
   })
 

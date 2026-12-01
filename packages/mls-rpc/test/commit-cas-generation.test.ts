@@ -1,5 +1,3 @@
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
 import {
   commitLedgerEntries,
   decodeClientState,
@@ -11,11 +9,7 @@ import {
   signLedgerEntry,
 } from '@kumiai/mls'
 import {
-  type AnchorStore,
-  type AppCursorStore,
-  type AppOutbox,
   CommitDeadlineError,
-  type CommitJournal,
   commitTopic,
   createGroupPeer,
   encodeCommitFrame,
@@ -24,6 +18,7 @@ import {
   type GroupPeerParams,
   HANDSHAKE_KIND,
 } from '@kumiai/rpc'
+import { createMemoryAppOutbox } from '@kumiai/rpc-conformance'
 import {
   createCommit,
   decode,
@@ -39,48 +34,23 @@ import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
 import { createGroupMLS } from '../src/mls.js'
+import { createMemoryAnchorStore } from './fixtures/anchor.js'
+import { createMemoryAppCursorStore } from './fixtures/app-cursor.js'
+import { FakeHub } from './fixtures/fake-hub.js'
+import { createMemoryCommitJournal } from './fixtures/journal.js'
 import { createRealGroup } from './fixtures/real-group.js'
+import { readSenderData } from './fixtures/sender-data-oracle.js'
 
 type Hub = GroupPeerParams<Record<string, never>>['hub']
-
-// Reuse the same CAS hub and durable stores as the orchestration suite without a package cycle.
-const fixture = async (name: string) =>
-  await import(new URL(`../../rpc/test/fixtures/${name}.ts`, import.meta.url).href)
-const { FakeHub } = (await fixture('fake-hub')) as { FakeHub: new () => Hub }
-const { createMemoryCommitJournal } = (await fixture('journal')) as {
-  createMemoryCommitJournal: () => CommitJournal
-}
-const { createMemoryAnchorStore } = (await fixture('anchor')) as {
-  createMemoryAnchorStore: () => AnchorStore
-}
-const { createMemoryAppCursorStore } = (await fixture('app-cursor')) as {
-  createMemoryAppCursorStore: () => AppCursorStore
-}
-const { createMemoryAppOutbox } = (await fixture('outbox')) as {
-  createMemoryAppOutbox: () => AppOutbox
-}
-
-// Inspect actual encrypted sender-data, rather than trusting a modelled generation counter.
-const entry = createRequire(import.meta.url).resolve('ts-mls')
-const { decryptSenderData } = (await import(
-  new URL('./privateMessage.js', pathToFileURL(entry)).href
-)) as {
-  decryptSenderData: (
-    message: unknown,
-    secret: Uint8Array,
-    suite: unknown,
-  ) => Promise<{ generation: number } | undefined>
-}
 
 async function generation(group: GroupHandle, frame: Uint8Array): Promise<number> {
   const message = decode(mlsMessageDecoder, frame)
   if (message?.wireformat !== wireformats.mls_private_message) throw new Error('not private')
-  const sender = await decryptSenderData(
-    message.privateMessage,
-    group.state.keySchedule.senderDataSecret,
-    group.context.cipherSuite,
-  )
-  if (sender == null) throw new Error('missing sender data')
+  const sender = await readSenderData({
+    message: message.privateMessage,
+    senderDataSecret: group.state.keySchedule.senderDataSecret,
+    cipherSuite: group.context.cipherSuite,
+  })
   return sender.generation
 }
 
