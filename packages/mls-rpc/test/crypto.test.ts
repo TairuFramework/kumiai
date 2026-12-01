@@ -4,17 +4,21 @@ import {
   createGroup,
   createInvite,
   createKeyPackageBundle,
-  type GroupHandle,
+  GroupHandle,
   type Invite,
   ledgerEntryDigest,
   processWelcome,
   removeMember,
 } from '@kumiai/mls'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
 import { createGroupCrypto, ENTRY_SEAL_LABEL } from '../src/crypto.js'
 import { guardedReplace } from '../src/index.js'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 const utf8 = new TextEncoder()
 
@@ -123,22 +127,23 @@ function cryptoOver(initial: GroupHandle) {
 describe('createGroupCrypto', () => {
   test('wipes each exported ledger key after seal and open, including failed open', async () => {
     const keys: Array<Uint8Array> = []
-    const crypto = createGroupCrypto({
-      access: simpleHandleAccess({
-        handle: () =>
-          ({
-            epoch: 0n,
-            sendAdmission: () => ({ epoch: 0, admissible: true }),
-            exportSecret: async () => {
-              const key = new Uint8Array(32).fill(7)
-              keys.push(key)
-              return key
-            },
-          }) as unknown as GroupHandle,
-        adopt: () => {},
-      }),
+    const { group: handle } = await createGroup({
+      now: Date.now,
+      identity: randomIdentity(),
+      groupID: 'entry-key-wiping',
     })
-    const { sealed } = await crypto.sealEntries(utf8.encode('entries'))
+    vi.spyOn(handle, 'exportSecret').mockImplementation(async () => {
+      const key = new Uint8Array(32).fill(7)
+      keys.push(key)
+      return key
+    })
+    const access = simpleHandleAccess({ handle: () => handle, adopt: () => {} })
+    const crypto = createGroupCrypto({ access })
+    await access.read((handle) => {
+      expect(handle).toBeInstanceOf(GroupHandle)
+    })
+    const { sealed, epoch } = await crypto.sealEntries(utf8.encode('entries'))
+    expect(epoch).toBe(Number(handle.epoch))
     expect(keys[0]?.every((byte) => byte === 0)).toBe(true)
     expect(await crypto.openEntries(sealed)).toEqual(utf8.encode('entries'))
     expect(keys[1]?.every((byte) => byte === 0)).toBe(true)
