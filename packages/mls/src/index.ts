@@ -216,6 +216,17 @@ export {
   survivorTargets,
 } from './group-lifecycle.js'
 export type { RemoveMemberParams } from './group-membership.js'
+export {
+  type DeserializedGroupState,
+  deserializeGroupState,
+  type LedgerEntryResolver,
+  type LedgerEntrySink,
+  mergeReceiveState,
+  type RestoreGroupStateParams,
+  restoreGroupState,
+  type SerializedGroupState,
+  serializeGroupState,
+} from './group-state.js'
 export type { JoinGroupExternalParamsBeforeBindingParams } from './group-welcome.js'
 export type {
   AssertHeadMatchesParams,
