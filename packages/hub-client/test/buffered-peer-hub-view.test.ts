@@ -11,18 +11,14 @@ import {
   readMessageEpoch,
 } from '@kumiai/mls'
 import { toB64 } from '@sozai/codec'
+import { getLogger } from '@sozai/log'
 import { createRuntime as createClockRuntime } from '@sozai/runtime'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
-import {
-  type BufferedPeerHubViewParams,
-  createBufferedPeerHubView,
-} from '../src/buffered-peer-hub-view.js'
+import { createBufferedPeerHubView } from '../src/buffered-peer-hub-view.js'
 
-// Narrow capture sink: each test spies on `warn` and reads only what it logged.
-const logger = {
-  warn: (_message: string, _properties?: Record<string, unknown>) => {},
-}
+// No sink is configured, so this logs nowhere; each test spies on `warn` for what it logged.
+const logger = getLogger(['kumiai', 'hub-client', 'buffered-peer-hub-view-test'])
 
 let ciphertext: Uint8Array
 let futureCiphertext: Uint8Array
@@ -111,7 +107,7 @@ function fixture(reconnectTimeoutMs = 100) {
     hub,
     peerDID: 'did:key:peer',
     groupID: 'group',
-    logger: logger as unknown as BufferedPeerHubViewParams['logger'],
+    logger,
     reconnectTimeoutMs,
     epochs: {
       inspectEpoch: readMessageEpoch,
@@ -169,6 +165,17 @@ test('a held future frame does not block a current frame', async () => {
   expect(result).toMatchObject({ value: { sequenceID: 'current' }, done: false })
   f.rotate()
   expect(await iterator.next()).toMatchObject({ value: { sequenceID: 'future' }, done: false })
+})
+
+test('an epoch change wakes a reader parked on a held frame', async () => {
+  // Expiry cannot release the reader inside the test timeout; only the epoch-change wake can.
+  const f = fixture(3_600_000)
+  const receive = f.view.receive({ subscriberDID: 'did:key:local', topicID: 'topic' })
+  const iterator = receive[Symbol.asyncIterator]()
+  const next = iterator.next()
+  await f.push(f.message('future', true))
+  f.rotate()
+  expect(await next).toMatchObject({ value: { sequenceID: 'future' }, done: false })
 })
 
 test('a held frame expires and is logged and acknowledged when its commit never arrives', async () => {

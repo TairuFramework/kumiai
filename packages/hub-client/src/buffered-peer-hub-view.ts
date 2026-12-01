@@ -50,13 +50,19 @@ export class BufferedPeerHubViewError extends Error {
 
 export type BufferedPeerHubView = MailboxHub & { dispose: () => void }
 
-/** Epoch view of the one group this buffer serves. */
+/**
+ * Epoch view of the one group this buffer serves: `currentEpoch` and `onEpochChanged` must refer to
+ * the same group as the view's `groupID`. The adapter filters epoch events to that group.
+ */
 export type BufferedEpochInspection = {
   /** Epoch a frame's ciphertext claims, or `undefined` when it carries none. */
   inspectEpoch(ciphertext: Uint8Array): bigint | undefined
   /** The group's local epoch, or `null` when the group is not held. */
   currentEpoch(): number | null
-  /** Called after this group's local epoch changes. Returns the unsubscribe. */
+  /**
+   * Called after this group's local epoch changes, only once `currentEpoch()` already returns the
+   * new epoch: held frames are re-checked inside the listener. Returns the unsubscribe.
+   */
   onEpochChanged(listener: () => void): () => void
 }
 
