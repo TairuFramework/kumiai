@@ -246,7 +246,8 @@ class HubLikeAdapter {
         }),
       ),
     )
-    // From here new subscribes await their own acceptance on the fresh client.
+    // Cutover and the `declared` read must stay in one synchronous turn: later subscribes await
+    // their own acceptance on the fresh client and must not extend recovery's second snapshot.
     this.#recoveryClient =
       this.#reconnectGate != null && this.#channel === channel && !this.#disposed ? client : null
     const declared = this.#topics.topics().filter((topicID) => !attempted.has(topicID))
@@ -256,7 +257,7 @@ class HubLikeAdapter {
     )
     if (topics.length === 0) return
     // None reached the hub: reporting this open would cost a full connect cycle per base delay.
-    // A refusal is an answer and does not count.
+    // A refusal is an answer: it counts as reaching the hub.
     if (!results.some(hubAnswered)) {
       const [first] = results as Array<PromiseRejectedResult>
       // Debug, once: the reconnect reports the outage.
