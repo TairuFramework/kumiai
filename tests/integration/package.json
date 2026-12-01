@@ -31,8 +31,12 @@
     "@kumiai/mls-rpc": "workspace:^",
     "@kumiai/rpc": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@noble/ciphers": "catalog:",
+    "@noble/curves": "catalog:",
+    "@noble/hashes": "catalog:",
     "@sozai/codec": "catalog:",
     "@testcontainers/postgresql": "catalog:",
+    "ts-mls": "catalog:",
     "vitest": "catalog:"
   }
 }

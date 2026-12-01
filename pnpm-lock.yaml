@@ -898,12 +898,24 @@ importers:
       '@kumiai/rpc-conformance':
         specifier: workspace:^
         version: link:../../packages/rpc-conformance
+      '@noble/ciphers':
+        specifier: 'catalog:'
+        version: 2.4.0
+      '@noble/curves':
+        specifier: 'catalog:'
+        version: 2.4.0
+      '@noble/hashes':
+        specifier: 'catalog:'
+        version: 2.4.0
       '@sozai/codec':
         specifier: 'catalog:'
         version: 0.4.4
       '@testcontainers/postgresql':
         specifier: 'catalog:'
         version: 12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1)
+      ts-mls:
+        specifier: 'catalog:'
+        version: 2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))

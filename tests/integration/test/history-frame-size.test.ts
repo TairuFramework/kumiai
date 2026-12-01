@@ -18,19 +18,10 @@ import {
   createMemoryCommitJournal,
   type Protocols,
 } from './app-lane-e2e.js'
+import { frameMeasurements } from './fixtures/history-frames.js'
 import { createWireHub } from './log-hub-over-wire.js'
 
 test('horizon history and a 64 KiB consumer entry fit the real hub with the final recovery seal', async () => {
-  const fixturePath = new URL(
-    '../../../packages/mls/test/fixtures/history-probe.ts',
-    import.meta.url,
-  ).href
-  const probe = (await import(fixturePath)) as {
-    frameMeasurements: (options: {
-      onlyHorizon: boolean
-      onHorizonFrames: (frames: Record<string, Uint8Array>, delta: number) => Promise<void>
-    }) => Promise<boolean>
-  }
   const hub = createWireHub()
   const identity = randomIdentity()
   const connection = hub.connect(identity)
@@ -39,7 +30,7 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
   try {
     await connection.subscribe({ subscriberDID: identity.id, topicID, retention: 3600 })
     expect(
-      await probe.frameMeasurements({
+      await frameMeasurements({
         onlyHorizon: true,
         onHorizonFrames: async (frames, delta) => {
           seen.push(delta)
