@@ -1,7 +1,6 @@
 import { HUB_ERROR_CODES, RateLimitedError } from '@kumiai/hub-protocol'
+import { sleep } from '@sozai/async'
 import type { Now } from '@sozai/runtime'
-
-import { sleep } from './sleep.js'
 
 /**
  * Hub requests a device sends per second, and at once. The hub counts publishes, subscribes and
