@@ -72,14 +72,13 @@ export function mergeReceiveState(
 }
 
 export function deserializeGroupState(serialized: SerializedGroupState): DeserializedGroupState {
-  return {
-    state: decodeState(serialized.mlsState),
-    credential: JSON.parse(serialized.credential) as MemberCredential,
-    // An empty column (no entry enacted yet) folds to the anchor-seeded roster.
-    ledgerEntries: parseLedgerEntries(
-      serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
-    ),
-  }
+  // Order matches the source: state, then ledger, then credential, so a bad row fails the same way.
+  const state = decodeState(serialized.mlsState)
+  // An empty column (no entry enacted yet) folds to the anchor-seeded roster.
+  const ledgerEntries = parseLedgerEntries(
+    serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
+  )
+  return { state, credential: JSON.parse(serialized.credential) as MemberCredential, ledgerEntries }
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {

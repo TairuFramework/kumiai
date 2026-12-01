@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { createProposal, defaultProposalTypes } from 'ts-mls'
 import { describe, expect, expectTypeOf, test } from 'vitest'
 
+import { encodeClientState } from '../src/codec.js'
 import {
   commitInvite,
   createGroup,
@@ -10,6 +11,7 @@ import {
   processWelcome,
   restoreGroup,
 } from '../src/group.js'
+import { isGenerationExpired } from '../src/group-context.js'
 import {
   deserializeGroupState,
   mergeReceiveState,
@@ -122,13 +124,29 @@ describe('group state codec', () => {
     const durable = serializeGroupState(bobGroup)
     await bobGroup.decrypt({ message: frame })
 
-    const merged = mergeReceiveState(durable, serializeGroupState(bobGroup).mlsState)
+    // A pending proposal makes the volatile side differ outside the secret tree too.
+    const { newState: volatile } = await createProposal({
+      context: bobGroup.context,
+      state: bobGroup.state,
+      proposal: { proposalType: defaultProposalTypes.remove, remove: { removed: 0 } },
+    })
+    expect(Object.keys(volatile.unappliedProposals)).toHaveLength(1)
+    const merged = mergeReceiveState(durable, encodeClientState(volatile))
     expect(merged.credential).toBe(durable.credential)
     expect(merged.ledgerEntries).toBe(durable.ledgerEntries)
     expect(merged.epoch).toBe(durable.epoch)
+    const mergedState = deserializeGroupState(merged).state
+    expect(mergedState.unappliedProposals).toEqual(
+      deserializeGroupState(durable).state.unappliedProposals,
+    )
+    expect(mergedState.secretTree).toEqual(volatile.secretTree)
 
     const fromMerged = await restoreGroupState({ serialized: merged })
-    await expect(fromMerged.decrypt({ message: frame })).rejects.toThrow()
+    const replay = await fromMerged.decrypt({ message: frame }).then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    expect(isGenerationExpired(replay)).toBe(true)
     const fromDurable = await restoreGroupState({ serialized: durable })
     await expect(fromDurable.decrypt({ message: frame })).resolves.toBeDefined()
   })
@@ -159,13 +177,17 @@ describe('group state codec', () => {
   test('restore forwards ledger hooks only when given', async () => {
     const serialized = serializeGroupState(await soloGroup('state-hooks'))
     const bare = await restoreGroupState({ serialized })
-    expect(() => bare.clone()).not.toThrow()
+    expect(bare.resolveLedgerEntries).toBeUndefined()
+    expect(bare.onLedgerEntries).toBeUndefined()
+    const resolver = async () => []
+    const sink = () => {}
     const hooked = await restoreGroupState({
       serialized,
-      resolveLedgerEntries: async () => [],
-      onLedgerEntries: () => {},
+      resolveLedgerEntries: resolver,
+      onLedgerEntries: sink,
     })
-    expect(() => hooked.clone()).not.toThrow()
+    expect(hooked.resolveLedgerEntries).toBe(resolver)
+    expect(hooked.onLedgerEntries).toBe(sink)
     expectTypeOf<{
       serialized: typeof serialized
       onLedgerEntries: () => void
