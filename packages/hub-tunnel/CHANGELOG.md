@@ -1,5 +1,15 @@
 # @kumiai/hub-tunnel
 
+## 0.13.3
+
+### Patch Changes
+
+- Add `createSharedHub` so group peers and directed tunnels can share one host receive lane per DID.
+  Topic-scoped consumers retain independent acknowledgements and lifetimes, keeping control traffic and directed replies live together.
+
+- Keep shared receive lanes live when traffic arrives for a disposed peer.
+  Bound startup copies to live views and release excess copies without acknowledging durable mail or ending other consumers.
+
 ## 0.13.2
 
 ### Patch Changes

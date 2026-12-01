@@ -62,6 +62,11 @@
   dir: packages/hub-client
   intents:
     - subscription-generation
+"@kumiai/hub-client@0.13.2":
+  dir: packages/hub-client
+  intents:
+    - hub-client-bounded-http
+    - hub-client-reconnecting-port
 "@kumiai/hub-client@0.5.0":
   dir: packages/hub-client
   intents:
@@ -152,6 +157,10 @@
   dir: packages/hub-http
   intents:
     - relay-attribution
+"@kumiai/hub-http@0.13.2":
+  dir: packages/hub-http
+  intents:
+    - hub-http-owned-composition
 "@kumiai/hub-protocol@0.10.0":
   dir: packages/hub-protocol
   intents:
@@ -185,6 +194,10 @@
   dir: packages/hub-protocol
   intents:
     - subscription-generation
+"@kumiai/hub-protocol@0.13.3":
+  dir: packages/hub-protocol
+  intents:
+    - hub-client-bounded-http
 "@kumiai/hub-protocol@0.5.0":
   dir: packages/hub-protocol
   intents:
@@ -264,6 +277,11 @@
   dir: packages/hub-server
   intents:
     - mls-required-now-clock
+"@kumiai/hub-server@0.13.5":
+  dir: packages/hub-server
+  intents:
+    - hub-client-bounded-http
+    - hub-server-reaping-fixture
 "@kumiai/hub-server@0.5.0":
   dir: packages/hub-server
   intents:
@@ -365,6 +383,11 @@
   dir: packages/hub-tunnel
   intents:
     - mls-required-now-clock
+"@kumiai/hub-tunnel@0.13.3":
+  dir: packages/hub-tunnel
+  intents:
+    - shared-host-receive
+    - shared-receive-detached-traffic
 "@kumiai/hub-tunnel@0.5.0":
   dir: packages/hub-tunnel
   intents:
@@ -501,6 +524,10 @@
   dir: packages/mls-rpc
   intents:
     - mls-required-now-clock
+"@kumiai/mls-rpc@0.13.4":
+  dir: packages/mls-rpc
+  intents:
+    - mls-rpc-mls-encryptor
 "@kumiai/mls-rpc@0.5.0":
   dir: packages/mls-rpc
   intents:
@@ -595,6 +622,13 @@
   dir: packages/mls
   intents:
     - mls-add-author-time-order
+"@kumiai/mls@0.13.6":
+  dir: packages/mls
+  intents:
+    - mls-b2-small-extractions
+    - mls-declared-credential-identity
+    - mls-recovery-attester-signer
+    - mls-rpc-mls-encryptor
 "@kumiai/mls@0.5.0":
   dir: packages/mls
   intents:
@@ -725,6 +759,11 @@
   dir: packages/rpc
   intents:
     - runtime-clock
+"@kumiai/rpc@0.13.3":
+  dir: packages/rpc
+  intents:
+    - rpc-receive-close-harness
+    - rpc-retry-thrown-recovery
 "@kumiai/rpc@0.5.0":
   dir: packages/rpc
   intents:
