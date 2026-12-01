@@ -5,6 +5,7 @@ import { DirectTransports } from '@enkaku/transport'
 import { createIdentity, normalizeDID, type OwnIdentity, randomIdentity } from '@kokuin/token'
 import type { HubProtocol, StoredMessage } from '@kumiai/hub-protocol'
 import { createHub, createMemoryStore } from '@kumiai/hub-server'
+import type { HubReceiveSubscription, MailboxHub } from '@kumiai/hub-tunnel'
 import { createRuntime as createClockRuntime } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
@@ -158,6 +159,49 @@ describe('createPeerScopedHubView', () => {
     expect(first.value?.senderDID).not.toBe(normalizeDID(peer.id))
     expect(text(first.value)).toBe('from-peer')
     await iterator.return?.()
+  })
+
+  // Ported from Kubun `peer4-cache-and-scope.test.ts`; the scripted hub is typed as a
+  // `MailboxHub` rather than cast, and `isAcknowledged` is asserted as well.
+  test('acknowledged frames replayed to a new receive session are skipped before decryption', async () => {
+    const frame = (sequenceID: string): StoredMessage => ({
+      senderDID: 'did:key:peer',
+      sequenceID,
+      topicID: 't',
+      payload: new Uint8Array(),
+    })
+    const batches = [[frame('1')], [frame('1'), frame('2')]]
+    const acknowledged: Array<string> = []
+    const hub: MailboxHub = {
+      publish: async () => ({ sequenceID: '0' }),
+      subscribe: async () => {},
+      receive: (): HubReceiveSubscription => {
+        const frames = batches.shift() ?? []
+        let index = 0
+        const iterator: AsyncIterator<StoredMessage> = {
+          next: async (): Promise<IteratorResult<StoredMessage>> => {
+            const value = frames[index++]
+            return value == null ? { value: undefined, done: true } : { value, done: false }
+          },
+        }
+        return {
+          [Symbol.asyncIterator]: () => iterator,
+          return: () => {},
+          ack: (sequenceID: string) => {
+            acknowledged.push(sequenceID)
+          },
+        }
+      },
+    }
+    const view = createPeerScopedHubView({ hub, peerDID: 'did:key:peer' })
+    const first = view.receive({ subscriberDID: 'self' })
+    expect((await first[Symbol.asyncIterator]().next()).value?.sequenceID).toBe('1')
+    first.ack?.('1')
+    first.return?.()
+    expect(view.isAcknowledged('1')).toBe(true)
+    const second = view.receive({ subscriberDID: 'self' })
+    expect((await second[Symbol.asyncIterator]().next()).value?.sequenceID).toBe('2')
+    expect(acknowledged).toEqual(['1', '1'])
   })
 
   test('peer-scoped view subscribes once per topic and never unsubscribes', async () => {
