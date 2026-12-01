@@ -1,6 +1,7 @@
 import { normalizeDID } from '@kokuin/token'
 import type { StoredMessage } from '@kumiai/hub-protocol'
 import type { HubReceiveSubscription } from '@kumiai/hub-tunnel'
+import { defer } from '@sozai/async'
 
 import type { DeviceHubReceiveOptions } from './hub-like-types.js'
 
@@ -52,9 +53,9 @@ class ReceiveSink {
     if (this.#stopped) {
       return Promise.resolve({ value: undefined, done: true })
     }
-    return new Promise<DoneResult>((resolve) => {
-      this.#waiter = resolve
-    })
+    const waiter = defer<DoneResult>()
+    this.#waiter = waiter.resolve
+    return waiter.promise
   }
 
   // Ends this sink only; the shared drain keeps running for the others.

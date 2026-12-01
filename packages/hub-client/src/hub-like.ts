@@ -10,7 +10,7 @@ import type {
   MailboxHubEvent,
   MailboxHubEvents,
 } from '@kumiai/hub-tunnel'
-import { sleep } from '@sozai/async'
+import { defer, sleep } from '@sozai/async'
 import { fromB64, toB64 } from '@sozai/codec'
 import { EventEmitter } from '@sozai/event'
 import type { Logger } from '@sozai/log'
@@ -386,20 +386,14 @@ class HubLikeAdapter {
       this.#recoveryClient = null
       // Gate before the first await: after a refusal, a publish would sign the refused audience.
       // A gate already up belongs to an open in flight.
-      let releaseHold: () => void = () => {}
-      const hold =
-        this.#reconnectGate == null
-          ? new Promise<void>((resolve) => {
-              releaseHold = resolve
-            })
-          : null
-      if (hold != null) this.#reconnectGate = hold
+      const hold = this.#reconnectGate == null ? defer<void>() : null
+      if (hold != null) this.#reconnectGate = hold.promise
       try {
         await this.#handleChannelEnd(channel, caughtError)
       } finally {
         // Released and replaced in one turn, so a waiter resuming finds the loop's gate.
-        if (hold != null && this.#reconnectGate === hold) this.#reconnectGate = null
-        releaseHold()
+        if (hold != null && this.#reconnectGate === hold.promise) this.#reconnectGate = null
+        hold?.resolve()
         this.#scheduleReconnect()
       }
     }
@@ -450,19 +444,16 @@ class HubLikeAdapter {
   }
 
   async #reconnectLoop(): Promise<void> {
-    let resolveGate: () => void = () => {}
-    this.#reconnectGate = new Promise<void>((resolve) => {
-      resolveGate = resolve
-    })
+    const gate = defer<void>()
+    this.#reconnectGate = gate.promise
     try {
       while (!this.#controller.signal.aborted && !this.#disposed) {
         const delay = this.#backoff(this.#reconnectAttempt++)
         // `retryNow` wakes it.
-        const wake = new Promise<void>((resolve) => {
-          this.#wakeReconnect = resolve
-        })
+        const wake = defer<void>()
+        this.#wakeReconnect = wake.resolve
         try {
-          await Promise.race([sleep(delay, this.#controller.signal), wake])
+          await Promise.race([sleep(delay, this.#controller.signal), wake.promise])
         } catch {
           this.#settleAttempt(false)
           return
@@ -501,7 +492,7 @@ class HubLikeAdapter {
     } finally {
       this.#recoveryClient = null
       this.#reconnectGate = null
-      resolveGate()
+      gate.resolve()
       if (this.#opened) this.#topics.flushRemovals()
       // Settled after the gate drops, or a caller told "connected" would be refused next publish.
       // Also settles waiters parked past the loop's end.
@@ -569,16 +560,15 @@ class HubLikeAdapter {
     if (this.#reconnectGate == null && this.#opened && this.#client != null) {
       return true
     }
-    const attempt = new Promise<boolean>((resolve) => {
-      this.#attemptWaiters.push(resolve)
-    })
+    const attempt = defer<boolean>()
+    this.#attemptWaiters.push(attempt.resolve)
     this.#reconnectAttempt = 0
     if (this.#reconnectGate == null) {
       // Nothing is retrying: start a loop, whose first sleep the wake below cuts short.
       this.#scheduleReconnect()
     }
     this.#wakeReconnect?.()
-    return await attempt
+    return await attempt.promise
   }
 
   publish = async ({
