@@ -38,6 +38,7 @@ export type MLSEncryptorRegistry = {
   onEpochChanged?(
     listener: (groupID: string, epoch: number, members?: ReadonlySet<string>) => void,
   ): () => void
+  /** Must not throw: a throw here rejects every frame of the batch, not just the failed one. */
   reportDecryptFailure?(failure: DecryptFailure): void
 }
 
@@ -144,7 +145,10 @@ export class MLSEncryptor implements Encryptor {
     return encrypted
   }
 
-  /** Wrap `hub` so a failed publish retires the request its frame carried. */
+  /**
+   * Wrap `hub` so a failed publish retires the request its frame carried. Spreads `hub`: pass a
+   * plain object, since a class instance loses its prototype methods and getters.
+   */
   trackPublish(hub: MailboxHub): MailboxHub {
     return {
       ...hub,
