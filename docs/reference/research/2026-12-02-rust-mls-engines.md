@@ -11,7 +11,7 @@ Sources:
 - openmls `v0.9.2` (2026-10-22): shallow clone at `/private/tmp/claude-501/rust-mls-eval/openmls`.
 - ts-mls `2.0.0`: `/private/tmp/claude-501/tsmls-eval/repo`.
 - kumiai `main` at `b51db03a`, still pinned to ts-mls `2.0.0-rc.13`. The `feat/ts-mls-2.0.0` branch has the 2.0.0 move.
-- Kubun and kokuin under `/Users/paul/dev/yulsi`.
+- Kubun and kokuin in the sibling repositories.
 
 ## Verdict
 

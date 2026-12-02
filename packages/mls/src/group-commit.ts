@@ -45,7 +45,6 @@ import {
 } from './ledger.js'
 import {
   isUnchangedCredential,
-  isUnchangedLeaf,
   prepareLifecycleGate,
   rejectionReason,
   validateEntry,
@@ -473,21 +472,8 @@ export async function commitWithEntries(
         context: {
           ...context,
           authService: batchAuthService(async (item) => {
-            const { credential } = item
-            const update =
-              item.oldCredential != null
-                ? undefined
-                : incoming.proposals.find(
-                    ({ proposal }) =>
-                      isDefaultProposal(proposal) &&
-                      proposal.proposalType === defaultProposalTypes.update &&
-                      proposal.update.leafNode.credential === credential,
-                  )
-            const index = update?.senderLeafIndex
             const retained =
-              item.oldCredential != null
-                ? isUnchangedCredential(item.oldCredential, item)
-                : index != null && isUnchangedLeaf(group.state.ratchetTree, index, item)
+              item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
             return withJudging(
               group.context,
               {

@@ -51,7 +51,7 @@ import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
-  DecryptError,
+  DecryptSenderMismatchError,
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
@@ -1748,7 +1748,7 @@ export class GroupHandle {
       if (result.kind !== 'applicationMessage') {
         throw new Error('decrypt: frame was not an application message')
       }
-      if (result.senderLeafIndex !== leafIndex) throw new DecryptError('sender-mismatch')
+      if (result.senderLeafIndex !== leafIndex) throw new DecryptSenderMismatchError()
       this.#state = result.newState
       zeroAll(result.consumed)
       const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
@@ -1797,7 +1797,7 @@ export class GroupHandle {
       if (result.kind !== 'applicationMessage') {
         throw new Error('decryptStaged: frame was not an application message')
       }
-      if (result.senderLeafIndex !== leafIndex) throw new DecryptError('sender-mismatch')
+      if (result.senderLeafIndex !== leafIndex) throw new DecryptSenderMismatchError()
       const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
       const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
       if (senderDID == null) throw new Error('decryptStaged: unnamed sender')

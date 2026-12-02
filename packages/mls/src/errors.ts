@@ -142,18 +142,9 @@ export class StandaloneProposalRefusedError extends Error {
   }
 }
 
-export type DecryptReason = 'sender-mismatch'
-
-export class DecryptError extends Error {
-  #reason: DecryptReason
-
-  constructor(reason: DecryptReason) {
-    super(`Invalid decrypted message: ${reason}`)
-    this.name = 'DecryptError'
-    this.#reason = reason
-  }
-
-  get reason(): DecryptReason {
-    return this.#reason
+export class DecryptSenderMismatchError extends Error {
+  constructor() {
+    super('Authenticated sender leaf disagrees with decrypted message sender')
+    this.name = 'DecryptSenderMismatchError'
   }
 }

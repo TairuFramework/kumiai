@@ -85,6 +85,5 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
   // Two senders, each with a full window in the current and every retained past epoch, at
   // about 34 bytes per retained key and nonce.
   const bytes = encodeClientState(receiver.state).length
-  console.info(`three-member steady-state receiver: ${bytes} bytes`)
   expect(bytes).toBeLessThan(48 * 1024)
 }, 120_000)

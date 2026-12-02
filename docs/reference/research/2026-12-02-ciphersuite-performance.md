@@ -11,7 +11,7 @@ Install note: the worktree `kumiai.worktrees/ts-mls-2.0.0` has no ts-mls install
 contains only `.vite*`). I used the fallback: `npm i` in `/private/tmp/claude-501/cs-perf/` with ts-mls@2.0.0 and
 the exact peer pins (@hpke/core 1.10.1, @hpke/chacha20poly1305 1.8.1, @hpke/dhkem-x448 1.8.0,
 @hpke/hybridkem-x-wing 0.7.1, @hpke/ml-kem 0.3.1 (uses `mlkem` 2.7.2), @noble/ciphers, curves and hashes 2.4.0,
-@noble/post-quantum 0.7.1). Nothing under /Users/paul/dev/yulsi was modified.
+@noble/post-quantum 0.7.1). No sibling repository was modified.
 
 **Noise.** Suite 1 was run first and last in every run as a drift control:
 - **Run A (all suites, N=2 and N=10):** the closing suite 1 was 0.8–0.9x the opening one.

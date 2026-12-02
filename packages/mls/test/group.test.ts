@@ -1924,7 +1924,7 @@ describe('encrypt/decrypt AAD', () => {
           method === 'decrypt'
             ? bobGroup.decrypt({ message })
             : bobGroup.decryptStaged({ message, opts: {}, persist }),
-        ).rejects.toMatchObject({ name: 'DecryptError', reason: 'sender-mismatch' })
+        ).rejects.toMatchObject({ name: 'DecryptSenderMismatchError' })
         expect(encodeClientState(bobGroup.state)).toEqual(before)
         expect(persist).not.toHaveBeenCalled()
       } finally {

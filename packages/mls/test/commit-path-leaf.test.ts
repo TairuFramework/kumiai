@@ -1,5 +1,6 @@
+import type * as Mls from 'ts-mls'
 import { defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
 import { commitWithEntries } from '../src/group-commit.js'
@@ -17,6 +18,25 @@ import {
   rawCommit,
   timedBinding,
 } from './fixtures/lifecycle-pipeline.js'
+
+const authenticationBatch = vi.hoisted(() => ({ omitOldCredential: false }))
+
+vi.mock('ts-mls', async (importOriginal) => {
+  const actual = await importOriginal<typeof Mls>()
+  return {
+    ...actual,
+    createCommit: async (params: Parameters<typeof actual.createCommit>[0]) => {
+      if (authenticationBatch.omitOldCredential) {
+        const node = params.state.ratchetTree[params.state.privatePath.leafIndex * 2]
+        if (node?.nodeType !== actual.nodeTypes.leaf) throw new Error('Missing committer leaf')
+        await params.context.authService.validateCredentialBatch([
+          [{ credential: node.leaf.credential, signaturePublicKey: node.leaf.signaturePublicKey }],
+        ])
+      }
+      return actual.createCommit(params)
+    },
+  }
+})
 
 async function fixture() {
   const now = Math.floor(Date.now() / 1000)
@@ -200,4 +220,23 @@ test('create refuses an inline Add whose device was already denied', async () =>
       requireAdmin: false,
     }),
   ).rejects.toMatchObject({ reason: 'denied-id' })
+})
+
+test('a credential without prior authentication evidence must pass admission', async () => {
+  const f = await fixture()
+  const revoked = await f.deny(f.issuer.id)
+  await f.joined.processMessage({ message: revoked.commitMessage })
+  authenticationBatch.omitOldCredential = true
+  try {
+    await expect(
+      commitWithEntries({
+        group: f.joined,
+        extraProposals: [],
+        enacted: [],
+        requireAdmin: false,
+      }),
+    ).rejects.toMatchObject({ reason: 'denied-issuer' })
+  } finally {
+    authenticationBatch.omitOldCredential = false
+  }
 })

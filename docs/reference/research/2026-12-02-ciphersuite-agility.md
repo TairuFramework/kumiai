@@ -3,7 +3,7 @@
 > Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts and result tables are kept in `ciphersuite-bench/`.
 
 
-Research date 2026-12-02. Read-only on every repo. Paths are relative to `/Users/paul/dev/yulsi/kumiai`
+Research date 2026-12-02. Read-only on every repo. Paths are relative to `../kumiai`
 unless prefixed. ts-mls refs are to `/private/tmp/claude-501/tsmls-eval/repo` (tag v2.0.0). mls-rs and
 openmls refs are to shallow clones in `/private/tmp/claude-501/cs-eval/`. RFC 9420 quotes come from a
 WebFetch summary of rfc-editor.org, so they are cited by section and paraphrased, not verbatim.
