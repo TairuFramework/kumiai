@@ -1,6 +1,6 @@
 # Engine boundary -- design
 
-Status: revised after the Codex design review, 2 December 2026. Branch `feat/engine-boundary`, stacked
+Status: revised after two Codex design reviews, 2 December 2026. Branch `feat/engine-boundary`, stacked
 on `feat/ts-mls-2.0.0` (PR #113, `03995bb7`).
 
 Evidence: `docs/reference/research/2026-12-02-engine-boundary-reach-inventory.md` (the reach inventory,
@@ -52,7 +52,9 @@ kumiai-owned accessors instead of spreading `ClientState` reads into `@kumiai/ml
 ## Anti-goals
 
 - An engine module that re-exports ts-mls types under kumiai names (type aliases of `ClientState`,
-  `KeyPackage`, `CryptoProvider` and so on), or a copy of a ts-mls interface shape under a kumiai name.
+  `KeyPackage`, `CryptoProvider` and so on), or a copy of an engine-specific interface (crypto provider,
+  state objects, callbacks) under a kumiai name. kumiai-owned contracts for standard MLS wire concepts,
+  such as capability codepoint lists, are not copies even when ts-mls models them the same way.
 - Redundant fields in the persisted bytes that a read path can trust without checking them against the
   engine payload.
 - Any `Reflect`, `defineProperty`, deep-path or `createRequire` reach, any `/testing` subpath export, and
@@ -137,17 +139,17 @@ bytes. It costs one decode per adoption.
 Update are refused since ts-mls 2.0.0):
 
 ```ts
-type ProposalSender =
-  | { kind: 'member'; leafIndex: number }
-  | { kind: 'external'; senderIndex: number }
-  | { kind: 'newMember' }
+// ts-mls keeps only a leaf index, or none, for a proposal's sender. kumiai reports what it has.
+type ProposalSender = { kind: 'member'; leafIndex: number } | { kind: 'nonMember' }
 type PendingProposal =
   | { kind: 'remove'; removed: number; sender: ProposalSender }
   | { kind: 'groupContextExtensions'; extensions: Array<GroupExtension>; sender: ProposalSender }
+  | { kind: 'psk' | 'reinit' | 'externalInit'; sender: ProposalSender }
   | { kind: 'other'; proposalType: number; sender: ProposalSender }
 ```
 
-Kubun's self-removal check needs `removed` and `sender.leafIndex`, both present.
+Kubun's self-removal check narrows to `sender.kind === 'member'` and compares `removed` with
+`sender.leafIndex`.
 
 Slice 1 changes no existing public signature. `TreeView`, `IncomingChange` and the other replacements
 are Slice 2 (§3).
@@ -186,11 +188,19 @@ type TreeView = {
 
 Byte arrays are copies. A `TreeView` is a snapshot of one epoch and never changes.
 
-**Commit policy.** The policy callback receives a kumiai `IncomingChange`:
+**Commit policy.** Two layers:
+
+- **Internal proposal facts.** The mandatory credential and lifecycle gates
+  (`lifecycle.ts:765-791`, `policy.ts:201-307`) stay inside `@kumiai/mls` and read kumiai-owned internal
+  facts from the engine module: full leaf facts for Add and inline Update, the predecessor leaf for
+  Update, and the candidate tree. These facts are not exported. The gates keep today's decisions.
+- **Public projection.** The caller's policy callback receives a kumiai `IncomingChange` derived from
+  the internal facts:
 
 ```ts
 type IncomingProposal =
   | { kind: 'add'; identity: Uint8Array; sender: ProposalSender }
+  | { kind: 'update'; leafIndex: number; identity: Uint8Array; sender: ProposalSender } // inline only
   | PendingProposal
 type IncomingChange =
   | { kind: 'commit'; committer: ProposalSender | null; proposals: Array<IncomingProposal> }
@@ -212,9 +222,16 @@ re-exports go.
 
 **Crypto.** `GroupOptions.cryptoProvider`, `createNobleCryptoProvider` and `nobleCryptoProvider` leave
 the public API. MLS signatures already route through the kokuin `crypto` option (`types.ts:28`). The
-engine module builds its ts-mls provider internally from that option. No consumer outside `mls` sets
-`cryptoProvider` today. A native per-platform MLS crypto path, if needed later, is an engine-internal
-option added then.
+engine module builds its ts-mls provider internally from that option. No production code outside the
+`mls` context resolver (`group-context.ts:149-158`) sets `cryptoProvider`. A native per-platform MLS
+crypto path, if needed later, is an engine-internal option added then.
+
+Tests that inject a provider move as follows:
+- The `mls` fault-injection tests (`advance-sender-generation.test.ts:183-207,429-468,756-779`) use an
+  engine-module parameter that is not exported from the package, imported by relative path.
+- The `mls-hub` ciphersuite passthrough test (`provisioner.test.ts:684-755`) asserts the suite from the
+  public key-package bytes instead: an RFC 9420 `KeyPackage` starts with `u16 version`, then
+  `u16 cipher_suite`.
 
 **Key packages.** `KeyPackageBundle` becomes
 `{ publicPackage: KeyPackageBytes; privatePackage: PrivateKeyPackageBytes; ownerDID: string }`, with
@@ -252,29 +269,48 @@ u32  payloadLength (1 .. 64,000,000)
      payload: ts-mls clientStateEncoder bytes
 ```
 
-The envelope duplicates no engine fact (no epoch, group ID or tree hash), so nothing in it can disagree
-with the payload. The reservation is kumiai-owned and lives only here.
+The envelope duplicates no engine fact (no epoch, group ID or tree hash). The reservation is
+kumiai-owned, lives only here, and refers to the payload epoch and own handshake ratchet, so decode checks
+that relation.
 
 Rules:
 
-- **Full validated decode** is the only way to read state: it checks the version, engine and format,
-  flag values, lengths, rejects trailing bytes, copies its input, decodes the payload, applies the
-  canonical re-encode check and the pending Add/Update refusal (both kept from v3), and checks
-  `SerializedGroupState.epoch` against the payload epoch. A failed check is a malformed row.
+- **Full validated decode** is the only way to read state. It checks the version, engine and format,
+  flag values and lengths, rejects trailing bytes, copies its input, decodes the payload, and applies the
+  canonical re-encode check and the pending Add/Update refusal (both kept from v3). It also checks:
+  - `SerializedGroupState.epoch` is a safe integer and `BigInt(epoch)` equals the payload epoch;
+  - a reservation has `epoch` equal to the payload epoch and `generation` not above the own handshake
+    ratchet generation.
+
+  A failed check is a malformed row. The encoder enforces the same constraints and never writes bytes
+  its decoder rejects. A reservation from an earlier epoch is dropped on encode, as today's
+  `createCommit` drops it.
 - **Distinct errors.** Version other than 4: unsupported version. Unknown `engineID` or `engineFormat`:
   unsupported engine. Both are distinct from a malformed row. A v3 row is an unsupported version; there
   is no rewrap code.
 - **Reservation.** `handshakeReservation` moves out of the ts-mls state object into the envelope. ts-mls
   no longer carries a foreign field through object spread (inventory W5).
-- **Merge.** `mergeReceiveState(durable, volatile)` fully decodes both sides, requires equal engine,
-  format, group ID and epoch (a mismatch throws), folds secret trees as today, and merges the
-  reservation monotonically:
+- **Merge.** `mergeReceiveState(durable, volatile)` merges two checkpoints of the same member in the same
+  epoch. Callers guarantee they descend from one handle lineage (Kubun serialises per group). The merge
+  checks what it can:
+  - both sides pass full validated decode;
+  - equal engine, format, group ID, epoch, tree hash and own leaf index; a mismatch throws.
+
+  It folds secret trees as today (maximum generation per ratchet, own leaf included), then merges the
+  reservation:
   - one side has a reservation: keep it;
-  - both have one: keep the higher generation; at equal generation, `consumed` is the OR of both sides.
-  A `consumed: true` reservation never becomes `false`. Today's merge keeps the durable reservation
-  unconditionally, which can resurrect a reservation the live handle consumed when the consumption write
-  failed (`group-handle.ts:1601-1608`, `:1681-1683`). Slice 1 fixes this in the v3 codec first, with a
-  failing test, because it can reuse a handshake generation.
+  - both have one: keep the higher generation; at equal generation, `consumed` is the OR of both sides,
+    so consumption of one (epoch, generation) reservation never regresses;
+  - after the fold, a reservation whose generation is below the merged own handshake generation is
+    dropped. Only a reservation equal to the current generation can authorise reuse
+    (`group-handle.ts:1601-1608`).
+
+  Today the merge keeps the durable reservation unconditionally, which can resurrect a reservation the
+  live handle consumed when the consumption write failed (`group-handle.ts:1681-1683`). That can reuse a
+  handshake generation. Slice 1 fixes it in the v3 codec, test first. Tests cover: equal generation with
+  opposite flags; a higher fresh reservation against a lower consumed one; the ratchet ahead of the kept
+  reservation; a reservation on one side only; a reservation from another epoch or ahead of its ratchet;
+  mismatched member or context.
 - **Readers and writers.** `serializeGroupState`, `deserializeGroupState`, `restoreGroupState`,
   `readGroupStateSummary`, `mergeReceiveState` and clone go through the envelope. The sender-state
   snapshot that Kubun writes through `reserveSenderGenerations` comes from `serializeGroupState`, so its
@@ -322,6 +358,12 @@ Engine state leaves the public API in Slice 2. Tests that read or forge it move 
 - **Frame forging by a member:** an independent ts-mls peer, created with root ts-mls APIs and admitted to
   the kumiai group as a real member through a key package, forges frames as itself. This covers Kubun's 9
   ts-mls-importing tests and kumiai's integration forgers.
+- **Live-state set-up for higher-level tests** (for example
+  `mls-rpc/test/recovery-holder-evidence.test.ts:293-298`, which rewrites a leaf credential): build the
+  state through a supported lifecycle operation, such as a credential renewal. Where none exists,
+  refactor the test around an owned fake of the port it exercises.
+- **Independent-peer rewrites** keep the original scenario: the authenticated sender, the claimed sender
+  and the target leaf stay as the old test set them (for example Kubun `own-agents-leave.test.ts:520-569`).
 - **Wire-level malformation without membership:** checked-in byte fixtures generated by an engine-local
   script in `packages/mls`.
 - **Roster reads:** `members()`, `ownLeafIndex`, `pendingProposals()`.
@@ -343,9 +385,10 @@ The review lists every affected test site (answer 2); the plan turns that list i
 - Whether `TreeView` is a class or a frozen object.
 - The engine-local fixture script's shape.
 
-## Open for the user
+## User decisions (2 December 2026)
 
-1. **Test seam** (§7): approve the strategy, in particular independent ts-mls peers for Kubun's
-   frame-forging tests.
-2. **Crypto option** (§3): approve removing `cryptoProvider` from the public API.
-3. **Band:** 0.14 if still unpublished when Slice 2 merges, otherwise 0.15.
+- Test seam: the §7 strategy, with independent ts-mls peers for frame forging.
+- Crypto: remove `cryptoProvider` from the public API (§3).
+- Band: Slice 2 ships in 0.14 if 0.14 is still unpublished when it merges, otherwise 0.15. The plan
+  checks publication status at merge.
+- Tooling: the lint rule (§1) and the `.d.ts` check (§3) still need approval when the plan reaches them.
