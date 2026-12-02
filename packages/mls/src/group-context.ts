@@ -40,8 +40,8 @@ const EMPTY_DENY: ReadonlySet<string> = new Set()
  *   The window counts generations, not frames: in a group of three or more, a sender's
  *   frames to the other peers are generations this receiver skips and never claims, so they
  *   both fill the window and shorten the backlog it covers (one frame in `members - 1` is
- *   this receiver's). Each retained entry holds a 16-byte key and 12-byte nonce,
- *   about 34 bytes encoded.
+ *   this receiver's). Each retained entry holds a suite-dependent key and nonce
+ *   (16 and 12 bytes here), about 34 bytes encoded.
  * - `retainKeysForEpochs: 1` — the current epoch's tree and one past epoch's. A backlog
  *   sealed before the last commit is rare, and in a group of three or more every retained
  *   tree holds a full window per sender at steady state. Measured persisted receiver state

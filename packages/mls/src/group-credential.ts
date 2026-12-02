@@ -4,6 +4,7 @@ import {
   type Credential,
   type CustomExtension,
   defaultCredentialTypes,
+  defaultLifetime,
   generateKeyPackageWithKey,
   greaseExtensions,
   type Lifetime,
@@ -120,8 +121,8 @@ async function buildBundle(
 /**
  * How long an ordinary, single-use key package stays valid, in days.
  *
- * Pinned here rather than left to ts-mls's unexported `defaultLifetime()` (~15 days): the top-up
- * cadence `@kumiai/mls-hub`'s pool is built around is this number, and a dependency's private
+ * Pinned here rather than left to ts-mls's `defaultLifetime()` (~15 days): the top-up
+ * cadence `@kumiai/mls-hub`'s pool is built around is this number, and the upstream
  * default can move under a patch bump. 30 sits well under the 4-month `maximumTotalLifetime` ts-mls
  * declares, and makes a weekly top-up comfortable rather than marginal.
  */
@@ -237,11 +238,8 @@ export async function createLastResortKeyPackageBundle({
   )
 }
 
-/** Avoid uint64 wraparound when a supplied clock is less than one day after the epoch. */
+/** Avoid uint64 wraparound when the wall clock is less than one day after the epoch. */
 export function defaultKeyPackageLifetime(): Lifetime {
-  const nowSeconds = Math.floor(Date.now() / 1000)
-  return {
-    notBefore: BigInt(Math.max(0, nowSeconds - 86_400)),
-    notAfter: BigInt(nowSeconds + 1_314_000),
-  }
+  const lifetime = defaultLifetime()
+  return { ...lifetime, notBefore: lifetime.notBefore < 0n ? 0n : lifetime.notBefore }
 }

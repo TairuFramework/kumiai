@@ -14,12 +14,12 @@ import {
   defaultProposalTypes,
   encode,
   type LeafIndex,
-  makeCustomExtension,
   mlsMessageEncoder,
   nodeTypes,
 } from 'ts-mls'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { GROUP_ANCHOR_EXTENSION_TYPE } from '../src/anchor.js'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
@@ -651,13 +651,17 @@ describe('lifetime and admission boundaries', () => {
           result = author.processMessage({
             message:
               boundary === 'update'
-                ? await rawUpdate(joined, bob, binding)
+                ? encode(mlsMessageEncoder, (await rawCommit({ group: joined, binding })).commit)
                 : await lowLevelExternal({ group: author, identity: bob, binding }),
           })
         }
-        if (boundary === 'update')
-          await expect(result).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
-        else if (accepted) await expect(result).resolves.toBeDefined()
+        if (accepted) await expect(result).resolves.toBeDefined()
+        else if (boundary === 'update')
+          await expect(result).rejects.toMatchObject({
+            name: 'CommitRejectedError',
+            reason: 'binding',
+            cause: { reason: 'lifetime-cap' },
+          })
         else await expect(result).rejects.toThrow()
       }
     },
@@ -700,13 +704,17 @@ describe('lifetime and admission boundaries', () => {
           result = author.processMessage({
             message:
               boundary === 'update'
-                ? await rawUpdate(joined, bob, binding)
+                ? encode(mlsMessageEncoder, (await rawCommit({ group: joined, binding })).commit)
                 : await lowLevelExternal({ group: author, identity: bob, binding }),
           })
         }
-        if (boundary === 'update')
-          await expect(result).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
-        else if (accepted) await expect(result).resolves.toBeDefined()
+        if (accepted) await expect(result).resolves.toBeDefined()
+        else if (boundary === 'update')
+          await expect(result).rejects.toMatchObject({
+            name: 'CommitRejectedError',
+            reason: 'binding',
+            cause: { reason: 'lifetime-cap' },
+          })
         else await expect(result).rejects.toThrow()
       }
     },
@@ -985,15 +993,17 @@ describe('consensus history and composition', () => {
     const proposal = {
       proposalType: defaultProposalTypes.group_context_extensions,
       groupContextExtensions: {
-        extensions: [
-          ...group.state.groupContext.extensions,
-          makeCustomExtension({ extensionType: 9000, extensionData: new Uint8Array() }),
-        ],
+        extensions: group.state.groupContext.extensions.map((extension) =>
+          extension.extensionType === GROUP_ANCHOR_EXTENSION_TYPE
+            ? { ...extension, extensionData: new Uint8Array([...extension.extensionData, 0]) }
+            : extension,
+        ),
       },
     }
-    await expect(rawCommit({ group, proposals: [proposal] })).rejects.toThrow(
-      'Not all members support required group context extensions',
-    )
+    const result = await rawCommit({ group, proposals: [proposal] })
+    await expect(
+      group.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
+    ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
   })
 })
 
@@ -1224,13 +1234,20 @@ test.each([
         result = fixture.author.processMessage({
           message:
             boundary === 'update'
-              ? await rawUpdate(fixture.joined, bob, binding)
+              ? encode(
+                  mlsMessageEncoder,
+                  (await rawCommit({ group: fixture.joined, binding })).commit,
+                )
               : await lowLevelExternal({ group: fixture.author, identity: bob, binding }),
         })
       }
-      if (boundary === 'update')
-        await expect(result).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
-      else if (accepted) await expect(result).resolves.toBeDefined()
+      if (accepted) await expect(result).resolves.toBeDefined()
+      else if (boundary === 'update')
+        await expect(result).rejects.toMatchObject({
+          name: 'CommitRejectedError',
+          reason: 'binding',
+          cause: { reason: 'lifetime-cap' },
+        })
       else await expect(result).rejects.toThrow()
     }
   },

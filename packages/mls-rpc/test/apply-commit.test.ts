@@ -9,7 +9,9 @@ import {
 } from '@kumiai/mls'
 import { expect, test, vi } from 'vitest'
 
+import { simpleHandleAccess } from '../src/access.js'
 import { applyCommit } from '../src/apply-commit.js'
+import { createGroupMLS } from '../src/mls.js'
 import {
   buildRealCommit,
   createRealGroup,
@@ -359,3 +361,44 @@ test('a commit removing this member surfaces the entries it appended', async () 
   expect(result).toMatchObject({ applied: true, advanced: false })
   expect(result.surfacedEntries.map((v) => v.entry.value)).toEqual(['parting'])
 })
+
+test.each(['applyCommit', 'processCommit'] as const)(
+  '%s forwards the non-yielding policy through header authentication',
+  async (method) => {
+    const group = await createRealGroup(1, 'commit-yield-policy')
+    const self = member(group)
+    const commit = await noteCommit(group, ['yield policy'])
+    const header = vi.spyOn(self.handle, 'readCommitHeader')
+    const process = vi.spyOn(self.handle, 'processMessage')
+    if (method === 'applyCommit') {
+      expect(
+        await applyCommit({ handle: self.handle, commit, ...context(group, self), yield: false }),
+      ).toMatchObject({ advanced: true })
+    } else {
+      const port = createGroupMLS({
+        access: simpleHandleAccess({
+          handle: () => self.handle,
+          adopt: (next) => {
+            self.handle = next
+          },
+        }),
+        identity: self.identity,
+        entrySlot: self.slot,
+        yield: false,
+      })
+      await port.readCommitHeader(commit)
+      expect(header).toHaveBeenCalledWith(commit, { yield: false })
+      header.mockClear()
+      expect(
+        await port.processCommit({
+          commit,
+          context: { resolveLedgerEntries: group.resolveLedgerEntries },
+        }),
+      ).toMatchObject({ advanced: true })
+      expect(header).toHaveBeenCalledTimes(2)
+    }
+    expect(header).toHaveBeenCalled()
+    for (const args of header.mock.calls) expect(args).toEqual([commit, { yield: false }])
+    expect(process).toHaveBeenCalledWith(expect.objectContaining({ yield: false }))
+  },
+)

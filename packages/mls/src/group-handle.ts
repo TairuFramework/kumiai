@@ -66,6 +66,7 @@ import {
   createMlsContext,
   deviceDenyHolderFor,
   kumiaiClientConfig,
+  withJudging,
 } from './group-context.js'
 import { readMessageEpoch } from './group-info.js'
 import {
@@ -2102,14 +2103,27 @@ export class GroupHandle {
    * bad signature, on an epoch that is not this one, and on a malformed frame, and none of those
    * is an authenticated committer.
    */
-  async #externalCommitAuthenticates(decoded: unknown): Promise<boolean> {
+  async #externalCommitAuthenticates(decoded: unknown, opts: YieldOptions): Promise<boolean> {
     try {
-      const result = await mlsProcessMessage({
-        context: this.#context,
-        state: this.#state,
-        message: decoded as MlsFramedMessage,
-        callback: (): IncomingMessageAction => 'reject',
-      })
+      const run = (context: MlsContext) =>
+        mlsProcessMessage({
+          context,
+          state: this.#state,
+          message: decoded as MlsFramedMessage,
+          callback: (): IncomingMessageAction => 'reject',
+        })
+      const holder = deviceDenyHolderFor(this.#context)
+      const result =
+        holder == null
+          ? await run(this.#context)
+          : await withJudging(
+              this.#context,
+              {
+                ...(holder.judging?.() ?? { stage: 'full', mode: 'admit' }),
+                yield: opts.yield,
+              },
+              run,
+            )
       // Zeroed rather than assumed empty: the refusal path hands back nothing to retire today,
       // and this must not become a way to leak retired key material if that ever changes.
       zeroAll(result.consumed)
@@ -2202,6 +2216,7 @@ export class GroupHandle {
    */
   async readCommitHeader(
     commit: Uint8Array,
+    opts: YieldOptions = {},
   ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
     return mutexFor(this).run(async () => {
       let decoded: unknown
@@ -2237,7 +2252,8 @@ export class GroupHandle {
         // signature is bound to, which is the epoch this handle stands at. A commit framed
         // anywhere else comes back with no committer — indistinguishable, from here, from a
         // forgery, and treated as one.
-        const authentic = external.did != null && (await this.#externalCommitAuthenticates(decoded))
+        const authentic =
+          external.did != null && (await this.#externalCommitAuthenticates(decoded, opts))
         return {
           epoch,
           external: true,

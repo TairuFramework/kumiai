@@ -386,11 +386,11 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       options: { crypto: { ...nobleCrypto } },
     })
     timers.mockClear()
-    expect(await inspect.readCommitHeader(external)).toMatchObject({
+    expect(await inspect.readCommitHeader(external, policy)).toMatchObject({
       external: true,
       committerDID: recipient.id,
     })
-    // Upstream authenticates the external path before the rejecting callback.
-    expect(timers.mock.calls.length).toBeGreaterThan(0)
+    if (policy.yield === false) expect(timers).not.toHaveBeenCalled()
+    else expect(timers.mock.calls.length).toBeGreaterThan(0)
   })
 }
