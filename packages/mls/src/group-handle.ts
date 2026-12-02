@@ -84,6 +84,7 @@ import {
   type CommitRejectionReason,
   type IncomingMessage,
   isLapsed,
+  isUnchangedCredential,
   isUnchangedLeaf,
   type LifecycleGate,
   leafAt,
@@ -322,8 +323,6 @@ type RejectedCommit = { proposals: Array<ProposalWithSender>; senderLeafIndex?: 
 /** What the commit pipeline learned about a rejection, for the error it throws. */
 type CommitCapture = {
   rejected?: RejectedCommit
-  /** The member leaf that framed the commit, known once its proposals were judged. */
-  committerLeafIndex?: number
   proofError?: RevokeProofError
   bindingError?: LeafBindingError
   reason?: CommitRejectionReason
@@ -341,11 +340,11 @@ type CommitPipeline = {
 /**
  * Wrap a consumer commit policy to capture a rejected commit's proposals for
  * CommitRejectedError. ts-mls does not surface them on its result, so record them
- * before either the proposal or path gate can reject. Undefined when no policy.
+ * when the commit callback runs. Authentication failures may precede it.
  */
 function wrapCommitPolicy(
   callback: IncomingMessageCallback | undefined,
-  capture: { rejected?: RejectedCommit; committerLeafIndex?: number },
+  capture: { rejected?: RejectedCommit },
 ): IncomingMessageCallback | undefined {
   if (callback == null) return undefined
   return (incoming) => {
@@ -354,7 +353,6 @@ function wrapCommitPolicy(
       const senderLeafIndex =
         incoming.senderLeafIndex == null ? undefined : Number(incoming.senderLeafIndex)
       capture.rejected = { proposals: incoming.proposals, senderLeafIndex }
-      capture.committerLeafIndex = senderLeafIndex
     }
     return action
   }
@@ -2331,29 +2329,29 @@ export class GroupHandle {
                 const { credential, signaturePublicKey: key } = item
                 try {
                   // Referenced Updates authenticate before the commit callback runs.
-                  const proposed = (
-                    capture.rejected?.proposals ?? Object.values(this.#state.unappliedProposals)
-                  ).find(({ proposal }) => {
-                    if (!isDefaultProposal(proposal)) return false
-                    if (proposal.proposalType === defaultProposalTypes.add)
-                      return proposal.add.keyPackage.leafNode.credential === credential
-                    return (
-                      proposal.proposalType === defaultProposalTypes.update &&
-                      proposal.update.leafNode.credential === credential
-                    )
-                  })
+                  const proposed =
+                    item.oldCredential != null
+                      ? undefined
+                      : (
+                          capture.rejected?.proposals ??
+                          Object.values(this.#state.unappliedProposals)
+                        ).find(({ proposal }) => {
+                          if (!isDefaultProposal(proposal)) return false
+                          if (proposal.proposalType === defaultProposalTypes.add)
+                            return proposal.add.keyPackage.leafNode.credential === credential
+                          return (
+                            proposal.proposalType === defaultProposalTypes.update &&
+                            proposal.update.leafNode.credential === credential
+                          )
+                        })
                   const index =
-                    proposed == null
-                      ? capture.committerLeafIndex
-                      : proposed.proposal.proposalType === defaultProposalTypes.update
-                        ? proposed.senderLeafIndex
-                        : undefined
+                    proposed?.proposal.proposalType === defaultProposalTypes.update
+                      ? proposed.senderLeafIndex
+                      : undefined
                   const retained =
-                    index != null &&
-                    isUnchangedLeaf(this.#state.ratchetTree, index, {
-                      credential,
-                      signaturePublicKey: key,
-                    })
+                    item.oldCredential != null
+                      ? isUnchangedCredential(item.oldCredential, item)
+                      : index != null && isUnchangedLeaf(this.#state.ratchetTree, index, item)
                   await verifyLeafCredential(credential, key, {
                     crypto: this.#crypto,
                     yield: opts?.yield,
@@ -2363,9 +2361,7 @@ export class GroupHandle {
                       stage: 'full',
                       mode: retained ? 'retain' : 'admit',
                     }),
-                    // MLS re-validates the committer's path leaf after its proposals are judged:
-                    // an evidenced child keeps a denied issuer only with the credential it
-                    // already holds at that leaf.
+                    // Path leaves authenticate before the commit callback supplies proposals.
                     mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
                     leafLifetime: () =>
                       this.#anchor.controller == null
