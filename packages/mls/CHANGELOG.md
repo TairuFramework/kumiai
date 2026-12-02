@@ -4,6 +4,12 @@
 
 ### Patch Changes
 
+- Add the persisted group-state codec, ported from Kubun: `serializeGroupState`, `deserializeGroupState`, `mergeReceiveState` and `restoreGroupState`, with the `SerializedGroupState`, `DeserializedGroupState`, `RestoreGroupStateParams`, `LedgerEntryResolver` and `LedgerEntrySink` types. All additions; existing exports are unchanged.
+
+## 0.13.6
+
+### Patch Changes
+
 - Add `decryptFramed`, which opens an application frame and throws when the authenticated leaf has
   no nameable sender, so `senderDID` is always a string. Add `foldAdminRoster` and
   `selectRoleEntries`: the admin set folded from a handle's ledger, optionally as it stood at a

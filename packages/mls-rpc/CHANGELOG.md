@@ -4,6 +4,12 @@
 
 ### Patch Changes
 
+- Add the `GroupStateStore` port to `@kumiai/mls-rpc`: one device's persisted MLS group state, with compare-and-swap saves, tombstone deletes and sender-generation reservations, ported from Kubun's store. `@kumiai/rpc-conformance` adds `testGroupStateStoreConformance` and the `createMemoryGroupStateStore` double. All additions; existing exports are unchanged.
+
+## 0.13.4
+
+### Patch Changes
+
 - Add `MLSEncryptor` to `@kumiai/mls-rpc`, a port of Kubun's hub-tunnel `Encryptor` over MLS. It reads
   groups through the `MLSEncryptorRegistry` port. It rejects a redelivered frame with
   `DuplicateFrameError`, and a frame whose key has expired with `ExpiredFrameError`. A stale or

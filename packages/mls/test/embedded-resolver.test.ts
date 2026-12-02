@@ -28,7 +28,7 @@ vi.mock('@kokuin/controller', async (importOriginal) => {
         loadLog: async (did: string) => {
           loads.dids.push(did)
           const log = await options.loadLog(did)
-          if (log != null && log.events.length > 0) loads.recorded++
+          if (log != null && 'events' in log && log.events.length > 0) loads.recorded++
           return log
         },
       }),

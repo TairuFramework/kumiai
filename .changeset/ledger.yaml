@@ -527,6 +527,7 @@
 "@kumiai/mls-rpc@0.13.4":
   dir: packages/mls-rpc
   intents:
+    - group-state-store-port
     - mls-rpc-mls-encryptor
 "@kumiai/mls-rpc@0.5.0":
   dir: packages/mls-rpc
@@ -627,6 +628,7 @@
   intents:
     - mls-b2-small-extractions
     - mls-declared-credential-identity
+    - mls-group-state-codec
     - mls-recovery-attester-signer
     - mls-rpc-mls-encryptor
 "@kumiai/mls@0.5.0":
@@ -674,6 +676,10 @@
   intents:
     - kokuin-0-7
     - params-object
+"@kumiai/rpc-conformance@0.13.1":
+  dir: packages/rpc-conformance
+  intents:
+    - group-state-store-port
 "@kumiai/rpc-conformance@0.5.0":
   dir: packages/rpc-conformance
   intents:

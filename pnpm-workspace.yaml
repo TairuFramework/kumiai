@@ -22,16 +22,16 @@ catalog:
   '@enkaku/http-fetch': ^0.23.4
   '@enkaku/http-serve': ^0.23.3
   '@enkaku/protocol': ^0.23.4
-  '@enkaku/server': ^0.23.4
+  '@enkaku/server': ^0.23.5
   '@enkaku/transport': ^0.23.3
   '@kokuin/capability': ^0.7.2
-  '@kokuin/controller': ^0.7.1
+  '@kokuin/controller': ^0.7.2
   '@kokuin/crypto': ^0.7.1
   '@kokuin/crypto-napi': ^0.7.4
   '@kokuin/token': ^0.7.1
   '@sozai/async': ^0.4.6
-  '@sozai/codec': ^0.4.4
-  '@sozai/event': ^0.1.6
+  '@sozai/codec': ^0.4.5
+  '@sozai/event': ^0.1.7
   '@sozai/http-server': ^0.2.3
   '@sozai/log': ^0.4.0
   '@sozai/result': ^0.2.2
@@ -47,8 +47,8 @@ catalog:
   '@types/react': ^19.2.18
   'typescript': ^6.0.3
   '@hozon/adapter': ^0.3.4
-  '@hozon/db': ^0.5.4
-  '@hozon/node-sqlite': ^0.3.1
+  '@hozon/db': ^0.5.6
+  '@hozon/node-sqlite': ^0.3.2
   '@hozon/postgres': ^0.3.0
   '@hozon/provider': ^0.3.2
   '@teikyo/access': ^0.6.0
