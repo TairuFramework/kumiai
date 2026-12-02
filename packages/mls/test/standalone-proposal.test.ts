@@ -18,10 +18,11 @@ import {
   createKeyPackageBundle,
   decodeClientState,
   encodeClientState,
-  type GroupHandle,
+  GroupHandle,
   processWelcome,
   proposeSelfRemoval,
   restoreGroup,
+  StandaloneProposalRefusedError,
 } from '../src/index.js'
 
 const refused = { name: 'StandaloneProposalRefusedError', code: 'STANDALONE_PROPOSAL_REFUSED' }
@@ -102,6 +103,18 @@ test('a standalone self-Remove is still accepted', async () => {
 })
 
 for (const kind of ['add', 'update'] as const) {
+  test(`constructing a handle with a pending ${kind} is refused`, async () => {
+    const { joined } = await pair()
+    const pending = await proposal(joined, kind)
+    await expect(
+      GroupHandle.create({
+        state: pending.newState,
+        context: joined.context,
+        credential: joined.credential,
+      }),
+    ).rejects.toThrow(StandaloneProposalRefusedError)
+  })
+
   test(`decoding or restoring a state that holds a pending ${kind} is refused`, async () => {
     const { joined } = await pair()
     const pending = await proposal(joined, kind)

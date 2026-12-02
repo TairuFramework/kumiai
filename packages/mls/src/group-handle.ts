@@ -692,6 +692,7 @@ export class GroupHandle {
    * installing a permissive roster.
    */
   static async create(params: GroupHandleParams): Promise<GroupHandle> {
+    assertNoPendingLeafProposals(params.state.unappliedProposals)
     const anchor = readGroupAnchor(params)
     if (anchor == null) {
       throw new Error('group has no anchor extension; cannot seed a control roster')

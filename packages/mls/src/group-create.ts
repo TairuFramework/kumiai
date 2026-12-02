@@ -19,7 +19,6 @@ import { assertBindingAuthorTime, makeMLSCredential } from './group-credential.j
 import { GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
 import { ledgerEntryDigest, signLedgerEntry } from './ledger.js'
-import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { DEVICE_ENTRY_TYPE, registryForLog } from './registry.js'
 import type { GroupOptions, YieldOptions } from './types.js'
 
@@ -224,7 +223,6 @@ export type RestoreGroupParams = YieldOptions & {
 }
 
 export async function restoreGroup(params: RestoreGroupParams): Promise<GroupHandle> {
-  assertNoPendingLeafProposals(params.state.unappliedProposals)
   // Construction reseeds control authority from the anchor in the restored state;
   // an anchorless state throws (the same fail-closed guard).
   const group = await GroupHandle.create({
