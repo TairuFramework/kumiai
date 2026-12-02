@@ -1,0 +1,318 @@
+import { describe, expect, test } from 'vitest'
+
+export type ConformanceGroupState = {
+  mlsState: Uint8Array
+  credential: string
+  epoch: number
+  ledgerEntries: string
+}
+
+export type ConformanceGroupStateVersion = { epoch: number; stateVersion: number }
+
+export type ConformanceStoredGroupState =
+  | {
+      deleted: false
+      serialized: ConformanceGroupState
+      stateVersion: number
+      senderGenerationHWM: number
+    }
+  | { deleted: true; epoch: number; stateVersion: number }
+
+export type ConformanceGroupStateStore = {
+  get(
+    groupID: string,
+    options?: { includeDeleted?: boolean },
+  ): Promise<ConformanceStoredGroupState | undefined>
+  save(params: {
+    groupID: string
+    serialized: ConformanceGroupState
+    stateVersion: number
+    expected: ConformanceGroupStateVersion | null
+  }): Promise<boolean>
+  delete(params: { groupID: string; expected: ConformanceGroupStateVersion }): Promise<boolean>
+  listGroupIDs(): Promise<Array<string>>
+  reserveSenderGenerations(params: {
+    groupID: string
+    epoch: number
+    current: number
+    size: number
+    expectedHWM: number
+    senderState?: { mlsState: Uint8Array; stateVersion: number }
+  }): Promise<number | null>
+}
+
+export type GroupStateStoreConformanceParams = {
+  label: string
+  /** A fresh, empty store for one device. */
+  createStore(): ConformanceGroupStateStore | Promise<ConformanceGroupStateStore>
+}
+
+function state(epoch: number, byte: number): ConformanceGroupState {
+  return {
+    mlsState: new Uint8Array([byte, byte + 1, byte + 2]),
+    credential: JSON.stringify({ id: `credential-${byte}` }),
+    epoch,
+    ledgerEntries: JSON.stringify([`token-${byte}`]),
+  }
+}
+
+export function testGroupStateStoreConformance(params: GroupStateStoreConformanceParams): void {
+  describe(`GroupStateStore conformance — ${params.label}`, () => {
+    test('a save with a credential or ledger column that is not JSON is refused', async () => {
+      const store = await params.createStore()
+      await expect(
+        store.save({
+          groupID: 'g',
+          serialized: { ...state(1, 10), credential: 'not json' },
+          stateVersion: 0,
+          expected: null,
+        }),
+      ).rejects.toThrow()
+      await expect(
+        store.save({
+          groupID: 'g',
+          serialized: { ...state(1, 10), ledgerEntries: 'not json' },
+          stateVersion: 0,
+          expected: null,
+        }),
+      ).rejects.toThrow()
+      expect(await store.get('g', { includeDeleted: true })).toBeUndefined()
+    })
+
+    test('an empty store has no rows', async () => {
+      const store = await params.createStore()
+      expect(await store.get('g')).toBeUndefined()
+      expect(await store.get('g', { includeDeleted: true })).toBeUndefined()
+      expect(await store.listGroupIDs()).toEqual([])
+    })
+
+    test('an insert-only save stores a copy once and refuses a second insert', async () => {
+      const store = await params.createStore()
+      const first = state(1, 10)
+      expect(
+        await store.save({ groupID: 'g', serialized: first, stateVersion: 0, expected: null }),
+      ).toBe(true)
+      first.mlsState[0] = 99
+      const read = await store.get('g')
+      expect(read).toEqual({
+        deleted: false,
+        serialized: state(1, 10),
+        stateVersion: 0,
+        senderGenerationHWM: 0,
+      })
+      if (read?.deleted === false) read.serialized.mlsState[0] = 98
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 10) })
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 0,
+          expected: null,
+        }),
+      ).toBe(false)
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 10), stateVersion: 0 })
+      expect(await store.listGroupIDs()).toEqual(['g'])
+    })
+
+    test('a compare-and-swap save replaces only the expected row', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 2,
+          expected: { epoch: 1, stateVersion: 1 },
+        }),
+      ).toBe(false)
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(3, 20),
+          stateVersion: 1,
+          expected: { epoch: 2, stateVersion: 0 },
+        }),
+      ).toBe(false)
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 10), stateVersion: 0 })
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 1,
+          expected: { epoch: 1, stateVersion: 0 },
+        }),
+      ).toBe(true)
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 20), stateVersion: 1 })
+      expect(
+        await store.save({
+          groupID: 'missing',
+          serialized: state(1, 30),
+          stateVersion: 1,
+          expected: { epoch: 1, stateVersion: 0 },
+        }),
+      ).toBe(false)
+      expect(await store.get('missing')).toBeUndefined()
+    })
+
+    test('a save below the expected epoch is refused before the version is checked', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(2, 10), stateVersion: 0, expected: null })
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(1, 20),
+          stateVersion: 0,
+          expected: { epoch: 2, stateVersion: 0 },
+        }),
+      ).toBe(false)
+      await expect(
+        store.save({
+          groupID: 'g',
+          serialized: state(2, 20),
+          stateVersion: 0,
+          expected: { epoch: 2, stateVersion: 0 },
+        }),
+      ).rejects.toThrow()
+      expect(await store.get('g')).toMatchObject({ serialized: state(2, 10), stateVersion: 0 })
+    })
+
+    test('the sender high-water mark survives a save in the same epoch and resets on a new one', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      expect(
+        await store.reserveSenderGenerations({
+          groupID: 'g',
+          epoch: 1,
+          current: 4,
+          size: 8,
+          expectedHWM: 0,
+        }),
+      ).toBe(12)
+      await store.save({
+        groupID: 'g',
+        serialized: state(1, 20),
+        stateVersion: 1,
+        expected: { epoch: 1, stateVersion: 0 },
+      })
+      expect(await store.get('g')).toMatchObject({ senderGenerationHWM: 12 })
+      await store.save({
+        groupID: 'g',
+        serialized: state(2, 30),
+        stateVersion: 2,
+        expected: { epoch: 1, stateVersion: 1 },
+      })
+      expect(await store.get('g')).toMatchObject({ senderGenerationHWM: 0 })
+    })
+
+    test('a delete tombstones the expected row, advancing its version', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(3, 10), stateVersion: 4, expected: null })
+      await store.save({ groupID: 'h', serialized: state(1, 20), stateVersion: 0, expected: null })
+      expect(await store.delete({ groupID: 'g', expected: { epoch: 3, stateVersion: 3 } })).toBe(
+        false,
+      )
+      expect(await store.delete({ groupID: 'g', expected: { epoch: 3, stateVersion: 4 } })).toBe(
+        true,
+      )
+      expect(await store.get('g')).toBeUndefined()
+      expect(await store.get('g', { includeDeleted: true })).toEqual({
+        deleted: true,
+        epoch: 3,
+        stateVersion: 5,
+      })
+      expect(await store.listGroupIDs()).toEqual(['h'])
+      expect(await store.delete({ groupID: 'g', expected: { epoch: 3, stateVersion: 5 } })).toBe(
+        false,
+      )
+      expect(await store.delete({ groupID: 'x', expected: { epoch: 1, stateVersion: 0 } })).toBe(
+        false,
+      )
+    })
+
+    test('a tombstone refuses an insert-only save but a compare-and-swap save revives it', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(3, 10), stateVersion: 0, expected: null })
+      await store.delete({ groupID: 'g', expected: { epoch: 3, stateVersion: 0 } })
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(4, 20),
+          stateVersion: 0,
+          expected: null,
+        }),
+      ).toBe(false)
+      expect(
+        await store.save({
+          groupID: 'g',
+          serialized: state(4, 20),
+          stateVersion: 2,
+          expected: { epoch: 3, stateVersion: 1 },
+        }),
+      ).toBe(true)
+      expect(await store.get('g')).toEqual({
+        deleted: false,
+        serialized: state(4, 20),
+        stateVersion: 2,
+        senderGenerationHWM: 0,
+      })
+      expect(await store.listGroupIDs()).toEqual(['g'])
+    })
+
+    test('a reservation raises the mark to at least current plus size', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 0, expected: null })
+      const reserve = (current: number, size: number, expectedHWM: number) =>
+        store.reserveSenderGenerations({ groupID: 'g', epoch: 1, current, size, expectedHWM })
+      expect(await reserve(0, 10, 0)).toBe(10)
+      expect(await reserve(2, 3, 0)).toBeNull()
+      expect(await reserve(2, 3, 10)).toBe(10)
+      expect(await reserve(9, 5, 10)).toBe(14)
+      expect(await store.get('g')).toMatchObject({ senderGenerationHWM: 14, stateVersion: 0 })
+    })
+
+    test('a reservation throws on a stale epoch, a missing or deleted row, or bad arguments', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(2, 10), stateVersion: 0, expected: null })
+      const reserve = (groupID: string, epoch: number, current: number, size: number) =>
+        store.reserveSenderGenerations({ groupID, epoch, current, size, expectedHWM: 0 })
+      await expect(reserve('g', 1, 0, 1)).rejects.toThrow()
+      await expect(reserve('missing', 2, 0, 1)).rejects.toThrow()
+      await expect(reserve('g', 2, -1, 1)).rejects.toThrow()
+      await expect(reserve('g', 2, 0, 0)).rejects.toThrow()
+      await expect(reserve('g', 2, 0.5, 1)).rejects.toThrow()
+      await store.delete({ groupID: 'g', expected: { epoch: 2, stateVersion: 0 } })
+      await expect(reserve('g', 2, 0, 1)).rejects.toThrow()
+    })
+
+    test('a reservation stores the sender state only at the expected version, without moving it', async () => {
+      const store = await params.createStore()
+      await store.save({ groupID: 'g', serialized: state(1, 10), stateVersion: 3, expected: null })
+      const stale = new Uint8Array([7, 7, 7])
+      await store.reserveSenderGenerations({
+        groupID: 'g',
+        epoch: 1,
+        current: 0,
+        size: 4,
+        expectedHWM: 0,
+        senderState: { mlsState: stale, stateVersion: 2 },
+      })
+      expect(await store.get('g')).toMatchObject({ serialized: state(1, 10), stateVersion: 3 })
+      const fresh = new Uint8Array([8, 8, 8])
+      await store.reserveSenderGenerations({
+        groupID: 'g',
+        epoch: 1,
+        current: 4,
+        size: 4,
+        expectedHWM: 4,
+        senderState: { mlsState: fresh, stateVersion: 3 },
+      })
+      fresh[0] = 0
+      expect(await store.get('g')).toEqual({
+        deleted: false,
+        serialized: { ...state(1, 10), mlsState: new Uint8Array([8, 8, 8]) },
+        stateVersion: 3,
+        senderGenerationHWM: 8,
+      })
+    })
+  })
+}
