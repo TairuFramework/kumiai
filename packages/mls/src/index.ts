@@ -91,6 +91,7 @@ export {
   type RecoveryKnowledgeReason,
   RevokeProofError,
   type RevokeProofReason,
+  StandaloneProposalRefusedError,
 } from './errors.js'
 export type {
   FoldLedgerParams,

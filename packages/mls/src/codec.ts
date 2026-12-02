@@ -7,6 +7,7 @@ import {
 } from 'ts-mls'
 
 import { ClientStateReservationError } from './errors.js'
+import { assertNoPendingLeafProposals } from './pending-proposals.js'
 
 /** Local reservation evidence travels with every durable MLS checkpoint. */
 export type ClientState = MLSClientState & {
@@ -65,6 +66,7 @@ export function decodeClientState(encoded: Uint8Array): ClientState | undefined 
     const result = clientStateDecoder(bodyCopy, 0)
     if (result === undefined || result[1] !== bodyCopy.length) return undefined
     const state: ClientState = result[0]
+    assertNoPendingLeafProposals(state.unappliedProposals)
     // ts-mls accepts elements extending past an inner vector boundary.
     const canonicalBody = encode(clientStateEncoder, state)
     if (

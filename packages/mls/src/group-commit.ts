@@ -50,6 +50,7 @@ import {
   rejectionReason,
   validateEntry,
 } from './lifecycle.js'
+import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { authority, controllerOf, DEVICE_ENTRY_TYPE, type DeviceValue } from './registry.js'
 import { type GroupPermission, ROLE_ENTRY_TYPE } from './roster.js'
 import { staleLeafIndex } from './stale-leaf.js'
@@ -268,6 +269,9 @@ export async function commitWithEntries(
   params: CommitWithEntriesParams,
 ): Promise<Awaited<ReturnType<typeof createCommit>> & { enacted: Array<string> }> {
   const { group, extraProposals } = params
+  assertNoPendingLeafProposals(group.state.unappliedProposals)
+  assertNoPendingLeafProposals(params.commitState?.unappliedProposals ?? {})
+  assertNoPendingLeafProposals(params.pendingProposals ?? {})
   const enacted = [...params.enacted]
   if (group.anchor.controller != null && group.findMemberLeafIndex(group.credential.id) == null) {
     throw new Error('the committer must hold a leaf')

@@ -57,6 +57,7 @@ import {
   LeafBindingError,
   LeafLapsedError,
   RevokeProofError,
+  StandaloneProposalRefusedError,
 } from './errors.js'
 import type { FoldInput } from './fold.js'
 import {
@@ -92,6 +93,7 @@ import {
   rejectionReason,
 } from './lifecycle.js'
 import type { ProofRef } from './member-root.js'
+import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,
@@ -2287,6 +2289,13 @@ export class GroupHandle {
     return mutexFor(this).run(async () => {
       const privateProposal = readPrivateFrame(decoded, contentTypes.proposal)
       const frame = decoded as MlsFramedMessage
+      if (
+        readPrivateFrame(decoded, contentTypes.commit) != null ||
+        (frame.wireformat === wireformats.mls_public_message &&
+          frame.publicMessage.content.contentType === contentTypes.commit)
+      ) {
+        assertNoPendingLeafProposals(this.#state.unappliedProposals)
+      }
       const proposalEpoch =
         privateProposal?.epoch ??
         (frame.wireformat === wireformats.mls_public_message &&
@@ -2385,7 +2394,19 @@ export class GroupHandle {
             },
             state,
             message: decoded as MlsFramedMessage,
-            ...(action != null && { callback: action }),
+            callback: (incoming) => {
+              if (incoming.kind === 'proposal') {
+                const { proposal } = incoming.proposal
+                if (
+                  isDefaultProposal(proposal) &&
+                  (proposal.proposalType === defaultProposalTypes.add ||
+                    proposal.proposalType === defaultProposalTypes.update)
+                ) {
+                  throw new StandaloneProposalRefusedError()
+                }
+              }
+              return action?.(incoming) ?? 'accept'
+            },
           })
         // Rejecting leaves the state as it was and consumes nothing; application messages ratchet
         // and never reach the callback.
@@ -2399,7 +2420,7 @@ export class GroupHandle {
         }
         result = await run(callback)
       } catch (error) {
-        if (application != null) throw error
+        if (application != null || error instanceof StandaloneProposalRefusedError) throw error
         const rejection = new CommitRejectedError({
           proposals: capture.rejected?.proposals ?? [],
           senderLeafIndex: capture.rejected?.senderLeafIndex,
