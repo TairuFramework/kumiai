@@ -67,7 +67,7 @@ export function decodeClientState(encoded: Uint8Array): ClientState | undefined 
     if (result === undefined || result[1] !== bodyCopy.length) return undefined
     const state: ClientState = result[0]
     assertNoPendingLeafProposals(state.unappliedProposals)
-    // ts-mls accepts elements extending past an inner vector boundary.
+    // Reject lossy upstream decoding, such as duplicate record keys.
     const canonicalBody = encode(clientStateEncoder, state)
     if (
       canonicalBody.length !== bodyCopy.length ||

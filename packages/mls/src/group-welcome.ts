@@ -32,7 +32,11 @@ import {
 } from './credential.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from './group-context.js'
-import { assertBindingAuthorTime, makeMLSCredential } from './group-credential.js'
+import {
+  assertBindingAuthorTime,
+  defaultKeyPackageLifetime,
+  makeMLSCredential,
+} from './group-credential.js'
 import { buildCommitPolicyContext, GroupHandle } from './group-handle.js'
 import { assertHeadMatches, computeHead, readLedgerHead } from './head.js'
 import { ledgerEntryDigest, verifyLedgerEntry } from './ledger.js'
@@ -348,6 +352,7 @@ export async function joinGroupExternal(
   // ts-mls rejects the external join. Derive them from the GroupInfo being resynced
   // against, honoring an explicit capabilities override.
   const keyPackage = await generateKeyPackageWithKey({
+    lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite: context.cipherSuite,

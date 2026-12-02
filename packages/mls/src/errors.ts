@@ -141,3 +141,19 @@ export class StandaloneProposalRefusedError extends Error {
     return 'STANDALONE_PROPOSAL_REFUSED'
   }
 }
+
+export type DecryptReason = 'sender-mismatch'
+
+export class DecryptError extends Error {
+  #reason: DecryptReason
+
+  constructor(reason: DecryptReason) {
+    super(`Invalid decrypted message: ${reason}`)
+    this.name = 'DecryptError'
+    this.#reason = reason
+  }
+
+  get reason(): DecryptReason {
+    return this.#reason
+  }
+}

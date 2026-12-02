@@ -130,7 +130,7 @@ export const ORDINARY_KEY_PACKAGE_LIFETIME_DAYS = 30
 /** Back-dated a day, as ts-mls's own default is, so peer clock skew cannot invalidate a fresh package. */
 function ordinaryLifetime(nowSeconds: number): Lifetime {
   return {
-    notBefore: BigInt(nowSeconds - 86_400),
+    notBefore: BigInt(Math.max(0, nowSeconds - 86_400)),
     notAfter: BigInt(nowSeconds + ORDINARY_KEY_PACKAGE_LIFETIME_DAYS * 86_400),
   }
 }
@@ -184,7 +184,7 @@ export const LAST_RESORT_LIFETIME_DAYS = 90
 /** Back-dated a day, as ts-mls's own default is, so peer clock skew cannot invalidate a fresh package. */
 function lastResortLifetime(nowSeconds: number): Lifetime {
   return {
-    notBefore: BigInt(nowSeconds - 86_400),
+    notBefore: BigInt(Math.max(0, nowSeconds - 86_400)),
     notAfter: BigInt(nowSeconds + LAST_RESORT_LIFETIME_DAYS * 86_400),
   }
 }
@@ -235,4 +235,13 @@ export async function createLastResortKeyPackageBundle({
     },
     nowSeconds,
   )
+}
+
+/** Avoid uint64 wraparound when a supplied clock is less than one day after the epoch. */
+export function defaultKeyPackageLifetime(): Lifetime {
+  const nowSeconds = Math.floor(Date.now() / 1000)
+  return {
+    notBefore: BigInt(Math.max(0, nowSeconds - 86_400)),
+    notAfter: BigInt(nowSeconds + 1_314_000),
+  }
 }

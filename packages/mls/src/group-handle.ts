@@ -51,6 +51,7 @@ import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
+  DecryptError,
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
@@ -86,7 +87,6 @@ import {
   type IncomingMessage,
   isLapsed,
   isUnchangedCredential,
-  isUnchangedLeaf,
   type LifecycleGate,
   leafAt,
   prepareLifecycleGate,
@@ -1608,8 +1608,7 @@ export class GroupHandle {
       }
       // Every accepted MLS handshake commit moves the epoch. Epoch start is therefore a
       // conservative baseline, even when a receiver refused or missed earlier frames.
-      // rc.13: MlsContext.clientConfig.keyRetentionConfig.maximumForwardRatchetSteps
-      // defaults to defaultKeyRetentionConfig.maximumForwardRatchetSteps (200).
+      // Cap reservations at the upstream default forward window (200).
       const window =
         this.#context.clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
         defaultKeyRetentionConfig.maximumForwardRatchetSteps
@@ -1703,8 +1702,7 @@ export class GroupHandle {
    * `senderDID` is absent only when the authenticated leaf holds no parsable credential —
    * absent means "I cannot name the author", never "there is no author".
    *
-   * ts-mls's own `processMessage` returns an application message's plaintext WITHOUT any
-   * sender, which is why this exists rather than delegating.
+   * Cross-check the independently opened sender-data against ts-mls's authenticated sender.
    *
    * `opts.expectedAAD`, when given, is compared against the frame's CLEARTEXT
    * `authenticatedData` BEFORE `mlsProcessMessage` runs — a mismatch throws having consumed
@@ -1746,11 +1744,12 @@ export class GroupHandle {
         state: this.#state,
         message: decoded as MlsFramedMessage,
       })
-      this.#state = result.newState
-      zeroAll(result.consumed)
       if (result.kind !== 'applicationMessage') {
         throw new Error('decrypt: frame was not an application message')
       }
+      if (result.senderLeafIndex !== leafIndex) throw new DecryptError('sender-mismatch')
+      this.#state = result.newState
+      zeroAll(result.consumed)
       const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
       const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
       return { payload: result.message, aad: result.aad, ...(senderDID != null && { senderDID }) }
@@ -1797,6 +1796,7 @@ export class GroupHandle {
       if (result.kind !== 'applicationMessage') {
         throw new Error('decryptStaged: frame was not an application message')
       }
+      if (result.senderLeafIndex !== leafIndex) throw new DecryptError('sender-mismatch')
       const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
       const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
       if (senderDID == null) throw new Error('decryptStaged: unnamed sender')
@@ -2338,30 +2338,8 @@ export class GroupHandle {
               authService: batchAuthService(async (item) => {
                 const { credential, signaturePublicKey: key } = item
                 try {
-                  // Referenced Updates authenticate before the commit callback runs.
-                  const proposed =
-                    item.oldCredential != null
-                      ? undefined
-                      : (
-                          capture.rejected?.proposals ??
-                          Object.values(this.#state.unappliedProposals)
-                        ).find(({ proposal }) => {
-                          if (!isDefaultProposal(proposal)) return false
-                          if (proposal.proposalType === defaultProposalTypes.add)
-                            return proposal.add.keyPackage.leafNode.credential === credential
-                          return (
-                            proposal.proposalType === defaultProposalTypes.update &&
-                            proposal.update.leafNode.credential === credential
-                          )
-                        })
-                  const index =
-                    proposed?.proposal.proposalType === defaultProposalTypes.update
-                      ? proposed.senderLeafIndex
-                      : undefined
                   const retained =
-                    item.oldCredential != null
-                      ? isUnchangedCredential(item.oldCredential, item)
-                      : index != null && isUnchangedLeaf(this.#state.ratchetTree, index, item)
+                    item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
                   await verifyLeafCredential(credential, key, {
                     crypto: this.#crypto,
                     yield: opts?.yield,
@@ -2409,8 +2387,8 @@ export class GroupHandle {
               return action?.(incoming) ?? 'accept'
             },
           })
-        // Rejecting leaves the state as it was and consumes nothing; application messages ratchet
-        // and never reach the callback.
+        // A rejected private frame advances the upstream ratchet; discard that returned state.
+        // Application messages ratchet without reaching the callback.
         if (application == null && callback != null) {
           let incoming: IncomingMessage | undefined
           await run((seen) => {

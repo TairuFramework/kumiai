@@ -40,12 +40,12 @@ const EMPTY_DENY: ReadonlySet<string> = new Set()
  *   The window counts generations, not frames: in a group of three or more, a sender's
  *   frames to the other peers are generations this receiver skips and never claims, so they
  *   both fill the window and shorten the backlog it covers (one frame in `members - 1` is
- *   this receiver's). Each retained key is one 32-byte secret, about 37 bytes encoded.
+ *   this receiver's). Each retained entry holds a 16-byte key and 12-byte nonce,
+ *   about 34 bytes encoded.
  * - `retainKeysForEpochs: 1` — the current epoch's tree and one past epoch's. A backlog
  *   sealed before the last commit is rare, and in a group of three or more every retained
  *   tree holds a full window per sender at steady state. Measured persisted receiver state
- *   at steady state: 2 members 2.6 KB, 3 members 42 KB, 5 members 82 KB, 10 members 181 KB
- *   (with ts-mls's four past epochs: 5.8, 103, 202 and 449 KB). That state is persisted on
+ *   in the three-member steady-state test is 38,619 bytes. That state is persisted on
  *   each receive advance, and ts-mls re-sorts a full window on every ratchet step.
  * - `maximumForwardRatchetSteps: 512` — at least the retention, so the single newer frame
  *   that jumps past a full backlog still opens rather than being refused as too far ahead.

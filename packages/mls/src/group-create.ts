@@ -15,7 +15,11 @@ import { verifyLeafCredential } from './authentication.js'
 import type { MemberCredential } from './credential.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext, withJudging } from './group-context.js'
-import { assertBindingAuthorTime, makeMLSCredential } from './group-credential.js'
+import {
+  assertBindingAuthorTime,
+  defaultKeyPackageLifetime,
+  makeMLSCredential,
+} from './group-credential.js'
 import { GroupHandle } from './group-handle.js'
 import { buildLedgerHeadExtension, extendHead, genesisHead } from './head.js'
 import { ledgerEntryDigest, signLedgerEntry } from './ledger.js'
@@ -180,6 +184,7 @@ export async function createGroup({
     { registry, stage: 'full', mode: 'admit', yield: options.yield },
     async (judgedContext) => {
       const keyPackage = await generateKeyPackageWithKey({
+        lifetime: defaultKeyPackageLifetime(),
         credential: mlsCredential,
         signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
         cipherSuite: judgedContext.cipherSuite,

@@ -670,25 +670,23 @@ export function createDIDAuthenticationService(
 ): AuthenticationService & {
   validateCredential(credential: Credential, key: Uint8Array): Promise<boolean>
 } {
+  const validate = async (credential: Credential, signaturePublicKey: Uint8Array) => {
+    try {
+      await verifyLeafCredential(credential, signaturePublicKey, deps)
+      return true
+    } catch (error) {
+      if (error instanceof LeafBindingError) throw error
+      return false
+    }
+  }
   return {
-    ...batchAuthService(async (item) => {
+    ...batchAuthService((item) => validate(item.credential, item.signaturePublicKey)),
+    async validateCredential(credential: Credential, signaturePublicKey: Uint8Array) {
       try {
-        await verifyLeafCredential(item.credential, item.signaturePublicKey, deps)
-        return true
+        return await validate(credential, signaturePublicKey)
       } catch (error) {
-        if (error instanceof LeafBindingError) throw error
-        return false
-      }
-    }),
-    async validateCredential(
-      credential: Credential,
-      signaturePublicKey: Uint8Array,
-    ): Promise<boolean> {
-      try {
-        await verifyLeafCredential(credential, signaturePublicKey, deps)
-        return true
-      } catch {
-        return false
+        if (error instanceof LeafBindingError) return false
+        throw error
       }
     },
   }

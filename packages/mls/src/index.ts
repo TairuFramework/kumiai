@@ -80,6 +80,8 @@ export {
 } from './envelope-fold.js'
 export {
   ClientStateReservationError,
+  DecryptError,
+  type DecryptReason,
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
