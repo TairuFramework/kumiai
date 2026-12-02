@@ -39,6 +39,8 @@ before.
 5. Migrate the tests. Run `git grep -l "mls-state.js\|mls-group-handle.js" -- packages/plugin-p2p/test`
    to list the files that import either module (27 on origin/main 9d53f326 and on the B1-B3 branch). Delete
    `test/mls-group-handle.test.ts`: its cases now live in kumiai `packages/mls/test/group-state.test.ts`.
+   Also migrate `packages/test-p2p-integration/test/admit-join-request.test.ts`, which imports
+   `restoreMLSGroupHandle` from `@kubun/plugin-p2p`, to `restoreGroupState` from `@kumiai/mls`.
 6. Add the app-lane witness test the user approved on 2026-12-01:
    1. Deliver one app frame. Crash after `pending.complete` and before the cursor save, by failing
       `putAppCursor` once.
