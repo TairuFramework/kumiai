@@ -1,12 +1,6 @@
 import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
-import {
-  clientStateDecoder,
-  clientStateEncoder,
-  createProposal,
-  defaultProposalTypes,
-  encode,
-} from 'ts-mls'
+import { clientStateEncoder, createProposal, defaultProposalTypes, encode } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -49,21 +43,12 @@ describe('sanitizeRatchetTree', () => {
 })
 
 /** Build framing independently so malformed inputs do not depend on the encoder. */
-function frame(state: ClientState, refs: Array<string | Uint8Array> = []): Uint8Array {
+function frame(state: ClientState): Uint8Array {
   const body = encode(clientStateEncoder, state)
-  const strings = refs.map((ref) => (typeof ref === 'string' ? new TextEncoder().encode(ref) : ref))
-  const out = new Uint8Array(10 + body.length + strings.reduce((n, ref) => n + 4 + ref.length, 0))
-  const view = new DataView(out.buffer)
-  out[0] = 2
-  view.setUint32(2, body.length)
+  const out = new Uint8Array(6 + body.length)
+  out[0] = 3
+  new DataView(out.buffer).setUint32(2, body.length)
   out.set(body, 6)
-  view.setUint32(6 + body.length, refs.length)
-  let offset = 10 + body.length
-  for (const ref of strings) {
-    view.setUint32(offset, ref.length)
-    out.set(ref, offset + 4)
-    offset += 4 + ref.length
-  }
   return out
 }
 
@@ -81,7 +66,7 @@ function proposals(state: ClientState): ClientState {
 }
 
 describe('encodeClientState / decodeClientState', () => {
-  test('v2 round trip preserves state without a reservation', async () => {
+  test('v3 round trip preserves state without a reservation', async () => {
     const alice = randomIdentity()
     const { group } = await createGroup({
       now: Date.now,
@@ -93,7 +78,7 @@ describe('encodeClientState / decodeClientState', () => {
     const decoded = decodeClientState(encoded)
 
     expect(decoded).toBeDefined()
-    expect(encoded[0]).toBe(2)
+    expect(encoded[0]).toBe(3)
     expect(encoded[1]).toBe(0)
     expect(encoded).toEqual(frame(group.state))
     expect(decoded?.handshakeReservation).toBeUndefined()
@@ -101,7 +86,7 @@ describe('encodeClientState / decodeClientState', () => {
   })
 
   test.each([false, true])(
-    'v2 round trip preserves reservation evidence (consumed: %s)',
+    'v3 round trip preserves reservation evidence (consumed: %s)',
     async (consumed) => {
       const { group } = await createGroup({
         now: Date.now,
@@ -111,7 +96,7 @@ describe('encodeClientState / decodeClientState', () => {
       const reservation = { epoch: 0x100000001n, generation: 257, consumed }
       const encoded = encodeClientState({ ...group.state, handshakeReservation: reservation })
 
-      expect(encoded[0]).toBe(2)
+      expect(encoded[0]).toBe(3)
       expect(encoded[1]).toBe(1)
       const view = new DataView(encoded.buffer)
       expect(view.getBigUint64(2)).toBe(reservation.epoch)
@@ -123,7 +108,7 @@ describe('encodeClientState / decodeClientState', () => {
     },
   )
 
-  test.each([1, 3])('refuses a v%s blob before decoding its body', async (version) => {
+  test.each([1, 4])('refuses a v%s blob before decoding its body', async (version) => {
     const { group } = await createGroup({
       now: Date.now,
       identity: randomIdentity(),
@@ -189,7 +174,7 @@ describe('encodeClientState / decodeClientState', () => {
     expect(decodeClientState(encoded)?.handshakeReservation).toEqual(reservation)
   })
 
-  test('preserves exact leaf-zero senders with sorted UTF-8 refs', async () => {
+  test('preserves exact leaf-zero senders without a side table', async () => {
     const { group } = await createGroup({
       now: Date.now,
       identity: randomIdentity(),
@@ -197,11 +182,11 @@ describe('encodeClientState / decodeClientState', () => {
     })
     const state = proposals(group.state)
     const encoded = encodeClientState(state)
-    expect(encoded).toEqual(frame(state, ['YQ==', 'eg==']))
+    expect(encoded).toEqual(frame(state))
     expect(decodeClientState(encoded)?.unappliedProposals).toEqual(state.unappliedProposals)
   })
 
-  test('a proposal created by leaf zero retains its sender after restore', async () => {
+  test('a leaf-0 pending self-remove round-trips', async () => {
     const { group } = await createGroup({
       now: Date.now,
       identity: randomIdentity(),
@@ -266,23 +251,6 @@ describe('encodeClientState / decodeClientState', () => {
     })
     encoded[14] = consumed
     expect(decodeClientState(encoded)).toBeUndefined()
-  })
-
-  test.each([
-    { label: 'unsorted', refs: ['eg==', 'YQ=='] },
-    { label: 'duplicate', refs: ['YQ==', 'YQ=='] },
-    { label: 'unknown', refs: ['unknown'] },
-    { label: 'inherited', refs: ['toString'] },
-    { label: 'already has a sender', refs: ['b3RoZXI='] },
-    { label: 'invalid UTF-8', refs: [new Uint8Array([0xff])] },
-    { label: 'BOM-prefixed unknown', refs: ['\uFEFFYQ=='] },
-  ])('$label ref returns undefined', async ({ refs }) => {
-    const { group } = await createGroup({
-      now: Date.now,
-      identity: randomIdentity(),
-      groupID: 'codec-bad-ref',
-    })
-    expect(decodeClientState(frame(proposals(group.state), refs))).toBeUndefined()
   })
 
   test.each([false, true])(
@@ -363,45 +331,66 @@ describe('encodeClientState / decodeClientState', () => {
     truncated[start] = 8
     const bodyLength = new DataView(encoded.buffer).getUint32(2) - 1
     new DataView(truncated.buffer).setUint32(2, bodyLength)
-    const decoded = clientStateDecoder(truncated.subarray(6, 6 + bodyLength), 0)
-    // Upstream accepts the missing tag and reports whole-body consumption.
-    expect(decoded?.[1]).toBe(bodyLength)
-    expect(decoded?.[0].unappliedProposals['eg==']?.proposal).toEqual(
-      state.unappliedProposals['eg=='].proposal,
-    )
-
     expect(decodeClientState(truncated)).toBeUndefined()
   })
 
-  test('oversized body length, ref count and ref length return undefined', async () => {
+  test('an oversized body length returns undefined', async () => {
     const { group } = await createGroup({
       now: Date.now,
       identity: randomIdentity(),
       groupID: 'codec-lengths',
     })
-    for (const target of ['body', 'count', 'ref']) {
-      const encoded = frame(proposals(group.state), ['YQ=='])
-      const view = new DataView(encoded.buffer)
-      const bodyLength = view.getUint32(2)
-      view.setUint32(target === 'body' ? 2 : bodyLength + (target === 'count' ? 6 : 10), 0xffffffff)
-      expect(decodeClientState(encoded)).toBeUndefined()
-    }
+    const encoded = frame(group.state)
+    new DataView(encoded.buffer).setUint32(2, 0xffffffff)
+    expect(decodeClientState(encoded)).toBeUndefined()
   })
 
   test('rejects a body declared above 64 MB before copying it', () => {
     const declaredLength = 64_000_001
-    const encoded = new Uint8Array(10)
-    encoded[0] = 2
+    const encoded = new Uint8Array(6)
+    encoded[0] = 3
     new DataView(encoded.buffer).setUint32(2, declaredLength)
     // Simulate enough available bytes to isolate the size guard without allocating 64 MB.
-    Object.defineProperty(encoded, 'length', { value: declaredLength + 10 })
+    Object.defineProperty(encoded, 'length', { value: declaredLength + 6 })
     const readBody = vi.spyOn(encoded, 'subarray')
 
     expect(decodeClientState(encoded)).toBeUndefined()
     expect(readBody).not.toHaveBeenCalled()
   })
 
-  test('refuses a blob whose version byte is unsupported, even though the rest decodes fine', async () => {
+  test('a version 2 row is refused', () => {
+    // Minimal rc.13 body: retained generation secrets occur in both receiver trees.
+    const context = [0, 1, 0, 1, 0, ...new Uint8Array(8), 0, 0, 0]
+    const retained = [0, 0, 0, 0, 32, ...new Uint8Array(32).fill(0x5a)]
+    const application = [0, 0, 0, 0, 1, retained.length, ...retained]
+    const leaf = [...new Uint8Array(10), ...application]
+    const tree = [0, 0, 0, 1, 0, leaf.length, ...leaf]
+    const historical = [...new Uint8Array(8), 0, ...tree, 0, 0, ...context]
+    const body = new Uint8Array([
+      ...context,
+      0,
+      ...new Uint8Array(8),
+      ...tree,
+      ...new Uint8Array(8),
+      0x40,
+      historical.length,
+      ...historical,
+      ...new TextEncoder().encode('\u0006active'),
+      0,
+    ])
+    const encoded = new Uint8Array(10 + body.length)
+    encoded[0] = 2
+    new DataView(encoded.buffer).setUint32(2, body.length)
+    encoded.set(body, 6)
+    const readBody = vi.spyOn(encoded, 'subarray')
+
+    expect(() => decodeClientState(encoded)).toThrow(
+      'decodeClientState: unsupported client-state version 2',
+    )
+    expect(readBody).not.toHaveBeenCalled()
+  })
+
+  test('an unknown version byte is refused', async () => {
     const alice = randomIdentity()
     const { group } = await createGroup({
       now: Date.now,
@@ -410,7 +399,7 @@ describe('encodeClientState / decodeClientState', () => {
     })
 
     const encoded = encodeClientState(group.state)
-    expect(encoded[0]).toBe(2)
+    expect(encoded[0]).toBe(3)
 
     const tampered = encoded.slice()
     tampered[0] = 4
