@@ -46,6 +46,9 @@ export type ReserveSenderGenerationsParams = {
 /**
  * One device's persisted MLS group state, one row per group. The host binds the device and the
  * clock. Writes are compare-and-swap: a `false` answer means another writer won.
+ *
+ * The port owns no transaction. A host may bind an instance to one of its own, so the row write
+ * commits or rolls back with the host's other writes.
  */
 export type GroupStateStore = {
   /** Tombstones are hidden unless `includeDeleted` is set. */

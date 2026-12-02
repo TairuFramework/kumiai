@@ -2,7 +2,9 @@
 
 Kubun adds a `GroupStateStore` adapter over its `store-p2p` MLS rows and proves it with the kumiai
 conformance suite. Kubun code that calls the store does not change in this slice. The registry
-switches to the port in the later B4 registry slice. Apply it after the B4a adoption.
+switches to the port in the later B4 registry slice. Apply it after the B4a adoption, in the
+linked Yosura dev stack. It stays dev-mode only until the batch release publishes
+`@kumiai/mls-rpc` and `@kumiai/rpc-conformance`.
 
 ## The port
 
@@ -31,9 +33,12 @@ The port leaves out three things:
 3. Map a tombstone (`is_deleted === 1`) to `{ deleted: true, epoch: row.epoch, stateVersion:
    row.state_version }`.
 4. Take time from the injected runtime clock, never `Date.now`.
-5. Add a test that runs `testGroupStateStoreConformance` from `@kumiai/rpc-conformance` against the
+5. Accept a transaction-bound `P2PStoreAPI`. The registry saves the row in one transaction with
+   `markGroupProjectionsDirty`, `recordBindingEvidence` and `setGroupKind`, and the adapter must
+   not break that.
+6. Add a test that runs `testGroupStateStoreConformance` from `@kumiai/rpc-conformance` against the
    adapter, over a fresh SQLite store per test. Add `@kumiai/rpc-conformance` as a dev dependency.
-6. If a clause fails, report it to the kumiai session with the clause name. Do not change the
+7. If a clause fails, report it to the kumiai session with the clause name. Do not change the
    suite or the store to make it pass.
 
 ## Verify

@@ -58,6 +58,27 @@ function state(epoch: number, byte: number): ConformanceGroupState {
 
 export function testGroupStateStoreConformance(params: GroupStateStoreConformanceParams): void {
   describe(`GroupStateStore conformance — ${params.label}`, () => {
+    test('a save with a credential or ledger column that is not JSON is refused', async () => {
+      const store = await params.createStore()
+      await expect(
+        store.save({
+          groupID: 'g',
+          serialized: { ...state(1, 10), credential: 'not json' },
+          stateVersion: 0,
+          expected: null,
+        }),
+      ).rejects.toThrow()
+      await expect(
+        store.save({
+          groupID: 'g',
+          serialized: { ...state(1, 10), ledgerEntries: 'not json' },
+          stateVersion: 0,
+          expected: null,
+        }),
+      ).rejects.toThrow()
+      expect(await store.get('g', { includeDeleted: true })).toBeUndefined()
+    })
+
     test('an empty store has no rows', async () => {
       const store = await params.createStore()
       expect(await store.get('g')).toBeUndefined()

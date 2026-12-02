@@ -40,6 +40,9 @@ export function createMemoryGroupStateStore(): MemoryGroupStateStore {
       return read(row)
     },
     save: async ({ groupID, serialized, stateVersion, expected }) => {
+      // A SQL store parses both columns into JSON, so the double refuses what it would.
+      JSON.parse(serialized.credential)
+      JSON.parse(serialized.ledgerEntries)
       const row = rows.get(groupID)
       if (expected === null) {
         if (row != null) return false
