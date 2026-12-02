@@ -1,6 +1,7 @@
 import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import { commitWithEntries } from '../src/group-commit.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { renewLeaf } from '../src/group-lifecycle.js'
 import { commitSelfRemovals, proposeSelfRemoval } from '../src/index.js'
@@ -254,4 +255,21 @@ test('twoSelfRemovalsOneCommit', async () => {
     expect(recorded).toMatchObject({ kind: 'commit', proposals: expected })
     expect(leaver.state.groupActiveState.kind).toBe('removedFromGroup')
   }
+})
+
+test('an unrelated commit excludes pending self-removal', async () => {
+  const { author, joined, peer } = await pair()
+  const proposal = await proposeSelfRemoval(joined)
+  await author.processMessage({ message: proposal.frame })
+  expect(Object.values(author.state.unappliedProposals)).toHaveLength(1)
+  const result = await commitWithEntries({
+    group: author,
+    extraProposals: [],
+    enacted: [],
+    requireAdmin: false,
+  })
+  await joined.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
+  expect(joined.state.groupActiveState.kind).toBe('active')
+  expect(joined.findMemberLeafIndex(peer.id)).toBeDefined()
+  expect(Object.values(result.newState.unappliedProposals)).toHaveLength(0)
 })

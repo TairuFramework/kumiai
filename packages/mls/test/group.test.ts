@@ -22,6 +22,7 @@ import {
   readGroupAnchor,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
+import { encodeClientState } from '../src/codec.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { StandaloneProposalRefusedError } from '../src/errors.js'
@@ -52,14 +53,24 @@ import { ledgerEntryDigest, signLedgerEntry, type VerifiedLedgerEntry } from '..
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import type { GroupOptions, Invite } from '../src/types.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
-const consumedCapture = vi.hoisted(() => ({ last: null as Array<Uint8Array> | null }))
+const consumedCapture = vi.hoisted(() => ({
+  last: null as Array<Uint8Array> | null,
+  mismatch: false,
+}))
 vi.mock('ts-mls', async (importOriginal) => {
   const actual = await importOriginal<typeof import('ts-mls')>()
   return {
     ...actual,
+    processMessage: async (...args: Parameters<typeof actual.processMessage>) => {
+      const result = await actual.processMessage(...args)
+      return consumedCapture.mismatch && result.kind === 'applicationMessage'
+        ? { ...result, senderLeafIndex: result.senderLeafIndex + 1 }
+        : result
+    },
     createApplicationMessage: async (
       ...args: Parameters<typeof actual.createApplicationMessage>
     ) => {
@@ -1900,6 +1911,28 @@ describe('GroupHandle commit enforcement (default-on)', () => {
 })
 
 describe('encrypt/decrypt AAD', () => {
+  test.each(['decrypt', 'decryptStaged'] as const)(
+    'closes %s when the authenticated sender disagrees',
+    async (method) => {
+      const { aliceGroup, bobGroup } = await twoMemberGroup()
+      const message = await aliceGroup.encrypt({ plaintext: new Uint8Array([1]) })
+      const before = encodeClientState(bobGroup.state)
+      const persist = vi.fn()
+      consumedCapture.mismatch = true
+      try {
+        await expect(
+          method === 'decrypt'
+            ? bobGroup.decrypt({ message })
+            : bobGroup.decryptStaged({ message, opts: {}, persist }),
+        ).rejects.toMatchObject({ name: 'DecryptError', reason: 'sender-mismatch' })
+        expect(encodeClientState(bobGroup.state)).toEqual(before)
+        expect(persist).not.toHaveBeenCalled()
+      } finally {
+        consumedCapture.mismatch = false
+      }
+      await expect(bobGroup.decrypt({ message })).resolves.toBeDefined()
+    },
+  )
   test('round-trips AAD and returns it on decrypt', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup()
     const aad = new TextEncoder().encode('topic-x')
@@ -3888,54 +3921,28 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
   for (const group of [created.group, restored]) {
     const service = group.context.authService
     await expect(
-      service
-        .validateCredentialBatch([
-          [
-            {
-              credential: { credentialType: 1, identity: atLeafLimit.identity },
-              signaturePublicKey: identity.publicKey,
-            },
-          ],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      acceptsCredential(service, {
+        credential: { credentialType: 1, identity: atLeafLimit.identity },
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(true)
     await expect(
-      service
-        .validateCredentialBatch([
-          [
-            {
-              credential: { credentialType: 1, identity: aboveLeafLimit.identity },
-              signaturePublicKey: identity.publicKey,
-            },
-          ],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      acceptsCredential(service, {
+        credential: { credentialType: 1, identity: aboveLeafLimit.identity },
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(false)
     await expect(
-      service
-        .validateCredentialBatch([
-          [{ credential: atTrustedLimit.credential(), signaturePublicKey: identity.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      acceptsCredential(service, {
+        credential: atTrustedLimit.credential(),
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(true)
     await expect(
-      service
-        .validateCredentialBatch([
-          [{ credential: aboveTrustedLimit.credential(), signaturePublicKey: identity.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      acceptsCredential(service, {
+        credential: aboveTrustedLimit.credential(),
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(false)
   }
 })

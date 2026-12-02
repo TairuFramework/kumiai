@@ -35,7 +35,7 @@ import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/cr
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
-import { makeMLSCredential } from '../../src/group-credential.js'
+import { defaultKeyPackageLifetime, makeMLSCredential } from '../../src/group-credential.js'
 import { deriveGroup, GroupHandle } from '../../src/group-handle.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
@@ -211,6 +211,7 @@ export async function rawBundle(
   binding?: ControllerBinding,
 ) {
   return generateKeyPackageWithKey({
+    lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller: binding }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite: group.context.cipherSuite,

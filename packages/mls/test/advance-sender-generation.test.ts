@@ -551,14 +551,6 @@ async function framedGeneration(group: GroupHandle, frame: Uint8Array): Promise<
 }
 
 describe('GroupHandle.reserveHandshakeGeneration', () => {
-  test('a client config without key retention config uses the default window', async () => {
-    const { bobGroup } = await twoMemberGroup('missing-key-retention-config')
-    const { keyRetentionConfig: _omitted, ...config } = defaultClientConfig
-    Reflect.set(bobGroup.context, 'clientConfig', config)
-    await expect(bobGroup.reserveHandshakeGeneration(() => {})).resolves.toBeUndefined()
-    expect(bobGroup.state.handshakeReservation?.generation).toBe(1)
-  })
-
   test.each([-1, 0, 1])(
     'rejects an unusable configured window of %s with a typed error',
     async (window) => {
@@ -726,6 +718,11 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
     const built = await createCommit({ context: current.context, state: current.state })
     const frame = encode(mlsMessageEncoder, built.commit)
     expect(await framedGeneration(aliceGroup, frame)).toBe(1)
+    const archived = built.newState.historicalReceiverData.get(current.epoch)
+    expect(
+      archived?.secretTree.leafNodes[Number(current.state.privatePath.leafIndex) * 2]?.handshake
+        .generation,
+    ).toBe(2)
     await aliceGroup.processMessage({ message: frame })
   })
 

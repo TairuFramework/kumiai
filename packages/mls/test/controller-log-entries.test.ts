@@ -31,6 +31,7 @@ import * as lifecycle from '../src/lifecycle.js'
 import { leafAt, validateEntry } from '../src/lifecycle.js'
 import { verifyLifecycleProof } from '../src/lifecycle-proof.js'
 import { DEVICE_ENTRY_TYPE, recordedLogOf } from '../src/registry.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import {
@@ -39,7 +40,6 @@ import {
   lowLevelWelcome,
   rawBundle,
   rawCommit,
-  rawUpdate,
   timedBinding,
 } from './fixtures/lifecycle-pipeline.js'
 
@@ -70,14 +70,10 @@ test.each(['first', 'second'] as const)(
         return {
           judging: deviceDenyHolderFor(scoped)?.judging?.(),
           denied: deviceDenyHolderFor(scoped)?.provider(),
-          valid: await scoped.authService
-            .validateCredentialBatch([
-              [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
-            ])
-            .then(
-              (result) => result.kind === 'ok',
-              () => false,
-            ),
+          valid: await acceptsCredential(scoped.authService, {
+            credential: leaf.credential,
+            signaturePublicKey: leaf.signaturePublicKey,
+          }),
         }
       }),
     )
@@ -658,15 +654,8 @@ test('an unchanged evidenced child retains its binding against the candidate reg
   await withChild.joined.processMessage({ message: result.result.commitMessage })
   await withBystander.joined.processMessage({ message: result.result.commitMessage })
   expect(withChild.joined.findMemberLeafIndex(child.id)).toBeDefined()
-  const proposal = await rawUpdate(withChild.joined, child, childBinding)
-  await result.result.newGroup.processMessage({ message: proposal })
-  await withBystander.joined.processMessage({ message: proposal })
-  const update = await commitWithEntries({
-    group: result.result.newGroup,
-    extraProposals: [],
-    pendingProposals: result.result.newGroup.state.unappliedProposals,
-    enacted: [],
-  })
+  const update = await rawCommit({ group: withChild.joined })
+  await result.result.newGroup.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
   await withBystander.joined.processMessage({ message: encode(mlsMessageEncoder, update.commit) })
   expect(withBystander.joined.epoch).toBe(update.newState.groupContext.epoch)
   expect(withBystander.joined.state.groupContext.treeHash).toEqual(
@@ -682,7 +671,7 @@ test('an unchanged evidenced child retains its binding against the candidate reg
 })
 
 test.each(['author', 'receiver'] as const)(
-  '%s retains an unchanged membership Update when authority is unavailable',
+  '%s handles an unchanged membership binding when authority is unavailable',
   async (side) => {
     const f = await fixture()
     const binding: ControllerBinding = {
@@ -755,16 +744,11 @@ test.each(['author', 'receiver'] as const)(
     const author = await deriveGroup(firstAuthor, peerCommit.newState)
     for (const group of [member, author, receiver])
       (group.registry.controllers as Map<string, unknown>).clear()
-    const proposal = await rawUpdate(member, f.member.identity, binding)
-    await author.processMessage({ message: proposal })
-    await receiver.processMessage({ message: proposal })
-    for (const group of [author, receiver])
-      (group.registry.controllers as Map<string, unknown>).clear()
     const result = await commitWithEntries({
-      group: author,
+      group: member,
       extraProposals: [],
-      pendingProposals: author.state.unappliedProposals,
       enacted: [],
+      requireAdmin: false,
     })
     if (side === 'receiver') {
       await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
@@ -778,7 +762,7 @@ test.each(['author', 'receiver'] as const)(
       )
       expect(receiver.bindingOfDID(f.member.identity.id)?.member).toEqual(binding.member)
     }
-    expect(result.newState.groupContext.epoch).toBe(author.epoch + 1n)
+    expect(result.newState.groupContext.epoch).toBe(member.epoch + 1n)
   },
 )
 

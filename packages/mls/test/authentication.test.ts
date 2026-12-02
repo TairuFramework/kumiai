@@ -6,6 +6,7 @@ import { describe, expect, test } from 'vitest'
 import { batchAuthService, createDIDAuthenticationService } from '../src/authentication.js'
 import { LeafBindingError } from '../src/errors.js'
 import { makeMLSCredential } from '../src/group.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 
 describe('createDIDAuthenticationService', () => {
   const authService = createDIDAuthenticationService()
@@ -277,4 +278,21 @@ test('DID batch authentication returns a rejection for unsupported credential ty
       [{ credential, signaturePublicKey: identity.publicKey }],
     ]),
   ).toEqual({ kind: 'error', error: 'Could not validate credential' })
+})
+
+test('credential fixture rejects binding failures and rethrows unexpected errors', async () => {
+  const identity = randomIdentity()
+  const item = {
+    credential: makeMLSCredential({ identity }),
+    signaturePublicKey: identity.publicKey,
+  }
+  const denied = batchAuthService(async () => {
+    throw new LeafBindingError('denied-id')
+  })
+  expect(await acceptsCredential(denied, item)).toBe(false)
+  const failure = new Error('authentication backend unavailable')
+  const unavailable = batchAuthService(async () => {
+    throw failure
+  })
+  await expect(acceptsCredential(unavailable, item)).rejects.toBe(failure)
 })

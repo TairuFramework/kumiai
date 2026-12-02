@@ -1,6 +1,12 @@
 import { Buffer } from 'node:buffer'
 import { randomIdentity } from '@kokuin/token'
-import { clientStateEncoder, createProposal, defaultProposalTypes, encode } from 'ts-mls'
+import {
+  clientStateDecoder,
+  clientStateEncoder,
+  createProposal,
+  defaultProposalTypes,
+  encode,
+} from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -331,7 +337,35 @@ describe('encodeClientState / decodeClientState', () => {
     truncated[start] = 8
     const bodyLength = new DataView(encoded.buffer).getUint32(2) - 1
     new DataView(truncated.buffer).setUint32(2, bodyLength)
+    expect(clientStateDecoder(truncated.subarray(6), 0)).toBeUndefined()
     expect(decodeClientState(truncated)).toBeUndefined()
+  })
+
+  test('rejects duplicate record entries accepted by the upstream decoder', async () => {
+    const { group } = await createGroup({
+      now: Date.now,
+      identity: randomIdentity(),
+      groupID: 'codec-duplicate',
+    })
+    const proposal = {
+      proposal: { proposalType: 3 as const, remove: { removed: 0 } },
+      senderLeafIndex: 0,
+    }
+    const encoded = frame({
+      ...group.state,
+      unappliedProposals: { 'eg==': proposal, 'eQ==': proposal },
+    })
+    const entry = [1, 0x79, 0, 3, 0, 0, 0, 0, 1, 0, 0, 0, 0]
+    const start = encoded.findIndex((_, index) =>
+      entry.every((byte, inner) => encoded[index + inner] === byte),
+    )
+    expect(start).toBeGreaterThan(6)
+    encoded[start + 1] = 0x7a
+    const upstream = clientStateDecoder(encoded.subarray(6), 0)
+    expect(upstream).toBeDefined()
+    expect(upstream?.[1]).toBe(encoded.length - 6)
+    expect(Object.keys(upstream?.[0].unappliedProposals ?? {})).toEqual(['eg=='])
+    expect(decodeClientState(encoded)).toBeUndefined()
   })
 
   test('an oversized body length returns undefined', async () => {
@@ -359,7 +393,7 @@ describe('encodeClientState / decodeClientState', () => {
   })
 
   test('a version 2 row is refused', () => {
-    // Minimal rc.13 body: retained generation secrets occur in both receiver trees.
+    // Context, retained-secret record, application ratchet, leaf/tree, then historical receiver.
     const context = [0, 1, 0, 1, 0, ...new Uint8Array(8), 0, 0, 0]
     const retained = [0, 0, 0, 0, 32, ...new Uint8Array(32).fill(0x5a)]
     const application = [0, 0, 0, 0, 1, retained.length, ...retained]

@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import { foldEnvelope } from '../src/envelope-fold.js'
+import { StandaloneProposalRefusedError } from '../src/errors.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { makeMLSCredential } from '../src/group-credential.js'
 import { addDevice } from '../src/group-device.js'
@@ -475,7 +476,7 @@ describe('path, clock and lapse gates', () => {
       await timedBinding({ identity: replacement, iat: 100, exp: 200 }),
     )
     await expect(author.processMessage({ message: update })).rejects.toBeInstanceOf(
-      CommitRejectedError,
+      StandaloneProposalRefusedError,
     )
   })
 
@@ -654,7 +655,9 @@ describe('lifetime and admission boundaries', () => {
                 : await lowLevelExternal({ group: author, identity: bob, binding }),
           })
         }
-        if (accepted) await expect(result).resolves.toBeDefined()
+        if (boundary === 'update')
+          await expect(result).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
+        else if (accepted) await expect(result).resolves.toBeDefined()
         else await expect(result).rejects.toThrow()
       }
     },
@@ -701,7 +704,9 @@ describe('lifetime and admission boundaries', () => {
                 : await lowLevelExternal({ group: author, identity: bob, binding }),
           })
         }
-        if (accepted) await expect(result).resolves.toBeDefined()
+        if (boundary === 'update')
+          await expect(result).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
+        else if (accepted) await expect(result).resolves.toBeDefined()
         else await expect(result).rejects.toThrow()
       }
     },
@@ -986,10 +991,9 @@ describe('consensus history and composition', () => {
         ],
       },
     }
-    const result = await rawCommit({ group, proposals: [proposal] })
-    await expect(
-      group.processMessage({ message: encode(mlsMessageEncoder, result.commit) }),
-    ).rejects.toMatchObject({ reason: 'invalid' })
+    await expect(rawCommit({ group, proposals: [proposal] })).rejects.toThrow(
+      'Not all members support required group context extensions',
+    )
   })
 })
 
@@ -1224,7 +1228,9 @@ test.each([
               : await lowLevelExternal({ group: fixture.author, identity: bob, binding }),
         })
       }
-      if (accepted) await expect(result).resolves.toBeDefined()
+      if (boundary === 'update')
+        await expect(result).rejects.toBeInstanceOf(StandaloneProposalRefusedError)
+      else if (accepted) await expect(result).resolves.toBeDefined()
       else await expect(result).rejects.toThrow()
     }
   },

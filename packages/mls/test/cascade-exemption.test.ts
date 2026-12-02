@@ -34,7 +34,6 @@ import {
   rawAdd,
   rawBundle,
   rawCommit,
-  rawUpdate,
   timedBinding,
   welcomeBoundary,
   withoutHolderEvidence,
@@ -421,7 +420,12 @@ describe('commit authentication of evidenced children', () => {
       reason: 'denied-issuer',
     })
     await expectRejected(
-      publisher.processMessage({ message: await rawUpdate(childHandle, child, fresh) }),
+      publisher.processMessage({
+        message: encode(
+          mlsMessageEncoder,
+          (await rawCommit({ group: childHandle, binding: fresh })).commit,
+        ),
+      }),
       'binding',
       'denied-issuer',
     )

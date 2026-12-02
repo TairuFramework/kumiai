@@ -1,5 +1,5 @@
 import { randomIdentity } from '@kokuin/token'
-import { greaseValues } from 'ts-mls'
+import { decode, encode, greaseValues, keyPackageDecoder, keyPackageEncoder } from 'ts-mls'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import {
@@ -264,4 +264,15 @@ describe('last-resort key package lifetime', () => {
     })
     expect(added.welcomeMessage).toBeDefined()
   })
+})
+
+test('early injected clocks cannot wrap package lifetime bounds on the wire', async () => {
+  const identity = randomIdentity()
+  for (const create of [createKeyPackageBundle, createLastResortKeyPackageBundle]) {
+    const bundle = await create({ identity, now: () => 150_000 })
+    const decoded = decode(keyPackageDecoder, encode(keyPackageEncoder, bundle.publicPackage))
+    expect(decoded?.leafNode.lifetime.notBefore).toBe(0n)
+    expect(decoded?.leafNode.lifetime).toEqual(bundle.publicPackage.leafNode.lifetime)
+    expect(decoded?.leafNode.lifetime.notAfter).toBeGreaterThan(150n)
+  }
 })

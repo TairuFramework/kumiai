@@ -839,7 +839,7 @@ test.each([false, true])(
 )
 
 test.each(['policy', 'invalid'] as const)(
-  'real adapter classifies external recovery rejection as %s',
+  'real adapter refuses external recovery rejected by %s checks',
   async (reason) => {
     const s = await setup({ deadlineMs: 10_000 })
     const original = s.aliceGroup()
@@ -862,6 +862,13 @@ test.each(['policy', 'invalid'] as const)(
         identity: s.bobID,
         resync: false,
       })
+      const header = await original.readCommitHeader(malformed)
+      expect(header?.external).toBe(true)
+      expect(header?.committerDID).toBeUndefined()
+      expect(await s.aliceMLS.processCommit({ commit: malformed, context: {} })).toMatchObject({
+        advanced: false,
+        refusal: 'invalid',
+      })
       const apply = s.bobMLS.applyRecovery.bind(s.bobMLS)
       vi.spyOn(s.bobMLS, 'applyRecovery').mockImplementation(async (...args) => {
         const pending = await apply(...args)
@@ -871,16 +878,27 @@ test.each(['policy', 'invalid'] as const)(
     }
     const process = vi.spyOn(s.aliceMLS, 'processCommit')
     expect((await s.bob.recover()).advanced).toBe(false)
-    expect(process).toHaveReturned()
-    expect(await process.mock.results[0]?.value).toMatchObject({ advanced: false, refusal: reason })
-    expect(s.events).toContainEqual(
-      expect.objectContaining({
-        phase: 'failed',
-        reason: 'refused',
+    if (reason === 'policy') {
+      expect(process).toHaveReturned()
+      expect(await process.mock.results[0]?.value).toMatchObject({
+        advanced: false,
         refusal: reason,
-        responder: s.aliceID.id,
-      }),
-    )
+      })
+      expect(s.events).toContainEqual(
+        expect.objectContaining({
+          phase: 'failed',
+          reason: 'refused',
+          refusal: reason,
+          responder: s.aliceID.id,
+        }),
+      )
+    } else {
+      // Full-tree validation rejects duplicate keys before header authentication completes.
+      expect(process).not.toHaveBeenCalled()
+      expect(s.events).toContainEqual(
+        expect.objectContaining({ phase: 'failed', reason: 'unconfirmed' }),
+      )
+    }
     expect(s.bobGroup()).toBe(s.initial)
     expect(s.aliceGroup().epoch).toBe(original.epoch)
   },

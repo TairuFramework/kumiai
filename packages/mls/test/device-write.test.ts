@@ -21,6 +21,7 @@ import { revokeWithProof } from '../src/group-lifecycle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { controllerOf, DEVICE_ENTRY_TYPE } from '../src/registry.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import {
@@ -53,12 +54,10 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   const binding = await bindingFor(child, [inception], { identity: issuer, parent })
   const credential = makeMLSCredential({ identity: child, controller: binding })
   expect(
-    await group.context.authService
-      .validateCredentialBatch([[{ credential: credential, signaturePublicKey: child.publicKey }]])
-      .then(
-        (result) => result.kind === 'ok',
-        () => false,
-      ),
+    await acceptsCredential(group.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
   ).toBe(true)
   const seen: Array<unknown> = []
   group.events.on('deviceRevoked', (batch) => {
@@ -77,12 +76,10 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   const discarded = await revokeWithProof({ group, deny: [issuer.id], log: asControllerLog(log) })
   if (discarded.status !== 'built') throw new Error('Missing revoke candidate')
   expect(
-    await group.context.authService
-      .validateCredentialBatch([[{ credential: credential, signaturePublicKey: child.publicKey }]])
-      .then(
-        (result) => result.kind === 'ok',
-        () => false,
-      ),
+    await acceptsCredential(group.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
   ).toBe(true)
   expect(seen).toHaveLength(0)
   expect(discarded.result.newGroup.context).not.toBe(group.context)
@@ -92,12 +89,10 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
     deviceDenyHolderFor(group.context),
   )
   expect(
-    await discarded.result.newGroup.context.authService
-      .validateCredentialBatch([[{ credential: credential, signaturePublicKey: child.publicKey }]])
-      .then(
-        (result) => result.kind === 'ok',
-        () => false,
-      ),
+    await acceptsCredential(discarded.result.newGroup.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
   ).toBe(false)
   const winner = await revokeWithProof({
     group: fixture.joined,
@@ -108,12 +103,10 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   publishTokens(tokens, winner.result.newGroup)
   await group.processMessage({ message: winner.result.commitMessage, persist: async () => {} })
   expect(
-    await group.context.authService
-      .validateCredentialBatch([[{ credential: credential, signaturePublicKey: child.publicKey }]])
-      .then(
-        (result) => result.kind === 'ok',
-        () => false,
-      ),
+    await acceptsCredential(group.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
   ).toBe(false)
   expect(seen).toHaveLength(1)
 })
@@ -131,35 +124,23 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
     const holder = deviceDenyHolderFor(candidate.context)
     if (holder == null) throw new Error('Missing candidate auth holder')
     expect(
-      await candidate.context.authService
-        .validateCredentialBatch([
-          [{ credential: credential, signaturePublicKey: child.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      await acceptsCredential(candidate.context.authService, {
+        credential,
+        signaturePublicKey: child.publicKey,
+      }),
     ).toBe(true)
     holder[limit] = 1
     expect(
-      await candidate.context.authService
-        .validateCredentialBatch([
-          [{ credential: credential, signaturePublicKey: child.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      await acceptsCredential(candidate.context.authService, {
+        credential,
+        signaturePublicKey: child.publicKey,
+      }),
     ).toBe(false)
     expect(
-      await group.context.authService
-        .validateCredentialBatch([
-          [{ credential: credential, signaturePublicKey: child.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      await acceptsCredential(group.context.authService, {
+        credential,
+        signaturePublicKey: child.publicKey,
+      }),
     ).toBe(true)
   },
 )
@@ -309,24 +290,16 @@ describe('deny seam', () => {
     }
 
     expect(
-      await authService
-        .validateCredentialBatch([
-          [{ credential: boundCredential, signaturePublicKey: targetLeaf.deviceKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      await acceptsCredential(authService, {
+        credential: boundCredential,
+        signaturePublicKey: targetLeaf.deviceKey,
+      }),
     ).toBe(false)
     expect(
-      await authService
-        .validateCredentialBatch([
-          [{ credential: floatingCredential, signaturePublicKey: targetLeaf.deviceKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      await acceptsCredential(authService, {
+        credential: floatingCredential,
+        signaturePublicKey: targetLeaf.deviceKey,
+      }),
     ).toBe(false)
   })
 })

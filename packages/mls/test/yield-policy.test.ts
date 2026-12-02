@@ -390,6 +390,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
       external: true,
       committerDID: recipient.id,
     })
-    expect(timers).not.toHaveBeenCalled()
+    // Upstream authenticates the external path before the rejecting callback.
+    expect(timers.mock.calls.length).toBeGreaterThan(0)
   })
 }

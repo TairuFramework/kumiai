@@ -11,6 +11,7 @@ import {
   agent,
   controllerID,
   inception,
+  lowLevelExternal,
   lowLevelWelcome,
   rawBundle,
   rawCommit,
@@ -71,75 +72,132 @@ async function fixture() {
 
 for (const direction of ['process', 'create'] as const) {
   describe(direction, () => {
-    test('a committer with a denied issuer keeps its unchanged path leaf', async () => {
-      const f = await fixture()
-      const revoked = await f.deny(f.issuer.id)
-      await f.joined.processMessage({ message: revoked.commitMessage })
-      const committed = await commitWithEntries({
-        group: f.joined,
-        extraProposals: [],
-        enacted: [],
-        requireAdmin: false,
-      })
-      expect(committed.newState.groupContext.epoch).toBe(f.joined.state.groupContext.epoch + 1n)
-      if (direction === 'process') {
-        await revoked.newGroup.processMessage({
-          message: encode(mlsMessageEncoder, committed.commit),
+    test(
+      direction === 'process'
+        ? 'a committer with a denied issuer keeps its unchanged path leaf'
+        : 'an unchanged evidenced committer builds after its issuer is denied',
+      async () => {
+        const f = await fixture()
+        const revoked = await f.deny(f.issuer.id)
+        await f.joined.processMessage({ message: revoked.commitMessage })
+        const committed = await commitWithEntries({
+          group: f.joined,
+          extraProposals: [],
+          enacted: [],
+          requireAdmin: false,
         })
-        expect(revoked.newGroup.epoch).toBe(committed.newState.groupContext.epoch)
-      }
-    })
+        expect(committed.newState.groupContext.epoch).toBe(f.joined.state.groupContext.epoch + 1n)
+        if (direction === 'process') {
+          await revoked.newGroup.processMessage({
+            message: encode(mlsMessageEncoder, committed.commit),
+          })
+          expect(revoked.newGroup.epoch).toBe(committed.newState.groupContext.epoch)
+        }
+      },
+    )
 
-    test('a changed path leaf from a denied issuer is rejected', async () => {
-      const f = await fixture()
-      const revoked = await f.deny(f.issuer.id)
-      await f.joined.processMessage({ message: revoked.commitMessage })
-      const binding = await f.childBinding(Math.floor(Date.now() / 1000) - 5)
-      if (direction === 'create') {
-        await expect(renewLeaf({ now: Date.now, group: f.joined, binding })).rejects.toMatchObject({
-          reason: 'denied-issuer',
-        })
-      } else {
-        const commit = await rawCommit({ group: f.joined, binding })
-        await expect(
-          revoked.newGroup.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
-        ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'denied-issuer' } })
-      }
-    })
+    test(
+      direction === 'process'
+        ? 'a changed path leaf from a denied issuer is rejected'
+        : 'renewal rejects a changed credential from a denied issuer',
+      async () => {
+        const f = await fixture()
+        const revoked = await f.deny(f.issuer.id)
+        await f.joined.processMessage({ message: revoked.commitMessage })
+        const binding = await f.childBinding(Math.floor(Date.now() / 1000) - 5)
+        if (direction === 'create') {
+          await expect(
+            renewLeaf({ now: Date.now, group: f.joined, binding }),
+          ).rejects.toMatchObject({
+            reason: 'denied-issuer',
+          })
+        } else {
+          const commit = await rawCommit({ group: f.joined, binding })
+          await expect(
+            revoked.newGroup.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
+          ).rejects.toMatchObject({ reason: 'binding', cause: { reason: 'denied-issuer' } })
+        }
+      },
+    )
 
-    test('an inline Add of a device denied in the same commit is rejected', async () => {
-      const f = await fixture()
-      const newcomer = agent(81)
-      const revoked = await f.deny(newcomer.id)
-      const bundle = await rawBundle(
-        f.author,
-        newcomer,
-        await timedBinding({
-          identity: newcomer,
-          iat: Math.floor(Date.now() / 1000) - 10,
-          exp: Math.floor(Date.now() / 1000) + 1000,
-        }),
-      )
-      const proposals = [
-        { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
-      ]
-      const tokens = revoked.newGroup.ledgerTokens.slice(f.author.ledgerTokens.length)
-      if (direction === 'create') {
-        await expect(
-          commitWithEntries({
-            now: Date.now,
-            group: f.author,
-            extraProposals: proposals,
-            enacted: tokens,
-            requireAdmin: false,
+    test(
+      direction === 'process'
+        ? 'an inline Add of a device denied in the same commit is rejected'
+        : 'a revoke proof refuses an inline Add outside its effects',
+      async () => {
+        const f = await fixture()
+        const newcomer = agent(81)
+        const revoked = await f.deny(newcomer.id)
+        const bundle = await rawBundle(
+          f.author,
+          newcomer,
+          await timedBinding({
+            identity: newcomer,
+            iat: Math.floor(Date.now() / 1000) - 10,
+            exp: Math.floor(Date.now() / 1000) + 1000,
           }),
-        ).rejects.toMatchObject({ message: 'Invalid revoke proof: effects-mismatch' })
-      } else {
-        const commit = await rawCommit({ group: f.author, proposals, tokens })
-        await expect(
-          f.joined.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
-        ).rejects.toMatchObject({ cause: { reason: 'denied-id' } })
-      }
-    })
+        )
+        const proposals = [
+          { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+        ]
+        const tokens = revoked.newGroup.ledgerTokens.slice(f.author.ledgerTokens.length)
+        if (direction === 'create') {
+          await expect(
+            commitWithEntries({
+              now: Date.now,
+              group: f.author,
+              extraProposals: proposals,
+              enacted: tokens,
+              requireAdmin: false,
+            }),
+          ).rejects.toMatchObject({ message: 'Invalid revoke proof: effects-mismatch' })
+        } else {
+          const commit = await rawCommit({ group: f.author, proposals, tokens })
+          await expect(
+            f.joined.processMessage({ message: encode(mlsMessageEncoder, commit.commit) }),
+          ).rejects.toMatchObject({ name: 'CommitRejectedError', cause: { reason: 'denied-id' } })
+        }
+      },
+    )
   })
 }
+
+test('external resync does not retain a credential whose issuer is denied', async () => {
+  const f = await fixture()
+  const revoked = await f.deny(f.issuer.id)
+  const message = await lowLevelExternal({
+    group: revoked.newGroup,
+    identity: f.child,
+    binding: await f.childBinding(),
+  })
+  await expect(revoked.newGroup.processMessage({ message })).rejects.toMatchObject({
+    name: 'CommitRejectedError',
+    cause: { reason: 'denied-issuer' },
+  })
+})
+
+test('create refuses an inline Add whose device was already denied', async () => {
+  const f = await fixture()
+  const newcomer = agent(81)
+  const revoked = await f.deny(newcomer.id)
+  const bundle = await rawBundle(
+    revoked.newGroup,
+    newcomer,
+    await timedBinding({
+      identity: newcomer,
+      iat: Math.floor(Date.now() / 1000) - 10,
+      exp: Math.floor(Date.now() / 1000) + 1000,
+    }),
+  )
+  await expect(
+    commitWithEntries({
+      now: Date.now,
+      group: revoked.newGroup,
+      extraProposals: [
+        { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
+      ],
+      enacted: [],
+      requireAdmin: false,
+    }),
+  ).rejects.toMatchObject({ reason: 'denied-id' })
+})

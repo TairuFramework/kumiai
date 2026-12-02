@@ -34,6 +34,7 @@ import {
   memberRootStatus,
 } from '../src/member-root.js'
 import { type ControllerProjection, registryForLog, registrySeed } from '../src/registry.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { revokeChain, rotateChain } from './fixtures/controller-chain.js'
 import { buildEpoch, saturatedLog, saturatedRegistry } from './fixtures/controller-epoch.js'
@@ -955,14 +956,10 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
     if (holder == null) throw new Error('Missing deny holder')
     holder.judging = () => ({ stage: 'full', mode })
     expect(
-      await group.context.authService
-        .validateCredentialBatch([
-          [{ credential: f.credential, signaturePublicKey: f.f.device.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      await acceptsCredential(group.context.authService, {
+        credential: f.credential,
+        signaturePublicKey: f.f.device.publicKey,
+      }),
     ).toBe(false)
     await expect(
       verifyLeafCredential(f.credential, f.f.device.publicKey, { judging: holder.judging }),
@@ -1242,14 +1239,10 @@ test.each(['retain', 'rejudge'] as const)(
       verifyLeafCredential(credential, f.member.identity.publicKey, { judging: () => judging }),
     ).rejects.toMatchObject({ reason: 'controller-mismatch' })
     await expect(
-      group.context.authService
-        .validateCredentialBatch([
-          [{ credential: credential, signaturePublicKey: f.member.identity.publicKey }],
-        ])
-        .then(
-          (result) => result.kind === 'ok',
-          () => false,
-        ),
+      acceptsCredential(group.context.authService, {
+        credential,
+        signaturePublicKey: f.member.identity.publicKey,
+      }),
     ).resolves.toBe(false)
   },
 )

@@ -83,6 +83,8 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     admin.confirmAdopted()
   }
   // Two senders, each with a full window in the current and every retained past epoch, at
-  // about 37 bytes a key. Measured: 41.6 KB with one past epoch, 103 KB with ts-mls's four.
-  expect(encodeClientState(receiver.state).length).toBeLessThan(48 * 1024)
+  // about 34 bytes per retained key and nonce.
+  const bytes = encodeClientState(receiver.state).length
+  console.info(`three-member steady-state receiver: ${bytes} bytes`)
+  expect(bytes).toBeLessThan(48 * 1024)
 }, 120_000)
