@@ -72,7 +72,19 @@ export {
   type GroupMLSConformanceParams,
   testGroupMLSConformance,
 } from './group-mls.js'
+export {
+  type ConformanceGroupState,
+  type ConformanceGroupStateStore,
+  type ConformanceGroupStateVersion,
+  type ConformanceStoredGroupState,
+  type GroupStateStoreConformanceParams,
+  testGroupStateStoreConformance,
+} from './group-state-store.js'
 export { createMemoryAppOutbox, type MemoryAppOutbox } from './memory-app-outbox.js'
+export {
+  createMemoryGroupStateStore,
+  type MemoryGroupStateStore,
+} from './memory-group-state-store.js'
 export type { PendingCryptoUnwrapParams } from './pending-group-crypto.js'
 export {
   type ConformanceAppFrameRef,

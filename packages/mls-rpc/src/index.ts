@@ -47,6 +47,14 @@ export {
   type MLSEncryptorParams,
   type MLSEncryptorRegistry,
 } from './encryptor.js'
+export type {
+  DeleteGroupStateParams,
+  GroupStateStore,
+  GroupStateVersion,
+  ReserveSenderGenerationsParams,
+  SaveGroupStateParams,
+  StoredGroupState,
+} from './group-state-store.js'
 export type { RecoveryPendingPutParams } from './mls.js'
 export {
   createGroupMLS,
