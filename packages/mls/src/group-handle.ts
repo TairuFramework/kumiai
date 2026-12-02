@@ -39,7 +39,7 @@ import {
 } from 'ts-mls'
 
 import { type GroupAnchor, readGroupAnchor } from './anchor.js'
-import { verifyLeafCredential } from './authentication.js'
+import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { type ClientState, encodeClientState } from './codec.js'
 import {
   didFromCredential,
@@ -250,8 +250,10 @@ function zeroFreshSecrets(
   for (const leaf of Object.values(prior.leafNodes)) {
     held.add(leaf.application.secret)
     held.add(leaf.handshake.secret)
-    for (const secret of Object.values(leaf.application.unusedGenerations)) held.add(secret)
-    for (const secret of Object.values(leaf.handshake.unusedGenerations)) held.add(secret)
+    for (const secret of Object.values(leaf.application.unusedGenerations))
+      held.add(secret.key).add(secret.nonce)
+    for (const secret of Object.values(leaf.handshake.unusedGenerations))
+      held.add(secret.key).add(secret.nonce)
   }
   const fresh = [...Object.values(next.intermediateNodes), ...consumed]
   for (const leaf of Object.values(next.leafNodes)) {
@@ -800,7 +802,8 @@ export class GroupHandle {
             ...this.#context,
             // External authentication is caller-owned behaviour, like the cipher suite and callbacks.
             authService: {
-              validateCredential: this.#context.authService.validateCredential.bind(
+              batchSize: this.#context.authService.batchSize,
+              validateCredentialBatch: this.#context.authService.validateCredentialBatch.bind(
                 this.#context.authService,
               ),
             },
@@ -2324,63 +2327,65 @@ export class GroupHandle {
           await mlsProcessMessage({
             context: {
               ...this.#context,
-              authService: {
-                validateCredential: async (credential, key) => {
-                  try {
-                    // Referenced Updates authenticate before the commit callback runs.
-                    const proposed = (
-                      capture.rejected?.proposals ?? Object.values(this.#state.unappliedProposals)
-                    ).find(({ proposal }) => {
-                      if (!isDefaultProposal(proposal)) return false
-                      if (proposal.proposalType === defaultProposalTypes.add)
-                        return proposal.add.keyPackage.leafNode.credential === credential
-                      return (
-                        proposal.proposalType === defaultProposalTypes.update &&
-                        proposal.update.leafNode.credential === credential
-                      )
+              authService: batchAuthService(async (item) => {
+                const { credential, signaturePublicKey: key } = item
+                try {
+                  // Referenced Updates authenticate before the commit callback runs.
+                  const proposed = (
+                    capture.rejected?.proposals ?? Object.values(this.#state.unappliedProposals)
+                  ).find(({ proposal }) => {
+                    if (!isDefaultProposal(proposal)) return false
+                    if (proposal.proposalType === defaultProposalTypes.add)
+                      return proposal.add.keyPackage.leafNode.credential === credential
+                    return (
+                      proposal.proposalType === defaultProposalTypes.update &&
+                      proposal.update.leafNode.credential === credential
+                    )
+                  })
+                  const index =
+                    proposed == null
+                      ? capture.committerLeafIndex
+                      : proposed.proposal.proposalType === defaultProposalTypes.update
+                        ? proposed.senderLeafIndex
+                        : undefined
+                  const retained =
+                    index != null &&
+                    isUnchangedLeaf(this.#state.ratchetTree, index, {
+                      credential,
+                      signaturePublicKey: key,
                     })
-                    const index =
-                      proposed == null
-                        ? capture.committerLeafIndex
-                        : proposed.proposal.proposalType === defaultProposalTypes.update
-                          ? proposed.senderLeafIndex
-                          : undefined
-                    const retained =
-                      index != null &&
-                      isUnchangedLeaf(this.#state.ratchetTree, index, {
-                        credential,
-                        signaturePublicKey: key,
-                      })
-                    await verifyLeafCredential(credential, key, {
-                      crypto: this.#crypto,
-                      yield: opts?.yield,
-                      deviceDenySet: () => denySetOf(candidateRegistry),
-                      judging: () => ({
-                        registry: this.#anchor.controller == null ? undefined : candidateRegistry,
-                        stage: 'full',
-                        mode: retained ? 'retain' : 'admit',
-                      }),
-                      // MLS re-validates the committer's path leaf after its proposals are judged:
-                      // an evidenced child keeps a denied issuer only with the credential it
-                      // already holds at that leaf.
-                      mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
-                      leafLifetime: () =>
-                        this.#anchor.controller == null
-                          ? undefined
-                          : (this.#anchor.leafLifetime ?? 86_400),
-                      trustedGrantLifetime: () =>
-                        this.#anchor.controller == null
-                          ? undefined
-                          : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
-                    })
-                    return true
-                  } catch (error) {
-                    capture.reason = rejectionReason(error)
-                    if (error instanceof LeafBindingError) capture.bindingError = error
-                    return false
+                  await verifyLeafCredential(credential, key, {
+                    crypto: this.#crypto,
+                    yield: opts?.yield,
+                    deviceDenySet: () => denySetOf(candidateRegistry),
+                    judging: () => ({
+                      registry: this.#anchor.controller == null ? undefined : candidateRegistry,
+                      stage: 'full',
+                      mode: retained ? 'retain' : 'admit',
+                    }),
+                    // MLS re-validates the committer's path leaf after its proposals are judged:
+                    // an evidenced child keeps a denied issuer only with the credential it
+                    // already holds at that leaf.
+                    mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
+                    leafLifetime: () =>
+                      this.#anchor.controller == null
+                        ? undefined
+                        : (this.#anchor.leafLifetime ?? 86_400),
+                    trustedGrantLifetime: () =>
+                      this.#anchor.controller == null
+                        ? undefined
+                        : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
+                  })
+                  return true
+                } catch (error) {
+                  capture.reason = rejectionReason(error)
+                  if (error instanceof LeafBindingError) {
+                    capture.bindingError = error
+                    throw error
                   }
-                },
-              },
+                  return false
+                }
+              }),
             },
             state,
             message: decoded as MlsFramedMessage,

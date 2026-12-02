@@ -20,6 +20,7 @@ import {
 } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { encodeControlEnvelope } from './envelope.js'
@@ -466,34 +467,34 @@ export async function commitWithEntries(
       createCommit({
         context: {
           ...context,
-          authService: {
-            validateCredential: async (credential, key) => {
-              const update = incoming.proposals.find(
-                ({ proposal }) =>
-                  isDefaultProposal(proposal) &&
-                  proposal.proposalType === defaultProposalTypes.update &&
-                  proposal.update.leafNode.credential === credential,
-              )
-              const index = update?.senderLeafIndex
-              return withJudging(
-                group.context,
-                {
-                  registry: group.anchor.controller == null ? undefined : candidateRegistry,
-                  stage: 'full',
-                  mode:
-                    index != null &&
-                    isUnchangedLeaf(group.state.ratchetTree, index, {
-                      credential,
-                      signaturePublicKey: key,
-                    })
-                      ? 'retain'
-                      : 'admit',
-                  yield: params.yield,
-                },
-                (judgedContext) => judgedContext.authService.validateCredential(credential, key),
-              )
-            },
-          },
+          authService: batchAuthService(async (item) => {
+            const { credential, signaturePublicKey: key } = item
+            const update = incoming.proposals.find(
+              ({ proposal }) =>
+                isDefaultProposal(proposal) &&
+                proposal.proposalType === defaultProposalTypes.update &&
+                proposal.update.leafNode.credential === credential,
+            )
+            const index = update?.senderLeafIndex
+            return withJudging(
+              group.context,
+              {
+                registry: group.anchor.controller == null ? undefined : candidateRegistry,
+                stage: 'full',
+                mode:
+                  index != null &&
+                  isUnchangedLeaf(group.state.ratchetTree, index, {
+                    credential,
+                    signaturePublicKey: key,
+                  })
+                    ? 'retain'
+                    : 'admit',
+                yield: params.yield,
+              },
+              async (judgedContext) =>
+                (await judgedContext.authService.validateCredentialBatch([[item]])).kind === 'ok',
+            )
+          }),
         },
         state: commitState,
         extraProposals: proposals,

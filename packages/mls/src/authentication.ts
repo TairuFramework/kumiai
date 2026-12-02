@@ -23,7 +23,7 @@ import {
   verifyToken,
 } from '@kokuin/token'
 import { fromB64U, fromUTF } from '@sozai/codec'
-import type { AuthenticationService, Credential } from 'ts-mls'
+import type { AuthenticationService, Credential, CredentialBatchItem } from 'ts-mls'
 import { defaultCredentialTypes } from 'ts-mls'
 
 import {
@@ -647,10 +647,39 @@ export async function verifyManagementCapability(
   }
 }
 
-export function createDIDAuthenticationService(
-  deps: DIDAuthenticationDependencies = {},
+export function batchAuthService(
+  validate: (item: CredentialBatchItem) => Promise<boolean>,
+  batchSize = 32,
 ): AuthenticationService {
   return {
+    batchSize,
+    async validateCredentialBatch(batches) {
+      for (const batch of batches) {
+        for (const item of batch) {
+          if (!(await validate(item)))
+            return { kind: 'error', error: 'Could not validate credential' }
+        }
+      }
+      return { kind: 'ok' }
+    },
+  }
+}
+
+export function createDIDAuthenticationService(
+  deps: DIDAuthenticationDependencies = {},
+): AuthenticationService & {
+  validateCredential(credential: Credential, key: Uint8Array): Promise<boolean>
+} {
+  return {
+    ...batchAuthService(async (item) => {
+      try {
+        await verifyLeafCredential(item.credential, item.signaturePublicKey, deps)
+        return true
+      } catch (error) {
+        if (error instanceof LeafBindingError) throw error
+        return false
+      }
+    }),
     async validateCredential(
       credential: Credential,
       signaturePublicKey: Uint8Array,

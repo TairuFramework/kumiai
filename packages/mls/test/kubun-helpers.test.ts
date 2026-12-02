@@ -34,7 +34,12 @@ function ratchet(generation: number, unused: Array<number>): GenerationSecret {
   return {
     generation,
     secret: new Uint8Array([generation]),
-    unusedGenerations: Object.fromEntries(unused.map((value) => [value, new Uint8Array([value])])),
+    unusedGenerations: Object.fromEntries(
+      unused.map((value) => [
+        value,
+        { key: new Uint8Array([value]), nonce: new Uint8Array([value]) },
+      ]),
+    ),
   }
 }
 

@@ -400,7 +400,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         >
         packages: Record<string, unknown>
       } = projectLock.toJS()
-      const version = '2.0.0-rc.13'
+      const version = '2.0.0'
       expect(workspace.catalog['ts-mls']).toBe(version)
       expect(lock.catalogs.default['ts-mls']).toEqual({ specifier: version, version })
       for (const [name, section] of [

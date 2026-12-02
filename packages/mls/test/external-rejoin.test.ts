@@ -786,10 +786,14 @@ test('an external join authentication context follows the returned handle ledger
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
     expect(result.group.currentDenySet().has(bob.id)).toBe(true)
     await expect(
-      result.group.context.authService.validateCredential(
-        own.leaf.credential,
-        own.leaf.signaturePublicKey,
-      ),
+      result.group.context.authService
+        .validateCredentialBatch([
+          [{ credential: own.leaf.credential, signaturePublicKey: own.leaf.signaturePublicKey }],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
     ).resolves.toBe(false)
   } finally {
     clock.mockRestore()

@@ -70,10 +70,14 @@ test.each(['first', 'second'] as const)(
         return {
           judging: deviceDenyHolderFor(scoped)?.judging?.(),
           denied: deviceDenyHolderFor(scoped)?.provider(),
-          valid: await scoped.authService.validateCredential(
-            leaf.credential,
-            leaf.signaturePublicKey,
-          ),
+          valid: await scoped.authService
+            .validateCredentialBatch([
+              [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
+            ])
+            .then(
+              (result) => result.kind === 'ok',
+              () => false,
+            ),
         }
       }),
     )

@@ -12,7 +12,6 @@ import {
   mlsMessageEncoder,
   type NodeLeaf,
   nodeTypes,
-  protocolVersions,
   wireformats,
 } from 'ts-mls'
 import { describe, expect, it, test, vi } from 'vitest'
@@ -3515,18 +3514,14 @@ describe('GroupHandle external-join commit enforcement', () => {
     // leaf). This is the RFC join-via-external-commit flow a stranger would use.
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const malloryKP = await createKeyPackageBundle({ now: Date.now, identity: mallory })
-    const { publicMessage } = await mlsJoinGroupExternal({
+    const { commit } = await mlsJoinGroupExternal({
       context: aliceGroup.context,
       groupInfo: decodeGroupInfo(groupInfo),
       keyPackage: malloryKP.publicPackage,
       privateKeys: malloryKP.privatePackage,
       resync: false,
     })
-    const commitBytes = encode(mlsMessageEncoder, {
-      version: protocolVersions.mls10,
-      wireformat: wireformats.mls_public_message,
-      publicMessage,
-    })
+    const commitBytes = encode(mlsMessageEncoder, commit)
 
     const epochBefore = aliceGroup.epoch
     const rosterBefore = [...aliceGroup.roster.roles.entries()]
@@ -4004,22 +3999,54 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
   for (const group of [created.group, restored]) {
     const service = group.context.authService
     await expect(
-      service.validateCredential(
-        { credentialType: 1, identity: atLeafLimit.identity },
-        identity.publicKey,
-      ),
+      service
+        .validateCredentialBatch([
+          [
+            {
+              credential: { credentialType: 1, identity: atLeafLimit.identity },
+              signaturePublicKey: identity.publicKey,
+            },
+          ],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
     ).resolves.toBe(true)
     await expect(
-      service.validateCredential(
-        { credentialType: 1, identity: aboveLeafLimit.identity },
-        identity.publicKey,
-      ),
+      service
+        .validateCredentialBatch([
+          [
+            {
+              credential: { credentialType: 1, identity: aboveLeafLimit.identity },
+              signaturePublicKey: identity.publicKey,
+            },
+          ],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
     ).resolves.toBe(false)
     await expect(
-      service.validateCredential(atTrustedLimit.credential(), identity.publicKey),
+      service
+        .validateCredentialBatch([
+          [{ credential: atTrustedLimit.credential(), signaturePublicKey: identity.publicKey }],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
     ).resolves.toBe(true)
     await expect(
-      service.validateCredential(aboveTrustedLimit.credential(), identity.publicKey),
+      service
+        .validateCredentialBatch([
+          [{ credential: aboveTrustedLimit.credential(), signaturePublicKey: identity.publicKey }],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
     ).resolves.toBe(false)
   }
 })

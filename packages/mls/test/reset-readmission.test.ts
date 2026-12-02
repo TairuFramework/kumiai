@@ -153,10 +153,19 @@ test('authentication validateCredential agrees with checkBinding for reset evide
   ] as const) {
     const bundle = await rawBundle(group, target, binding)
     expect(
-      await group.context.authService.validateCredential(
-        makeMLSCredential({ identity: target, controller: binding }),
-        target.publicKey,
-      ),
+      await group.context.authService
+        .validateCredentialBatch([
+          [
+            {
+              credential: makeMLSCredential({ identity: target, controller: binding }),
+              signaturePublicKey: target.publicKey,
+            },
+          ],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
     ).toBe(accepted)
     if (accepted)
       await expect(validateEntry(group, bundle.publicPackage.leafNode)).resolves.toBeUndefined()
@@ -187,10 +196,19 @@ test('subjectRevokedDeviceStillRefused', async () => {
     validateEntry(result.result.newGroup, bundle.publicPackage.leafNode),
   ).rejects.toMatchObject({ reason: 'denied-id' })
   expect(
-    await result.result.newGroup.context.authService.validateCredential(
-      bundle.publicPackage.leafNode.credential,
-      target.publicKey,
-    ),
+    await result.result.newGroup.context.authService
+      .validateCredentialBatch([
+        [
+          {
+            credential: bundle.publicPackage.leafNode.credential,
+            signaturePublicKey: target.publicKey,
+          },
+        ],
+      ])
+      .then(
+        (result) => result.kind === 'ok',
+        () => false,
+      ),
   ).toBe(false)
 })
 
@@ -219,10 +237,19 @@ test('cascadeRevokedDeviceStillRefused', async () => {
     reason: 'denied-id',
   })
   expect(
-    await group.context.authService.validateCredential(
-      bundle.publicPackage.leafNode.credential,
-      target.publicKey,
-    ),
+    await group.context.authService
+      .validateCredentialBatch([
+        [
+          {
+            credential: bundle.publicPackage.leafNode.credential,
+            signaturePublicKey: target.publicKey,
+          },
+        ],
+      ])
+      .then(
+        (result) => result.kind === 'ok',
+        () => false,
+      ),
   ).toBe(false)
   const resetLog = [inception, await createReset({ seed: controllerSeed, profile: 0, gen: 1 })]
   const resetCascade = await registryApply(
@@ -336,9 +363,16 @@ test('chained post-reset holder evidence permits re-entry and authentication agr
     [withoutHolderEvidence(fresh), false],
   ] as const) {
     const credential = makeMLSCredential({ identity: target, controller: binding })
-    expect(await group.context.authService.validateCredential(credential, target.publicKey)).toBe(
-      accepted,
-    )
+    expect(
+      await group.context.authService
+        .validateCredentialBatch([
+          [{ credential: credential, signaturePublicKey: target.publicKey }],
+        ])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        ),
+    ).toBe(accepted)
     const bundle = await rawBundle(group, target, binding)
     if (accepted)
       await expect(validateEntry(group, bundle.publicPackage.leafNode)).resolves.toBeUndefined()
@@ -524,10 +558,19 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
       expect(denySetOf(member.registry)).toEqual(denySetOf(author.registry))
       expect(authority({ registry: member.registry, issuer: target.id })).toBe(target.id)
       expect(
-        await member.context.authService.validateCredential(
-          makeMLSCredential({ identity: target }),
-          target.publicKey,
-        ),
+        await member.context.authService
+          .validateCredentialBatch([
+            [
+              {
+                credential: makeMLSCredential({ identity: target }),
+                signaturePublicKey: target.publicKey,
+              },
+            ],
+          ])
+          .then(
+            (result) => result.kind === 'ok',
+            () => false,
+          ),
       ).toBe(false)
     }
   },
@@ -583,9 +626,14 @@ test('authentication refuses reset readmission under a different genuine control
   expect(
     await createDIDAuthenticationService().validateCredential(credential, target.publicKey),
   ).toBe(true)
-  expect(await group.context.authService.validateCredential(credential, target.publicKey)).toBe(
-    false,
-  )
+  expect(
+    await group.context.authService
+      .validateCredentialBatch([[{ credential: credential, signaturePublicKey: target.publicKey }]])
+      .then(
+        (result) => result.kind === 'ok',
+        () => false,
+      ),
+  ).toBe(false)
   const bundle = await rawBundle(group, target, binding)
   await expect(validateEntry(group, bundle.publicPackage.leafNode)).rejects.toMatchObject({
     reason: 'controller-mismatch',

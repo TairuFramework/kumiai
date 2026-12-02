@@ -1,6 +1,7 @@
 import * as tokenModule from '@kokuin/token'
 import { randomIdentity } from '@kokuin/token'
 import {
+  type AuthenticationResult,
   defaultKeyPackageEqualityConfig,
   defaultKeyRetentionConfig,
   defaultLifetimeConfig,
@@ -283,7 +284,12 @@ describe('GroupHandle.clone', () => {
 
   test('preserves externally supplied authentication behaviour in a fresh service wrapper', async () => {
     const { receiver } = await fixture()
-    const authService = { validateCredential: vi.fn(async () => false) }
+    const authService = {
+      batchSize: 2,
+      validateCredentialBatch: vi.fn(
+        async (): Promise<AuthenticationResult> => ({ kind: 'error', error: 'rejected' }),
+      ),
+    }
     const external = await GroupHandle.create({
       state: structuredClone(receiver.state),
       credential: structuredClone(receiver.credential),
@@ -295,18 +301,24 @@ describe('GroupHandle.clone', () => {
     expect(clone.context.authService).not.toBe(authService)
     const leaf = getOwnLeafNode(clone.state)
     await expect(
-      clone.context.authService.validateCredential(leaf.credential, leaf.signaturePublicKey),
-    ).resolves.toBe(false)
-    expect(authService.validateCredential).toHaveBeenCalledOnce()
+      clone.context.authService.validateCredentialBatch([
+        [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
+      ]),
+    ).resolves.toEqual({ kind: 'error', error: 'rejected' })
+    expect(authService.validateCredentialBatch).toHaveBeenCalledOnce()
     await expect(
       clone
         .clone()
-        .context.authService.validateCredential(leaf.credential, leaf.signaturePublicKey),
-    ).resolves.toBe(false)
-    clone.context.authService.validateCredential = async () => true
+        .context.authService.validateCredentialBatch([
+          [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
+        ]),
+    ).resolves.toEqual({ kind: 'error', error: 'rejected' })
+    clone.context.authService.validateCredentialBatch = async () => ({ kind: 'ok' })
     await expect(
-      external.context.authService.validateCredential(leaf.credential, leaf.signaturePublicKey),
-    ).resolves.toBe(false)
+      external.context.authService.validateCredentialBatch([
+        [{ credential: leaf.credential, signaturePublicKey: leaf.signaturePublicKey }],
+      ]),
+    ).resolves.toEqual({ kind: 'error', error: 'rejected' })
   })
 
   test('inherits callbacks, supports overrides, and starts non-speculative', async () => {

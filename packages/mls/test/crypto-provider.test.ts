@@ -303,9 +303,13 @@ describe('leaf authentication', () => {
 
   test('the authentication services of a context and of deps use the provider', async () => {
     const credential = makeMLSCredential({ identity: leaf, controller: await bindingFor(leaf) })
-    const validate = async (service: {
-      validateCredential: AuthenticationService['validateCredential']
-    }) => await service.validateCredential(credential, leaf.publicKey)
+    const validate = async (service: AuthenticationService) =>
+      await service
+        .validateCredentialBatch([[{ credential, signaturePublicKey: leaf.publicKey }]])
+        .then(
+          (result) => result.kind === 'ok',
+          () => false,
+        )
     expect(await validate(createDIDAuthenticationService())).toBe(true)
     expect(await validate(createDIDAuthenticationService({ crypto: refusing() }))).toBe(false)
 
