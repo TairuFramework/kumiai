@@ -184,20 +184,20 @@ settings:
 catalogs:
   default:
     '@enkaku/client':
-      specifier: ^0.23.7
-      version: 0.23.7
+      specifier: ^0.23.8
+      version: 0.23.8
     '@enkaku/http-fetch':
       specifier: ^0.23.4
       version: 0.23.4
     '@enkaku/http-serve':
-      specifier: ^0.23.3
-      version: 0.23.3
-    '@enkaku/protocol':
       specifier: ^0.23.4
       version: 0.23.4
-    '@enkaku/server':
+    '@enkaku/protocol':
       specifier: ^0.23.5
       version: 0.23.5
+    '@enkaku/server':
+      specifier: ^0.23.6
+      version: 0.23.6
     '@enkaku/transport':
       specifier: ^0.23.3
       version: 0.23.3
@@ -275,7 +275,7 @@ catalogs:
       version: 0.3.1
     '@sozai/schema':
       specifier: ^0.1.6
-      version: 0.1.6
+      version: 0.1.7
     '@sozai/stream':
       specifier: ^0.2.2
       version: 0.2.2
@@ -319,13 +319,13 @@ importers:
     devDependencies:
       '@kigu/dev':
         specifier: ^0.3.5
-        version: 0.3.5(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 0.3.5(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/broadcast:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -347,19 +347,19 @@ importers:
     devDependencies:
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/hub-client:
     dependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.0(@logtape/logtape@2.4.2)
@@ -392,7 +392,7 @@ importers:
         version: 0.1.1
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.6
+        version: 0.1.7
       '@sozai/stream':
         specifier: 'catalog:'
         version: 0.2.2
@@ -436,16 +436,16 @@ importers:
     devDependencies:
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/hub-http:
     dependencies:
       '@enkaku/http-serve':
         specifier: 'catalog:'
-        version: 0.23.3(@logtape/logtape@2.4.2)
+        version: 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.5(@logtape/logtape@2.4.2)
+        version: 0.23.6(@logtape/logtape@2.4.2)
       '@hozon/provider':
         specifier: 'catalog:'
         version: 0.3.2(@logtape/logtape@2.4.2)
@@ -476,7 +476,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
@@ -491,7 +491,7 @@ importers:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@noble/ciphers':
         specifier: 'catalog:'
         version: 2.4.0
@@ -510,16 +510,16 @@ importers:
     devDependencies:
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/hub-server:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.5(@logtape/logtape@2.4.2)
+        version: 0.23.6(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
         version: 0.7.3(@logtape/logtape@2.4.2)
@@ -544,7 +544,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -578,10 +578,10 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -626,17 +626,17 @@ importers:
         version: 0.1.1
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.6
+        version: 0.1.7
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.5(@logtape/logtape@2.4.2)
+        version: 0.23.6(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.0(@logtape/logtape@2.4.2)
@@ -725,7 +725,7 @@ importers:
     dependencies:
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
         version: 0.8.0(@logtape/logtape@2.4.2)
@@ -747,7 +747,7 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -802,19 +802,19 @@ importers:
         version: 2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/rpc:
     dependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.5(@logtape/logtape@2.4.2)
+        version: 0.23.6(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -847,7 +847,7 @@ importers:
         version: 0.1.1
       '@sozai/schema':
         specifier: 'catalog:'
-        version: 0.1.6
+        version: 0.1.7
     devDependencies:
       '@kumiai/hub-conformance':
         specifier: workspace:^
@@ -863,13 +863,13 @@ importers:
         version: 0.1.0
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   packages/rpc-conformance:
     devDependencies:
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   tests/e2e-expo:
     dependencies:
@@ -909,16 +909,16 @@ importers:
     devDependencies:
       '@enkaku/client':
         specifier: 'catalog:'
-        version: 0.23.7(@logtape/logtape@2.4.2)
+        version: 0.23.8(@logtape/logtape@2.4.2)
       '@enkaku/http-fetch':
         specifier: 'catalog:'
         version: 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/protocol':
         specifier: 'catalog:'
-        version: 0.23.4(@logtape/logtape@2.4.2)
+        version: 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/server':
         specifier: 'catalog:'
-        version: 0.23.5(@logtape/logtape@2.4.2)
+        version: 0.23.6(@logtape/logtape@2.4.2)
       '@enkaku/transport':
         specifier: 'catalog:'
         version: 0.23.3(@logtape/logtape@2.4.2)
@@ -993,7 +993,7 @@ importers:
         version: 2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
 packages:
 
@@ -1339,10 +1339,6 @@ packages:
     peerDependencies:
       '@babel/core': ^7.0.0-0
 
-  '@babel/runtime@7.29.15':
-    resolution: {integrity: sha512-304gsbbGVmQc+cNGHzwHBlqepYdWLKj3VXCQBGt/EGcV7PUPfKI7kAUNW1FZEOCwlQiLvQjg1JEaAlRQ616h+Q==}
-    engines: {node: '>=6.9.0'}
-
   '@babel/runtime@7.29.16':
     resolution: {integrity: sha512-LKBjGopxrQE0aFucNL69OyyyF143MOWUULEOftU3oCgyD35Sy84UUpVnt/sNvTb7ZmCyALSt7om+fojlW35zYQ==}
     engines: {node: '>=6.9.0'}
@@ -1434,23 +1430,23 @@ packages:
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
 
-  '@enkaku/client@0.23.7':
-    resolution: {integrity: sha512-V7AKEVk40vsQo1ti4dNMGdPdWg428VJ1JJZiRie8asdUGVwG4t3br3l6pTlirtFGYAbUfFqhh4+EfWAWYslGHA==}
+  '@enkaku/client@0.23.8':
+    resolution: {integrity: sha512-4etQi2J29cQWj0o14c9MVTLrfeb/2mFQ3X9dFtoOOZ5I1JFKt2jjmyqljepXZkP7wXqTL5r5ZAS5eO+2vociLA==}
 
   '@enkaku/http-fetch@0.23.4':
     resolution: {integrity: sha512-rm0KOIbGmnwTpEqbyF0S/yJRp7QKp26RcdHA+6YSPMro91RQVOBdN/DdQLmdjetphWe53Flvz+F6BH4bsm7+jw==}
 
-  '@enkaku/http-serve@0.23.3':
-    resolution: {integrity: sha512-AIb7qypkkoxEtTWbMLrCNFpbs8YtVbKluZmybYcpB7yWukWP7KnqmvRpX+8r3530NM2sRLvZ1TipWqWxh7AySg==}
+  '@enkaku/http-serve@0.23.4':
+    resolution: {integrity: sha512-6zAO372lTZOtfN4bIOxThzOx8VbloJHTkuSWUD8OKwgCOt6FwkkDphu6BVibIkdmWblqMQ7tHVQgrKSX/ucDYw==}
 
   '@enkaku/otel@0.23.3':
     resolution: {integrity: sha512-uyLJxxo07idmCa9MU15eCyYdMQD2zBXLrQYPYGojjXV+gDtrAGgiV4QL0vKyIzJ3wCUizC6YZr9103kCPQKwPg==}
 
-  '@enkaku/protocol@0.23.4':
-    resolution: {integrity: sha512-iqYeCGMmHWCOtB7/hBHfCm5WM7/IXjFdKORws5D6KYL1FSeF+DyV/g+HQuduFavm0e+166ZsMz4T5bXP6Om14g==}
+  '@enkaku/protocol@0.23.5':
+    resolution: {integrity: sha512-FOxwjULRpGEo6dEtMCL7r93qrmtKE+YF9zuEdQJOvmRVm1OLqhe5bgXdJ+nSy72f3VpYUxFIwpkJZI4wgW+Tuw==}
 
-  '@enkaku/server@0.23.5':
-    resolution: {integrity: sha512-+7BpYTlZ0mrSbqGjZK0RJkTxK1m/D+ODAwCi+Jx7nr5pVXn3C4h+u9OeZwHR6B7dlElw8GNo9ZItM24x7uHeTw==}
+  '@enkaku/server@0.23.6':
+    resolution: {integrity: sha512-T8DpBhSkJqDuP/sFvQTzc9h9qKEm+G/HZDErhV4RBty/ptOmoKGjBLDFAifKJb+qPHCuWGyI5sP0MzSia55JJg==}
 
   '@enkaku/transport@0.23.3':
     resolution: {integrity: sha512-e4m74vjQpLoXVOhV+FWfMxe+6msudTgikkcdleQeZxr/VtCiSlukQcxnjj8txxzuxj2iuqeWKOIJ/wbR6q0BGQ==}
@@ -2454,9 +2450,6 @@ packages:
   '@sozai/runtime@0.1.1':
     resolution: {integrity: sha512-620f3tYGfSzVXdm+TBb4R+AoMdbj6lpvqYZGeIsU4N2HmUD+I9segc0w0ZURS1gZy1mt+dz+x1fPM7kc0cIeVw==}
 
-  '@sozai/schema@0.1.6':
-    resolution: {integrity: sha512-Px+GCyJM19CArYTJc5bUe6DWMP0g4vO5N6qc32a26wLgP1JnFjQZIbMHgstx7AFCgtV4PFv12ywy6kqDeYBS2g==}
-
   '@sozai/schema@0.1.7':
     resolution: {integrity: sha512-1CwHldtqT4FP4WfJut75FqP+ljRLsXOu8B+N7mJ2/ohZ+VmcMyJjzHk/q/VzapTXxKUWVVqwf3jnSVw36SUN5Q==}
 
@@ -2670,9 +2663,6 @@ packages:
 
   '@types/node@26.6.11':
     resolution: {integrity: sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ==}
-
-  '@types/node@26.6.6':
-    resolution: {integrity: sha512-MzQj+8Kx3XI40OmUAE6Qoh58ZMNstNNMwn2nfd3qWsfe7nDNSqJNzes4njhz6AHwrSHOffSLwXU6yb474Q4aog==}
 
   '@types/react@19.3.0':
     resolution: {integrity: sha512-N0rFCuH9YoxG9/m61l9MfpJKfmLOVU0em7ipIz6TRgSSkvReLB9vL85GB+yr8Bs5leqpvg96JSwF4ZS1s4viQg==}
@@ -3180,10 +3170,6 @@ packages:
     resolution: {integrity: sha512-piICUB6ei4IlTv1+653yq5+KoqfBYmj9bw6LqXoOneTMDXk5nM1qt12mFW1caG3LlJXEKW1Bp0WggEmIfQB34g==}
     engines: {node: '>= 14'}
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
-    engines: {node: '>= 8'}
-
   cross-spawn@7.1.2:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
@@ -3357,11 +3343,6 @@ packages:
     peerDependencies:
       expo: '*'
       react-native: '*'
-
-  expo-crypto@58.0.8:
-    resolution: {integrity: sha512-yMSiMlallOweQ28oQ3BqJf6I/4ZoBggFNRg+PfjG1NbQWBWzGKmkPPUrd3yT0oPW4P+AYppg+Mw6xoAYddLUKA==}
-    peerDependencies:
-      expo: '*'
 
   expo-crypto@58.0.9:
     resolution: {integrity: sha512-+3IFQfHZKpGBxdtKQuCGB24HfnL7ZPq1HAVTjlO5LXwu+cqt4dvgRIDrCs07HPMj+a+ZRQnVrKDbXoo1Yq+PxQ==}
@@ -3625,9 +3606,6 @@ packages:
   got@14.6.6:
     resolution: {integrity: sha512-QLV1qeYSo5l13mQzWgP/y0LbMr5Plr5fJilgAIwgnwseproEbtNym8xpLsDzeZ6MWXgNE6kdWGBjdh3zT/Qerg==}
     engines: {node: '>=20'}
-
-  graceful-fs@4.2.11:
-    resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
 
   graceful-fs@4.2.12:
     resolution: {integrity: sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==}
@@ -4558,11 +4536,6 @@ packages:
     resolution: {integrity: sha512-GYrCADwpu6yV5OAvchkQ27Z5wwMxWAEMg5NNWjyHh/5DboFFqbdbvYNIvZouQpxXyeMPoTOh0vdPYKlf0ZswdQ==}
     hasBin: true
 
-  semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
   semver@7.8.6:
     resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
@@ -4799,10 +4772,6 @@ packages:
   tinybench@6.2.5:
     resolution: {integrity: sha512-b/8GRMdnY4cqkfCLyaFpTGIv1qwfi3oT0mWaepwT++6Z/ZrYehNfZZ2JDKVLKGhNoEkS3IIB1ELtCT0XS5DtOA==}
     engines: {node: '>=20.0.0'}
-
-  tinyexec@1.3.1:
-    resolution: {integrity: sha512-GCvB3aoys96IuDFBMcTB46JOR6mdMtAToqwiW8JlWhsoh1mhHi/xn9ss/Dg7N555GiJyEt2qzoG/NHCwM6h1EA==}
-    engines: {node: '>=18'}
 
   tinyexec@1.4.0:
     resolution: {integrity: sha512-PV6lIcJQh57aFeJDwx16JNHmgFRh5xguzallrDW1qe8nAghYgr5MKz2K5k7wEyV/ygZhdnIAP8+HZSarHPBCsg==}
@@ -5585,8 +5554,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@babel/runtime@7.29.15': {}
-
   '@babel/runtime@7.29.16': {}
 
   '@babel/template@7.29.7':
@@ -5659,11 +5626,11 @@ snapshots:
 
   '@borewit/text-codec@0.2.2': {}
 
-  '@enkaku/client@0.23.7(@logtape/logtape@2.4.2)':
+  '@enkaku/client@0.23.8(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.6
       '@sozai/event': 0.1.7(@logtape/logtape@2.4.2)
       '@sozai/execution': 0.2.3
@@ -5677,7 +5644,7 @@ snapshots:
   '@enkaku/http-fetch@0.23.4(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/transport': 0.23.3(@logtape/logtape@2.4.2)
       '@sozai/http-client': 0.1.1
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
@@ -5687,12 +5654,12 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/http-serve@0.23.3(@logtape/logtape@2.4.2)':
+  '@enkaku/http-serve@0.23.4(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
       '@enkaku/transport': 0.23.3(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.6
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime': 0.1.1
@@ -5707,27 +5674,27 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/protocol@0.23.4(@logtape/logtape@2.4.2)':
+  '@enkaku/protocol@0.23.5(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/transport': 0.23.3(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/schema': 0.1.6
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
+      '@sozai/schema': 0.1.7
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@enkaku/server@0.23.5(@logtape/logtape@2.4.2)':
+  '@enkaku/server@0.23.6(@logtape/logtape@2.4.2)':
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto': 0.7.1
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.6
       '@sozai/event': 0.1.7(@logtape/logtape@2.4.2)
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/runtime': 0.1.1
-      '@sozai/schema': 0.1.6
+      '@sozai/schema': 0.1.7
       '@sozai/stream': 0.2.2
     transitivePeerDependencies:
       - '@logtape/logtape'
@@ -6305,18 +6272,18 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@kigu/dev@0.3.5(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
+  '@kigu/dev@0.3.5(@opentelemetry/api@1.10.0)(supports-color@8.1.1)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@biomejs/biome': 2.6.4
       '@swc/cli': 0.8.2(@swc/core@1.16.21)(supports-color@8.1.1)
       '@swc/core': 1.16.21
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       '@vitest/ui': 5.0.5(vitest@5.1.2)
       del-cli: 8.0.1
       tsx: 4.23.15
       turbo: 2.11.10
       typescript: 6.0.3
-      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
     transitivePeerDependencies:
       - '@edge-runtime/vm'
       - '@opentelemetry/api'
@@ -6434,7 +6401,7 @@ snapshots:
       '@sozai/async': 0.4.6
       '@sozai/codec': 0.4.5
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
-      '@sozai/schema': 0.1.6
+      '@sozai/schema': 0.1.7
     transitivePeerDependencies:
       - '@logtape/logtape'
 
@@ -6814,19 +6781,11 @@ snapshots:
   '@sozai/runtime-expo@0.3.1(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
     dependencies:
       '@sozai/runtime': 0.1.1
-      expo-crypto: 58.0.8(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
+      expo-crypto: 58.0.9(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
     transitivePeerDependencies:
       - expo
 
   '@sozai/runtime@0.1.1': {}
-
-  '@sozai/schema@0.1.6':
-    dependencies:
-      '@sozai/json': 0.3.0
-      '@standard-schema/spec': 1.1.0
-      ajv: 8.20.0
-      ajv-formats: 3.0.1
-      json-schema-to-ts: 3.1.1
 
   '@sozai/schema@0.1.7':
     dependencies:
@@ -6850,7 +6809,7 @@ snapshots:
       commander: 8.3.0
       minimatch: 9.0.9
       piscina: 4.9.4
-      semver: 7.8.5
+      semver: 7.8.6
       slash: 3.0.0
       source-map: 0.7.6
       tinyglobby: 0.2.17
@@ -6922,8 +6881,8 @@ snapshots:
 
   '@teikyo/access@0.6.0(@logtape/logtape@2.4.2)(hono@4.13.22)':
     dependencies:
-      '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
-      '@enkaku/server': 0.23.5(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
+      '@enkaku/server': 0.23.6(@logtape/logtape@2.4.2)
       '@hozon/db': 0.5.6(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
@@ -6937,9 +6896,9 @@ snapshots:
 
   '@teikyo/enkaku@0.6.0(@logtape/logtape@2.4.2)(hono@4.13.22)':
     dependencies:
-      '@enkaku/http-serve': 0.23.3(@logtape/logtape@2.4.2)
-      '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
-      '@enkaku/server': 0.23.5(@logtape/logtape@2.4.2)
+      '@enkaku/http-serve': 0.23.4(@logtape/logtape@2.4.2)
+      '@enkaku/protocol': 0.23.5(@logtape/logtape@2.4.2)
+      '@enkaku/server': 0.23.6(@logtape/logtape@2.4.2)
       '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.22)
       '@teikyo/access': 0.6.0(@logtape/logtape@2.4.2)(hono@4.13.22)
@@ -7020,13 +6979,13 @@ snapshots:
 
   '@types/docker-modem@3.0.6':
     dependencies:
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       '@types/ssh2': 1.15.6
 
   '@types/dockerode@4.0.2':
     dependencies:
       '@types/docker-modem': 3.0.6
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       '@types/ssh2': 1.15.6
 
   '@types/estree@1.0.11': {}
@@ -7051,10 +7010,6 @@ snapshots:
     dependencies:
       undici-types: 8.9.0
 
-  '@types/node@26.6.6':
-    dependencies:
-      undici-types: 8.9.0
-
   '@types/react@19.3.0':
     dependencies:
       csstype: 3.2.3
@@ -7071,14 +7026,14 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
-  '@vitest/mocker@5.1.2(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
+  '@vitest/mocker@5.1.2(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.4.5
     optionalDependencies:
-      vite: 8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
+      vite: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
 
   '@vitest/pretty-format@5.0.5':
     dependencies:
@@ -7094,7 +7049,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyrainbow: 3.2.0
-      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
 
   '@vitest/utils@5.0.5':
     dependencies:
@@ -7111,7 +7066,7 @@ snapshots:
   '@xhmikosr/bin-check@8.3.0':
     dependencies:
       isexe: 4.0.0
-      tinyexec: 1.3.1
+      tinyexec: 1.4.0
 
   '@xhmikosr/bin-wrapper@14.5.2(supports-color@8.1.1)':
     dependencies:
@@ -7170,7 +7125,7 @@ snapshots:
       '@xhmikosr/decompress-tarbz2': 9.0.2(supports-color@8.1.1)
       '@xhmikosr/decompress-targz': 9.0.1(supports-color@8.1.1)
       '@xhmikosr/decompress-unzip': 8.2.1(supports-color@8.1.1)
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       strip-dirs: 3.0.0
     transitivePeerDependencies:
       - bare-abort-controller
@@ -7440,7 +7395,7 @@ snapshots:
   binary-version-check@6.1.0:
     dependencies:
       binary-version: 7.1.0
-      semver: 7.8.5
+      semver: 7.8.6
       semver-truncate: 3.0.0
 
   binary-version@7.1.0:
@@ -7643,12 +7598,6 @@ snapshots:
       crc-32: 1.2.2
       readable-stream: 4.8.0
 
-  cross-spawn@7.0.6:
-    dependencies:
-      path-key: 3.1.1
-      shebang-command: 2.0.0
-      which: 2.0.2
-
   cross-spawn@7.1.2:
     dependencies:
       path-key: 3.1.1
@@ -7814,7 +7763,7 @@ snapshots:
 
   execa@8.0.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       get-stream: 8.0.1
       human-signals: 5.0.0
       is-stream: 3.0.0
@@ -7846,10 +7795,6 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
       - typescript
-
-  expo-crypto@58.0.8(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
-    dependencies:
-      expo: 58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)
 
   expo-crypto@58.0.9(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
     dependencies:
@@ -8062,7 +8007,7 @@ snapshots:
 
   foreground-child@3.3.1:
     dependencies:
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       signal-exit: 4.1.0
 
   form-data-encoder@4.1.0: {}
@@ -8130,8 +8075,6 @@ snapshots:
       p-cancelable: 4.0.1
       responselike: 4.0.2
       type-fest: 4.41.0
-
-  graceful-fs@4.2.11: {}
 
   graceful-fs@4.2.12: {}
 
@@ -8286,7 +8229,7 @@ snapshots:
 
   json-schema-to-ts@3.1.1:
     dependencies:
-      '@babel/runtime': 7.29.15
+      '@babel/runtime': 7.29.16
       ts-algebra: 2.0.0
 
   json-schema-traverse@1.0.0: {}
@@ -9012,7 +8955,7 @@ snapshots:
       '@protobufjs/path': 1.1.2
       '@protobufjs/pool': 1.1.0
       '@protobufjs/utf8': 1.1.2
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       long: 5.3.2
 
   pump@3.0.4:
@@ -9208,11 +9151,9 @@ snapshots:
 
   semver-truncate@3.0.0:
     dependencies:
-      semver: 7.8.5
+      semver: 7.8.6
 
   semver@6.3.2: {}
-
-  semver@7.8.5: {}
 
   semver@7.8.6: {}
 
@@ -9510,8 +9451,6 @@ snapshots:
 
   tinybench@6.2.5: {}
 
-  tinyexec@1.3.1: {}
-
   tinyexec@1.4.0: {}
 
   tinyglobby@0.2.17:
@@ -9615,7 +9554,7 @@ snapshots:
 
   vary@1.1.2: {}
 
-  vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1):
+  vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -9623,17 +9562,17 @@ snapshots:
       rolldown: 1.2.14
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       esbuild: 0.28.2
       fsevents: 2.3.3
       terser: 5.51.4
       tsx: 4.23.15
       yaml: 2.9.1
 
-  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)):
+  vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+      '@vitest/mocker': 5.1.2(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -9644,11 +9583,11 @@ snapshots:
       tinybench: 6.2.5
       tinyexec: 1.4.0
       tinyglobby: 0.2.17
-      vite: 8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
+      vite: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@opentelemetry/api': 1.10.0
-      '@types/node': 26.6.6
+      '@types/node': 26.6.11
       '@vitest/ui': 5.0.5(vitest@5.1.2)
     transitivePeerDependencies:
       - msw
