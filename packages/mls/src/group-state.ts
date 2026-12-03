@@ -2,6 +2,8 @@ import type { CryptoProvider } from '@kokuin/crypto'
 
 import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
+import { mergeReservations, ownHandshakeGeneration } from './engine/reservation.js'
+import { GroupStateMismatchError } from './errors.js'
 import { restoreGroup } from './group-create.js'
 import type { GroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
@@ -52,18 +54,37 @@ export function serializeGroupState(group: GroupHandle): SerializedGroupState {
 }
 
 /**
- * Fold a volatile state's receive ratchets into a durable one. Only the secret tree changes; the
- * credential and ledger pass through as the durable side stored them.
+ * Fold same-member receive ratchets and reservation evidence into a durable state.
+ * The credential and ledger pass through as the durable side stored them.
  */
 export function mergeReceiveState(
   durable: SerializedGroupState,
   volatile: Uint8Array,
 ): SerializedGroupState {
   const state = decodeState(durable.mlsState)
-  state.secretTree = mergeReceiveSecretTree({
-    target: state.secretTree,
-    source: decodeState(volatile).secretTree,
+  const source = decodeState(volatile)
+  if (!bytesEqual(state.groupContext.groupId, source.groupContext.groupId)) {
+    throw new GroupStateMismatchError('groupID')
+  }
+  if (state.groupContext.epoch !== source.groupContext.epoch) {
+    throw new GroupStateMismatchError('epoch')
+  }
+  if (!bytesEqual(state.groupContext.treeHash, source.groupContext.treeHash)) {
+    throw new GroupStateMismatchError('treeHash')
+  }
+  if (state.privatePath.leafIndex !== source.privatePath.leafIndex) {
+    throw new GroupStateMismatchError('leafIndex')
+  }
+  const secretTree = mergeReceiveSecretTree({ target: state.secretTree, source: source.secretTree })
+  const reservation = mergeReservations({
+    epoch: state.groupContext.epoch,
+    durable: state,
+    volatile: source,
+    mergedGeneration: ownHandshakeGeneration({ ...state, secretTree }),
   })
+  state.secretTree = secretTree
+  if (reservation === undefined) delete state.handshakeReservation
+  else state.handshakeReservation = reservation
   return {
     ...durable,
     mlsState: encodeClientState(state),
@@ -108,4 +129,10 @@ function parseLedgerEntries(value: unknown): Array<string> {
   if (!Array.isArray(value) || value.some((token) => typeof token !== 'string'))
     throw new Error('Could not decode persisted control-ledger tokens')
   return value as Array<string>
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
 }

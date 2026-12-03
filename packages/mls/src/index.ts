@@ -81,6 +81,8 @@ export {
 export {
   ClientStateReservationError,
   DecryptSenderMismatchError,
+  GroupStateMismatchError,
+  type GroupStateMismatchField,
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
