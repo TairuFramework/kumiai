@@ -18,11 +18,11 @@ catalog:
   'ts-mls': 2.0.0-rc.13
   'yaml': ^2.9.1
   'vitest': ^5.1.2
-  '@enkaku/client': ^0.23.7
+  '@enkaku/client': ^0.23.8
   '@enkaku/http-fetch': ^0.23.4
-  '@enkaku/http-serve': ^0.23.3
-  '@enkaku/protocol': ^0.23.4
-  '@enkaku/server': ^0.23.5
+  '@enkaku/http-serve': ^0.23.4
+  '@enkaku/protocol': ^0.23.5
+  '@enkaku/server': ^0.23.6
   '@enkaku/transport': ^0.23.3
   '@kokuin/capability': ^0.7.3
   '@kokuin/controller': ^0.7.3
