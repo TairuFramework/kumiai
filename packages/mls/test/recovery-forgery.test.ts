@@ -6,6 +6,7 @@ import {
   stringifyToken,
 } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes } from '@sozai/bytes'
 import {
   type ClientState,
   createCommit,
@@ -169,13 +170,7 @@ function recoveryAAD(groupID: string, requesterDID: string, requestID: string): 
     framed.set(bytes, 4)
     parts.push(framed)
   }
-  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
-  let offset = 0
-  for (const part of parts) {
-    out.set(part, offset)
-    offset += part.length
-  }
-  return out
+  return concatBytes(parts)
 }
 
 /**

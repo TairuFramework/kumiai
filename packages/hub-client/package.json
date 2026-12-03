@@ -59,7 +59,8 @@
     "@kumiai/hub-server": "workspace:^",
     "@kumiai/hub-store": "workspace:^",
     "@kumiai/hub-wake": "workspace:^",
-    "@kumiai/mls": "workspace:^"
+    "@kumiai/mls": "workspace:^",
+    "@sozai/bytes": "catalog:"
   },
   "publishConfig": {
     "access": "public"

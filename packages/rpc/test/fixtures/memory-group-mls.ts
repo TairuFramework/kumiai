@@ -4,6 +4,7 @@ import { x25519 } from '@noble/curves/ed25519.js'
 import { hmac } from '@noble/hashes/hmac.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
+import { constantTimeEqual } from '@sozai/bytes'
 import { fromB64U, fromUTF, toB64U, toUTF } from '@sozai/codec'
 
 import type {
@@ -486,9 +487,7 @@ function openWithKey(
     return null // hub-injected bytes: not a reply at all
   }
   const expected = sha256(concatBytes(shared, context, ct)).subarray(0, 16)
-  for (let i = 0; i < 16; i++) {
-    if (tag[i] !== expected[i]) return null
-  }
+  if (!constantTimeEqual(tag, expected)) return null
   return xorWith(ct, keystream(concatBytes(shared, enc, context), ct.length))
 }
 

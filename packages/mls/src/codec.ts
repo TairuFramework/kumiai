@@ -1,3 +1,4 @@
+import { equalBytes } from '@sozai/bytes'
 import {
   clientStateDecoder,
   clientStateEncoder,
@@ -72,10 +73,7 @@ export function decodeClientState(encoded: Uint8Array): ClientState | undefined 
     const state: ClientState = result[0]
     // rc.13 accepts invalid optional tags and elements extending past an inner vector boundary.
     const canonicalBody = encode(clientStateEncoder, state)
-    if (
-      canonicalBody.length !== bodyCopy.length ||
-      !canonicalBody.every((byte, index) => byte === bodyCopy[index])
-    ) {
+    if (!equalBytes(canonicalBody, bodyCopy)) {
       return undefined
     }
     const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
