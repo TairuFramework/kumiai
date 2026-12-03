@@ -85,3 +85,12 @@ export type KeyPackageBundle = {
   /** The DID of the key package owner */
   ownerDID: string
 }
+
+export type GroupExtension = { type: number; data: Uint8Array }
+// ts-mls keeps only a leaf index, or none, for a proposal's sender.
+export type ProposalSender = { kind: 'member'; leafIndex: number } | { kind: 'nonMember' }
+export type PendingProposal =
+  | { kind: 'remove'; removed: number; sender: ProposalSender }
+  | { kind: 'groupContextExtensions'; extensions: Array<GroupExtension>; sender: ProposalSender }
+  | { kind: 'psk' | 'reinit' | 'externalInit'; sender: ProposalSender }
+  | { kind: 'other'; proposalType: number; sender: ProposalSender }

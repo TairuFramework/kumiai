@@ -48,6 +48,7 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
+import { toPendingProposals } from './engine/proposals.js'
 import {
   canAdvanceSender,
   ownLeafIndex,
@@ -124,7 +125,7 @@ import {
 import type { RosterState } from './roster.js'
 import { advanceSendingRatchet } from './secret-tree.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
-import type { YieldOptions } from './types.js'
+import type { PendingProposal, YieldOptions } from './types.js'
 
 /** One serializer per live handle, so its state-mutating operations run one at a
  *  time in issue order. Keyed weakly: the entry is collected with the handle, and
@@ -856,6 +857,10 @@ export class GroupHandle {
 
   get treeHash(): Uint8Array {
     return this.#state.groupContext.treeHash
+  }
+
+  pendingProposals(): Array<PendingProposal> {
+    return toPendingProposals(this.#state.unappliedProposals)
   }
 
   /** This member's leaf index in the ratchet tree. */
