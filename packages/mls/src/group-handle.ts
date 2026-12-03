@@ -48,6 +48,13 @@ import {
   parseMLSCredentialIdentity,
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
+import {
+  canAdvanceSender,
+  ownLeafIndex,
+  ownSenderGeneration,
+  receiveGenerations,
+  receiveUnusedGenerations,
+} from './engine/state-facts.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
@@ -849,6 +856,31 @@ export class GroupHandle {
 
   get treeHash(): Uint8Array {
     return this.#state.groupContext.treeHash
+  }
+
+  /** This member's leaf index in the ratchet tree. */
+  get ownLeafIndex(): number {
+    return ownLeafIndex(this.#state)
+  }
+
+  /** Next application generation for this member, zero before its ratchet exists. */
+  senderGeneration(): number {
+    return ownSenderGeneration(this.#state)
+  }
+
+  /** Application generations by tree node index, including this member, as a fresh map. */
+  receiveGenerations(): Map<number, number> {
+    return receiveGenerations(this.#state)
+  }
+
+  /** Unused application generations by tree node index, as fresh maps and sets. */
+  receiveUnusedGenerations(): Map<number, Set<number>> {
+    return receiveUnusedGenerations(this.#state)
+  }
+
+  /** A lapsed leaf still reports true; advanceSenderGeneration throws LeafLapsedError for it. */
+  get canAdvanceSender(): boolean {
+    return canAdvanceSender(this.#state)
   }
 
   get credential(): MemberCredential {
