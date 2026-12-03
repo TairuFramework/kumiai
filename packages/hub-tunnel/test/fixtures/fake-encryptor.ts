@@ -1,3 +1,5 @@
+import { constantTimeEqual } from '@sozai/bytes'
+
 import type { Encryptor } from '../../src/encryptor.js'
 
 const DEFAULT_KEY = new Uint8Array([0x42, 0x13, 0x37, 0x99])
@@ -77,10 +79,8 @@ export class FakeEncryptor implements Encryptor {
       throw new Error('FakeEncryptor: invalid tag')
     }
     const bodyLength = ciphertext.length - TAG_LENGTH
-    for (let i = 0; i < TAG_LENGTH; i++) {
-      if (ciphertext[bodyLength + i] !== this.#tag[i]) {
-        throw new Error('FakeEncryptor: invalid tag')
-      }
+    if (!constantTimeEqual(ciphertext.subarray(bodyLength), this.#tag)) {
+      throw new Error('FakeEncryptor: invalid tag')
     }
 
     const out = new Uint8Array(bodyLength)

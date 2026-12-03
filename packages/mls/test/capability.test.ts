@@ -1,6 +1,6 @@
 import { audienceConfirmation } from '@kokuin/capability'
 import { createIdentity } from '@kokuin/token'
-import { b64uToJSON } from '@sozai/codec'
+import { b64uToJSON } from '@sozai/json'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { verifyLeafCredential } from '../src/authentication.js'

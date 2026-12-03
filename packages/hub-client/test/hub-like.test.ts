@@ -12,6 +12,7 @@ import {
 } from '@kumiai/hub-protocol'
 import { DEFAULT_RATE_LIMITS } from '@kumiai/hub-server'
 import type { MailboxHubEvent } from '@kumiai/hub-tunnel'
+import { equalBytes } from '@sozai/bytes'
 import { toB64 } from '@sozai/codec'
 import { createRuntime as createClockRuntime, type Fetch } from '@sozai/runtime'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -32,14 +33,6 @@ function delay(ms: number): Promise<void> {
 // The relay pins `topicID` to 43 base64url chars, so tests mint a stable wire topic per seed.
 function wireTopic(seed: string): string {
   return createHash('sha256').update(seed).digest('base64url')
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.byteLength !== b.byteLength) return false
-  for (let i = 0; i < a.byteLength; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
 }
 
 /**
@@ -158,13 +151,13 @@ describe('createHubLike — round-trip against a real relay', () => {
           publishID: 'hub-like-receive-probe',
         })
         expect(
-          bobStream.messages.some((message) => bytesEqual(message.payload, probePayload)),
+          bobStream.messages.some((message) => equalBytes(message.payload, probePayload)),
         ).toBe(true)
       },
       { timeout: 5000 },
     )
     const probe = req(
-      bobStream.messages.find((message) => bytesEqual(message.payload, probePayload)),
+      bobStream.messages.find((message) => equalBytes(message.payload, probePayload)),
     )
     bobSub.ack?.(probe.sequenceID)
     await vi.waitFor(
@@ -193,7 +186,7 @@ describe('createHubLike — round-trip against a real relay', () => {
     const received = req(bobStream.messages.find((message) => message.sequenceID === sequenceID))
     expect(received.topicID).toBe(topicID)
     expect(received.senderDID).toBe(alice.id)
-    expect(bytesEqual(received.payload, payload)).toBe(true)
+    expect(equalBytes(received.payload, payload)).toBe(true)
 
     // ackFlushMax: 1 flushes at once. The ack lives on the subscription, not the message.
     bobSub.ack?.(received.sequenceID)

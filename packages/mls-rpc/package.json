@@ -49,6 +49,7 @@
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/hub-protocol": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
+    "@sozai/bytes": "catalog:",
     "ts-mls": "catalog:",
     "vitest": "catalog:"
   },

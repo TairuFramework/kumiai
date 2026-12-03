@@ -55,6 +55,7 @@
     "@kumiai/hub-conformance": "workspace:^",
     "@kumiai/rpc-conformance": "workspace:^",
     "@noble/curves": "catalog:",
+    "@sozai/bytes": "catalog:",
     "vitest": "catalog:"
   },
   "publishConfig": {

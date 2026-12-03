@@ -7,7 +7,8 @@ import {
   type SigningIdentity,
   stringifyToken,
 } from '@kokuin/token'
-import { b64uToJSON } from '@sozai/codec'
+import { equalBytes } from '@sozai/bytes'
+import { b64uToJSON } from '@sozai/json'
 import type { Now } from '@sozai/runtime'
 
 import { LeafBindingError } from './errors.js'
@@ -182,10 +183,7 @@ export async function mintLeafCapability(params: MintLeafCapabilityParams): Prom
       throw new LeafBindingError('issuer-mismatch')
     }
     const key = capabilityKey(parent.payload)
-    if (
-      !key.publicKey.every((byte, index) => byte === params.signer.publicKey[index]) ||
-      key.publicKey.length !== params.signer.publicKey.length
-    ) {
+    if (!equalBytes(key.publicKey, params.signer.publicKey)) {
       throw new LeafBindingError('issuer-mismatch')
     }
     if (payload.exp > parent.payload.exp) throw new LeafBindingError('child-outlives-parent')

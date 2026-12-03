@@ -1,5 +1,6 @@
 import { decodeKey } from '@kokuin/controller'
 import { type CryptoOptions, normalizeDID, type OwnIdentity } from '@kokuin/token'
+import { equalBytes } from '@sozai/bytes'
 import type { Now } from '@sozai/runtime'
 import {
   type ClientState,
@@ -240,10 +241,6 @@ export async function leafExpiry({
   return status.status === 'effective' ? status.lease : undefined
 }
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  return a.length === b.length && a.every((byte, index) => byte === b[index])
-}
-
 function credentialEqual(
   a: Pick<LeafNode, 'credential'>,
   b: Pick<LeafNode, 'credential'>,
@@ -253,7 +250,7 @@ function credentialEqual(
     isDefaultCredential(b.credential) &&
     a.credential.credentialType === defaultCredentialTypes.basic &&
     b.credential.credentialType === defaultCredentialTypes.basic &&
-    bytesEqual(a.credential.identity, b.credential.identity)
+    equalBytes(a.credential.identity, b.credential.identity)
   )
 }
 
@@ -322,7 +319,7 @@ async function checkBinding(
     if (
       parsed.id !== old.id ||
       parsed.longForm !== old.longForm ||
-      !bytesEqual(leaf.signaturePublicKey, previous.signaturePublicKey) ||
+      !equalBytes(leaf.signaturePublicKey, previous.signaturePublicKey) ||
       (old.controller != null && (binding == null || binding.id !== old.controller.id))
     )
       throw new LeafBindingError('identity-change')
@@ -455,7 +452,7 @@ export function isUnchangedLeaf(
   return (
     held != null &&
     credentialEqual(held, leaf) &&
-    bytesEqual(held.signaturePublicKey, leaf.signaturePublicKey)
+    equalBytes(held.signaturePublicKey, leaf.signaturePublicKey)
   )
 }
 
@@ -870,7 +867,7 @@ export async function prepareLifecycleGate(
         next != null &&
         old != null &&
         (!credentialEqual(next, old) ||
-          !bytesEqual(next.signaturePublicKey, old.signaturePublicKey))
+          !equalBytes(next.signaturePublicKey, old.signaturePublicKey))
       ) {
         if (controller != null && (hasRemoves || proofs.length > 0))
           throw new LeafBindingError('identity-change')

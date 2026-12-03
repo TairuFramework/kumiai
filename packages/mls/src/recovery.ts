@@ -10,6 +10,7 @@ import {
   verifyToken,
 } from '@kokuin/token'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { concatBytes, equalBytes } from '@sozai/bytes'
 import {
   decode,
   encode,
@@ -238,26 +239,6 @@ function frameField(value: string): Uint8Array {
   return framed
 }
 
-function concat(parts: Array<Uint8Array>): Uint8Array {
-  let length = 0
-  for (const part of parts) length += part.length
-  const out = new Uint8Array(length)
-  let offset = 0
-  for (const part of parts) {
-    out.set(part, offset)
-    offset += part.length
-  }
-  return out
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
 /**
  * The responder's membership proof, sealed INSIDE the GroupInfo reply. HPKE base
  * mode authenticates nobody, so the AEAD cannot tell a member's reply from an
@@ -333,7 +314,7 @@ function recoveryAAD(
   requesterDID: string,
   requestID: string,
 ): Uint8Array {
-  return concat([
+  return concatBytes([
     kind.aadDomain,
     frameField(groupID),
     frameField(normalizeDID(requesterDID)),
@@ -636,7 +617,7 @@ const GROUP_INFO_TBS_LABEL = utf8.encode('MLS 1.0 GroupInfoTBS')
 function decodeCanonicalGroupInfo(bytes: Uint8Array): GroupInfo {
   const message = decode(mlsMessageDecoder, bytes)
   if (message?.wireformat !== wireformats.mls_group_info) throw new Error('Invalid GroupInfo')
-  if (!bytesEqual(encode(mlsMessageEncoder, message), bytes))
+  if (!equalBytes(encode(mlsMessageEncoder, message), bytes))
     throw new Error('GroupInfo is not canonically encoded')
   return message.groupInfo
 }
@@ -655,8 +636,8 @@ async function isSignedBy(
   const tail = varLen(signature)
   if (groupInfo.length < 4 + tail.length) return false
   const tbsEnd = groupInfo.length - tail.length
-  if (!bytesEqual(groupInfo.subarray(tbsEnd), tail)) return false
-  const content = concat([varLen(GROUP_INFO_TBS_LABEL), varLen(groupInfo.subarray(4, tbsEnd))])
+  if (!equalBytes(groupInfo.subarray(tbsEnd), tail)) return false
+  const content = concatBytes([varLen(GROUP_INFO_TBS_LABEL), varLen(groupInfo.subarray(4, tbsEnd))])
   try {
     return await group.context.cipherSuite.signature.verify(publicKey, content, signature)
   } catch {
@@ -772,7 +753,7 @@ function assertGroupInfoBoundToGroup(groupInfo: Uint8Array, group: GroupHandle):
   if (
     ownData == null ||
     binding.anchorExtensionData == null ||
-    !bytesEqual(ownData, binding.anchorExtensionData)
+    !equalBytes(ownData, binding.anchorExtensionData)
   ) {
     throw new SealedGroupInfoError({
       reason: 'group-mismatch',
