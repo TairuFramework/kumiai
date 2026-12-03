@@ -859,6 +859,7 @@ export class GroupHandle {
     return this.#state.groupContext.treeHash
   }
 
+  /** Unapplied proposals as kumiai types, in a fresh array. */
   pendingProposals(): Array<PendingProposal> {
     return toPendingProposals(this.#state.unappliedProposals)
   }

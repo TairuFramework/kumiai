@@ -82,7 +82,7 @@ test('an epoch column that disagrees with the state is refused', async () => {
 })
 
 test.each([Number.NaN, 1.5, Number.MAX_SAFE_INTEGER + 2])(
-  'a non-integer epoch column is refused: %s',
+  'a non-safe-integer epoch column is refused: %s',
   async (epoch) => {
     const { bobGroup: bob } = await twoMemberGroup('summary-invalid-epoch')
     const serialized = { ...serializeGroupState(bob), epoch }
