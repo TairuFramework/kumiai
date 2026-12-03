@@ -1,5 +1,11 @@
 # @kumiai/hub-server
 
+## 0.13.6
+
+### Patch Changes
+
+- Adopt the Sozai package split and centralise byte helpers. Move to @kokuin/token 0.8.
+
 ## 0.13.5
 
 ### Patch Changes

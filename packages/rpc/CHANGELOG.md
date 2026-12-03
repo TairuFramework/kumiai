@@ -1,5 +1,11 @@
 # @kumiai/rpc
 
+## 0.13.4
+
+### Patch Changes
+
+- Adopt the Sozai package split and centralise byte helpers. Move to @kokuin/token 0.8.
+
 ## 0.13.3
 
 ### Patch Changes
