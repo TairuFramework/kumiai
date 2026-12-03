@@ -1,4 +1,4 @@
-# Ciphersuite performance -- full tables
+# Ciphersuite performance - full tables
 
 > Research snapshot, 2026-12-02, ts-mls 2.0.0. Full result tables behind `2026-12-02-ciphersuite-performance.md`. The benchmark scripts were throwaway and are not kept.
 

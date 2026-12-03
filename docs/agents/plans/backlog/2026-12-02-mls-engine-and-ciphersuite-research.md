@@ -1,4 +1,4 @@
-# MLS engine portability and post-quantum ciphersuites -- research and follow-ups
+# MLS engine portability and post-quantum ciphersuites - research and follow-ups
 
 Reference for future work. Full reports live in `docs/reference/research/` (2026-12-02):
 `rust-mls-engines.md`, `ciphersuite-agility.md`, `ciphersuite-performance.md`, `ts-mls-docs-review.md`,

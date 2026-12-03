@@ -36,7 +36,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
 
 ## Findings, ranked by impact
 
-### 1. Auth work doubled per incoming commit under 2.0.0 (performance) — Follow-up
+### 1. Auth work doubled per incoming commit under 2.0.0 (performance) - Follow-up
 
 - kumiai processes every commit twice: a dry run that returns `'reject'`, then the real pass (`group-handle.ts:2411-2421`). ts-mls calls the callback synchronously, so the gate must judge ahead.
 - In rc.13 the committer path leaf was authenticated *after* the callback (eval B11c), so the dry run skipped it.
@@ -44,7 +44,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
 - So the path-leaf `verifyLeafCredential` (controller-chain fold, capability checks) now runs in both passes, as inline Adds already did. The UpdatePath HPKE work was already doubled.
 - Fix: memoize verdicts per (credential bytes, key, judging mode) for the life of one `processMessage` call. Measure first.
 
-### 2. Stale or wrong comments, plus one cheap check — Adopt now (2.0.0 branch, trivial)
+### 2. Stale or wrong comments, plus one cheap check - Adopt now (2.0.0 branch, trivial)
 
 - **`group-context.ts:43`:** "one 32-byte secret, about 37 bytes encoded".
   - 2.0.0 keeps `{key, nonce}` per retained generation (migration guide :423; eval B3).
@@ -59,7 +59,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
   - Doc 11:183 and source `processMessages.ts:187-195, 333-340` say a rejected *private* frame still advances the receive ratchet in the returned `newState`.
   - The comment holds only because kumiai throws that `newState` away. Say so (see the No change item on doc 11:183).
 
-### 3. A commit's own `consumed` is never zeroed (memory hygiene) — Follow-up
+### 3. A commit's own `consumed` is never zeroed (memory hygiene) - Follow-up
 
 - Doc 01 ("Key Deletion"; "care must be taken to clean up … long running processes") and doc 11:189-190: on accept, zero `consumed`; on reject, zero `consumedOnReject`.
 - kumiai zeroes `consumed` on every receive, encrypt and proposal path (`group-handle.ts:1453, 1749, 1805, 2114, 2458-2485`). It never does for `createCommit` (`group-commit.ts:472-510`; callers `group-device.ts`, `group-membership.ts`, `group-lifecycle.ts`).
@@ -67,7 +67,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
 - The `consumed`/`consumedOnReject` split in 2.0.0 exists to make zeroing safe in both outcomes. It pairs naturally with `commitBuildFramed` / adoption in `mls-rpc/src/mls.ts:282-287` and `rpc/src/peer.ts:2200-2204`.
 - Adopting this partially reverses the 2.0.0 non-goal on `newStateOnReject`. It is hygiene, not a correctness fix, so it belongs in a follow-up plan, not this branch.
 
-### 4. B4c: adopting a commit candidate after further same-epoch opens — Follow-up (an acceptance test for B4c; no design change)
+### 4. B4c: adopting a commit candidate after further same-epoch opens - Follow-up (an acceptance test for B4c; no design change)
 
 - Doc 11:192: "Serialize group operations while waiting for this decision … Its `newState` is a snapshot and must not be installed after further current-epoch operations."
 - If the registry opens app frames on the source handle between the build (`peer.ts:2200-2203`) and adoption, the adopted state's `historicalReceiverData[oldEpoch].secretTree` predates those opens. Spent old-epoch keys would come back, so the frame could be reopened and forward secrecy weakens.
@@ -75,7 +75,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
 - I did not trace whether the registry's group mutex already covers build-to-adoption. B4c ports that locking verbatim.
 - Add a B4c test: build, open an app frame on the source, adopt, then reopen the frame. It must fail. If it reopens, hold the mutex or merge the old epoch's historical tree.
 
-### 5. Handshake-generation reuse after a consumed reservation (latent) — Follow-up (low)
+### 5. Handshake-generation reuse after a consumed reservation (latent) - Follow-up (low)
 
 - Doc 11:187-192: a candidate commit spends the current handshake ratchet; continue from `newStateOnReject`.
 - kumiai's reserve/consume (`group-handle.ts:1585-1682`) moves the ratchet to G, and the commit seals at G. Consume only sets `consumed: true`, leaving the tree at G. `advance-sender-generation.test.ts:577-596` shows this: the next *reserve* moves to G+1.
@@ -84,7 +84,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
 - The same code is on main, so 2.0.0 did not cause this.
 - Fix: in `proposeSelfRemoval`, when `handshakeReservation.consumed && generation === current`, step the handshake ratchet once first. Pin it with a test: reserve, build, consume, propose, then assert generation G+1.
 
-### 6. `createDIDAuthenticationService` ignores `oldCredential` — Follow-up (low)
+### 6. `createDIDAuthenticationService` ignores `oldCredential` - Follow-up (low)
 
 - Doc 20:10-12: when `oldCredential` is present, check that the new binding is a valid continuation. Branch joins rely on that.
 - `authentication.ts:668-690` checks each binding on its own.
@@ -92,7 +92,7 @@ No page of the docs undoes a 2.0.0 decision or a B4c decision.
 - But the exported service is a general AS, and a consumer could pass it to raw ts-mls.
 - Fix: enforce same DID, long form, key and controller when `oldCredential` is set, or state in the docs that it checks bindings only.
 
-### 7. Persisted group state holds private keys; the port says nothing — Follow-up (port docs, B4c)
+### 7. Persisted group state holds private keys; the port says nothing - Follow-up (port docs, B4c)
 
 - Doc 15:102: serialized state holds private keys and secrets; store it encrypted.
 - `mls-hub/src/pool-store.ts:23,45` already says this for key packages.
