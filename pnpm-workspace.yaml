@@ -18,17 +18,17 @@ catalog:
   'ts-mls': 2.0.0-rc.13
   'yaml': ^2.9.1
   'vitest': ^5.1.2
-  '@enkaku/client': ^0.23.7
+  '@enkaku/client': ^0.23.8
   '@enkaku/http-fetch': ^0.23.4
-  '@enkaku/http-serve': ^0.23.3
-  '@enkaku/protocol': ^0.23.4
-  '@enkaku/server': ^0.23.5
+  '@enkaku/http-serve': ^0.23.4
+  '@enkaku/protocol': ^0.23.5
+  '@enkaku/server': ^0.23.6
   '@enkaku/transport': ^0.23.3
-  '@kokuin/capability': ^0.7.2
-  '@kokuin/controller': ^0.7.2
+  '@kokuin/capability': ^0.7.3
+  '@kokuin/controller': ^0.7.3
   '@kokuin/crypto': ^0.7.1
   '@kokuin/crypto-napi': ^0.7.4
-  '@kokuin/token': ^0.7.1
+  '@kokuin/token': ^0.8.0
   '@sozai/async': ^0.4.6
   '@sozai/bytes': ^0.1.0
   '@sozai/codec': ^0.5.0
@@ -40,7 +40,7 @@ catalog:
   '@sozai/runtime': ^0.1.1
   '@sozai/schema': ^0.1.6
   '@sozai/stream': ^0.2.2
-  '@kokuin/expo': ^0.7.0
+  '@kokuin/expo': ^0.7.1
   '@sozai/runtime-expo': ^0.3.1
   'expo': ^58.0.16
   'expo-status-bar': ^58.0.3
