@@ -149,6 +149,17 @@ test('a higher fresh reservation replaces a lower consumed one', async () => {
   ).toEqual({ epoch: alice.epoch, generation: 2, consumed: false })
 })
 
+test('a higher reservation on the durable side replaces a lower volatile one', async () => {
+  const alice = await reserved('merge-durable-higher')
+  await alice.consumeHandshakeReservation(() => {})
+  const volatile = serializeGroupState(alice).mlsState
+  await alice.reserveHandshakeGeneration(() => {})
+  const durable = serializeGroupState(alice)
+  expect(
+    deserializeGroupState(mergeReceiveState(durable, volatile)).state.handshakeReservation,
+  ).toEqual({ epoch: alice.epoch, generation: 2, consumed: false })
+})
+
 test('a reservation behind the merged handshake ratchet is dropped', async () => {
   const alice = await reserved('merge-behind')
   const durable = serializeGroupState(alice)
@@ -188,6 +199,26 @@ test('a reservation from another epoch is dropped', async () => {
     delete state.handshakeReservation
   })
   const volatile = crafted(base, (state) => {
+    state.handshakeReservation = {
+      epoch: state.groupContext.epoch - 1n,
+      generation: 1,
+      consumed: false,
+    }
+  })
+  expect(
+    deserializeGroupState(mergeReceiveState(durable, volatile.mlsState)).state.handshakeReservation,
+  ).toBeUndefined()
+})
+
+test('a stale-epoch reservation on the durable side is dropped', async () => {
+  const { aliceGroup } = await twoMemberGroup('merge-durable-stale-epoch')
+  expect(aliceGroup.epoch).toBeGreaterThanOrEqual(1n)
+  await aliceGroup.reserveHandshakeGeneration(() => {})
+  const base = serializeGroupState(aliceGroup)
+  const volatile = crafted(base, (state) => {
+    delete state.handshakeReservation
+  })
+  const durable = crafted(base, (state) => {
     state.handshakeReservation = {
       epoch: state.groupContext.epoch - 1n,
       generation: 1,

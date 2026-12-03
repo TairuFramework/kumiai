@@ -77,6 +77,8 @@ export function serializeGroupState(group: GroupHandle): SerializedGroupState {
 /**
  * Fold same-member receive ratchets and reservation evidence into a durable state.
  * The credential and ledger pass through as the durable side stored them.
+ * Throws GroupStateMismatchError for different groups, epochs, tree hashes or members,
+ * or a reservation ahead of its own ratchet. A consumed reservation never reverts.
  */
 export function mergeReceiveState(
   durable: SerializedGroupState,

@@ -1,7 +1,8 @@
 import { randomIdentity } from '@kokuin/token'
 import { createProposal, defaultProposalTypes } from 'ts-mls'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
+import { LeafLapsedError } from '../src/errors.js'
 import {
   commitInvite,
   createGroup,
@@ -12,6 +13,8 @@ import {
   restoreGroup,
 } from '../src/group.js'
 import { ledgerEntryDigest } from '../src/ledger.js'
+import { pipelineGroup } from './fixtures/lifecycle-pipeline.js'
+import { groupAtFloor } from './fixtures/lifecycle-scenario.js'
 
 const utf8 = new TextEncoder()
 
@@ -197,4 +200,18 @@ test('a removed member cannot advance its sender', async () => {
   expect(bob.state.groupActiveState.kind).toBe('removedFromGroup')
   expect(Object.keys(bob.state.unappliedProposals)).toHaveLength(0)
   expect(bob.canAdvanceSender).toBe(false)
+})
+
+test('a lapsed leaf still reports it can advance its sender', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(150_000)
+  try {
+    const { group, identity } = await pipelineGroup()
+    const lapsed = await groupAtFloor({ group, identity, timeFloor: 201 })
+    expect(lapsed.canAdvanceSender).toBe(true)
+    await expect(lapsed.advanceSenderGeneration({ target: 1 })).rejects.toBeInstanceOf(
+      LeafLapsedError,
+    )
+  } finally {
+    clock.mockRestore()
+  }
 })

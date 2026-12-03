@@ -14,19 +14,44 @@ The `@kumiai/mls-rpc` adapter supplies both reservation hooks to the RPC peer.
 
 ## Persisted client state
 
-`encodeClientState` and `decodeClientState` support only format v2. Other versions throw an unsupported-version error.
-Malformed or truncated v2 blobs return `undefined`, as does empty input.
+`GroupHandle` exposes these state accessors:
+
+- `ownLeafIndex`: this member's leaf index.
+- `senderGeneration()`: the next application generation, or zero before the sender ratchet exists.
+- `receiveGenerations()`: application generations in a fresh `Map<number, number>`.
+- `receiveUnusedGenerations()`: unused application generations in a fresh `Map<number, Set<number>>`.
+  Both maps use tree node indices (leaf index × 2), include this member when its ratchet exists, and omit uninitialised ratchets.
+- `canAdvanceSender`: true for an active member with no pending proposals.
+  A lapsed leaf still reports true, but `advanceSenderGeneration` rejects with `LeafLapsedError`.
+- `pendingProposals()`: a fresh `Array<PendingProposal>`, with copied extension bytes.
+  Kinds are `remove`, `groupContextExtensions`, `psk`, `reinit`, `externalInit` and `other`.
+  `remove` carries `removed`, `groupContextExtensions` carries `extensions`, and `other` carries numeric `proposalType`.
+  Add and Update proposals map to `other`.
+  Each proposal carries `ProposalSender`: `{ kind: 'member', leafIndex: number }` or `{ kind: 'nonMember' }`.
+  `GroupExtension` is `{ type: number; data: Uint8Array }`.
+
+Mutating returned maps, sets, proposal arrays or extension bytes does not change handle state.
+
+`readGroupStateSummary(serialized)` returns `GroupStateSummary`: copied `groupID` and `treeHash` bytes, plus a bigint `epoch`.
+It decodes v3 state and throws `GroupStateMismatchError` with field `serializedEpoch` when the stored epoch is unsafe or mismatched.
+
+`mergeReceiveState(durable, volatile)` merges receive ratchets for the same member, group, epoch and tree hash.
+Differences throw `GroupStateMismatchError`, as does a reservation ahead of its own side's handshake ratchet.
+The durable credential and ledger pass through unchanged.
+Reservation evidence is monotonic: a consumed reservation never reverts to unconsumed.
+The higher reservation generation wins, and equal generations combine consumed status.
+Stale-epoch reservations and reservations behind the merged handshake ratchet are dropped.
+
+`encodeClientState` and `decodeClientState` support only format v3. Other versions throw an unsupported-version error.
+Malformed or truncated v3 blobs return `undefined`, as does empty input.
 There is no migration path from another client-state format.
 
-The layout is a version byte (`2`), flags byte (`0` or `1`), optional reservation, body, and proposal references.
+The layout is a version byte (`3`), flags byte (`0` or `1`), optional reservation, and body.
 Flag `1` includes a uint64 epoch, uint32 generation, and consumed byte (`0` or `1`).
 The ts-mls body has a uint32 byte length and a 64,000,000-byte decoding limit.
-A uint32 count precedes UTF-8 references, each with a uint32 byte length.
-References ascend strictly by JS string (UTF-16 code unit) ordering.
-References preserve unapplied proposals whose sender is exactly leaf zero, working around ts-mls rc.13 dropping optional numeric zero.
-All integers are big-endian. Invalid flags, consumed bytes, references, or trailing bytes make the blob malformed.
+All integers are big-endian. Invalid flags, consumed bytes, or trailing bytes make the blob malformed.
 Decoding copies the body so ratcheting cannot zero secrets in stored bytes.
-Decoding requires the body's canonical re-encoding to match its stored bytes before restoring leaf-zero senders.
+Decoding requires the body's canonical re-encoding to match its stored bytes.
 `encodeClientState` throws `ClientStateReservationError` unless the reservation epoch is a uint64 bigint and its generation a uint32 integer.
 
 ## Capabilities
