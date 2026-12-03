@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/hub-protocol",
-  "version": "0.13.3",
+  "version": "0.13.4",
   "description": "Hub protocol types for Enkaku E2EE group routing",
   "keywords": [
     "hub",

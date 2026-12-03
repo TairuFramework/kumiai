@@ -16,6 +16,10 @@
   intents:
     - kokuin-0-7
     - params-object
+"@kumiai/broadcast@0.13.1":
+  dir: packages/broadcast
+  intents:
+    - sozai-split-republish
 "@kumiai/broadcast@0.5.0":
   dir: packages/broadcast
   intents:
@@ -202,6 +206,10 @@
   dir: packages/hub-protocol
   intents:
     - hub-client-bounded-http
+"@kumiai/hub-protocol@0.13.4":
+  dir: packages/hub-protocol
+  intents:
+    - sozai-split-republish
 "@kumiai/hub-protocol@0.5.0":
   dir: packages/hub-protocol
   intents:
@@ -433,6 +441,10 @@
   dir: packages/hub-wake
   intents:
     - management-tier-0-12
+"@kumiai/hub-wake@0.13.1":
+  dir: packages/hub-wake
+  intents:
+    - sozai-split-republish
 "@kumiai/hub-wake@0.6.0":
   dir: packages/hub-wake
   intents:

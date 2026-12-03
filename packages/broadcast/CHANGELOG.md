@@ -1,5 +1,11 @@
 # @kumiai/broadcast
 
+## 0.13.1
+
+### Patch Changes
+
+- Publish against `@sozai/codec` 0.5, so consumers on the split get one copy.
+
 ## 0.13.0
 
 ### Minor Changes
