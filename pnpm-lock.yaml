@@ -301,8 +301,8 @@ catalogs:
       specifier: ^0.88.1
       version: 0.88.1
     ts-mls:
-      specifier: 2.0.0-rc.13
-      version: 2.0.0-rc.13
+      specifier: 2.0.0
+      version: 2.0.0
     typescript:
       specifier: ^6.0.3
       version: 6.0.3
@@ -712,7 +712,7 @@ importers:
         version: 0.1.1
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)
+        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)
     devDependencies:
       '@kokuin/crypto-napi':
         specifier: 'catalog:'
@@ -799,7 +799,7 @@ importers:
         version: 0.1.0
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)
+        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -990,7 +990,7 @@ importers:
         version: 12.2.2(bare-buffer@3.7.3)(supports-color@8.1.1)
       ts-mls:
         specifier: 'catalog:'
-        version: 2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)
+        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0)
       vitest:
         specifier: 'catalog:'
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.0.5)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
@@ -1843,12 +1843,12 @@ packages:
     resolution: {integrity: sha512-rHx0EqUp/kWE6vTI1tKNbqBCe9B6dX2SjbKYMcdWoY4dEr1hadEndpfZ8Xzj35mwmOj1cTY0kYm0SS5q4NEWmA==}
     engines: {node: '>=24'}
 
-  '@hpke/common@1.10.1':
-    resolution: {integrity: sha512-moJwhmtLtuxiUzzNp1jpfBfx8yefKoO9D/RCR9dmwrnc7qjJqId1rEtQz+lSlU5cabX8daToMSx/7HayXOiaFw==}
+  '@hpke/common@1.13.0':
+    resolution: {integrity: sha512-PqaJR89RWJQmt/WOGuBLrcrtXtEMbWu91XIbxDjKDTDgKvqvhlxOzQ9BAf9a0Q+yqqbTtQ0pK6KUyVi2WMehbA==}
     engines: {node: '>=16.0.0'}
 
-  '@hpke/core@1.9.0':
-    resolution: {integrity: sha512-pFxWl1nNJeQCSUFs7+GAblHvXBCjn9EPN65vdKlYQil2aURaRxfGMO6vBKGqm1YHTKwiAxJQNEI70PbSowMP9Q==}
+  '@hpke/core@1.10.1':
+    resolution: {integrity: sha512-VZOk0rHC4vPsbW/fIRz7Q2IviSl0+9dRhP9yi/PmkKVKjj4vZDs1ufkN47twBFLZmiw37YFtTqBrxKAI7dlOrg==}
     engines: {node: '>=16.0.0'}
 
   '@isaacs/cliui@8.0.2':
@@ -4832,16 +4832,17 @@ packages:
   ts-algebra@2.0.0:
     resolution: {integrity: sha512-FPAhNPFMrkwz76P7cdjdmiShwMynZYN6SgOujD1urY4oNm80Ou9oMdmbR45LotcKOXoy7wSmHkRFE6Mxbrhefw==}
 
-  ts-mls@2.0.0-rc.13:
-    resolution: {integrity: sha512-+AOqU3CsVWByAqsTOybP0ZPZrThBIjTh3BSxEvEVPWc+G3hwH8zbDDs7mr1DhhjPNk+oEbmy6pe5gVZ3Ehnrsg==}
+  ts-mls@2.0.0:
+    resolution: {integrity: sha512-Yyn1zjtzEOFPjrU/7ZeEwE5FHWGM4KytdCeFLsshXeR6pYdpsoG2iQVl5quh4Ics/TJgPAhplPtHWFDAdc+0UA==}
     peerDependencies:
-      '@hpke/chacha20poly1305': 1.8.0
+      '@hpke/chacha20poly1305': 1.8.1
       '@hpke/dhkem-x448': 1.8.0
-      '@hpke/hybridkem-x-wing': 0.7.0
-      '@hpke/ml-kem': 0.3.0
-      '@noble/ciphers': 2.2.0
-      '@noble/curves': 2.2.0
-      '@noble/post-quantum': 0.6.1
+      '@hpke/hybridkem-x-wing': 0.7.1
+      '@hpke/ml-kem': 0.3.1
+      '@noble/ciphers': 2.4.0
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      '@noble/post-quantum': 0.7.1
     peerDependenciesMeta:
       '@hpke/chacha20poly1305':
         optional: true
@@ -4852,6 +4853,8 @@ packages:
       '@hpke/ml-kem':
         optional: true
       '@noble/curves':
+        optional: true
+      '@noble/hashes':
         optional: true
       '@noble/post-quantum':
         optional: true
@@ -6235,11 +6238,11 @@ snapshots:
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@hpke/common@1.10.1': {}
+  '@hpke/common@1.13.0': {}
 
-  '@hpke/core@1.9.0':
+  '@hpke/core@1.10.1':
     dependencies:
-      '@hpke/common': 1.10.1
+      '@hpke/common': 1.13.0
 
   '@isaacs/cliui@8.0.2':
     dependencies:
@@ -9540,12 +9543,13 @@ snapshots:
 
   ts-algebra@2.0.0: {}
 
-  ts-mls@2.0.0-rc.13(@noble/ciphers@2.4.0)(@noble/curves@2.4.0):
+  ts-mls@2.0.0(@noble/ciphers@2.4.0)(@noble/curves@2.4.0)(@noble/hashes@2.4.0):
     dependencies:
-      '@hpke/core': 1.9.0
+      '@hpke/core': 1.10.1
       '@noble/ciphers': 2.4.0
     optionalDependencies:
       '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
 
   tsx@4.23.15:
     dependencies:

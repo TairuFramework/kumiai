@@ -30,6 +30,7 @@ import {
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { rejectionReason } from '../src/lifecycle.js'
 import type { GroupOptions, Invite } from '../src/types.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { denyEffects, revokeChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
@@ -786,10 +787,10 @@ test('an external join authentication context follows the returned handle ledger
     if (own?.nodeType !== nodeTypes.leaf) throw new Error('Missing own leaf')
     expect(result.group.currentDenySet().has(bob.id)).toBe(true)
     await expect(
-      result.group.context.authService.validateCredential(
-        own.leaf.credential,
-        own.leaf.signaturePublicKey,
-      ),
+      acceptsCredential(result.group.context.authService, {
+        credential: own.leaf.credential,
+        signaturePublicKey: own.leaf.signaturePublicKey,
+      }),
     ).resolves.toBe(false)
   } finally {
     clock.mockRestore()

@@ -26,7 +26,7 @@ import {
   mlsMessageEncoder,
   nodeTypes,
   processMessage,
-  protocolVersions,
+  unsafeTestingAuthenticationService,
   wireformats,
 } from 'ts-mls'
 
@@ -35,7 +35,7 @@ import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/cr
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
-import { makeMLSCredential } from '../../src/group-credential.js'
+import { defaultKeyPackageLifetime, makeMLSCredential } from '../../src/group-credential.js'
 import { deriveGroup, GroupHandle } from '../../src/group-handle.js'
 import { processWelcome } from '../../src/group-welcome.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../../src/head.js'
@@ -211,6 +211,7 @@ export async function rawBundle(
   binding?: ControllerBinding,
 ) {
   return generateKeyPackageWithKey({
+    lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller: binding }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite: group.context.cipherSuite,
@@ -266,7 +267,7 @@ export async function rawCommit(params: RawCommitParams) {
   }
   return createCommit({
     authenticatedData,
-    context: { ...group.context, authService: { validateCredential: async () => true } },
+    context: { ...group.context, authService: unsafeTestingAuthenticationService },
     state,
     extraProposals,
     ratchetTreeExtension: true,
@@ -327,7 +328,7 @@ export async function belowGateWelcome(
   if (added.result.welcome == null) throw new Error('Missing Welcome')
   const context = await resolveMlsContext()
   const state = await joinGroup({
-    context: { ...context, authService: { validateCredential: async () => true } },
+    context: { ...context, authService: unsafeTestingAuthenticationService },
     welcome: added.result.welcome.welcome,
     keyPackage: added.bundle.publicPackage,
     privateKeys: added.bundle.privatePackage,
@@ -374,11 +375,7 @@ export async function lowLevelExternal(params: LowLevelExternalParams) {
     privateKeys: bundle.privatePackage,
     resync,
   })
-  return encode(mlsMessageEncoder, {
-    version: protocolVersions.mls10,
-    wireformat: wireformats.mls_public_message,
-    publicMessage: result.publicMessage,
-  })
+  return encode(mlsMessageEncoder, result.commit)
 }
 
 export async function rawUpdate(

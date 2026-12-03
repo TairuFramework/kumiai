@@ -20,7 +20,7 @@ import {
   processWelcome,
 } from '../src/group.js'
 import { commitWithEntries } from '../src/group-commit.js'
-import { makeMLSCredential } from '../src/group-credential.js'
+import { defaultKeyPackageLifetime, makeMLSCredential } from '../src/group-credential.js'
 import { deriveGroup, type GroupHandle } from '../src/group-handle.js'
 import { bindingIssuedAt } from '../src/index.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
@@ -115,6 +115,7 @@ async function packageFor(
 ) {
   const own = group.state.ratchetTree[0]
   return generateKeyPackageWithKey({
+    lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity: holder, controller: binding }),
     signatureKeyPair: { signKey: signer.privateKey, publicKey: signer.publicKey },
     cipherSuite: group.context.cipherSuite,
@@ -411,7 +412,7 @@ test('a group without a lifecycle controller still refuses re-adding a present D
       keyPackage: (await createKeyPackageBundle({ now: Date.now, identity: bob })).publicPackage,
       invite: second.invite,
     }),
-  ).rejects.toThrow('Commit cannot contain an Add proposal for someone already in the group')
+  ).rejects.toThrow('signature keys not unique')
   expect(group.state).toEqual(snapshot)
   expect(leavesOf(group, bob.id)).toHaveLength(1)
 })

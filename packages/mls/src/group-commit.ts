@@ -20,6 +20,7 @@ import {
 } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
+import { batchAuthService } from './authentication.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { encodeControlEnvelope } from './envelope.js'
@@ -43,11 +44,12 @@ import {
   verifyLedgerEntry,
 } from './ledger.js'
 import {
-  isUnchangedLeaf,
+  isUnchangedCredential,
   prepareLifecycleGate,
   rejectionReason,
   validateEntry,
 } from './lifecycle.js'
+import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import { authority, controllerOf, DEVICE_ENTRY_TYPE, type DeviceValue } from './registry.js'
 import { type GroupPermission, ROLE_ENTRY_TYPE } from './roster.js'
 import { staleLeafIndex } from './stale-leaf.js'
@@ -266,6 +268,9 @@ export async function commitWithEntries(
   params: CommitWithEntriesParams,
 ): Promise<Awaited<ReturnType<typeof createCommit>> & { enacted: Array<string> }> {
   const { group, extraProposals } = params
+  assertNoPendingLeafProposals(group.state.unappliedProposals)
+  assertNoPendingLeafProposals(params.commitState?.unappliedProposals ?? {})
+  assertNoPendingLeafProposals(params.pendingProposals ?? {})
   const enacted = [...params.enacted]
   if (group.anchor.controller != null && group.findMemberLeafIndex(group.credential.id) == null) {
     throw new Error('the committer must hold a leaf')
@@ -466,34 +471,21 @@ export async function commitWithEntries(
       createCommit({
         context: {
           ...context,
-          authService: {
-            validateCredential: async (credential, key) => {
-              const update = incoming.proposals.find(
-                ({ proposal }) =>
-                  isDefaultProposal(proposal) &&
-                  proposal.proposalType === defaultProposalTypes.update &&
-                  proposal.update.leafNode.credential === credential,
-              )
-              const index = update?.senderLeafIndex
-              return withJudging(
-                group.context,
-                {
-                  registry: group.anchor.controller == null ? undefined : candidateRegistry,
-                  stage: 'full',
-                  mode:
-                    index != null &&
-                    isUnchangedLeaf(group.state.ratchetTree, index, {
-                      credential,
-                      signaturePublicKey: key,
-                    })
-                      ? 'retain'
-                      : 'admit',
-                  yield: params.yield,
-                },
-                (judgedContext) => judgedContext.authService.validateCredential(credential, key),
-              )
-            },
-          },
+          authService: batchAuthService(async (item) => {
+            const retained =
+              item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
+            return withJudging(
+              group.context,
+              {
+                registry: group.anchor.controller == null ? undefined : candidateRegistry,
+                stage: 'full',
+                mode: retained ? 'retain' : 'admit',
+                yield: params.yield,
+              },
+              async (judgedContext) =>
+                (await judgedContext.authService.validateCredentialBatch([[item]])).kind === 'ok',
+            )
+          }),
         },
         state: commitState,
         extraProposals: proposals,

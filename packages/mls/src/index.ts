@@ -80,6 +80,7 @@ export {
 } from './envelope-fold.js'
 export {
   ClientStateReservationError,
+  DecryptSenderMismatchError,
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
@@ -91,6 +92,7 @@ export {
   type RecoveryKnowledgeReason,
   RevokeProofError,
   type RevokeProofReason,
+  StandaloneProposalRefusedError,
 } from './errors.js'
 export type {
   FoldLedgerParams,

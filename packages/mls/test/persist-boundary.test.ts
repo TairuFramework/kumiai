@@ -1,5 +1,12 @@
 import { randomIdentity } from '@kokuin/token'
-import { createCommit, createUpdateProposal, encode, mlsMessageEncoder, wireformats } from 'ts-mls'
+import {
+  createCommit,
+  createProposal,
+  defaultProposalTypes,
+  encode,
+  mlsMessageEncoder,
+  wireformats,
+} from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -217,16 +224,21 @@ describe('received commit persistence boundary', () => {
       keyPackage: bundle.publicPackage,
       invite,
     })
-    const { group: receiver } = await processWelcome({
+    const { group: proposer } = await processWelcome({
       identity: bob,
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
       ratchetTree: added.newGroup.state.ratchetTree,
     })
-    const proposal = await createUpdateProposal({
-      context: added.newGroup.context,
-      state: added.newGroup.state,
+    const receiver = added.newGroup
+    const proposal = await createProposal({
+      context: proposer.context,
+      state: proposer.state,
+      proposal: {
+        proposalType: defaultProposalTypes.remove,
+        remove: { removed: proposer.state.privatePath.leafIndex },
+      },
     })
     const message = encode(mlsMessageEncoder, proposal.message)
     const before = receiver.state

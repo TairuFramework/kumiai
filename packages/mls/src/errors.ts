@@ -130,3 +130,21 @@ export class ClientStateReservationError extends Error {
     this.name = 'ClientStateReservationError'
   }
 }
+
+export class StandaloneProposalRefusedError extends Error {
+  constructor() {
+    super('Standalone Add and Update proposals are refused')
+    this.name = 'StandaloneProposalRefusedError'
+  }
+
+  get code(): 'STANDALONE_PROPOSAL_REFUSED' {
+    return 'STANDALONE_PROPOSAL_REFUSED'
+  }
+}
+
+export class DecryptSenderMismatchError extends Error {
+  constructor() {
+    super('Authenticated sender leaf disagrees with decrypted message sender')
+    this.name = 'DecryptSenderMismatchError'
+  }
+}

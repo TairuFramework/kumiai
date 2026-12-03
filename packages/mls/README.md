@@ -180,7 +180,8 @@ The option is a top-level field on the parameter object for `processMessage`, `b
 `createInvite`, `commitInvite`, `commitLedgerEntries`, `removeMember`, `registerDevice`, `labelDevice`, `addDevice`,
 `revokeDevice`, `announceControllerBeacon`, `publishControllerLog`, `attestTreeTime`, `renewLeaf`
 and `revokeWithProof`.
-Positional APIs accept a second options argument: `handle.applyLedgerEntries(tokens, { yield: false })`,
+Positional APIs accept a second options argument: `handle.readCommitHeader(commit, { yield: false })`,
+`handle.applyLedgerEntries(tokens, { yield: false })`,
 `handle.proposeSelfRemoval({ yield: false })`, `proposeSelfRemoval(group, { yield: false })`,
 `commitSelfRemovals(group, { yield: false })` and `removeLapsedLeaves(group, { yield: false })`.
 `YieldOptions` is exported for callers. The option does not become a default on the returned handle.

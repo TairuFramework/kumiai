@@ -24,7 +24,7 @@ import {
 } from '@kokuin/token'
 import { constantTimeEqual } from '@sozai/bytes'
 import { fromB64U, fromUTF } from '@sozai/codec'
-import type { AuthenticationService, Credential } from 'ts-mls'
+import type { AuthenticationService, Credential, CredentialBatchItem } from 'ts-mls'
 import { defaultCredentialTypes } from 'ts-mls'
 
 import {
@@ -638,19 +638,46 @@ export async function verifyManagementCapability(
   }
 }
 
-export function createDIDAuthenticationService(
-  deps: DIDAuthenticationDependencies = {},
+export function batchAuthService(
+  validate: (item: CredentialBatchItem) => Promise<boolean>,
+  batchSize = 32,
 ): AuthenticationService {
   return {
-    async validateCredential(
-      credential: Credential,
-      signaturePublicKey: Uint8Array,
-    ): Promise<boolean> {
+    batchSize,
+    async validateCredentialBatch(batches) {
+      for (const batch of batches) {
+        for (const item of batch) {
+          if (!(await validate(item)))
+            return { kind: 'error', error: 'Could not validate credential' }
+        }
+      }
+      return { kind: 'ok' }
+    },
+  }
+}
+
+export function createDIDAuthenticationService(
+  deps: DIDAuthenticationDependencies = {},
+): AuthenticationService & {
+  validateCredential(credential: Credential, key: Uint8Array): Promise<boolean>
+} {
+  const validate = async (credential: Credential, signaturePublicKey: Uint8Array) => {
+    try {
+      await verifyLeafCredential(credential, signaturePublicKey, deps)
+      return true
+    } catch (error) {
+      if (error instanceof LeafBindingError) throw error
+      return false
+    }
+  }
+  return {
+    ...batchAuthService((item) => validate(item.credential, item.signaturePublicKey)),
+    async validateCredential(credential: Credential, signaturePublicKey: Uint8Array) {
       try {
-        await verifyLeafCredential(credential, signaturePublicKey, deps)
-        return true
-      } catch {
-        return false
+        return await validate(credential, signaturePublicKey)
+      } catch (error) {
+        if (error instanceof LeafBindingError) return false
+        throw error
       }
     },
   }

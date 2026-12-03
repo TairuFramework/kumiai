@@ -12,7 +12,6 @@ import {
   mlsMessageEncoder,
   type NodeLeaf,
   nodeTypes,
-  protocolVersions,
   wireformats,
 } from 'ts-mls'
 import { describe, expect, it, test, vi } from 'vitest'
@@ -23,8 +22,10 @@ import {
   readGroupAnchor,
   readGroupAnchorExtension,
 } from '../src/anchor.js'
+import { encodeClientState } from '../src/codec.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
+import { StandaloneProposalRefusedError } from '../src/errors.js'
 import {
   CommitRejectedError,
   commitInvite,
@@ -52,14 +53,24 @@ import { ledgerEntryDigest, signLedgerEntry, type VerifiedLedgerEntry } from '..
 import { MissingLedgerEntriesError } from '../src/policy.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
 import type { GroupOptions, Invite } from '../src/types.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { leafCapabilityFixture } from './fixtures/leaf-capability.js'
 
-const consumedCapture = vi.hoisted(() => ({ last: null as Array<Uint8Array> | null }))
+const consumedCapture = vi.hoisted(() => ({
+  last: null as Array<Uint8Array> | null,
+  mismatch: false,
+}))
 vi.mock('ts-mls', async (importOriginal) => {
   const actual = await importOriginal<typeof import('ts-mls')>()
   return {
     ...actual,
+    processMessage: async (...args: Parameters<typeof actual.processMessage>) => {
+      const result = await actual.processMessage(...args)
+      return consumedCapture.mismatch && result.kind === 'applicationMessage'
+        ? { ...result, senderLeafIndex: result.senderLeafIndex + 1 }
+        : result
+    },
     createApplicationMessage: async (
       ...args: Parameters<typeof actual.createApplicationMessage>
     ) => {
@@ -1900,6 +1911,28 @@ describe('GroupHandle commit enforcement (default-on)', () => {
 })
 
 describe('encrypt/decrypt AAD', () => {
+  test.each(['decrypt', 'decryptStaged'] as const)(
+    'closes %s when the authenticated sender disagrees',
+    async (method) => {
+      const { aliceGroup, bobGroup } = await twoMemberGroup()
+      const message = await aliceGroup.encrypt({ plaintext: new Uint8Array([1]) })
+      const before = encodeClientState(bobGroup.state)
+      const persist = vi.fn()
+      consumedCapture.mismatch = true
+      try {
+        await expect(
+          method === 'decrypt'
+            ? bobGroup.decrypt({ message })
+            : bobGroup.decryptStaged({ message, opts: {}, persist }),
+        ).rejects.toMatchObject({ name: 'DecryptSenderMismatchError' })
+        expect(encodeClientState(bobGroup.state)).toEqual(before)
+        expect(persist).not.toHaveBeenCalled()
+      } finally {
+        consumedCapture.mismatch = false
+      }
+      await expect(bobGroup.decrypt({ message })).resolves.toBeDefined()
+    },
+  )
   test('round-trips AAD and returns it on decrypt', async () => {
     const { aliceGroup, bobGroup } = await twoMemberGroup()
     const aad = new TextEncoder().encode('topic-x')
@@ -3515,18 +3548,14 @@ describe('GroupHandle external-join commit enforcement', () => {
     // leaf). This is the RFC join-via-external-commit flow a stranger would use.
     const { groupInfo } = await exportGroupInfo({ group: aliceGroup })
     const malloryKP = await createKeyPackageBundle({ now: Date.now, identity: mallory })
-    const { publicMessage } = await mlsJoinGroupExternal({
+    const { commit } = await mlsJoinGroupExternal({
       context: aliceGroup.context,
       groupInfo: decodeGroupInfo(groupInfo),
       keyPackage: malloryKP.publicPackage,
       privateKeys: malloryKP.privatePackage,
       resync: false,
     })
-    const commitBytes = encode(mlsMessageEncoder, {
-      version: protocolVersions.mls10,
-      wireformat: wireformats.mls_public_message,
-      publicMessage,
-    })
+    const commitBytes = encode(mlsMessageEncoder, commit)
 
     const epochBefore = aliceGroup.epoch
     const rosterBefore = [...aliceGroup.roster.roles.entries()]
@@ -3715,14 +3744,7 @@ function addProposal(keyPackage: unknown): AddProposal {
   } as AddProposal
 }
 
-/** The single pending entry a fresh `createProposal` newState holds. */
-function onlyPending(unappliedProposals: Record<string, unknown>): [string, unknown] {
-  const entry = Object.entries(unappliedProposals)[0]
-  if (entry == null) throw new Error('expected exactly one pending proposal')
-  return entry
-}
-
-describe('standalone proposals are judged by the same commit policy', () => {
+describe('standalone proposal admission', () => {
   it("rejects a non-admin member's standalone add on receipt and never stores it", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
     const dave = randomIdentity()
@@ -3735,7 +3757,7 @@ describe('standalone proposals are judged by the same commit policy', () => {
     const bobAddBytes = encode(mlsMessageEncoder, bobAdd.message)
 
     await expect(aliceGroup.processMessage({ message: bobAddBytes })).rejects.toThrow(
-      CommitRejectedError,
+      StandaloneProposalRefusedError,
     )
     // Rejection leaves nothing in the pending set: the griefer's proposal never lands.
     expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
@@ -3759,140 +3781,35 @@ describe('standalone proposals are judged by the same commit policy', () => {
     expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
   })
 
-  it("accepts a member's standalone update proposal", async () => {
+  it("refuses a member's standalone update proposal", async () => {
     const { bobGroup, aliceGroup } = await threeMemberGroup()
-    const update = await createUpdateProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
-    })
-    const updateBytes = encode(mlsMessageEncoder, update.message)
-
-    // Any member may rotate their own leaf: the update is admissible, so processMessage
-    // does not throw and the proposal is held pending.
-    await expect(aliceGroup.processMessage({ message: updateBytes })).resolves.toBeNull()
-    expect(Object.keys(aliceGroup.state.unappliedProposals).length).toBeGreaterThan(0)
+    const update = await createUpdateProposal({ context: bobGroup.context, state: bobGroup.state })
+    await expect(
+      aliceGroup.processMessage({ message: encode(mlsMessageEncoder, update.message) }),
+    ).rejects.toThrow(StandaloneProposalRefusedError)
+    expect(Object.keys(aliceGroup.state.unappliedProposals)).toHaveLength(0)
   })
 })
 
-describe('the committer excludes pending proposals when authoring a commit', () => {
-  it("drops a non-admin's pending proposal from an admin's eviction commit", async () => {
-    const { bob, bobGroup, aliceGroup, carolGroup } = await threeMemberGroup()
-    const dave = randomIdentity()
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
-
-    // A non-admin proposal that — on a peer without receipt enforcement, or one that
-    // stored it before this fix — sits in the honest committer's pending set. Seed it
-    // directly: with receipt enforcement in place an honest committer would never store it.
-    const bobAdd = await createProposal({
-      context: bobGroup.context,
-      state: bobGroup.state,
-      proposal: addProposal(daveKP.publicPackage),
+describe('the committer refuses pending Add proposals', () => {
+  for (const sender of ['admin', 'member'] as const) {
+    it(`refuses a pending add from an ${sender}`, async () => {
+      const { bob, bobGroup, aliceGroup } = await threeMemberGroup()
+      const daveKP = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
+      const group = sender === 'admin' ? aliceGroup : bobGroup
+      const pending = await createProposal({
+        context: group.context,
+        state: group.state,
+        proposal: addProposal(daveKP.publicPackage),
+      })
+      Object.assign(aliceGroup.state.unappliedProposals, pending.newState.unappliedProposals)
+      const bobLeaf = aliceGroup.findMemberLeafIndex(bob.id)
+      if (bobLeaf == null) throw new Error('expected bob to be a member')
+      await expect(removeMember({ group: aliceGroup, leafIndex: bobLeaf })).rejects.toThrow(
+        StandaloneProposalRefusedError,
+      )
     })
-    const [ref, pws] = onlyPending(bobAdd.newState.unappliedProposals)
-    aliceGroup.state.unappliedProposals[ref] =
-      pws as (typeof aliceGroup.state.unappliedProposals)[string]
-    expect(aliceGroup.state.unappliedProposals[ref]).toBeDefined()
-
-    const bobLeaf = aliceGroup.findMemberLeafIndex(bob.id)
-    if (bobLeaf == null) throw new Error('expected bob to be a member')
-    const removal = await removeMember({ group: aliceGroup, leafIndex: bobLeaf })
-
-    // Carol never held Bob's proposal. Had the eviction commit absorbed it, Carol could
-    // not resolve the by-reference proposal and processMessage would throw. It does not:
-    // the filter kept the griefer's proposal out of the commit.
-    await carolGroup.processMessage({ message: removal.commitMessage })
-
-    expect(removal.newGroup.findMemberLeafIndex(bob.id)).toBeUndefined()
-    expect(carolGroup.findMemberLeafIndex(bob.id)).toBeUndefined()
-    // Committer and receiver converge on the same epoch and membership.
-    expect(carolGroup.epoch).toBe(removal.newGroup.epoch)
-    expect(new Set(carolGroup.listMembers().map((member) => normalizeDID(member.id)))).toEqual(
-      new Set(removal.newGroup.listMembers().map((member) => normalizeDID(member.id))),
-    )
-  })
-
-  it("excludes an admin's pending proposal from an unrelated commit", async () => {
-    const { alice, bob, aliceGroup, carolGroup, tokens } = await threeMemberGroup()
-    const dave = randomIdentity()
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
-
-    // Dave's grant lands FIRST, in its own commit. The receive-side add rule binds an Add to
-    // the roster the commit produces, so an Add absorbed by an unrelated commit — which enacts
-    // no grant of its own — can only name a DID the roster already carries.
-    const grantDave = await signLedgerEntry({
-      identity: alice,
-      entry: {
-        type: 'kumiai.role',
-        groupID: aliceGroup.groupID,
-        subject: dave.id,
-        value: 'member',
-      },
-    })
-    tokens.set(ledgerEntryDigest(grantDave), grantDave)
-    const granted = await commitLedgerEntries({ group: aliceGroup, tokens: [grantDave] })
-    await carolGroup.processMessage({ message: granted.commitMessage })
-    const daveNorm = normalizeDID(dave.id)
-    expect(granted.newGroup.roster.roles.get(daveNorm)).toBe('member')
-    expect(carolGroup.roster.roles.get(daveNorm)).toBe('member')
-
-    // An admin's standalone add, held pending by the committer and by the receiver that must
-    // resolve the by-reference proposal the commit carries. Built from the post-grant handle:
-    // a proposal frames at its handle's epoch.
-    const aliceAdd = await createProposal({
-      context: granted.newGroup.context,
-      state: granted.newGroup.state,
-      proposal: addProposal(daveKP.publicPackage),
-    })
-    const [ref, pws] = onlyPending(aliceAdd.newState.unappliedProposals)
-    granted.newGroup.state.unappliedProposals[ref] =
-      pws as (typeof granted.newGroup.state.unappliedProposals)[string]
-    carolGroup.state.unappliedProposals[ref] =
-      pws as (typeof carolGroup.state.unappliedProposals)[string]
-
-    const bobLeaf = granted.newGroup.findMemberLeafIndex(bob.id)
-    if (bobLeaf == null) throw new Error('expected bob to be a member')
-    const removal = await removeMember({ group: granted.newGroup, leafIndex: bobLeaf })
-
-    await carolGroup.processMessage({ message: removal.commitMessage })
-
-    // The explicit Remove lands without admitting the pending Add.
-    expect(removal.newGroup.listMembers().some((m) => normalizeDID(m.id) === daveNorm)).toBe(false)
-    expect(carolGroup.listMembers().some((m) => normalizeDID(m.id) === daveNorm)).toBe(false)
-    expect(carolGroup.findMemberLeafIndex(bob.id)).toBeUndefined()
-    expect(carolGroup.epoch).toBe(removal.newGroup.epoch)
-  })
-
-  it("drops an admin's pending add of a DID the roster never granted", async () => {
-    const { bob, aliceGroup, carolGroup } = await threeMemberGroup()
-    const dave = randomIdentity()
-    const daveKP = await createKeyPackageBundle({ now: Date.now, identity: dave })
-
-    // No grant for Dave anywhere. Before the receive-side add rule this add rode the eviction
-    // commit and Dave joined a group whose roster named him nothing; now the committer's own
-    // filter drops it, so committer and receiver still converge — on a group without him.
-    const aliceAdd = await createProposal({
-      context: aliceGroup.context,
-      state: aliceGroup.state,
-      proposal: addProposal(daveKP.publicPackage),
-    })
-    const [ref, pws] = onlyPending(aliceAdd.newState.unappliedProposals)
-    aliceGroup.state.unappliedProposals[ref] =
-      pws as (typeof aliceGroup.state.unappliedProposals)[string]
-    carolGroup.state.unappliedProposals[ref] =
-      pws as (typeof carolGroup.state.unappliedProposals)[string]
-
-    const bobLeaf = aliceGroup.findMemberLeafIndex(bob.id)
-    if (bobLeaf == null) throw new Error('expected bob to be a member')
-    const removal = await removeMember({ group: aliceGroup, leafIndex: bobLeaf })
-
-    await carolGroup.processMessage({ message: removal.commitMessage })
-
-    const daveNorm = normalizeDID(dave.id)
-    expect(removal.newGroup.listMembers().some((m) => normalizeDID(m.id) === daveNorm)).toBe(false)
-    expect(carolGroup.listMembers().some((m) => normalizeDID(m.id) === daveNorm)).toBe(false)
-    expect(carolGroup.findMemberLeafIndex(bob.id)).toBeUndefined()
-    expect(carolGroup.epoch).toBe(removal.newGroup.epoch)
-  })
+  }
 })
 
 test('lifecycleGenesisPinsControllerAndCeilings', async () => {
@@ -4004,22 +3921,28 @@ test('lifecycle authentication uses anchored lifetimes after creation and restor
   for (const group of [created.group, restored]) {
     const service = group.context.authService
     await expect(
-      service.validateCredential(
-        { credentialType: 1, identity: atLeafLimit.identity },
-        identity.publicKey,
-      ),
+      acceptsCredential(service, {
+        credential: { credentialType: 1, identity: atLeafLimit.identity },
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(true)
     await expect(
-      service.validateCredential(
-        { credentialType: 1, identity: aboveLeafLimit.identity },
-        identity.publicKey,
-      ),
+      acceptsCredential(service, {
+        credential: { credentialType: 1, identity: aboveLeafLimit.identity },
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(false)
     await expect(
-      service.validateCredential(atTrustedLimit.credential(), identity.publicKey),
+      acceptsCredential(service, {
+        credential: atTrustedLimit.credential(),
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(true)
     await expect(
-      service.validateCredential(aboveTrustedLimit.credential(), identity.publicKey),
+      acceptsCredential(service, {
+        credential: aboveTrustedLimit.credential(),
+        signaturePublicKey: identity.publicKey,
+      }),
     ).resolves.toBe(false)
   }
 })

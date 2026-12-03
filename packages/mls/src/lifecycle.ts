@@ -442,6 +442,16 @@ export async function validateEntry(
   if (judging.mode === 'admit') await checkAdmissionExpiry(group, leaf, judging.registry, judging)
 }
 
+export function isUnchangedCredential(
+  previous: Pick<LeafNode, 'credential' | 'signaturePublicKey'>,
+  leaf: Pick<LeafNode, 'credential' | 'signaturePublicKey'>,
+): boolean {
+  return (
+    credentialEqual(previous, leaf) &&
+    equalBytes(previous.signaturePublicKey, leaf.signaturePublicKey)
+  )
+}
+
 /** The same credential and key a tree already holds at that leaf index. */
 export function isUnchangedLeaf(
   tree: ClientState['ratchetTree'],
@@ -449,11 +459,7 @@ export function isUnchangedLeaf(
   leaf: Pick<LeafNode, 'credential' | 'signaturePublicKey'>,
 ): boolean {
   const held = leafAt(tree, index)
-  return (
-    held != null &&
-    credentialEqual(held, leaf) &&
-    equalBytes(held.signaturePublicKey, leaf.signaturePublicKey)
-  )
+  return held != null && isUnchangedCredential(held, leaf)
 }
 
 /**

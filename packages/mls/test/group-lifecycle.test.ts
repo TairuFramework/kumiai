@@ -13,7 +13,7 @@ import {
   snapshotOf,
 } from '@kokuin/controller'
 import { createIdentity, type OwnIdentity } from '@kokuin/token'
-import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-mls'
+import { defaultProposalTypes, encode, mlsMessageEncoder, nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { mintTrustedGrant } from '../src/capability.js'
@@ -104,25 +104,10 @@ afterEach(() => {
 })
 
 describe('leaf renewal', () => {
-  test('renews after expiry without mutating the old tree or absorbing a pending Add', async () => {
+  test('renews after expiry without mutating the old tree', async () => {
     const setup = await pipelineGroup()
     const identity = setup.identity
-    const candidate = agent(61)
-    const bundle = await rawBundle(
-      setup.group,
-      candidate,
-      await timedBinding({ identity: candidate, iat: 100, exp: 200 }),
-    )
-    const pending = await createProposal({
-      context: setup.group.context,
-      state: setup.group.state,
-      proposal: {
-        proposalType: defaultProposalTypes.add,
-        add: { keyPackage: bundle.publicPackage },
-      },
-    })
-    const group = await deriveGroup(setup.group, pending.newState)
-    expect(Object.keys(group.state.unappliedProposals)).toHaveLength(1)
+    const group = setup.group
     const own = group.state.ratchetTree[0]
     const snapshot = structuredClone(group.state)
     vi.spyOn(Date, 'now').mockReturnValue(250_000)

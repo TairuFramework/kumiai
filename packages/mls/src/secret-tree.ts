@@ -1,11 +1,11 @@
-import type { GenerationSecret, MlsContext, SecretTree } from 'ts-mls'
+import type { GenerationSecret, KeyAndNonce, MlsContext, SecretTree } from 'ts-mls'
 
 import { expandWithLabel } from './sender-data.js'
 
 /** Combine two same-epoch ratchets, retaining a skipped key only if neither side spent it. */
 function mergeGenerationSecrets(a: GenerationSecret, b: GenerationSecret): GenerationSecret {
   const [ahead, behind] = a.generation >= b.generation ? [a, b] : [b, a]
-  const unusedGenerations: Record<number, Uint8Array> = {}
+  const unusedGenerations: Record<number, KeyAndNonce> = {}
   for (const [generationText, secret] of Object.entries(ahead.unusedGenerations)) {
     const generation = Number(generationText)
     if (generation >= behind.generation || Object.hasOwn(behind.unusedGenerations, generation)) {

@@ -3,8 +3,10 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { defaultCredentialTypes } from 'ts-mls'
 import { describe, expect, test } from 'vitest'
 
-import { createDIDAuthenticationService } from '../src/authentication.js'
+import { batchAuthService, createDIDAuthenticationService } from '../src/authentication.js'
+import { LeafBindingError } from '../src/errors.js'
 import { makeMLSCredential } from '../src/group.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 
 describe('createDIDAuthenticationService', () => {
   const authService = createDIDAuthenticationService()
@@ -211,4 +213,86 @@ describe('createDIDAuthenticationService — peer4', () => {
     const ok = await service.validateCredential(credential, identity.publicKey)
     expect(ok).toBe(false)
   })
+})
+
+describe('batch authentication', () => {
+  test('walks batches in order and stops on the first rejected credential', async () => {
+    const identity = await randomIdentity()
+    const item = {
+      credential: makeMLSCredential({ identity }),
+      signaturePublicKey: identity.publicKey,
+    }
+    const rejected = { ...item, signaturePublicKey: new Uint8Array([2]) }
+    const accepted = { ...item, signaturePublicKey: new Uint8Array([1]) }
+    const seen: Array<number> = []
+    const service = batchAuthService(async (candidate) => {
+      seen.push(candidate.signaturePublicKey[0] ?? 0)
+      return candidate !== rejected
+    })
+    expect(service.batchSize).toBe(32)
+    expect(await service.validateCredentialBatch([[accepted], [rejected, item]])).toEqual({
+      kind: 'error',
+      error: 'Could not validate credential',
+    })
+    expect(seen).toEqual([1, 2])
+  })
+
+  test('accepts empty batches and propagates validation errors unchanged', async () => {
+    const identity = await randomIdentity()
+    const item = {
+      credential: makeMLSCredential({ identity }),
+      signaturePublicKey: identity.publicKey,
+    }
+    const error = new LeafBindingError('identity-change')
+    const service = batchAuthService(async () => {
+      throw error
+    }, 1)
+    expect(service.batchSize).toBe(1)
+    expect(await service.validateCredentialBatch([[]])).toEqual({ kind: 'ok' })
+    await expect(service.validateCredentialBatch([[item]])).rejects.toBe(error)
+  })
+})
+
+test('DID batch authentication accepts valid credentials and exposes typed binding failures', async () => {
+  const identity = randomIdentity()
+  const other = randomIdentity()
+  const credential = makeMLSCredential({ identity })
+  const service = createDIDAuthenticationService()
+  expect(
+    await service.validateCredentialBatch([
+      [{ credential, signaturePublicKey: identity.publicKey }],
+    ]),
+  ).toEqual({ kind: 'ok' })
+  await expect(
+    service.validateCredentialBatch([[{ credential, signaturePublicKey: other.publicKey }]]),
+  ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'identity-change' })
+  expect(await service.validateCredential(credential, other.publicKey)).toBe(false)
+})
+
+test('DID batch authentication returns a rejection for unsupported credential types', async () => {
+  const identity = randomIdentity()
+  const service = createDIDAuthenticationService()
+  const credential = { credentialType: 99, data: new Uint8Array() }
+  expect(
+    await service.validateCredentialBatch([
+      [{ credential, signaturePublicKey: identity.publicKey }],
+    ]),
+  ).toEqual({ kind: 'error', error: 'Could not validate credential' })
+})
+
+test('credential fixture rejects binding failures and rethrows unexpected errors', async () => {
+  const identity = randomIdentity()
+  const item = {
+    credential: makeMLSCredential({ identity }),
+    signaturePublicKey: identity.publicKey,
+  }
+  const denied = batchAuthService(async () => {
+    throw new LeafBindingError('denied-id')
+  })
+  expect(await acceptsCredential(denied, item)).toBe(false)
+  const failure = new Error('authentication backend unavailable')
+  const unavailable = batchAuthService(async () => {
+    throw failure
+  })
+  await expect(acceptsCredential(unavailable, item)).rejects.toBe(failure)
 })

@@ -21,6 +21,7 @@ import { revokeWithProof } from '../src/group-lifecycle.js'
 import { buildLedgerHeadExtension, extendHead, readLedgerHead } from '../src/head.js'
 import { ledgerEntryDigest, signLedgerEntry } from '../src/ledger.js'
 import { controllerOf, DEVICE_ENTRY_TYPE } from '../src/registry.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { revokeChain } from './fixtures/controller-chain.js'
 import {
@@ -52,7 +53,12 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   const parent = await trustedGrant(issuer)
   const binding = await bindingFor(child, [inception], { identity: issuer, parent })
   const credential = makeMLSCredential({ identity: child, controller: binding })
-  expect(await group.context.authService.validateCredential(credential, child.publicKey)).toBe(true)
+  expect(
+    await acceptsCredential(group.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
+  ).toBe(true)
   const seen: Array<unknown> = []
   group.events.on('deviceRevoked', (batch) => {
     seen.push(batch)
@@ -69,7 +75,12 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   ]
   const discarded = await revokeWithProof({ group, deny: [issuer.id], log: asControllerLog(log) })
   if (discarded.status !== 'built') throw new Error('Missing revoke candidate')
-  expect(await group.context.authService.validateCredential(credential, child.publicKey)).toBe(true)
+  expect(
+    await acceptsCredential(group.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
+  ).toBe(true)
   expect(seen).toHaveLength(0)
   expect(discarded.result.newGroup.context).not.toBe(group.context)
   expect(discarded.result.newGroup.context.cipherSuite).toBe(group.context.cipherSuite)
@@ -78,10 +89,10 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
     deviceDenyHolderFor(group.context),
   )
   expect(
-    await discarded.result.newGroup.context.authService.validateCredential(
+    await acceptsCredential(discarded.result.newGroup.context.authService, {
       credential,
-      child.publicKey,
-    ),
+      signaturePublicKey: child.publicKey,
+    }),
   ).toBe(false)
   const winner = await revokeWithProof({
     group: fixture.joined,
@@ -91,9 +102,12 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   if (winner.status !== 'built') throw new Error('Missing winning revoke')
   publishTokens(tokens, winner.result.newGroup)
   await group.processMessage({ message: winner.result.commitMessage, persist: async () => {} })
-  expect(await group.context.authService.validateCredential(credential, child.publicKey)).toBe(
-    false,
-  )
+  expect(
+    await acceptsCredential(group.context.authService, {
+      credential,
+      signaturePublicKey: child.publicKey,
+    }),
+  ).toBe(false)
   expect(seen).toHaveLength(1)
 })
 
@@ -110,15 +124,24 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
     const holder = deviceDenyHolderFor(candidate.context)
     if (holder == null) throw new Error('Missing candidate auth holder')
     expect(
-      await candidate.context.authService.validateCredential(credential, child.publicKey),
+      await acceptsCredential(candidate.context.authService, {
+        credential,
+        signaturePublicKey: child.publicKey,
+      }),
     ).toBe(true)
     holder[limit] = 1
     expect(
-      await candidate.context.authService.validateCredential(credential, child.publicKey),
+      await acceptsCredential(candidate.context.authService, {
+        credential,
+        signaturePublicKey: child.publicKey,
+      }),
     ).toBe(false)
-    expect(await group.context.authService.validateCredential(credential, child.publicKey)).toBe(
-      true,
-    )
+    expect(
+      await acceptsCredential(group.context.authService, {
+        credential,
+        signaturePublicKey: child.publicKey,
+      }),
+    ).toBe(true)
   },
 )
 
@@ -266,10 +289,18 @@ describe('deny seam', () => {
       identity: new TextEncoder().encode(JSON.stringify(floatingIdentity)),
     }
 
-    expect(await authService.validateCredential(boundCredential, targetLeaf.deviceKey)).toBe(false)
-    expect(await authService.validateCredential(floatingCredential, targetLeaf.deviceKey)).toBe(
-      false,
-    )
+    expect(
+      await acceptsCredential(authService, {
+        credential: boundCredential,
+        signaturePublicKey: targetLeaf.deviceKey,
+      }),
+    ).toBe(false)
+    expect(
+      await acceptsCredential(authService, {
+        credential: floatingCredential,
+        signaturePublicKey: targetLeaf.deviceKey,
+      }),
+    ).toBe(false)
   })
 })
 

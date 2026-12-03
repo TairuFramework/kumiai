@@ -17,6 +17,7 @@ import {
   sealLedger,
   sealRecoveryVerdict,
   verifyRecoveryRequest,
+  type YieldOptions,
 } from '@kumiai/mls'
 import type {
   AppliedRecovery,
@@ -91,7 +92,7 @@ export function createLedgerEntrySlot(): LedgerEntrySlot {
   }
 }
 
-export type GroupMLSParams = {
+export type GroupMLSParams = YieldOptions & {
   runtime?: Runtime
   access: HandleAccess
   /** This member's signing identity: recovery requests and attestations are signed with it. */
@@ -298,7 +299,9 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
     },
 
     async readCommitHeader(commit: Uint8Array): Promise<CommitHeader | null> {
-      const header = await access.read((group) => group.readCommitHeader(commit))
+      const header = await access.read((group) =>
+        group.readCommitHeader(commit, { yield: params.yield }),
+      )
       if (header == null) return null
       return {
         epoch: Number(header.epoch),
@@ -310,7 +313,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
     async processCommit({ commit, context }): Promise<ProcessCommitResult> {
       const frameEpoch = readMessageEpoch(commit)
       const eligible = await access.read(async (group) => {
-        const header = await group.readCommitHeader(commit)
+        const header = await group.readCommitHeader(commit, { yield: params.yield })
         return {
           eligible: header != null && frameEpoch === group.epoch,
           epoch: Number(group.epoch),
@@ -335,6 +338,7 @@ export function createGroupMLS(params: GroupMLSParams): GroupMLS {
           }
           const result = await applyCommit({
             ...context,
+            yield: params.yield,
             handle: group,
             commit,
             resolveLedgerEntries: async (requested) =>

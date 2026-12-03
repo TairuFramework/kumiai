@@ -40,7 +40,7 @@ import {
 } from 'ts-mls'
 
 import { type GroupAnchor, readGroupAnchor } from './anchor.js'
-import { verifyLeafCredential } from './authentication.js'
+import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { type ClientState, encodeClientState } from './codec.js'
 import {
   didFromCredential,
@@ -52,12 +52,14 @@ import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
+  DecryptSenderMismatchError,
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
   LeafBindingError,
   LeafLapsedError,
   RevokeProofError,
+  StandaloneProposalRefusedError,
 } from './errors.js'
 import type { FoldInput } from './fold.js'
 import {
@@ -65,6 +67,7 @@ import {
   createMlsContext,
   deviceDenyHolderFor,
   kumiaiClientConfig,
+  withJudging,
 } from './group-context.js'
 import { readMessageEpoch } from './group-info.js'
 import {
@@ -85,13 +88,14 @@ import {
   type CommitRejectionReason,
   type IncomingMessage,
   isLapsed,
-  isUnchangedLeaf,
+  isUnchangedCredential,
   type LifecycleGate,
   leafAt,
   prepareLifecycleGate,
   rejectionReason,
 } from './lifecycle.js'
 import type { ProofRef } from './member-root.js'
+import { assertNoPendingLeafProposals } from './pending-proposals.js'
 import {
   type CommitPolicyContext,
   defaultCommitPolicy,
@@ -251,8 +255,10 @@ function zeroFreshSecrets(
   for (const leaf of Object.values(prior.leafNodes)) {
     held.add(leaf.application.secret)
     held.add(leaf.handshake.secret)
-    for (const secret of Object.values(leaf.application.unusedGenerations)) held.add(secret)
-    for (const secret of Object.values(leaf.handshake.unusedGenerations)) held.add(secret)
+    for (const secret of Object.values(leaf.application.unusedGenerations))
+      held.add(secret.key).add(secret.nonce)
+    for (const secret of Object.values(leaf.handshake.unusedGenerations))
+      held.add(secret.key).add(secret.nonce)
   }
   const fresh = [...Object.values(next.intermediateNodes), ...consumed]
   for (const leaf of Object.values(next.leafNodes)) {
@@ -314,8 +320,6 @@ type RejectedCommit = { proposals: Array<ProposalWithSender>; senderLeafIndex?: 
 /** What the commit pipeline learned about a rejection, for the error it throws. */
 type CommitCapture = {
   rejected?: RejectedCommit
-  /** The member leaf that framed the commit, known once its proposals were judged. */
-  committerLeafIndex?: number
   proofError?: RevokeProofError
   bindingError?: LeafBindingError
   reason?: CommitRejectionReason
@@ -333,11 +337,11 @@ type CommitPipeline = {
 /**
  * Wrap a consumer commit policy to capture a rejected commit's proposals for
  * CommitRejectedError. ts-mls does not surface them on its result, so record them
- * before either the proposal or path gate can reject. Undefined when no policy.
+ * when the commit callback runs. Authentication failures may precede it.
  */
 function wrapCommitPolicy(
   callback: IncomingMessageCallback | undefined,
-  capture: { rejected?: RejectedCommit; committerLeafIndex?: number },
+  capture: { rejected?: RejectedCommit },
 ): IncomingMessageCallback | undefined {
   if (callback == null) return undefined
   return (incoming) => {
@@ -346,7 +350,6 @@ function wrapCommitPolicy(
       const senderLeafIndex =
         incoming.senderLeafIndex == null ? undefined : Number(incoming.senderLeafIndex)
       capture.rejected = { proposals: incoming.proposals, senderLeafIndex }
-      capture.committerLeafIndex = senderLeafIndex
     }
     return action
   }
@@ -684,6 +687,7 @@ export class GroupHandle {
    * installing a permissive roster.
    */
   static async create(params: GroupHandleParams): Promise<GroupHandle> {
+    assertNoPendingLeafProposals(params.state.unappliedProposals)
     const anchor = readGroupAnchor(params)
     if (anchor == null) {
       throw new Error('group has no anchor extension; cannot seed a control roster')
@@ -794,7 +798,8 @@ export class GroupHandle {
             ...this.#context,
             // External authentication is caller-owned behaviour, like the cipher suite and callbacks.
             authService: {
-              validateCredential: this.#context.authService.validateCredential.bind(
+              batchSize: this.#context.authService.batchSize,
+              validateCredentialBatch: this.#context.authService.validateCredentialBatch.bind(
                 this.#context.authService,
               ),
             },
@@ -1598,8 +1603,7 @@ export class GroupHandle {
       }
       // Every accepted MLS handshake commit moves the epoch. Epoch start is therefore a
       // conservative baseline, even when a receiver refused or missed earlier frames.
-      // rc.13: MlsContext.clientConfig.keyRetentionConfig.maximumForwardRatchetSteps
-      // defaults to defaultKeyRetentionConfig.maximumForwardRatchetSteps (200).
+      // Cap reservations at the upstream default forward window (200).
       const window =
         this.#context.clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
         defaultKeyRetentionConfig.maximumForwardRatchetSteps
@@ -1693,8 +1697,7 @@ export class GroupHandle {
    * `senderDID` is absent only when the authenticated leaf holds no parsable credential —
    * absent means "I cannot name the author", never "there is no author".
    *
-   * ts-mls's own `processMessage` returns an application message's plaintext WITHOUT any
-   * sender, which is why this exists rather than delegating.
+   * Cross-check the independently opened sender-data against ts-mls's authenticated sender.
    *
    * `opts.expectedAAD`, when given, is compared against the frame's CLEARTEXT
    * `authenticatedData` BEFORE `mlsProcessMessage` runs — a mismatch throws having consumed
@@ -1736,11 +1739,12 @@ export class GroupHandle {
         state: this.#state,
         message: decoded as MlsFramedMessage,
       })
-      this.#state = result.newState
-      zeroAll(result.consumed)
       if (result.kind !== 'applicationMessage') {
         throw new Error('decrypt: frame was not an application message')
       }
+      if (result.senderLeafIndex !== leafIndex) throw new DecryptSenderMismatchError()
+      this.#state = result.newState
+      zeroAll(result.consumed)
       const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
       const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
       return { payload: result.message, aad: result.aad, ...(senderDID != null && { senderDID }) }
@@ -1787,6 +1791,7 @@ export class GroupHandle {
       if (result.kind !== 'applicationMessage') {
         throw new Error('decryptStaged: frame was not an application message')
       }
+      if (result.senderLeafIndex !== leafIndex) throw new DecryptSenderMismatchError()
       const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
       const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
       if (senderDID == null) throw new Error('decryptStaged: unnamed sender')
@@ -2092,14 +2097,27 @@ export class GroupHandle {
    * bad signature, on an epoch that is not this one, and on a malformed frame, and none of those
    * is an authenticated committer.
    */
-  async #externalCommitAuthenticates(decoded: unknown): Promise<boolean> {
+  async #externalCommitAuthenticates(decoded: unknown, opts: YieldOptions): Promise<boolean> {
     try {
-      const result = await mlsProcessMessage({
-        context: this.#context,
-        state: this.#state,
-        message: decoded as MlsFramedMessage,
-        callback: (): IncomingMessageAction => 'reject',
-      })
+      const run = (context: MlsContext) =>
+        mlsProcessMessage({
+          context,
+          state: this.#state,
+          message: decoded as MlsFramedMessage,
+          callback: (): IncomingMessageAction => 'reject',
+        })
+      const holder = deviceDenyHolderFor(this.#context)
+      const result =
+        holder == null
+          ? await run(this.#context)
+          : await withJudging(
+              this.#context,
+              {
+                ...(holder.judging?.() ?? { stage: 'full', mode: 'admit' }),
+                yield: opts.yield,
+              },
+              run,
+            )
       // Zeroed rather than assumed empty: the refusal path hands back nothing to retire today,
       // and this must not become a way to leak retired key material if that ever changes.
       zeroAll(result.consumed)
@@ -2192,6 +2210,7 @@ export class GroupHandle {
    */
   async readCommitHeader(
     commit: Uint8Array,
+    opts: YieldOptions = {},
   ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
     return mutexFor(this).run(async () => {
       let decoded: unknown
@@ -2227,7 +2246,8 @@ export class GroupHandle {
         // signature is bound to, which is the epoch this handle stands at. A commit framed
         // anywhere else comes back with no committer — indistinguishable, from here, from a
         // forgery, and treated as one.
-        const authentic = external.did != null && (await this.#externalCommitAuthenticates(decoded))
+        const authentic =
+          external.did != null && (await this.#externalCommitAuthenticates(decoded, opts))
         return {
           epoch,
           external: true,
@@ -2280,6 +2300,13 @@ export class GroupHandle {
     return mutexFor(this).run(async () => {
       const privateProposal = readPrivateFrame(decoded, contentTypes.proposal)
       const frame = decoded as MlsFramedMessage
+      if (
+        readPrivateFrame(decoded, contentTypes.commit) != null ||
+        (frame.wireformat === wireformats.mls_public_message &&
+          frame.publicMessage.content.contentType === contentTypes.commit)
+      ) {
+        assertNoPendingLeafProposals(this.#state.unappliedProposals)
+      }
       const proposalEpoch =
         privateProposal?.epoch ??
         (frame.wireformat === wireformats.mls_public_message &&
@@ -2318,70 +2345,60 @@ export class GroupHandle {
           await mlsProcessMessage({
             context: {
               ...this.#context,
-              authService: {
-                validateCredential: async (credential, key) => {
-                  try {
-                    // Referenced Updates authenticate before the commit callback runs.
-                    const proposed = (
-                      capture.rejected?.proposals ?? Object.values(this.#state.unappliedProposals)
-                    ).find(({ proposal }) => {
-                      if (!isDefaultProposal(proposal)) return false
-                      if (proposal.proposalType === defaultProposalTypes.add)
-                        return proposal.add.keyPackage.leafNode.credential === credential
-                      return (
-                        proposal.proposalType === defaultProposalTypes.update &&
-                        proposal.update.leafNode.credential === credential
-                      )
-                    })
-                    const index =
-                      proposed == null
-                        ? capture.committerLeafIndex
-                        : proposed.proposal.proposalType === defaultProposalTypes.update
-                          ? proposed.senderLeafIndex
-                          : undefined
-                    const retained =
-                      index != null &&
-                      isUnchangedLeaf(this.#state.ratchetTree, index, {
-                        credential,
-                        signaturePublicKey: key,
-                      })
-                    await verifyLeafCredential(credential, key, {
-                      crypto: this.#crypto,
-                      yield: opts?.yield,
-                      deviceDenySet: () => denySetOf(candidateRegistry),
-                      judging: () => ({
-                        registry: this.#anchor.controller == null ? undefined : candidateRegistry,
-                        stage: 'full',
-                        mode: retained ? 'retain' : 'admit',
-                      }),
-                      // MLS re-validates the committer's path leaf after its proposals are judged:
-                      // an evidenced child keeps a denied issuer only with the credential it
-                      // already holds at that leaf.
-                      mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
-                      leafLifetime: () =>
-                        this.#anchor.controller == null
-                          ? undefined
-                          : (this.#anchor.leafLifetime ?? 86_400),
-                      trustedGrantLifetime: () =>
-                        this.#anchor.controller == null
-                          ? undefined
-                          : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
-                    })
-                    return true
-                  } catch (error) {
-                    capture.reason = rejectionReason(error)
-                    if (error instanceof LeafBindingError) capture.bindingError = error
-                    return false
+              authService: batchAuthService(async (item) => {
+                const { credential, signaturePublicKey: key } = item
+                try {
+                  const retained =
+                    item.oldCredential != null && isUnchangedCredential(item.oldCredential, item)
+                  await verifyLeafCredential(credential, key, {
+                    crypto: this.#crypto,
+                    yield: opts?.yield,
+                    deviceDenySet: () => denySetOf(candidateRegistry),
+                    judging: () => ({
+                      registry: this.#anchor.controller == null ? undefined : candidateRegistry,
+                      stage: 'full',
+                      mode: retained ? 'retain' : 'admit',
+                    }),
+                    // Path leaves authenticate before the commit callback supplies proposals.
+                    mayKeepDeniedIssuer: () => this.#anchor.controller != null && retained,
+                    leafLifetime: () =>
+                      this.#anchor.controller == null
+                        ? undefined
+                        : (this.#anchor.leafLifetime ?? 86_400),
+                    trustedGrantLifetime: () =>
+                      this.#anchor.controller == null
+                        ? undefined
+                        : (this.#anchor.trustedGrantLifetime ?? 2_592_000),
+                  })
+                  return true
+                } catch (error) {
+                  capture.reason = rejectionReason(error)
+                  if (error instanceof LeafBindingError) {
+                    capture.bindingError = error
+                    throw error
                   }
-                },
-              },
+                  return false
+                }
+              }),
             },
             state,
             message: decoded as MlsFramedMessage,
-            ...(action != null && { callback: action }),
+            callback: (incoming) => {
+              if (incoming.kind === 'proposal') {
+                const { proposal } = incoming.proposal
+                if (
+                  isDefaultProposal(proposal) &&
+                  (proposal.proposalType === defaultProposalTypes.add ||
+                    proposal.proposalType === defaultProposalTypes.update)
+                ) {
+                  throw new StandaloneProposalRefusedError()
+                }
+              }
+              return action?.(incoming) ?? 'accept'
+            },
           })
-        // Rejecting leaves the state as it was and consumes nothing; application messages ratchet
-        // and never reach the callback.
+        // A rejected private frame advances the upstream ratchet; discard that returned state.
+        // Application messages ratchet without reaching the callback.
         if (application == null && callback != null) {
           let incoming: IncomingMessage | undefined
           await run((seen) => {
@@ -2392,7 +2409,7 @@ export class GroupHandle {
         }
         result = await run(callback)
       } catch (error) {
-        if (application != null) throw error
+        if (application != null || error instanceof StandaloneProposalRefusedError) throw error
         const rejection = new CommitRejectedError({
           proposals: capture.rejected?.proposals ?? [],
           senderLeafIndex: capture.rejected?.senderLeafIndex,

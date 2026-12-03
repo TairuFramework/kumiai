@@ -87,7 +87,7 @@ export async function applyCommit(params: ApplyCommitParams): Promise<ApplyCommi
       .map((entry) => entry.verified)
       .filter((verified) => !verified.entry.type.startsWith(CONTROL_TYPE_PREFIX))
 
-  const header = await handle.readCommitHeader(commit)
+  const header = await handle.readCommitHeader(commit, { yield: params.yield })
   if (header == null || readMessageEpoch(commit) !== before) return refused()
   const committerDID = header.committerDID
   if (committerDID != null && normalizeDID(committerDID) === normalizeDID(ownDID)) {

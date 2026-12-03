@@ -40,6 +40,7 @@ import {
 import { openRecoveryVerdict, sealRecoveryVerdict } from '../src/recovery-verdict.js'
 import { DEVICE_ENTRY_TYPE, registrySeed } from '../src/registry.js'
 import { ROLE_ENTRY_TYPE } from '../src/roster.js'
+import { acceptsCredential } from './fixtures/authentication.js'
 import { rotateChain } from './fixtures/controller-chain.js'
 import {
   agent,
@@ -301,9 +302,8 @@ describe('leaf authentication', () => {
 
   test('the authentication services of a context and of deps use the provider', async () => {
     const credential = makeMLSCredential({ identity: leaf, controller: await bindingFor(leaf) })
-    const validate = async (service: {
-      validateCredential: AuthenticationService['validateCredential']
-    }) => await service.validateCredential(credential, leaf.publicKey)
+    const validate = async (service: AuthenticationService) =>
+      await acceptsCredential(service, { credential, signaturePublicKey: leaf.publicKey })
     expect(await validate(createDIDAuthenticationService())).toBe(true)
     expect(await validate(createDIDAuthenticationService({ crypto: refusing() }))).toBe(false)
 

@@ -15,7 +15,7 @@ catalog:
   '@noble/ciphers': ^2.4.0
   '@noble/curves': ^2.4.0
   '@noble/hashes': ^2.4.0
-  'ts-mls': 2.0.0-rc.13
+  'ts-mls': 2.0.0
   'yaml': ^2.9.1
   'vitest': ^5.1.2
   '@enkaku/client': ^0.23.8

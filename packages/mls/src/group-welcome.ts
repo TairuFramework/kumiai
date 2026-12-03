@@ -12,20 +12,18 @@ import {
   isDefaultCredential,
   isDefaultProposal,
   type LeafIndex,
-  type MlsPublicMessage,
   joinGroup as mlsJoinGroup,
   joinGroupExternal as mlsJoinGroupExternal,
   mlsMessageDecoder,
   mlsMessageEncoder,
   nodeTypes,
   proposalOrRefTypes,
-  protocolVersions,
   type Welcome,
   wireformats,
 } from 'ts-mls'
 
 import { decodeGroupAnchor, GROUP_ANCHOR_EXTENSION_TYPE } from './anchor.js'
-import { verifyLeafCredential } from './authentication.js'
+import { batchAuthService, verifyLeafCredential } from './authentication.js'
 import { sanitizeRatchetTree } from './codec.js'
 import {
   type ControllerBinding,
@@ -34,7 +32,11 @@ import {
 } from './credential.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from './group-context.js'
-import { assertBindingAuthorTime, makeMLSCredential } from './group-credential.js'
+import {
+  assertBindingAuthorTime,
+  defaultKeyPackageLifetime,
+  makeMLSCredential,
+} from './group-credential.js'
 import { buildCommitPolicyContext, GroupHandle } from './group-handle.js'
 import { assertHeadMatches, computeHead, readLedgerHead } from './head.js'
 import { ledgerEntryDigest, verifyLedgerEntry } from './ledger.js'
@@ -85,16 +87,15 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
   const state = await mlsJoinGroup({
     context: {
       ...context,
-      authService: {
-        async validateCredential(credential: Credential, signaturePublicKey: Uint8Array) {
-          await verifyLeafCredential(credential, signaturePublicKey, {
-            crypto: options?.crypto,
-            yield: params.yield,
-            judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-          })
-          return true
-        },
-      },
+      authService: batchAuthService(async (item) => {
+        const { credential, signaturePublicKey } = item
+        await verifyLeafCredential(credential, signaturePublicKey, {
+          crypto: options?.crypto,
+          yield: params.yield,
+          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+        })
+        return true
+      }),
     },
     welcome: resolvedWelcome as JoinGroupParams['welcome'],
     keyPackage: keyPackageBundle.publicPackage as JoinGroupParams['keyPackage'],
@@ -317,48 +318,48 @@ export async function joinGroupExternal(
   const originalCredentials: Array<{ credential: Credential; signaturePublicKey: Uint8Array }> = []
   const joinContext = {
     ...context,
-    authService: {
-      async validateCredential(leafCredential: Credential, signaturePublicKey: Uint8Array) {
-        if (
-          !isDefaultCredential(leafCredential) ||
-          leafCredential.credentialType !== defaultCredentialTypes.basic
-        )
-          return false
-        const parsed = parseMLSCredentialIdentity(leafCredential.identity)
-        if (anchor.controller != null && parsed.controller == null)
-          throw new LeafBindingError('floating-refused')
-        if (
-          anchor.controller != null &&
-          parsed.controller != null &&
-          normalizeDID(parsed.controller.id) !== normalizeDID(anchor.controller)
-        )
-          throw new LeafBindingError('controller-mismatch')
-        await verifyLeafCredential(leafCredential, signaturePublicKey, {
-          crypto: options?.crypto,
-          yield: params.yield,
-          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-          leafLifetime: () =>
-            anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-          trustedGrantLifetime: () =>
-            anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
-        })
-        originalCredentials.push({ credential: leafCredential, signaturePublicKey })
-        return true
-      },
-    },
+    authService: batchAuthService(async (item) => {
+      const { credential: leafCredential, signaturePublicKey } = item
+      if (
+        !isDefaultCredential(leafCredential) ||
+        leafCredential.credentialType !== defaultCredentialTypes.basic
+      )
+        return false
+      const parsed = parseMLSCredentialIdentity(leafCredential.identity)
+      if (anchor.controller != null && parsed.controller == null)
+        throw new LeafBindingError('floating-refused')
+      if (
+        anchor.controller != null &&
+        parsed.controller != null &&
+        normalizeDID(parsed.controller.id) !== normalizeDID(anchor.controller)
+      )
+        throw new LeafBindingError('controller-mismatch')
+      await verifyLeafCredential(leafCredential, signaturePublicKey, {
+        crypto: options?.crypto,
+        yield: params.yield,
+        judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+        leafLifetime: () =>
+          anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
+        trustedGrantLifetime: () =>
+          anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+      })
+      originalCredentials.push({ credential: leafCredential, signaturePublicKey })
+      return true
+    }),
   }
 
   // The rejoining leaf must advertise every GroupContext extension the group uses, or
   // ts-mls rejects the external join. Derive them from the GroupInfo being resynced
   // against, honoring an explicit capabilities override.
   const keyPackage = await generateKeyPackageWithKey({
+    lifetime: defaultKeyPackageLifetime(),
     credential: makeMLSCredential({ identity, controller }),
     signatureKeyPair: { signKey: identity.privateKey, publicKey: identity.publicKey },
     cipherSuite: context.cipherSuite,
     capabilities: buildLeafCapabilities(groupInfo.groupContext.extensions, options?.capabilities),
   })
 
-  const { publicMessage, newState } = await mlsJoinGroupExternal({
+  const { commit, newState } = await mlsJoinGroupExternal({
     context: joinContext,
     groupInfo,
     keyPackage: keyPackage.publicPackage,
@@ -367,12 +368,7 @@ export async function joinGroupExternal(
     ...(authenticatedData != null && { authenticatedData }),
   })
 
-  const framedCommit: MlsPublicMessage = {
-    version: protocolVersions.mls10,
-    wireformat: wireformats.mls_public_message,
-    publicMessage,
-  }
-  const commitMessage = encode(mlsMessageEncoder, framedCommit)
+  const commitMessage = encode(mlsMessageEncoder, commit)
 
   const group = await GroupHandle.create({
     crypto: options?.crypto,
@@ -396,9 +392,9 @@ export async function joinGroupExternal(
   if (own?.nodeType !== nodeTypes.leaf || previous == null)
     throw new LeafBindingError('identity-change')
   // Only the replaced leaf's credential and key affect the lifecycle predicates.
-  if (publicMessage.content.contentType !== contentTypes.commit)
+  if (commit.publicMessage.content.contentType !== contentTypes.commit)
     throw new Error('Expected external commit')
-  const proposals = publicMessage.content.commit.proposals.map((proposal) => {
+  const proposals = commit.publicMessage.content.commit.proposals.map((proposal) => {
     if (proposal.proposalOrRefType !== proposalOrRefTypes.proposal)
       throw new Error('Expected inline proposal')
     return { proposal: proposal.proposal, senderLeafIndex: ownIndex as LeafIndex }
