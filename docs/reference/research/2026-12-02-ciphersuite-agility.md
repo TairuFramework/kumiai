@@ -1,6 +1,6 @@
 # Ciphersuite agility in kumiai: multi-suite support and group suite upgrade
 
-> Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts and result tables are kept in `ciphersuite-bench/`.
+> Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts were throwaway and are not kept. Full result tables are in `2026-12-02-ciphersuite-performance-tables.md`.
 
 
 Research date 2026-12-02. Read-only on every repo. Paths are relative to `../kumiai`

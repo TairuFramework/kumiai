@@ -1,6 +1,6 @@
 # Should kumiai swap ts-mls for a Rust MLS engine (mls-rs or openmls)?
 
-> Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts and result tables are kept in `ciphersuite-bench/`.
+> Research snapshot, 2026-12-02. `/private/tmp/...` paths name throwaway working copies (library clones, benchmark install) that no longer exist. The benchmark scripts were throwaway and are not kept. Full result tables are in `2026-12-02-ciphersuite-performance-tables.md`.
 
 
 Date: 2026-12-02. Read-only evaluation.

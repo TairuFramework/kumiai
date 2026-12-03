@@ -2,7 +2,7 @@
 
 Reference for future work. Full reports live in `docs/reference/research/` (2026-12-02):
 `rust-mls-engines.md`, `ciphersuite-agility.md`, `ciphersuite-performance.md`, `ts-mls-docs-review.md`,
-plus the benchmark scripts and tables in `ciphersuite-bench/`.
+plus the full benchmark tables in `ciphersuite-performance-tables.md`.
 
 ## Direction (user, 2026-12-02)
 
