@@ -372,11 +372,17 @@ The review lists every affected test site (answer 2); the plan turns that list i
 
 ## Slices
 
-1. **Engine module, accessors and reservation fix (before B4c).** §1, §2, the lint rule, the monotonic
-   reservation merge on the v3 codec, the merge preconditions. No existing public signature changes, so
-   it is additive for Kubun. B4c ports the registry and commit adoption onto §2.
-2. **Public API, envelope and Welcome-only tree.** §3, §4 (v4), §5, §7, the `.d.ts` check. Breaking. Kubun
-   adopts it in one coordinated upgrade through the Yosura session.
+1. **Accessors and reservation fix (before B4c).** §2, written in a new `packages/mls/src/engine/`
+   folder, plus the monotonic reservation merge on the v3 codec and the merge preconditions. No existing
+   public signature changes, so it is additive for Kubun. B4c ports the registry and commit adoption
+   onto §2.
+2. **Engine module, public API, envelope and Welcome-only tree.** §1 (moving every other ts-mls call into
+   the engine module, clone by codec round trip, the lint rule), §3, §4 (v4), §5, §7, the `.d.ts` check.
+   Breaking. Kubun adopts it in one coordinated upgrade through the Yosura session.
+
+The user moved §1 from Slice 1 to Slice 2 on 3 December 2026. In Slice 1 the lint rule would need an
+exemption list of about 15 files whose public signatures still name ts-mls types, and Slice 2 would
+rewrite the same files again. In Slice 2 each file changes once and the rule lands with no exemptions.
 3. **Standards doc** (§6). Lands with either slice.
 
 ## Left to the builder
@@ -392,3 +398,4 @@ The review lists every affected test site (answer 2); the plan turns that list i
 - Band: Slice 2 ships in 0.14 if 0.14 is still unpublished when it merges, otherwise 0.15. The plan
   checks publication status at merge.
 - Tooling: the lint rule (§1) and the `.d.ts` check (§3) still need approval when the plan reaches them.
+- Slice split (3 December 2026): §1 moves to Slice 2 (see Slices).
