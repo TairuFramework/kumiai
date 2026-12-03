@@ -217,11 +217,11 @@ catalogs:
       specifier: ^0.3.2
       version: 0.3.2
     '@kokuin/capability':
-      specifier: ^0.7.2
-      version: 0.7.2
+      specifier: ^0.7.3
+      version: 0.7.3
     '@kokuin/controller':
-      specifier: ^0.7.2
-      version: 0.7.2
+      specifier: ^0.7.3
+      version: 0.7.3
     '@kokuin/crypto':
       specifier: ^0.7.1
       version: 0.7.1
@@ -229,11 +229,11 @@ catalogs:
       specifier: ^0.7.4
       version: 0.7.4
     '@kokuin/expo':
-      specifier: ^0.7.0
-      version: 0.7.0
-    '@kokuin/token':
       specifier: ^0.7.1
       version: 0.7.1
+    '@kokuin/token':
+      specifier: ^0.8.0
+      version: 0.8.0
     '@noble/ciphers':
       specifier: ^2.4.0
       version: 2.4.0
@@ -362,7 +362,7 @@ importers:
         version: 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
@@ -482,10 +482,10 @@ importers:
         version: 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
-        version: 0.7.2(@logtape/logtape@2.4.2)
+        version: 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
 
   packages/hub-protocol:
     dependencies:
@@ -522,10 +522,10 @@ importers:
         version: 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/capability':
         specifier: 'catalog:'
-        version: 0.7.2(@logtape/logtape@2.4.2)
+        version: 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-protocol':
         specifier: workspace:^
         version: link:../hub-protocol
@@ -593,7 +593,7 @@ importers:
         version: 0.3.0
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
@@ -639,7 +639,7 @@ importers:
         version: 0.23.5(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-conformance':
         specifier: workspace:^
         version: link:../hub-conformance
@@ -673,16 +673,16 @@ importers:
     dependencies:
       '@kokuin/capability':
         specifier: 'catalog:'
-        version: 0.7.2(@logtape/logtape@2.4.2)
+        version: 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.7.2(@logtape/logtape@2.4.2)
+        version: 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto':
         specifier: 'catalog:'
         version: 0.7.1
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@noble/ciphers':
         specifier: 'catalog:'
         version: 2.4.0
@@ -728,7 +728,7 @@ importers:
         version: 0.23.4(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-client':
         specifier: workspace:^
         version: link:../hub-client
@@ -759,7 +759,7 @@ importers:
     dependencies:
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/hub-tunnel':
         specifier: workspace:^
         version: link:../hub-tunnel
@@ -820,7 +820,7 @@ importers:
         version: 0.23.3(@logtape/logtape@2.4.2)
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/broadcast':
         specifier: workspace:^
         version: link:../broadcast
@@ -875,10 +875,10 @@ importers:
     dependencies:
       '@kokuin/expo':
         specifier: 'catalog:'
-        version: 0.7.0(@logtape/logtape@2.4.2)(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
+        version: 0.7.1(@logtape/logtape@2.4.2)(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/mls':
         specifier: workspace:^
         version: link:../../packages/mls
@@ -933,13 +933,13 @@ importers:
         version: 0.3.0
       '@kokuin/controller':
         specifier: 'catalog:'
-        version: 0.7.2(@logtape/logtape@2.4.2)
+        version: 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto-napi':
         specifier: 'catalog:'
         version: 0.7.4
       '@kokuin/token':
         specifier: 'catalog:'
-        version: 0.7.1(@logtape/logtape@2.4.2)
+        version: 0.8.0(@logtape/logtape@2.4.2)
       '@kumiai/broadcast':
         specifier: workspace:^
         version: link:../../packages/broadcast
@@ -1900,11 +1900,11 @@ packages:
     resolution: {integrity: sha512-x3XFt6wv89oM0NNO0t5xE0xcFRCNXig7RbaQY/tH8huxjdV8eHseom5g7iKBuClXEpy3iWIVq+PgMPg+SSmvpQ==}
     hasBin: true
 
-  '@kokuin/capability@0.7.2':
-    resolution: {integrity: sha512-foV5EaiUr6RyiojrLvf5r9E8tm4oUS2QDiDV8t6u58GL/H/0sPtNQMlF4/1vJnNUbmqltATU3QHqGtc0eOoT1w==}
+  '@kokuin/capability@0.7.3':
+    resolution: {integrity: sha512-6tbrZmltuOakfC8XXSNyAui9XgRkYoODGqmwqSSl1cEXCQxT++1Sj5AXDKFRO5uMbytRWTmk15SI+WA48bAWag==}
 
-  '@kokuin/controller@0.7.2':
-    resolution: {integrity: sha512-t/6Eaw/6kvFWCCXq7j9ZSqiqG2kUH3+R/kuqp2nqJ4Uy/NeaJ7+odumXE/Z4DcRqnk8IEDnYvihIYpjcH05qMw==}
+  '@kokuin/controller@0.7.3':
+    resolution: {integrity: sha512-cVYYOotcZKvcTTnKk3NZFXc1TgkqnvWKxgUfyXIWw59IyKmGftOIPucLyflE6/20/agRd84RCImvFZhmq6uEWQ==}
 
   '@kokuin/crypto-napi-darwin-arm64@0.7.4':
     resolution: {integrity: sha512-aUVHckN/g9q9WF3GtPjEkqoD2A8i4fDMsVq7rqNdTbngjW4ArCfcXBkm7Ltlc82tRSuQAHDuGQCX8bTe5Byqjg==}
@@ -1969,14 +1969,17 @@ packages:
   '@kokuin/crypto@0.7.1':
     resolution: {integrity: sha512-t13lUijnQiqEdLCVhOuaThKWD5zSRUg/BOpLQMg1EQZkr1qNIX/VYD26GD7Wh5EsNno3dcmaFqQySVd11v8KDA==}
 
-  '@kokuin/expo@0.7.0':
-    resolution: {integrity: sha512-Qk6BhmYuQ0sfbTbvucccWDoXXF/isVulnIhRkmxumpRgVL5FMbIQM1E0WvXUjGeQgn6gb23oiI51waj8vztklA==}
+  '@kokuin/expo@0.7.1':
+    resolution: {integrity: sha512-SERQs3GiGIql4ABg5tJg3vJAKUZTtSYtGNh7iwCvd4x3uQIg6f2wWo65JGaGdR9sRDAnTRmzODOhuzOSOqQWIQ==}
 
   '@kokuin/otel@0.7.0':
     resolution: {integrity: sha512-fscJEhELRZOxjKACEbTCUiv9TZKMxjz3lOpRJr3v+oSL1yBXmmG962cB85XtxmSgt+L6IyyynnxQtHcn65sEdg==}
 
   '@kokuin/token@0.7.1':
     resolution: {integrity: sha512-0OIxKrbe//Enje3ghqSixDTfYMGQrVmGyEpeExmBgh0Ywjob+/f67+tFouKiQSW592Nz43PgK2jCUmBSVRUt6Q==}
+
+  '@kokuin/token@0.8.0':
+    resolution: {integrity: sha512-qvRjXB0CF0juN9nhoB4G/wIvYYmH2861gn3MxE9vQfLCI2BHRVcdWZ0fo/A9yS3T8oxcs7tMdLTLZfFEgv0tLw==}
 
   '@kwsites/file-exists@1.1.1':
     resolution: {integrity: sha512-m9/5YGR18lIwxSFDwfE3oA7bWuq9kdau6ugN4H2rJeyhFQZcG9AgSHkQtSD15a8WvTgfz9aikZMrKPHvbpqFiw==}
@@ -2453,6 +2456,9 @@ packages:
 
   '@sozai/schema@0.1.6':
     resolution: {integrity: sha512-Px+GCyJM19CArYTJc5bUe6DWMP0g4vO5N6qc32a26wLgP1JnFjQZIbMHgstx7AFCgtV4PFv12ywy6kqDeYBS2g==}
+
+  '@sozai/schema@0.1.7':
+    resolution: {integrity: sha512-1CwHldtqT4FP4WfJut75FqP+ljRLsXOu8B+N7mJ2/ohZ+VmcMyJjzHk/q/VzapTXxKUWVVqwf3jnSVw36SUN5Q==}
 
   '@sozai/stream@0.2.2':
     resolution: {integrity: sha512-Xd8HzwVZm7Uej4WCehqkKdNCSyBAAYyf3NNoaVclVzunFO8Phdjwv1fFA21LVxVTmTjWu4/56vAFBw69IRRulg==}
@@ -3352,13 +3358,13 @@ packages:
       expo: '*'
       react-native: '*'
 
-  expo-crypto@58.0.7:
-    resolution: {integrity: sha512-g+4i4UpqQ5jNy1VPRvVVvr9aIdh8WwvxbpwL2ntiSESDRsXyVSeb8JM6tHVdC3b9J2nGxjtrhrsaWOo0jbSxlA==}
+  expo-crypto@58.0.8:
+    resolution: {integrity: sha512-yMSiMlallOweQ28oQ3BqJf6I/4ZoBggFNRg+PfjG1NbQWBWzGKmkPPUrd3yT0oPW4P+AYppg+Mw6xoAYddLUKA==}
     peerDependencies:
       expo: '*'
 
-  expo-crypto@58.0.8:
-    resolution: {integrity: sha512-yMSiMlallOweQ28oQ3BqJf6I/4ZoBggFNRg+PfjG1NbQWBWzGKmkPPUrd3yT0oPW4P+AYppg+Mw6xoAYddLUKA==}
+  expo-crypto@58.0.9:
+    resolution: {integrity: sha512-+3IFQfHZKpGBxdtKQuCGB24HfnL7ZPq1HAVTjlO5LXwu+cqt4dvgRIDrCs07HPMj+a+ZRQnVrKDbXoo1Yq+PxQ==}
     peerDependencies:
       expo: '*'
 
@@ -3408,8 +3414,8 @@ packages:
   expo-modules-macros@0.33.0:
     resolution: {integrity: sha512-ddrT2jbYPYmiHmzcYOixRemFUUK9qQEb5pOBWgoFoW0gj3sGld1CZX0GwblUXeZMyEX65S9vc1bEhIAGVDRA9w==}
 
-  expo-secure-store@58.0.2:
-    resolution: {integrity: sha512-VupWWEuQF6IiQ06McSymtn7/tehs8ifThhFwAU4UK8poomZcaa2S0UVt/y7G2XozBdkI3xpiPSx+r0pS2zsuYQ==}
+  expo-secure-store@58.0.3:
+    resolution: {integrity: sha512-RpubZfqJREEcwKbx3HFoWbtDd31t+yESMj7Ei5/mGQp5vViwUBzL4nUCZRLFyt+O690mT8We7dDtIUZeIk6LbQ==}
     peerDependencies:
       expo: '*'
 
@@ -5713,7 +5719,7 @@ snapshots:
     dependencies:
       '@enkaku/otel': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
-      '@kokuin/capability': 0.7.2(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/crypto': 0.7.1
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
       '@sozai/async': 0.4.6
@@ -6329,21 +6335,23 @@ snapshots:
       - supports-color
       - vite
 
-  '@kokuin/capability@0.7.2(@logtape/logtape@2.4.2)':
+  '@kokuin/capability@0.7.3(@logtape/logtape@2.4.2)':
     dependencies:
       '@kokuin/crypto': 0.7.1
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
+      '@sozai/bytes': 0.1.0
     transitivePeerDependencies:
       - '@logtape/logtape'
 
-  '@kokuin/controller@0.7.2(@logtape/logtape@2.4.2)':
+  '@kokuin/controller@0.7.3(@logtape/logtape@2.4.2)':
     dependencies:
       '@kokuin/crypto': 0.7.1
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
       '@scure/base': 2.4.0
-      '@sozai/json': 0.3.0
+      '@sozai/bytes': 0.1.0
+      '@sozai/json': 0.4.0
       micro-key-producer: 0.10.2
     transitivePeerDependencies:
       - '@logtape/logtape'
@@ -6395,16 +6403,16 @@ snapshots:
       '@noble/curves': 2.4.0
       '@noble/hashes': 2.4.0
 
-  '@kokuin/expo@0.7.0(@logtape/logtape@2.4.2)(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
+  '@kokuin/expo@0.7.1(@logtape/logtape@2.4.2)(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))':
     dependencies:
       '@kokuin/crypto': 0.7.1
       '@kokuin/otel': 0.7.0(@logtape/logtape@2.4.2)
-      '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
-      '@sozai/codec': 0.4.5
+      '@kokuin/token': 0.8.0(@logtape/logtape@2.4.2)
+      '@sozai/codec': 0.5.0
       '@sozai/log': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
-      expo-crypto: 58.0.7(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
-      expo-secure-store: 58.0.2(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
+      expo-crypto: 58.0.9(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
+      expo-secure-store: 58.0.3(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3))
     transitivePeerDependencies:
       - '@logtape/logtape'
       - expo
@@ -6427,6 +6435,22 @@ snapshots:
       '@sozai/codec': 0.4.5
       '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
       '@sozai/schema': 0.1.6
+    transitivePeerDependencies:
+      - '@logtape/logtape'
+
+  '@kokuin/token@0.8.0(@logtape/logtape@2.4.2)':
+    dependencies:
+      '@kokuin/crypto': 0.7.1
+      '@kokuin/otel': 0.7.0(@logtape/logtape@2.4.2)
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      '@scure/base': 2.4.0
+      '@sozai/async': 0.4.6
+      '@sozai/bytes': 0.1.0
+      '@sozai/codec': 0.5.0
+      '@sozai/json': 0.4.0
+      '@sozai/otel': 0.4.0(@logtape/logtape@2.4.2)
+      '@sozai/schema': 0.1.7
     transitivePeerDependencies:
       - '@logtape/logtape'
 
@@ -6804,6 +6828,14 @@ snapshots:
       ajv-formats: 3.0.1
       json-schema-to-ts: 3.1.1
 
+  '@sozai/schema@0.1.7':
+    dependencies:
+      '@sozai/json': 0.4.0
+      '@standard-schema/spec': 1.1.0
+      ajv: 8.20.0
+      ajv-formats: 3.0.1
+      json-schema-to-ts: 3.1.1
+
   '@sozai/stream@0.2.2':
     dependencies:
       '@sozai/async': 0.4.6
@@ -6893,7 +6925,7 @@ snapshots:
       '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/server': 0.23.5(@logtape/logtape@2.4.2)
       '@hozon/db': 0.5.6(@logtape/logtape@2.4.2)
-      '@kokuin/capability': 0.7.2(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
       '@sozai/codec': 0.4.5
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.22)
@@ -6908,7 +6940,7 @@ snapshots:
       '@enkaku/http-serve': 0.23.3(@logtape/logtape@2.4.2)
       '@enkaku/protocol': 0.23.4(@logtape/logtape@2.4.2)
       '@enkaku/server': 0.23.5(@logtape/logtape@2.4.2)
-      '@kokuin/capability': 0.7.2(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.22)
       '@teikyo/access': 0.6.0(@logtape/logtape@2.4.2)(hono@4.13.22)
       hono: 4.13.22
@@ -6926,7 +6958,7 @@ snapshots:
 
   '@teikyo/principal@0.1.0(@logtape/logtape@2.4.2)(hono@4.13.22)':
     dependencies:
-      '@kokuin/capability': 0.7.2(@logtape/logtape@2.4.2)
+      '@kokuin/capability': 0.7.3(@logtape/logtape@2.4.2)
       '@kokuin/token': 0.7.1(@logtape/logtape@2.4.2)
       '@sozai/http-server': 0.2.3(@logtape/logtape@2.4.2)(hono@4.13.22)
       hono: 4.13.22
@@ -7815,11 +7847,11 @@ snapshots:
       - supports-color
       - typescript
 
-  expo-crypto@58.0.7(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
+  expo-crypto@58.0.8(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
     dependencies:
       expo: 58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)
 
-  expo-crypto@58.0.8(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
+  expo-crypto@58.0.9(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
     dependencies:
       expo: 58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)
 
@@ -7874,7 +7906,7 @@ snapshots:
       '@expo/modules-macros-win32-arm64': 0.33.0
       '@expo/modules-macros-win32-x64': 0.33.0
 
-  expo-secure-store@58.0.2(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
+  expo-secure-store@58.0.3(expo@58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)):
     dependencies:
       expo: 58.1.0(@babel/core@7.29.16(supports-color@8.1.1))(react-native@0.88.1(@babel/core@7.29.16(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@6.0.3)
 
