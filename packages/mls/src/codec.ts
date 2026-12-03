@@ -1,3 +1,4 @@
+import { equalBytes } from '@sozai/bytes'
 import {
   clientStateDecoder,
   clientStateEncoder,
@@ -69,10 +70,7 @@ export function decodeClientState(encoded: Uint8Array): ClientState | undefined 
     assertNoPendingLeafProposals(state.unappliedProposals)
     // Reject lossy upstream decoding, such as duplicate record keys.
     const canonicalBody = encode(clientStateEncoder, state)
-    if (
-      canonicalBody.length !== bodyCopy.length ||
-      !canonicalBody.every((byte, index) => byte === bodyCopy[index])
-    ) {
+    if (!equalBytes(canonicalBody, bodyCopy)) {
       return undefined
     }
     if (offset !== encoded.length) return undefined

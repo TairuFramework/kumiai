@@ -1,3 +1,4 @@
+import { equalBytes } from '@sozai/bytes'
 import { fromUTF } from '@sozai/codec'
 import { describe, expect, test } from 'vitest'
 
@@ -24,14 +25,7 @@ function leakedBody(hub: FakeHub, token: string): boolean {
   return hub.published.some((m) => {
     const hay = m.payload
     for (let i = 0; i + needle.length <= hay.length; i++) {
-      let hit = true
-      for (let j = 0; j < needle.length; j++) {
-        if (hay[i + j] !== needle[j]) {
-          hit = false
-          break
-        }
-      }
-      if (hit) return true
+      if (equalBytes(hay.subarray(i, i + needle.length), needle)) return true
     }
     return false
   })

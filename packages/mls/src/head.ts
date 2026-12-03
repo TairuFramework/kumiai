@@ -1,5 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js'
 import { concatBytes } from '@noble/hashes/utils.js'
+import { equalBytes } from '@sozai/bytes'
 import { type GroupContextExtension, makeCustomExtension } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
@@ -174,18 +175,6 @@ export function readLedgerHead(handle: GroupHandle): LedgerHead | null {
   return head
 }
 
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) {
-    return false
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false
-    }
-  }
-  return true
-}
-
 export type HeadsMatchParams = {
   expected: Uint8Array
   actual: Uint8Array
@@ -197,7 +186,7 @@ export type HeadsMatchParams = {
  * throws, a local invariant check reads the boolean.
  */
 export function headsMatch({ expected, actual }: HeadsMatchParams): boolean {
-  return bytesEqual(expected, actual)
+  return equalBytes(expected, actual)
 }
 
 export type AssertHeadMatchesParams = {

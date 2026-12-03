@@ -1,6 +1,6 @@
 {
   "name": "@kumiai/hub-tunnel",
-  "version": "0.13.3",
+  "version": "0.13.4",
   "description": "Peer-to-peer Enkaku transport tunneled through a hub relay",
   "keywords": [
     "enkaku",
@@ -49,7 +49,8 @@
     "@enkaku/protocol": "catalog:",
     "@enkaku/server": "catalog:",
     "@kokuin/token": "catalog:",
-    "@kumiai/hub-conformance": "workspace:^"
+    "@kumiai/hub-conformance": "workspace:^",
+    "@sozai/bytes": "catalog:"
   },
   "publishConfig": {
     "access": "public"

@@ -9,6 +9,7 @@ import {
 } from '@kokuin/controller'
 import { type CryptoProvider, nobleCrypto, type VerifyItem } from '@kokuin/crypto'
 import { type OwnIdentity, randomIdentity } from '@kokuin/token'
+import { equalBytes } from '@sozai/bytes'
 import { fromUTF } from '@sozai/codec'
 import type { AuthenticationService } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
@@ -78,10 +79,7 @@ const refusing = () => providerWith(() => true).provider
 /** Refuses only the signature over one token, so everything else around it still verifies. */
 function refusingToken(raw: string): CryptoProvider {
   const expected = fromUTF(readCapability(raw).data)
-  return providerWith(
-    (message) =>
-      message.length === expected.length && message.every((byte, i) => byte === expected[i]),
-  ).provider
+  return providerWith((message) => equalBytes(message, expected)).provider
 }
 
 /** Accepts until flipped; a signature first seen after the flip reaches the refusal. */

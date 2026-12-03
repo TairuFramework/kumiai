@@ -1,4 +1,5 @@
 import { normalizeDID } from '@kokuin/token'
+import { equalBytes } from '@sozai/bytes'
 import type {
   GroupContextExtension,
   IncomingMessageAction,
@@ -64,18 +65,6 @@ export type CommitPolicyContext = {
 type IncomingMessage =
   | { kind: 'commit'; senderLeafIndex: number | undefined; proposals: Array<ProposalWithSender> }
   | { kind: 'proposal'; proposal: ProposalWithSender }
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) {
-    return false
-  }
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) {
-      return false
-    }
-  }
-  return true
-}
 
 /**
  * Fail-closed admin check: no DID, a DID absent from the roster, or any role but `admin`, is
@@ -172,7 +161,7 @@ export function evaluateGroupContextExtensions(
     if (
       !(got.extensionData instanceof Uint8Array) ||
       !(want.extensionData instanceof Uint8Array) ||
-      !bytesEqual(got.extensionData, want.extensionData)
+      !equalBytes(got.extensionData, want.extensionData)
     ) {
       return 'reject'
     }

@@ -1,3 +1,4 @@
+import { concatBytes } from '@sozai/bytes'
 import type { MlsContext } from 'ts-mls'
 
 /**
@@ -21,18 +22,6 @@ export type PrivateCommitFrame = {
 }
 
 const LABEL_PREFIX = new TextEncoder().encode('MLS 1.0 ')
-
-function concat(parts: Array<Uint8Array>): Uint8Array {
-  let length = 0
-  for (const part of parts) length += part.length
-  const out = new Uint8Array(length)
-  let offset = 0
-  for (const part of parts) {
-    out.set(part, offset)
-    offset += part.length
-  }
-  return out
-}
 
 function uint16(n: number): Uint8Array {
   return new Uint8Array([(n >> 8) & 0xff, n & 0xff])
@@ -66,7 +55,7 @@ export function varLen(data: Uint8Array): Uint8Array {
   } else {
     throw new Error('sender-data: length too large to encode')
   }
-  return concat([prefix, data])
+  return concatBytes([prefix, data])
 }
 
 /**
@@ -81,9 +70,9 @@ export function expandWithLabel(
   labelContext: Uint8Array,
   length: number,
 ): Promise<Uint8Array> {
-  const kdfLabel = concat([
+  const kdfLabel = concatBytes([
     uint16(length),
-    varLen(concat([LABEL_PREFIX, new TextEncoder().encode(label)])),
+    varLen(concatBytes([LABEL_PREFIX, new TextEncoder().encode(label)])),
     varLen(labelContext),
   ])
   return context.cipherSuite.kdf.expand(secret, kdfLabel, length)
@@ -110,7 +99,7 @@ export async function readSenderLeafIndex(
   const key = await expandWithLabel(context, senderDataSecret, 'key', sampled, hpke.keyLength)
   const nonce = await expandWithLabel(context, senderDataSecret, 'nonce', sampled, hpke.nonceLength)
   // SenderDataAAD = { opaque group_id<V>; uint64 epoch; ContentType content_type (uint8) }.
-  const aad = concat([
+  const aad = concatBytes([
     varLen(pm.groupId),
     uint64(pm.epoch),
     new Uint8Array([pm.contentType & 0xff]),

@@ -1,5 +1,11 @@
 # @kumiai/hub-protocol
 
+## 0.13.4
+
+### Patch Changes
+
+- Publish against `@sozai/codec` 0.5, so consumers on the split get one copy.
+
 ## 0.13.3
 
 ### Patch Changes
