@@ -18,6 +18,27 @@ export type SerializedGroupState = {
   ledgerEntries: string
 }
 
+export type GroupStateSummary = {
+  groupID: Uint8Array
+  epoch: bigint
+  treeHash: Uint8Array
+}
+
+export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
+  const state = decodeState(serialized.mlsState)
+  if (
+    !Number.isSafeInteger(serialized.epoch) ||
+    BigInt(serialized.epoch) !== state.groupContext.epoch
+  ) {
+    throw new GroupStateMismatchError('serializedEpoch')
+  }
+  return {
+    groupID: state.groupContext.groupId.slice(),
+    epoch: state.groupContext.epoch,
+    treeHash: state.groupContext.treeHash.slice(),
+  }
+}
+
 export type DeserializedGroupState = {
   state: ClientState
   credential: MemberCredential

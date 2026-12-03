@@ -223,10 +223,12 @@ export type { RemoveMemberParams } from './group-membership.js'
 export {
   type DeserializedGroupState,
   deserializeGroupState,
+  type GroupStateSummary,
   type LedgerEntryResolver,
   type LedgerEntrySink,
   mergeReceiveState,
   type RestoreGroupStateParams,
+  readGroupStateSummary,
   restoreGroupState,
   type SerializedGroupState,
   serializeGroupState,
