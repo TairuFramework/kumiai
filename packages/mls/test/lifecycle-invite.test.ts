@@ -37,7 +37,13 @@ import { buildBoundLeaf } from './fixtures/bound-leaf.js'
 import { snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { buildBoundKeyPackageBundle, joinBoundDevice } from './fixtures/device-harness.js'
-import { bundleBytes, engineState, publicPackageBytes, welcomeBytes } from './fixtures/engine.js'
+import {
+  bundleBytes,
+  engineState,
+  publicPackageBytes,
+  treeSnapshot,
+  welcomeBytes,
+} from './fixtures/engine.js'
 import { controllerSeed, inception } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -541,15 +547,13 @@ async function oversizedJoinGroup() {
     )
     group = fixture.author
   }
-  expect(historySize({ tree: engineState(group).ratchetTree, entries: [] })).toBeGreaterThan(
-    HISTORY_HORIZON,
-  )
+  expect(historySize({ tree: group.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
   return { group, identity: setup.identity, target: agent(82) }
 }
 
 test('external replacement may shrink history while remaining above the horizon', async () => {
   const { group, target } = await oversizedJoinGroup()
-  const sizeBefore = historySize({ tree: engineState(group).ratchetTree, entries: [] })
+  const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const { groupInfo } = await exportGroupInfo({ group })
   const result = await joinGroupExternal({
     now: Date.now,
@@ -559,7 +563,7 @@ test('external replacement may shrink history while remaining above the horizon'
     resync: true,
     controller: await timedBinding({ identity: target, iat: 150, exp: 300 }),
   })
-  const sizeAfter = historySize({ tree: engineState(result.group).ratchetTree, entries: [] })
+  const sizeAfter = historySize({ tree: result.group.members(), entries: [] })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   await group.processMessage({ message: result.commitMessage })
@@ -567,12 +571,12 @@ test('external replacement may shrink history while remaining above the horizon'
   expect(engineState(group).groupContext.treeHash).toEqual(
     engineState(result.group).groupContext.treeHash,
   )
-  expect(historySize({ tree: engineState(group).ratchetTree, entries: [] })).toBe(sizeAfter)
+  expect(historySize({ tree: group.members(), entries: [] })).toBe(sizeAfter)
 })
 
 test('Welcome may join a shrinking Remove and Add above the horizon', async () => {
   const { group, identity, target } = await oversizedJoinGroup()
-  const sizeBefore = historySize({ tree: engineState(group).ratchetTree, entries: [] })
+  const sizeBefore = historySize({ tree: group.members(), entries: [] })
   const bob = agent(61)
   const { invite } = await createInvite({ group, identity, recipientDID: bob.id })
   const added = await rawAdd(group, bob, await timedBinding({ identity: bob, iat: 102, exp: 300 }))
@@ -589,7 +593,7 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
     ratchetTreeExtension: true,
   })
   if (result.welcome == null) throw new Error('Missing Welcome')
-  const sizeAfter = historySize({ tree: result.newState.ratchetTree, entries: [] })
+  const sizeAfter = historySize({ tree: treeSnapshot(result.newState.ratchetTree), entries: [] })
   expect(sizeAfter).toBeGreaterThan(HISTORY_HORIZON)
   expect(sizeAfter).toBeLessThan(sizeBefore)
   const { group: joined } = await processWelcome({
@@ -600,7 +604,7 @@ test('Welcome may join a shrinking Remove and Add above the horizon', async () =
   })
   expect(engineState(joined).groupContext.treeHash).toEqual(result.newState.groupContext.treeHash)
   expect(joined.epoch).toBe(result.newState.groupContext.epoch)
-  expect(historySize({ tree: engineState(joined).ratchetTree, entries: [] })).toBe(sizeAfter)
+  expect(historySize({ tree: joined.members(), entries: [] })).toBe(sizeAfter)
   expect(joined.findMemberLeafIndex(target.id)).toBeUndefined()
   expect(joined.findMemberLeafIndex(bob.id)).toBeDefined()
 })
@@ -612,9 +616,9 @@ test('the commit gate still refuses growing history above the horizon', async ()
     agent(61),
     await timedBinding({ identity: agent(61), iat: 102, exp: 300 }),
   )
-  expect(historySize({ tree: added.result.newState.ratchetTree, entries: [] })).toBeGreaterThan(
-    historySize({ tree: engineState(group).ratchetTree, entries: [] }),
-  )
+  expect(
+    historySize({ tree: treeSnapshot(added.result.newState.ratchetTree), entries: [] }),
+  ).toBeGreaterThan(historySize({ tree: group.members(), entries: [] }))
   const previous = engineState(group)
   await expect(group.processMessage({ message: added.message })).rejects.toMatchObject({
     reason: 'binding',
@@ -675,7 +679,7 @@ test('judging the same projection again does not re-verify its controller log', 
   const live = structuredClone(f.group.registry)
   const judge = async () => {
     await attestedTreeTime({
-      tree: engineState(f.group).ratchetTree,
+      tree: f.group.members(),
       registry,
       controllerID: f.did,
       crypto,

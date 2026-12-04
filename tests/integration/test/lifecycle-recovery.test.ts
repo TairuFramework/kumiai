@@ -1,6 +1,5 @@
 import type { OwnIdentity } from '@kokuin/token'
 import {
-  type ClientState,
   type ControllerBinding,
   commitInvite,
   commitLedgerEntries,
@@ -16,6 +15,7 @@ import {
   renewLeaf,
   revokeWithProof,
   signLedgerEntry,
+  type TreeView,
   verifyLedgerEntry,
 } from '@kumiai/mls'
 import {
@@ -263,17 +263,16 @@ test('recovery replaces an expired cached binding with one host call', async () 
   const pending = await buildRecovery(s)
   if (pending == null || 'renewalRequired' in pending) throw new Error('Expected pending recovery')
   const retained = pending as typeof pending & {
-    sourceTree: ClientState['ratchetTree']
+    sourceTree: TreeView
     group: GroupHandle
     groupInfo: Uint8Array
     knownRegistry: DeviceRegistry
     replyLedger: Array<string>
     signer: string
   }
-  const source = retained.sourceTree[2]
-  if (source == null || !('leaf' in source) || !('identity' in source.leaf.credential))
-    throw new Error('Missing source leaf')
-  expect(parseMLSCredentialIdentity(source.leaf.credential.identity).controller?.capability).toBe(
+  const source = retained.sourceTree.leaf(1)
+  if (source == null) throw new Error('Missing source leaf')
+  expect(parseMLSCredentialIdentity(source.identity).controller?.capability).toBe(
     s.cached.capability,
   )
   expect(retained.groupInfo).toBeInstanceOf(Uint8Array)

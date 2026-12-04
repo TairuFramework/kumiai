@@ -12,6 +12,7 @@ import type { ClientState } from '../../src/codec.js'
 import { decodeEnvelope, encodeEnvelope } from '../../src/engine/codec.js'
 import { encodePrivatePackage, encodePublicPackage } from '../../src/engine/key-package-codec.js'
 import type { HandshakeReservation } from '../../src/engine/state.js'
+import { type TreeView, treeView } from '../../src/engine/tree.js'
 import {
   GroupHandle,
   type GroupHandleParams,
@@ -106,4 +107,9 @@ export function bundleBytes(bundle: {
 
 export function welcomeBytes(welcome: Welcome): Uint8Array {
   return encode(mlsMessageEncoder, { version: 1, wireformat: wireformats.mls_welcome, welcome })
+}
+
+export function treeSnapshot(tree: ClientState['ratchetTree']): TreeView {
+  // The projection reads only the public tree, so synthetic candidate trees need no secrets.
+  return treeView({ ratchetTree: tree } as ClientState)
 }

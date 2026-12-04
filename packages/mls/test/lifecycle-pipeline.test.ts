@@ -52,7 +52,7 @@ import {
 import { denyEffects, revokeChain, snapshotForChain } from './fixtures/controller-chain.js'
 import { buildEpoch } from './fixtures/controller-epoch.js'
 import { joinBoundDevice } from './fixtures/device-harness.js'
-import { engineContext, engineState, publicPackageBytes } from './fixtures/engine.js'
+import { engineContext, engineState, publicPackageBytes, treeSnapshot } from './fixtures/engine.js'
 import { controllerSeed } from './fixtures/lifecycle-ledger.js'
 import {
   agent,
@@ -822,7 +822,7 @@ describe('consensus history and composition', () => {
       current = fixture.author
       removedReceiver = fixture.joined
     }
-    const beforeSize = historySize({ tree: engineState(current).ratchetTree, entries: [] })
+    const beforeSize = historySize({ tree: current.members(), entries: [] })
     expect(beforeSize).toBeLessThan(HISTORY_HORIZON)
     const identity = agent(111)
     const add = await rawAdd(
@@ -834,9 +834,7 @@ describe('consensus history and composition', () => {
       reason: 'binding',
     })
     const oversized = await deriveGroup(current, add.result.newState)
-    expect(historySize({ tree: engineState(oversized).ratchetTree, entries: [] })).toBeGreaterThan(
-      HISTORY_HORIZON,
-    )
+    expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
     const target = oversized.findMemberLeafIndex(agent(90).id)
     if (target == null) throw new Error('Missing target')
     const longerRotation = await createRotate({
@@ -876,9 +874,9 @@ describe('consensus history and composition', () => {
       enacted: [],
       requireAdmin: false,
     })
-    expect(historySize({ tree: shrink.newState.ratchetTree, entries: [] })).toBeLessThan(
-      historySize({ tree: engineState(oversized).ratchetTree, entries: [] }),
-    )
+    expect(
+      historySize({ tree: treeSnapshot(shrink.newState.ratchetTree), entries: [] }),
+    ).toBeLessThan(historySize({ tree: oversized.members(), entries: [] }))
     expect(malformed.commit).toBeDefined()
   }, 30000)
 
@@ -901,10 +899,11 @@ describe('consensus history and composition', () => {
       identity,
       await timedBinding({ identity, iat: 100, exp: 200, prefix: [inception, rotation] }),
     )
-    for (let index = 0; index < 12; index++)
-      tree.push({ nodeType: nodeTypes.leaf, leaf: bundle.bundle.publicPackage.leafNode })
+    for (let index = 0; index < 12; index++) {
+      tree.push(undefined, { nodeType: nodeTypes.leaf, leaf: bundle.bundle.publicPackage.leafNode })
+    }
     const large = await deriveGroup(group, { ...engineState(group), ratchetTree: tree })
-    expect(historySize({ tree, entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
+    expect(historySize({ tree: treeSnapshot(tree), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
     const gate = await prepareLifecycleGate({
       group: large,
       entries: [],

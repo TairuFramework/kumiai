@@ -20,6 +20,7 @@ import {
 import { foldChain, foldControllerLog } from './controller-log.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { createRegistryControllerResolver } from './embedded-resolver.js'
+import { treeView } from './engine/tree.js'
 import { LeafBindingError, LeafLapsedError, RevokeProofError } from './errors.js'
 import type { GroupHandle } from './group-handle.js'
 import { controllerLogSize, HISTORY_HORIZON, historySize, proofSize } from './history.js'
@@ -309,13 +310,13 @@ export async function lifecycleProofEffects(
       value.time >
         Math.max(
           await attestedTreeTime({
-            tree: group.state.ratchetTree,
+            tree: treeView(group.state),
             registry: group.registry,
             controllerID: controller,
             ...options,
           }),
           await attestedTreeTime({
-            tree: group.state.ratchetTree,
+            tree: treeView(group.state),
             registry,
             controllerID: controller,
             ...options,
@@ -343,7 +344,7 @@ export async function lifecycleProofEffects(
       throw new LeafBindingError('denied-id')
     if (await isLapsed(group, leaf, registry, options)) throw new LeafLapsedError('lapsed')
     const before = historySize({
-      tree: group.state.ratchetTree,
+      tree: treeView(group.state),
       entries: group.ledger.map(({ verified }) => verified),
     })
     if (before + proofSize(value.proof) > HISTORY_HORIZON) throw new RevokeProofError('too-large')
@@ -461,7 +462,7 @@ export async function lifecycleProofEffects(
   const affected = new Set(cascade.removeLeafIndices)
   const removed = leaves.filter(({ leafIndex }) => affected.has(leafIndex))
   const before = historySize({
-    tree: group.state.ratchetTree,
+    tree: treeView(group.state),
     entries: group.ledger.map(({ verified }) => verified),
   })
   const after =

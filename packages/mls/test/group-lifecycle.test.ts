@@ -309,7 +309,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
     proof: asControllerLog([inception]),
   })
   const entries = group.ledger.map(({ verified }) => verified)
-  const base = historySize({ tree: engineState(group).ratchetTree, entries })
+  const base = historySize({ tree: group.members(), entries })
   const room = 2_048
   const large = [inception, await rotation([inception], HISTORY_HORIZON - room - base)]
   const near = await renewLeaf({
@@ -317,18 +317,14 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
     group,
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: large }),
   })
-  expect(historySize({ tree: engineState(near.newGroup).ratchetTree, entries })).toBe(
-    HISTORY_HORIZON - room,
-  )
+  expect(historySize({ tree: near.newGroup.members(), entries })).toBe(HISTORY_HORIZON - room)
   const atBoundary = [...large, await rotation(large, room)]
   const accepted = await renewLeaf({
     now: Date.now,
     group: near.newGroup,
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix: atBoundary }),
   })
-  expect(historySize({ tree: engineState(accepted.newGroup).ratchetTree, entries })).toBe(
-    HISTORY_HORIZON,
-  )
+  expect(historySize({ tree: accepted.newGroup.members(), entries })).toBe(HISTORY_HORIZON)
   const overBoundary = [...large, await rotation(large, room + 1)]
   await expect(
     renewLeaf({
@@ -359,7 +355,7 @@ test('renewal and proof growth fail one byte above the exact history horizon, wh
   })
   expect(
     historySize({
-      tree: engineState(proof.result.newGroup).ratchetTree,
+      tree: proof.result.newGroup.members(),
       entries: proof.result.newGroup.ledger.map(({ verified }) => verified),
     }),
   ).toBe(HISTORY_HORIZON)
@@ -575,7 +571,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
     peer,
     await timedBinding({ identity: peer, iat: 100, exp: 200 }),
   )
-  const base = historySize({ tree: engineState(fixture.author).ratchetTree, entries: [] })
+  const base = historySize({ tree: fixture.author.members(), entries: [] })
   const prefix = [inception, await rotation([inception], HISTORY_HORIZON - 1_024 - base)]
   const near = (
     await renewLeaf({
@@ -587,10 +583,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
   const newDevice = agent(61)
   const small = [
     inception,
-    await rotation(
-      [inception],
-      2_048 - historySize({ tree: engineState(group).ratchetTree, entries: [] }),
-    ),
+    await rotation([inception], 2_048 - historySize({ tree: group.members(), entries: [] })),
   ]
   const bundle = await rawBundle(
     near,
@@ -654,16 +647,14 @@ test('renewal can shorten history while the group is already above the horizon',
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
   })
   const oversized = await deriveGroup(group, inflated.newState)
-  expect(historySize({ tree: engineState(oversized).ratchetTree, entries: [] })).toBeGreaterThan(
-    HISTORY_HORIZON,
-  )
+  expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
   const shrunk = await renewLeaf({
     now: Date.now,
     group: oversized,
     binding: await timedBinding({ identity, iat: 150, exp: 250 }),
   })
-  expect(historySize({ tree: engineState(shrunk.newGroup).ratchetTree, entries: [] })).toBe(
-    historySize({ tree: engineState(group).ratchetTree, entries: [] }),
+  expect(historySize({ tree: shrunk.newGroup.members(), entries: [] })).toBe(
+    historySize({ tree: group.members(), entries: [] }),
   )
 })
 

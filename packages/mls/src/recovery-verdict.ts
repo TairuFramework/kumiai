@@ -13,6 +13,7 @@ import type { Now } from '@sozai/runtime'
 import { readCapability } from './capability.js'
 import { foldChain } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
+import { treeView } from './engine/tree.js'
 import type { GroupHandle } from './group-handle.js'
 import { attestedTreeTime, leafExpiry } from './lifecycle.js'
 import { effectiveAuthorityOf, memberRootStatus } from './member-root.js'
@@ -234,7 +235,7 @@ export async function recoverySignerEligible(
     const expiry = await leafExpiry({ binding: bound, registry, controller, ...options })
     if (expiry == null) return false
     const time = await attestedTreeTime({
-      tree: group.state.ratchetTree,
+      tree: treeView(group.state),
       registry,
       controllerID: controller,
       ...options,

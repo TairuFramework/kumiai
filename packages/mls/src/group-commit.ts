@@ -24,6 +24,7 @@ import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { toEngineExtensions } from './engine/extensions.js'
 import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
+import { treeView } from './engine/tree.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
 import type { FoldInput } from './fold.js'
@@ -213,6 +214,7 @@ export function proposedTree(
     if (!isDefaultProposal(proposal)) continue
     switch (proposal.proposalType) {
       case defaultProposalTypes.add:
+        if (tree.length % 2 === 1) tree.push(undefined)
         tree.push({ nodeType: nodeTypes.leaf, leaf: proposal.add.keyPackage.leafNode })
         break
       case defaultProposalTypes.update:
@@ -344,7 +346,7 @@ export async function commitWithEntries(
   const clocks = await preservationClock({
     yield: params.yield,
     group,
-    candidateTree: tree,
+    candidateTree: treeView({ ...sourceState, ratchetTree: tree }),
     candidateRegistry: fold.registry,
   })
   for (const clock of clocks) {

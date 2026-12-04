@@ -1,4 +1,5 @@
 import type { OwnIdentity } from '@kokuin/token'
+import type { TreeView } from '@kumiai/mls'
 import {
   type ControllerBinding,
   commitInvite,
@@ -232,7 +233,7 @@ test('candidate registries retain revocations and stale refusals are advisory', 
   )
   const current = candidate as typeof candidate & {
     group: GroupHandle
-    sourceTree: GroupHandle['state']['ratchetTree']
+    sourceTree: TreeView
     knownRegistry: DeviceRegistry
   }
   const known = {

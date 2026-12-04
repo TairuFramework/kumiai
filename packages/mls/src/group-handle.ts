@@ -58,6 +58,7 @@ import {
   receiveGenerations,
   receiveUnusedGenerations,
 } from './engine/state-facts.js'
+import { type TreeView, treeView } from './engine/tree.js'
 import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
@@ -842,6 +843,10 @@ export class GroupHandle {
     const pending = this.#pendingControlEvents
     this.#pendingControlEvents = undefined
     if (pending != null) this.emitControlEvents(pending)
+  }
+
+  members(): TreeView {
+    return treeView(this.state)
   }
 
   get groupID(): string {

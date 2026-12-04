@@ -302,7 +302,7 @@ test('recovery binding state carries a membership binding', async () => {
   const join = vi.spyOn(mls, 'joinGroupExternal').mockResolvedValue({
     group,
     commitMessage: new Uint8Array(),
-    sourceTree: group.state.ratchetTree,
+    sourceTree: group.members(),
     sourceRegistry: group.registry,
   })
   try {

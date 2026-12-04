@@ -25,6 +25,7 @@ import {
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
+import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
 import { LeafBindingError, RevokeProofError, type RevokeProofReason } from './errors.js'
 import { commitWithEntries } from './group-commit.js'
@@ -239,7 +240,7 @@ function ownIdentity(group: GroupHandle) {
 
 export type PreservationClockParams = YieldOptions & {
   group: GroupHandle
-  candidateTree: ClientState['ratchetTree']
+  candidateTree: TreeView
   candidateRegistry: DeviceRegistry
 }
 
@@ -431,8 +432,8 @@ export async function renewLeaf({
     })
     if (group.anchor.controller != null) {
       const entries = group.ledger.map(({ verified }) => verified)
-      const before = historySize({ tree: group.state.ratchetTree, entries })
-      const after = historySize({ tree, entries })
+      const before = historySize({ tree: treeView(group.state), entries })
+      const after = historySize({ tree: treeView({ ...group.state, ratchetTree: tree }), entries })
       if (after > HISTORY_HORIZON && after > before) throw new LeafBindingError('history-horizon')
     }
     return buildResult({

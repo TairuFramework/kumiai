@@ -69,6 +69,7 @@ export {
   privateKeyPackageBytes,
   readKeyPackageInfo,
 } from './engine/key-package-codec.js'
+export type { TreeLeaf, TreeView } from './engine/tree.js'
 export { welcomeKeyPackageRefs } from './engine/welcome-refs.js'
 export {
   CONTROL_ENVELOPE_VERSION,

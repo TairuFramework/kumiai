@@ -1,7 +1,6 @@
 import { normalizeDID, type OwnIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 import {
-  type ClientState,
   type Credential,
   contentTypes,
   decode,
@@ -30,6 +29,7 @@ import {
 } from './credential.js'
 import { fromEngineExtensionList, toEngineCapabilities } from './engine/extensions.js'
 import { decodePrivatePackage, decodePublicPackage } from './engine/key-package-codec.js'
+import { type TreeView, treeView } from './engine/tree.js'
 import { LeafBindingError } from './errors.js'
 import { buildLeafCapabilities, resolveMlsContext } from './group-context.js'
 import {
@@ -243,7 +243,7 @@ export type JoinGroupExternalResult = {
   /** New GroupHandle at post-commit epoch. */
   group: GroupHandle
   /** @internal Inputs from the source admission gate, without operational source secrets. */
-  sourceTree: ClientState['ratchetTree']
+  sourceTree: TreeView
   sourceRegistry: DeviceRegistry
 }
 
@@ -448,5 +448,10 @@ export async function joinGroupExternal(
     mode: 'rejudge',
     yield: params.yield,
   })
-  return { commitMessage, group, sourceTree: beforeTree, sourceRegistry: before.registry }
+  return {
+    commitMessage,
+    group,
+    sourceTree: treeView(before.state),
+    sourceRegistry: before.registry,
+  }
 }
