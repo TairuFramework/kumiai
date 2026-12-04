@@ -88,7 +88,6 @@ describe('inspectGroupInfo', () => {
       invite: bobInvite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
     // joinGroupExternal returns a framed PUBLIC message (wireformat

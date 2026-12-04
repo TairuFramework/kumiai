@@ -24,7 +24,6 @@ import {
 
 import { decodeGroupAnchor, GROUP_ANCHOR_EXTENSION_TYPE } from './anchor.js'
 import { batchAuthService, verifyLeafCredential } from './authentication.js'
-import { sanitizeRatchetTree } from './codec.js'
 import {
   type ControllerBinding,
   type MemberCredential,
@@ -57,7 +56,6 @@ export type ProcessWelcomeParams = YieldOptions & {
    *  ts-mls Welcome object (legacy). */
   welcome: Uint8Array | Welcome
   keyPackageBundle: KeyPackageBundle
-  ratchetTree?: unknown
   options?: GroupOptions
 }
 
@@ -67,7 +65,7 @@ export type ProcessWelcomeParams = YieldOptions & {
 type JoinGroupParams = Parameters<typeof mlsJoinGroup>[0]
 
 export async function processWelcome(params: ProcessWelcomeParams): Promise<ProcessWelcomeResult> {
-  const { identity, invite, welcome, keyPackageBundle, ratchetTree, options } = params
+  const { identity, invite, welcome, keyPackageBundle, options } = params
   const context = await resolveMlsContext(options)
 
   if (normalizeDID(invite.recipientDID) !== normalizeDID(identity.id)) {
@@ -83,7 +81,6 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     resolvedWelcome = decoded.welcome
   }
 
-  const sanitizedTree = Array.isArray(ratchetTree) ? sanitizeRatchetTree(ratchetTree) : ratchetTree
   const state = await mlsJoinGroup({
     context: {
       ...context,
@@ -100,9 +97,6 @@ export async function processWelcome(params: ProcessWelcomeParams): Promise<Proc
     welcome: resolvedWelcome as JoinGroupParams['welcome'],
     keyPackage: keyPackageBundle.publicPackage as JoinGroupParams['keyPackage'],
     privateKeys: keyPackageBundle.privatePackage as JoinGroupParams['privateKeys'],
-    ...(sanitizedTree != null && {
-      ratchetTree: sanitizedTree as JoinGroupParams['ratchetTree'],
-    }),
   })
 
   const joinedLeaf = state.ratchetTree[state.privatePath.leafIndex * 2]

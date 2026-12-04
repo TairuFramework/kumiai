@@ -75,7 +75,6 @@ describe('readMessageAAD', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
     const originalAAD = new Uint8Array([1, 1, 97])

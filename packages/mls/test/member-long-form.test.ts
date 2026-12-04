@@ -72,7 +72,6 @@ describe('GroupMember.longForm', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
     // Bob's handle reads alice's long form off alice's signed leaf — the leaf bob did not write.

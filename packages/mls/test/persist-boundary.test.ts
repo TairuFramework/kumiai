@@ -98,7 +98,6 @@ describe('received commit persistence boundary', () => {
       invite: bobInvite.invite,
       welcome: addedBob.welcomeMessage,
       keyPackageBundle: bobBundle,
-      ratchetTree: addedBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries, onLedgerEntries: notified },
     })
     const note = await signLedgerEntry({
@@ -181,7 +180,6 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
     })
     const made = await createCommit({
       context: added.newGroup.context,
@@ -229,7 +227,6 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
     })
     const receiver = added.newGroup
     const proposal = await createProposal({
@@ -289,7 +286,6 @@ describe('received commit persistence boundary', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
     const note = await signLedgerEntry({

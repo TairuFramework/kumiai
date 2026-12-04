@@ -123,7 +123,6 @@ export async function joinBoundDevice(): Promise<{
     invite,
     welcome: welcomeMessage,
     keyPackageBundle,
-    ratchetTree: updatedCreatorGroup.state.ratchetTree,
     options: { resolveLedgerEntries: mapResolver(tokens) },
   })
   updatedCreatorGroup.confirmAdopted()

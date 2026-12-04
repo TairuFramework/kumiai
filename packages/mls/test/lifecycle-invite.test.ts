@@ -594,6 +594,7 @@ test('the commit gate still refuses growing history above the horizon', async ()
   expect(group.state).toBe(previous)
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group,
       extraProposals: [
         { proposalType: defaultProposalTypes.add, add: { keyPackage: added.bundle.publicPackage } },

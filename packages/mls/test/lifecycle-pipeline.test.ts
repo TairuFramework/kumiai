@@ -345,6 +345,7 @@ describe('mandatory entry gates', () => {
     const added = await rawAdd(group, agent(61))
     await expect(
       commitWithEntries({
+        ratchetTreeExtension: true,
         group,
         extraProposals: [
           {
@@ -595,6 +596,7 @@ describe('path, clock and lapse gates', () => {
     )
     await expect(
       commitWithEntries({
+        ratchetTreeExtension: true,
         group,
         extraProposals: [
           { proposalType: defaultProposalTypes.add, add: { keyPackage: add.bundle.publicPackage } },

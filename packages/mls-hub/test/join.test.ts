@@ -38,7 +38,6 @@ function escapeRegExp(value: string): string {
 type InviteAndCommit = {
   welcome: Uint8Array
   invite: Invite
-  ratchetTree: unknown
 }
 
 /**
@@ -76,7 +75,6 @@ async function inviteWith(recipientDID: string, keyPackage: string): Promise<Inv
   return {
     welcome: added.welcomeMessage,
     invite,
-    ratchetTree: added.newGroup.state.ratchetTree,
   }
 }
 
@@ -89,8 +87,8 @@ async function inviteFromPool(): Promise<InviteAndCommit & { usedRef: string }> 
   if (publicPackage == null) throw new Error('test setup: fetched key package did not decode')
   const usedRef = await keyPackageRef({ keyPackage: publicPackage })
 
-  const { welcome, invite, ratchetTree } = await inviteWith(hub.identity.id, keyPackage)
-  return { welcome, invite, ratchetTree, usedRef }
+  const { welcome, invite } = await inviteWith(hub.identity.id, keyPackage)
+  return { welcome, invite, usedRef }
 }
 
 /** Same, but from the hub's last-resort slot, which a fetch does not consume. */
@@ -119,13 +117,12 @@ describe('processWelcomeFromSources', () => {
       lowWater: 2,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree, usedRef } = await inviteFromPool()
+    const { welcome, invite, usedRef } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool],
     })
 
@@ -145,13 +142,12 @@ describe('processWelcomeFromSources', () => {
       store,
     })
     const { ref } = await provisioner.ensureProvisioned().value
-    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+    const { welcome, invite } = await inviteFromLastResortSlot()
 
     await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [provisioner],
     })
 
@@ -170,7 +166,7 @@ describe('processWelcomeFromSources', () => {
       lowWater: 1,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree } = await inviteAStranger()
+    const { welcome, invite } = await inviteAStranger()
 
     // Trying every bundle until one decrypts would turn "wrong Welcome" into a crypto error with no
     // diagnosis; naming the refs says which package the sender expected. Pinning only the fixed
@@ -184,7 +180,6 @@ describe('processWelcomeFromSources', () => {
         identity: hub.identity,
         invite,
         welcome,
-        ratchetTree,
         sources: [pool],
       }),
     ).rejects.toThrow(new RegExp(`no retained key package matches.*${escapeRegExp(sought)}`))
@@ -207,13 +202,12 @@ describe('processWelcomeFromSources', () => {
       lowWater: 1,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree } = await inviteFromPool()
+    const { welcome, invite } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool],
     })
 
@@ -241,13 +235,12 @@ describe('processWelcomeFromSources', () => {
       lowWater: 1,
     })
     await pool.ensureStocked().value
-    const { welcome, invite, ratchetTree } = await inviteFromPool()
+    const { welcome, invite } = await inviteFromPool()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool],
     })
 
@@ -279,13 +272,12 @@ describe('processWelcomeFromSources', () => {
 
     // The Welcome names the PROVISIONER's bundle, not any of the pool's. A `[x].slice(0, 1)`-style
     // regression that only ever checks the first source would report no match here.
-    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+    const { welcome, invite } = await inviteFromLastResortSlot()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool, provisioner],
     })
 
@@ -329,13 +321,12 @@ describe('processWelcomeFromSources', () => {
       store: lastResortStore,
     })
     const { ref } = await provisioner.ensureProvisioned().value
-    const { welcome, invite, ratchetTree } = await inviteFromLastResortSlot()
+    const { welcome, invite } = await inviteFromLastResortSlot()
 
     const result = await processWelcomeFromSources({
       identity: hub.identity,
       invite,
       welcome,
-      ratchetTree,
       sources: [pool, provisioner],
     })
 
@@ -367,7 +358,7 @@ describe('processWelcomeFromSources', () => {
       target: 1,
       lowWater: 1,
     })
-    const { welcome, invite, ratchetTree } = await inviteAStranger()
+    const { welcome, invite } = await inviteAStranger()
 
     // "No bundle matched" and "a store could not be read" are different problems; hiding the
     // second would send the caller looking for a Welcome mismatch that does not exist.
@@ -376,7 +367,6 @@ describe('processWelcomeFromSources', () => {
         identity: hub.identity,
         invite,
         welcome,
-        ratchetTree,
         sources: [pool],
       }),
     ).rejects.toThrow(/source\(s\) could not be read.*did not decode/)

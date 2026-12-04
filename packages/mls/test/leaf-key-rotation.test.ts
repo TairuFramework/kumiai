@@ -102,7 +102,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: addBob.welcomeMessage,
     keyPackageBundle: bobBundle,
-    ratchetTree: addBob.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
 

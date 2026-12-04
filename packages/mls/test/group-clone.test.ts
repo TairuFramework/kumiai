@@ -75,7 +75,6 @@ async function fixture() {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries, onLedgerEntries, commitPolicy },
   })
   added.newGroup.confirmAdopted()

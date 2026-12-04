@@ -268,6 +268,12 @@ export async function commitWithEntries(
   params: CommitWithEntriesParams,
 ): Promise<Awaited<ReturnType<typeof createCommit>> & { enacted: Array<string> }> {
   const { group, extraProposals } = params
+  if (
+    extraProposals.some((proposal) => proposal.proposalType === defaultProposalTypes.add) &&
+    !params.ratchetTreeExtension
+  ) {
+    throw new Error('commitWithEntries: ratchet-tree extension is required for an Add')
+  }
   assertNoPendingLeafProposals(group.state.unappliedProposals)
   assertNoPendingLeafProposals(params.commitState?.unappliedProposals ?? {})
   assertNoPendingLeafProposals(params.pendingProposals ?? {})

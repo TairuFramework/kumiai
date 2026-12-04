@@ -71,7 +71,6 @@ async function twoMemberGroup(
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries, ...bobOptions },
   })
   return { alice, bob, aliceGroup: added.newGroup, bobGroup, resolveLedgerEntries, publish }

@@ -93,7 +93,6 @@ async function setup() {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: group.state.ratchetTree,
     options: { resolveLedgerEntries: carolSlot.resolve },
   })
   const revoke = await revokeChain({

@@ -45,7 +45,6 @@ export async function readmit(group: RealGroup, member: RealMember): Promise<Uin
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: member.slot.resolve },
   })
   member.handle = joined

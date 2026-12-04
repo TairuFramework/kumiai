@@ -65,7 +65,6 @@ async function twoMemberGroup(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   return { alice, bob, aliceGroup: added.newGroup, bobGroup, publish, resolveLedgerEntries }
@@ -102,7 +101,6 @@ async function addMember(params: {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: params.resolveLedgerEntries },
   })
   return { adminGroup: added.newGroup, joinedGroup }

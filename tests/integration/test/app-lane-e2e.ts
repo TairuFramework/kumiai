@@ -459,7 +459,6 @@ export async function joinFromWelcome(params: {
   invite: Invite
   welcome: Uint8Array
   bundle: KeyPackageBundle
-  ratchetTree: GroupHandle['state']['ratchetTree']
   entrySlot: LedgerEntrySlot
 }): Promise<GroupHandle> {
   const { group } = await processWelcome({
@@ -467,7 +466,6 @@ export async function joinFromWelcome(params: {
     invite: params.invite,
     welcome: params.welcome,
     keyPackageBundle: params.bundle,
-    ratchetTree: params.ratchetTree,
     options: { resolveLedgerEntries: params.entrySlot.resolve },
   })
   return group

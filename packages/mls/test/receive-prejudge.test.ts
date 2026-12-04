@@ -51,7 +51,6 @@ async function threeMemberGroup(groupID: string) {
     invite: bobInvite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bobBundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   const { invite: carolInvite } = await createInvite({

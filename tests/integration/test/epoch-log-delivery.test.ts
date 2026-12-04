@@ -101,7 +101,6 @@ async function setup(
     invite: material.invite,
     welcome: added.welcomeMessage,
     bundle: material.bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     entrySlot: bobSlot,
   })
   const received: Array<unknown> = []

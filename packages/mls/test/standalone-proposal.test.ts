@@ -49,7 +49,6 @@ async function pair() {
     invite,
     welcome: result.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: result.newGroup.state.ratchetTree,
   })
   return { author: result.newGroup, joined }
 }

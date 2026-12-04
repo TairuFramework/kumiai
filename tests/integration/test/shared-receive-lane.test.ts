@@ -71,7 +71,6 @@ test('one host connection keeps peers and directed tunnels live across rotation 
     invite: material.invite,
     welcome: added.welcomeMessage,
     bundle: material.bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     entrySlot: bobSlot,
   })
   const aliceWire = wire.connect(aliceID)

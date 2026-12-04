@@ -602,6 +602,7 @@ test('exact-size Add and external replacement growth reject on author and receiv
   ] as const
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group: near,
       extraProposals: [...proposals],
       enacted: [],

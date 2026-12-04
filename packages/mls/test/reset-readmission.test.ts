@@ -133,6 +133,7 @@ test('resetRemovedDeviceRefusedWithOldGenerationEvidence', async () => {
   )
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group,
       extraProposals: [
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },
@@ -549,6 +550,7 @@ test('ordinary Add refuses expired post-reset evidence', async () => {
   const bundle = await rawBundle(renewed.newGroup, target, binding)
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group: renewed.newGroup,
       extraProposals: [
         { proposalType: defaultProposalTypes.add, add: { keyPackage: bundle.publicPackage } },

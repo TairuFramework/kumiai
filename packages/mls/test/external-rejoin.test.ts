@@ -201,7 +201,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     expect(bobGroup.epoch).toBe(1n)
 
@@ -337,7 +336,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     expect(bobGroup.epoch).toBe(1n)
 
@@ -420,7 +418,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
 
@@ -462,7 +459,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
     expect(bobCred.id).toBe(bob.id)
 
@@ -526,7 +522,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
     const { groupInfo } = await exportGroupInfo({ group: aliceAfterBob })
@@ -600,7 +595,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceA.state.ratchetTree,
       options: memberOptions,
     })
 
@@ -628,7 +622,6 @@ describe('joinGroupExternal — stale device recovery', () => {
       invite: carolInvite,
       welcome: carolWelcome,
       keyPackageBundle: carolKP,
-      ratchetTree: aliceB.state.ratchetTree,
       options: memberOptions,
     })
     expect(aliceB.epoch).toBe(2n)

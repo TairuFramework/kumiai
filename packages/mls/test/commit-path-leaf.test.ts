@@ -164,6 +164,7 @@ for (const direction of ['process', 'create'] as const) {
         if (direction === 'create') {
           await expect(
             commitWithEntries({
+              ratchetTreeExtension: true,
               now: Date.now,
               group: f.author,
               extraProposals: proposals,
@@ -211,6 +212,7 @@ test('create refuses an inline Add whose device was already denied', async () =>
   )
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       now: Date.now,
       group: revoked.newGroup,
       extraProposals: [

@@ -205,7 +205,6 @@ describe('verified ledger replay', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: {
         resolveLedgerEntries: async (ids) =>
           ids.map((id) => {

@@ -125,7 +125,6 @@ describe('a decoded key package against real MLS', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
 

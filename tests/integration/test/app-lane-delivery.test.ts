@@ -150,7 +150,6 @@ test('the app-lane invite build publishes its preservation clock and delivers th
       invite,
       welcome,
       bundle,
-      ratchetTree: alice.handle().state.ratchetTree,
       entrySlot: bobSlot,
     })
     expect(joined.ledgerTokens).toEqual(alice.handle().ledgerTokens)
@@ -239,7 +238,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: bobMaterial.invite,
       welcome: addBob.welcomeMessage,
       bundle: bobMaterial.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -261,7 +259,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: carolMaterial.invite,
       welcome: addCarol.welcomeMessage,
       bundle: carolMaterial.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: carolSlot,
     })
     await bobHandle.processMessage({ message: addCarol.commitMessage })
@@ -408,7 +405,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: material.invite,
       welcome: added.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -524,7 +520,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: material.invite,
       welcome: added.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -639,7 +634,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: material.invite,
       welcome: added.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -736,7 +730,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: material.invite,
       welcome: added.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 
@@ -883,7 +876,6 @@ describe('app-lane delivery across a roster rotation, end to end', () => {
       invite: material.invite,
       welcome: added.welcomeMessage,
       bundle: material.bundle,
-      ratchetTree: aliceHandle.state.ratchetTree,
       entrySlot: bobSlot,
     })
 

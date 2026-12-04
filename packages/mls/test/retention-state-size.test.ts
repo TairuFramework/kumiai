@@ -49,7 +49,6 @@ async function group(size: number): Promise<Array<GroupHandle>> {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
     adminGroup = added.newGroup

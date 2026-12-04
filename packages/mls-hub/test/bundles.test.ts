@@ -237,7 +237,6 @@ describe('a provisioned bundle against real MLS', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: ledger.resolveLedgerEntries },
     })
 
@@ -289,7 +288,6 @@ describe('a provisioned bundle against real MLS', () => {
         invite,
         welcome: added.welcomeMessage,
         keyPackageBundle: bundle,
-        ratchetTree: added.newGroup.state.ratchetTree,
         options: { resolveLedgerEntries: ledger.resolveLedgerEntries },
       })
       return joined

@@ -317,7 +317,6 @@ export async function createRealGroup(size: number, groupID: string): Promise<Re
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: committer.handle.state.ratchetTree,
       options: { resolveLedgerEntries: slot.resolve },
     })
     members.push({ identity, handle: joined, slot })

@@ -102,7 +102,6 @@ describe('createLastResortKeyPackageBundle', () => {
       invite,
       welcome: added.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: added.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
 
@@ -157,7 +156,6 @@ describe('createLastResortKeyPackageBundle', () => {
       invite: inviteA,
       welcome: addedA.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: addedA.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
 
@@ -185,7 +183,6 @@ describe('createLastResortKeyPackageBundle', () => {
       invite: inviteB,
       welcome: addedB.welcomeMessage,
       keyPackageBundle: bundle,
-      ratchetTree: addedB.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries },
     })
 

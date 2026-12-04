@@ -55,7 +55,6 @@ async function fixture(groupID: string) {
     invite,
     welcome: added.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: added.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries },
   })
   const sealed = await added.newGroup.encrypt({

@@ -51,7 +51,6 @@ async function createGroupMessage(): Promise<string> {
     invite,
     welcome: welcomeMessage,
     keyPackageBundle: bobKP,
-    ratchetTree: newGroup.state.ratchetTree,
     options,
   })
 

@@ -78,7 +78,6 @@ async function inviteMember(
     invite,
     welcome: commit.welcomeMessage,
     keyPackageBundle: bundle,
-    ratchetTree: commit.newGroup.state.ratchetTree,
     options: { resolveLedgerEntries: fixture.resolveLedgerEntries },
   })
   return { admin: commit.newGroup, group }

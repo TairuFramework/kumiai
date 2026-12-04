@@ -147,7 +147,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
     expect(bobGroup.epoch).toBe(1n)
@@ -182,7 +181,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: updatedAliceGroup.state.ratchetTree,
     })
 
     // Alice sends to Bob
@@ -225,7 +223,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKeyBundle,
-      ratchetTree: groupWithBob.state.ratchetTree,
     })
 
     const { newGroup: groupAfterRemoval } = await removeMember({
@@ -269,7 +266,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: device2KeyBundle,
-      ratchetTree: updatedGroup.state.ratchetTree,
     })
 
     const message = await updatedGroup.encrypt({ plaintext: new TextEncoder().encode('sync data') })
@@ -306,7 +302,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: groupWithBob.state.ratchetTree,
     })
 
     const { invite: charlieInvite } = await createInvite({
@@ -327,7 +322,6 @@ describe('GroupHandle lifecycle', () => {
       invite: charlieInvite,
       welcome: charlieWelcome,
       keyPackageBundle: charlieKP,
-      ratchetTree: groupWith3.state.ratchetTree,
     })
 
     expect(groupWith3.memberCount).toBe(3)
@@ -368,7 +362,6 @@ describe('GroupHandle lifecycle', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: epoch1Group.state.ratchetTree,
     })
 
     const msg1 = await epoch1Group.encrypt({ plaintext: new TextEncoder().encode('epoch-1-msg') })
@@ -439,7 +432,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     expect(bobGroup.epoch).toBe(1n)
@@ -496,7 +488,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -556,7 +547,7 @@ describe('GroupHandle lifecycle', () => {
       permission: 'member',
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -591,7 +582,6 @@ describe('GroupHandle lifecycle', () => {
         invite: forgedInvite,
         welcome: welcomeMessage,
         keyPackageBundle: bobKP,
-        ratchetTree: newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(LedgerIncompleteError)
   })
@@ -671,7 +661,6 @@ describe('GroupHandle lifecycle', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -700,8 +689,6 @@ describe('GroupHandle lifecycle', () => {
   })
 })
 
-// Simulate JSON roundtrip effect: undefined array entries become null.
-// In practice this happens when ratchet trees are transported as JSON between
 describe('ratchet tree extension', () => {
   test('processWelcome joins without ratchetTree param (tree embedded in Welcome)', async () => {
     const alice = randomIdentity()
@@ -799,16 +786,8 @@ describe('ratchet tree extension', () => {
   })
 })
 
-// Simulate JSON roundtrip effect: undefined array entries become null.
-// In practice this happens when ratchet trees are transported as JSON between
-// peers (e.g. Kubun's invite payloads use JSON.stringify with a custom replacer
-// that handles Uint8Array/BigInt but not undefined array entries).
-function nullifyTree(tree: ReadonlyArray<unknown>): Array<unknown> {
-  return tree.map((entry) => (entry === undefined ? null : entry))
-}
-
-describe('JSON serialization null safety', () => {
-  test('processWelcome joins and exchanges messages with nullified 2-member tree', async () => {
+describe('Welcome with embedded tree blanks', () => {
+  test('processWelcome joins and exchanges messages with an embedded 2-member tree', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
@@ -836,7 +815,6 @@ describe('JSON serialization null safety', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: nullifyTree(updatedAlice.state.ratchetTree),
     })
 
     expect(bobGroup.memberCount).toBe(2)
@@ -847,7 +825,7 @@ describe('JSON serialization null safety', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('hello bob')
   })
 
-  test('processWelcome joins 3-member group with nullified tree', async () => {
+  test('processWelcome joins 3-member group with embedded tree blanks', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const charlie = randomIdentity()
@@ -877,10 +855,9 @@ describe('JSON serialization null safety', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: groupWithBob.state.ratchetTree,
     })
 
-    // Add Charlie with nullified tree — tree has blank parent nodes
+    // The embedded tree has blank parent nodes.
     const { invite: charlieInvite } = await createInvite({
       group: groupWithBob,
       identity: alice,
@@ -895,16 +872,13 @@ describe('JSON serialization null safety', () => {
       invite: charlieInvite,
     })
 
-    const nullified = nullifyTree(groupWith3.state.ratchetTree)
-    // Verify the tree actually has null entries (blank parent nodes)
-    expect(nullified.some((entry) => entry === null)).toBe(true)
+    expect(groupWith3.state.ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: charlieGroup } = await processWelcome({
       identity: charlie,
       invite: charlieInvite,
       welcome: charlieWelcome,
       keyPackageBundle: charlieKP,
-      ratchetTree: nullified,
     })
 
     expect(charlieGroup.memberCount).toBe(3)
@@ -914,7 +888,7 @@ describe('JSON serialization null safety', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('to charlie')
   })
 
-  test('processWelcome joins after member removal with nullified tree', async () => {
+  test('processWelcome joins after member removal with embedded tree blanks', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
     const charlie = randomIdentity()
@@ -945,7 +919,6 @@ describe('JSON serialization null safety', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: g2.state.ratchetTree,
     })
 
     // Add Charlie
@@ -982,15 +955,13 @@ describe('JSON serialization null safety', () => {
       invite: daveInvite,
     })
 
-    const nullified = nullifyTree(g5.state.ratchetTree)
-    expect(nullified.some((entry) => entry === null)).toBe(true)
+    expect(g5.state.ratchetTree.some((entry) => entry === undefined)).toBe(true)
 
     const { group: daveGroup } = await processWelcome({
       identity: dave,
       invite: daveInvite,
       welcome: daveWelcome,
       keyPackageBundle: daveKP,
-      ratchetTree: nullified,
     })
 
     expect(daveGroup.memberCount).toBe(3)
@@ -1000,7 +971,7 @@ describe('JSON serialization null safety', () => {
     expect(new TextDecoder().decode(decrypted as Uint8Array)).toBe('welcome dave')
   })
 
-  test('findMemberLeafIndex works with nullified tree entries', async () => {
+  test('findMemberLeafIndex works after joining from an embedded tree', async () => {
     const alice = randomIdentity()
     const bob = randomIdentity()
 
@@ -1016,7 +987,7 @@ describe('JSON serialization null safety', () => {
       permission: 'member',
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup: updatedAlice } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -1028,7 +999,6 @@ describe('JSON serialization null safety', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: nullifyTree(updatedAlice.state.ratchetTree),
     })
 
     // findMemberLeafIndex should work on the joined group
@@ -1121,7 +1091,6 @@ describe('GroupHandle.listMembers', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceWithBob.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -1549,7 +1518,6 @@ async function twoMemberGroup(opts?: { aliceOptions?: GroupOptions; bobOptions?:
     invite,
     welcome: welcomeMessage,
     keyPackageBundle: bobKP,
-    ratchetTree: aliceGroup.state.ratchetTree,
     options: opts?.bobOptions,
   })
   return { alice, bob, aliceGroup, bobGroup, groupID }
@@ -2303,7 +2271,7 @@ describe('an invite seeds the roster', () => {
       permission: 'member',
     })
     const bobKP = await createKeyPackageBundle({ now: Date.now, identity: bob })
-    const { welcomeMessage, newGroup } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceGroup,
       keyPackage: bobKP.publicPackage,
@@ -2326,7 +2294,6 @@ describe('an invite seeds the roster', () => {
         invite: carolInvite,
         welcome: welcomeMessage,
         keyPackageBundle: bobKP,
-        ratchetTree: newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(/invite recipient is not this identity/)
   })
@@ -2380,7 +2347,6 @@ describe('an invite carries the group ledger', () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
 
     // The invite carries the whole ledger, so a role change made before the invite
@@ -2433,7 +2399,6 @@ describe('an invite carries the group ledger', () => {
       invite: carolInvite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     await bobGroup.processMessage({ message: addCarol.commitMessage })
@@ -2499,7 +2464,6 @@ describe('an invite carries the group ledger', () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
     await bobGroup.processMessage({ message: addCarol.commitMessage })
 
@@ -2650,7 +2614,7 @@ describe('an invite carries the group ledger', () => {
     expect(invite.ledgerEntries.slice(0, 2)).toEqual([promoteBob, demoteBob])
 
     const carolKP = await createKeyPackageBundle({ now: Date.now, identity: carol })
-    const { welcomeMessage, newGroup } = await commitInvite({
+    const { welcomeMessage } = await commitInvite({
       now: Date.now,
       group: aliceRotated,
       keyPackage: carolKP.publicPackage,
@@ -2661,7 +2625,6 @@ describe('an invite carries the group ledger', () => {
       invite,
       welcome: welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: newGroup.state.ratchetTree,
     })
 
     expect(carolGroup.roster.roles.get(normalizeDID(bob.id))).toBe('member')
@@ -2721,7 +2684,6 @@ describe('an invite carries the group ledger', () => {
       invite: bobInvite,
       welcome: addBob.welcomeMessage,
       keyPackageBundle: bobKP,
-      ratchetTree: addBob.newGroup.state.ratchetTree,
       options,
     })
 
@@ -2797,7 +2759,6 @@ async function threeMemberGroup() {
     invite,
     welcome: addCarol.welcomeMessage,
     keyPackageBundle: carolKP,
-    ratchetTree: addCarol.newGroup.state.ratchetTree,
     options,
   })
   await bobGroup.processMessage({ message: addCarol.commitMessage })
@@ -2856,7 +2817,6 @@ describe("a non-creator admin's invite authority follows the roster", () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
 
@@ -2985,7 +2945,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
       invite,
       welcome: addDave.welcomeMessage,
       keyPackageBundle: daveKP,
-      ratchetTree: addDave.newGroup.state.ratchetTree,
       options: { resolveLedgerEntries: mapResolver(tokens) },
     })
     await bobGroup.processMessage({ message: addDave.commitMessage })
@@ -3070,7 +3029,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
         invite: truncated,
         welcome: addDave.welcomeMessage,
         keyPackageBundle: daveKP,
-        ratchetTree: addDave.newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(LedgerIncompleteError)
   })
@@ -3122,7 +3080,6 @@ describe('every ledger entry rides a commit, and the head proves it', () => {
         invite: reordered,
         welcome: addDave.welcomeMessage,
         keyPackageBundle: daveKP,
-        ratchetTree: addDave.newGroup.state.ratchetTree,
       }),
     ).rejects.toThrow(LedgerIncompleteError)
   })
@@ -3518,7 +3475,6 @@ describe('the ledger is an ordered log, not a set of claims', () => {
       invite,
       welcome: addCarol.welcomeMessage,
       keyPackageBundle: carolKP,
-      ratchetTree: addCarol.newGroup.state.ratchetTree,
     })
 
     expect(carolGroup.ledgerTokens).toEqual(addCarol.newGroup.ledgerTokens)
@@ -3599,7 +3555,6 @@ describe('GroupHandle external-join commit enforcement', () => {
       invite: bobInvite,
       welcome: bobWelcome,
       keyPackageBundle: bobKP,
-      ratchetTree: aliceAfterBob.state.ratchetTree,
     })
 
     // Advance the epoch while Bob is offline: add Carol, then remove her.

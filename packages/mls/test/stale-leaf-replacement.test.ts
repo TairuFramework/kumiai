@@ -276,7 +276,12 @@ test('a Remove paired with an Add of a different DID stays unauthorised', async 
   )
   const proposals = replacement(staleIndex, bundle.publicPackage)
   await expect(
-    commitWithEntries({ group: author, extraProposals: proposals, enacted: [] }),
+    commitWithEntries({
+      ratchetTreeExtension: true,
+      group: author,
+      extraProposals: proposals,
+      enacted: [],
+    }),
   ).rejects.toThrow('Unauthorised Remove')
   const forged = await rawCommit({ group: author, proposals })
   const snapshot = structuredClone(carolGroup.state)
@@ -437,6 +442,7 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   })
   await expect(
     commitWithEntries({
+      ratchetTreeExtension: true,
       group: duplicated,
       extraProposals: replacement(staleIndex, bundle.publicPackage),
       enacted: [],
