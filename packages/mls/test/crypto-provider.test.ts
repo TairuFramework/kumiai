@@ -253,14 +253,24 @@ describe('leaf authentication', () => {
   test('verifyLeafCredential judges a direct capability with the given provider', async () => {
     const binding = await bindingFor(leaf)
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
-    await expect(verifyLeafCredential(credential, leaf.publicKey)).resolves.toBeUndefined()
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, {
-        crypto: refusingToken(binding.capability as string),
+      verifyLeafCredential({ credential, signaturePublicKey: leaf.publicKey }),
+    ).resolves.toBeUndefined()
+    await expect(
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: {
+          crypto: refusingToken(binding.capability as string),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, { crypto: refusing() }),
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: { crypto: refusing() },
+      }),
     ).rejects.toHaveProperty('reason', 'controller-mismatch')
   })
 
@@ -271,10 +281,16 @@ describe('leaf authentication', () => {
       parent: await trustedGrant(issuer),
     })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
-    await expect(verifyLeafCredential(credential, leaf.publicKey)).resolves.toBeUndefined()
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, {
-        crypto: refusingToken(binding.capability as string),
+      verifyLeafCredential({ credential, signaturePublicKey: leaf.publicKey }),
+    ).resolves.toBeUndefined()
+    await expect(
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: {
+          crypto: refusingToken(binding.capability as string),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
   })
@@ -285,12 +301,20 @@ describe('leaf authentication', () => {
     const binding = await bindingFor(leaf, [inception], { identity: issuer, parent })
     const credential = makeMLSCredential({ identity: leaf, controller: binding })
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, { crypto: refusingToken(parent) }),
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: { crypto: refusingToken(parent) },
+      }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
     await expect(
-      verifyLeafCredential(credential, leaf.publicKey, {
-        crypto: refusingToken(parent),
-        judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+      verifyLeafCredential({
+        credential,
+        signaturePublicKey: leaf.publicKey,
+        deps: {
+          crypto: refusingToken(parent),
+          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+        },
       }),
     ).rejects.toHaveProperty('reason', 'signature-invalid')
   })
@@ -306,16 +330,13 @@ describe('leaf authentication', () => {
     expect(await validate(authService)).toBe(true)
     expect(
       await validate(
-        nativeContext(nativeContext(createMLSContext(cipherSuite, undefined, undefined, {})))
-          .authService,
+        nativeContext(nativeContext(createMLSContext({ cipherSuite, options: {} }))).authService,
       ),
     ).toBe(true)
     expect(
       await validate(
         nativeContext(
-          nativeContext(
-            createMLSContext(cipherSuite, undefined, undefined, { crypto: refusing() }),
-          ),
+          nativeContext(createMLSContext({ cipherSuite, options: { crypto: refusing() } })),
         ).authService,
       ),
     ).toBe(false)

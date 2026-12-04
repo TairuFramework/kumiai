@@ -86,23 +86,26 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const bootstrap = vi.spyOn(alice.mls, 'bootstrapLedger')
     controlRecoveryClock(60)
     const first = alice.peer.recover()
-    await drainUntil(() => opens === 1, 'first ledger open')
+    await drainUntil({ done: () => opens === 1, description: 'first ledger open' })
     expect(opens).toBe(1)
     let firstSettled = false
     const markFirst = () => {
       firstSettled = true
     }
     void first.then(markFirst, markFirst)
-    await drainUntil(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-      return firstSettled
-    }, 'first recovery settlement')
+    await drainUntil({
+      done: async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+        return firstSettled
+      },
+      description: 'first recovery settlement',
+    })
     expect(await first).toEqual({ advanced: false, reenact: [] })
     const second = alice.peer.recover()
-    await drainUntil(() => opens > 1, 'retry ledger open')
+    await drainUntil({ done: () => opens > 1, description: 'retry ledger open' })
     expect(opens).toBeGreaterThan(1)
     releaseOpen()
-    await drainUntil(() => staleOpenReturned, 'stale ledger open return')
+    await drainUntil({ done: () => staleOpenReturned, description: 'stale ledger open return' })
     expect(staleOpenReturned).toBe(true)
     expect(bootstrap).toHaveBeenCalledTimes(0)
     let secondSettled = false
@@ -110,10 +113,13 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
       secondSettled = true
     }
     void second.then(markSecond, markSecond)
-    await drainUntil(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-      return secondSettled
-    }, 'second recovery settlement')
+    await drainUntil({
+      done: async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+        return secondSettled
+      },
+      description: 'second recovery settlement',
+    })
     await second
     expect(bootstrap).toHaveBeenCalledTimes(0)
 
@@ -161,10 +167,10 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const first = alice.peer.recover().finally(() => {
       firstSettled = true
     })
-    await drainUntil(
-      () => vi.mocked(alice.mls.bootstrapLedger).mock.calls.length > 0,
-      'ledger bootstrap call',
-    )
+    await drainUntil({
+      done: () => vi.mocked(alice.mls.bootstrapLedger).mock.calls.length > 0,
+      description: 'ledger bootstrap call',
+    })
     await vi.advanceTimersByTimeAsync(300)
     expect(firstSettled).toBe(false)
     const second = alice.peer.recover()
@@ -509,7 +515,10 @@ describe('the ledger gather does not hand the group to the relay', { concurrent:
     const alice = makeMLSPeer(hub, 'alice', rs, { epoch: 1, members, recovery })
     controlRecoveryClock(60)
     const attempt = alice.peer.recover()
-    await drainUntil(() => ledgerReplies(hub, rs).length === 2, 'two ledger replies')
+    await drainUntil({
+      done: () => ledgerReplies(hub, rs).length === 2,
+      description: 'two ledger replies',
+    })
     const result = await attempt
 
     expect(ledgerReplies(hub, rs)).toHaveLength(2)

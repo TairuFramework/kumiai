@@ -23,12 +23,19 @@ export function decodeCanonicalGroupInfo(bytes: Uint8Array) {
   }
 }
 
-export async function isSignedBy(
-  groupInfo: Uint8Array,
-  signature: Uint8Array,
-  publicKey: Uint8Array,
-  context: EngineContext,
-): Promise<boolean> {
+export type IsSignedByParams = {
+  groupInfo: Uint8Array
+  signature: Uint8Array
+  publicKey: Uint8Array
+  context: EngineContext
+}
+
+export async function isSignedBy({
+  groupInfo,
+  signature,
+  publicKey,
+  context,
+}: IsSignedByParams): Promise<boolean> {
   const tail = varLen(signature)
   if (groupInfo.length < 4 + tail.length) return false
   const tbsEnd = groupInfo.length - tail.length
@@ -48,25 +55,45 @@ export async function generateRecoveryKeyPair(context: EngineContext) {
   const ephemeralPrivateKey = await hpke.exportPrivateKey(keyPair.privateKey)
   return { ephemeralPublicKey, ephemeralPrivateKey }
 }
-export async function sealRecovery(
-  context: EngineContext,
-  publicKey: Uint8Array,
-  plaintext: Uint8Array,
-  info: Uint8Array,
-  aad: Uint8Array,
-) {
+
+export type SealRecoveryParams = {
+  context: EngineContext
+  publicKey: Uint8Array
+  plaintext: Uint8Array
+  info: Uint8Array
+  aad: Uint8Array
+}
+
+export async function sealRecovery({
+  context,
+  publicKey,
+  plaintext,
+  info,
+  aad,
+}: SealRecoveryParams) {
   const { hpke } = nativeContext(context).cipherSuite
   return hpke.seal(await hpke.importPublicKey(publicKey), plaintext, info, aad)
 }
-export async function openRecovery(
-  context: EngineContext,
-  privateBytes: Uint8Array,
-  enc: Uint8Array,
-  ct: Uint8Array,
-  info: Uint8Array,
-  aad: Uint8Array,
-  fail: (cause: unknown) => Error,
-): Promise<Uint8Array> {
+
+export type OpenRecoveryParams = {
+  context: EngineContext
+  privateBytes: Uint8Array
+  enc: Uint8Array
+  ct: Uint8Array
+  info: Uint8Array
+  aad: Uint8Array
+  fail: (cause: unknown) => Error
+}
+
+export async function openRecovery({
+  context,
+  privateBytes,
+  enc,
+  ct,
+  info,
+  aad,
+  fail,
+}: OpenRecoveryParams): Promise<Uint8Array> {
   const { hpke } = nativeContext(context).cipherSuite
   const privateKey = await hpke.importPrivateKey(privateBytes)
   try {
@@ -76,11 +103,17 @@ export async function openRecovery(
   }
 }
 
-export async function deriveRecoverySecret(
-  context: EngineContext,
-  groupID: Uint8Array,
-  anchor: Uint8Array,
-): Promise<Uint8Array> {
+export type DeriveRecoverySecretParams = {
+  context: EngineContext
+  groupID: Uint8Array
+  anchor: Uint8Array
+}
+
+export async function deriveRecoverySecret({
+  context,
+  groupID,
+  anchor,
+}: DeriveRecoverySecretParams): Promise<Uint8Array> {
   const { kdf } = nativeContext(context).cipherSuite
   return await kdf.expand(await kdf.extract(groupID, anchor), utf8.encode('kumiai/recovery/v1'), 32)
 }

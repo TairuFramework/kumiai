@@ -12,14 +12,23 @@ import {
   wireformats,
 } from 'ts-mls'
 
-export async function attestPublicGroupInfo(
-  group: GroupHandle,
-  identity: OwnIdentity,
-  request: Uint8Array,
-) {
-  const peer = await independentPeer(identity, undefined, {
-    notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-    notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+export type AttestPublicGroupInfoParams = {
+  group: GroupHandle
+  identity: OwnIdentity
+  request: Uint8Array
+}
+
+export async function attestPublicGroupInfo({
+  group,
+  identity,
+  request,
+}: AttestPublicGroupInfoParams) {
+  const peer = await independentPeer({
+    identity,
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
   })
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const exported = await exportGroupInfo({ group })
@@ -80,14 +89,19 @@ export async function sealRecoveryGroupInfo(params: {
   return concatBytes([new Uint8Array([1]), enc, ct])
 }
 
-export async function sealStockVerdict(
-  identity: OwnIdentity,
-  request: Uint8Array,
-  verdict: Record<string, unknown>,
-) {
-  const peer = await independentPeer(identity, undefined, {
-    notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-    notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+export type SealStockVerdictParams = {
+  identity: OwnIdentity
+  request: Uint8Array
+  verdict: Record<string, unknown>
+}
+
+export async function sealStockVerdict({ identity, request, verdict }: SealStockVerdictParams) {
+  const peer = await independentPeer({
+    identity,
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
   })
   const verified = await verifyRecoveryRequest({ token: new TextDecoder().decode(request) })
   const text = new TextEncoder()

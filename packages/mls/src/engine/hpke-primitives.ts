@@ -14,13 +14,21 @@ export function i2osp(value: number, w: number): Uint8Array {
   return result
 }
 
-export function labeledExtract(
-  hash: HashFn,
-  salt: Uint8Array,
-  label: string,
-  ikm: Uint8Array,
-  suiteID: Uint8Array,
-): Uint8Array {
+export type LabeledExtractParams = {
+  hash: HashFn
+  salt: Uint8Array
+  label: string
+  ikm: Uint8Array
+  suiteID: Uint8Array
+}
+
+export function labeledExtract({
+  hash,
+  salt,
+  label,
+  ikm,
+  suiteID,
+}: LabeledExtractParams): Uint8Array {
   const labeledIKM = concatBytes([
     new TextEncoder().encode('HPKE-v1'),
     suiteID,
@@ -30,14 +38,23 @@ export function labeledExtract(
   return hkdfExtract(hash, labeledIKM, salt)
 }
 
-export function labeledExpand(
-  hash: HashFn,
-  prk: Uint8Array,
-  label: string,
-  info: Uint8Array,
-  len: number,
-  suiteID: Uint8Array,
-): Uint8Array {
+export type LabeledExpandParams = {
+  hash: HashFn
+  prk: Uint8Array
+  label: string
+  info: Uint8Array
+  len: number
+  suiteID: Uint8Array
+}
+
+export function labeledExpand({
+  hash,
+  prk,
+  label,
+  info,
+  len,
+  suiteID,
+}: LabeledExpandParams): Uint8Array {
   const labeledInfo = concatBytes([
     i2osp(len, 2),
     new TextEncoder().encode('HPKE-v1'),

@@ -73,7 +73,7 @@ async function speculativeRevoke(operation: 'processMessage' | 'bootstrapLedger'
     await receiver.processMessage({ message: result.commitMessage })
     state = engineState(receiver)
   }
-  const candidate = await deriveGroup(live, state as EngineState)
+  const candidate = await deriveGroup({ group: live, state: state as EngineState })
   const receive = async (persist: (handle: GroupHandle) => Promise<void>) => {
     if (operation === 'processMessage') {
       await candidate.processMessage({ message: result.commitMessage, persist })

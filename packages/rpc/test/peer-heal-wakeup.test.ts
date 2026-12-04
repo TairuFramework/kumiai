@@ -60,7 +60,10 @@ async function strandOnce(rs: Uint8Array, fault: 'throws' | 'dropped') {
       events.push(event)
     },
   })
-  await drainUntil(() => events.some((event) => event.phase === 'started'), 'first heal start')
+  await drainUntil({
+    done: () => events.some((event) => event.phase === 'started'),
+    description: 'first heal start',
+  })
   while (!events.some((event) => event.phase === 'failed')) {
     await vi.advanceTimersByTimeAsync(5)
     await setImmediate()

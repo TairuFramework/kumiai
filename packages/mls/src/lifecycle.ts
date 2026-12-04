@@ -320,13 +320,14 @@ async function checkBinding(
       throw new LeafBindingError('renewal-order')
   }
   if (binding == null) return
-  checkHolderEvidence(
+  checkHolderEvidence({
     parsed,
-    leaf.signaturePublicKey,
-    controller == null
-      ? MAX_TRUSTED_GRANT_LIFETIME
-      : (group.anchor.trustedGrantLifetime ?? 2_592_000),
-  )
+    signaturePublicKey: leaf.signaturePublicKey,
+    trustedGrantLifetime:
+      controller == null
+        ? MAX_TRUSTED_GRANT_LIFETIME
+        : (group.anchor.trustedGrantLifetime ?? 2_592_000),
+  })
   if (binding.member == null) {
     if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
     const payload = readCapability(binding.capability).payload
@@ -710,7 +711,7 @@ export async function prepareLifecycleGate(
         leafFacts(old),
         judging(remove.removed, leafFacts(externalLeaf)),
       )
-      const tree = replacedTreeView(before, remove.removed, externalLeaf)
+      const tree = replacedTreeView({ tree: before, index: remove.removed, leaf: externalLeaf })
       await checkTime(tree)
       checkSize(tree)
       return
@@ -931,7 +932,12 @@ export async function assertRecoveryBinding(params: AssertRecoveryBindingParams)
   const index = group.findMemberLeafIndex(normalizeDID(ownIdentity.id))
   const old = index == null ? undefined : stateLeaf(engineStateFor(group), index)
   if (old == null || index == null) throw new LeafBindingError('identity-change')
-  const { leaf, preview } = candidateIdentity(engineStateFor(group), index, ownIdentity, controller)
+  const { leaf, preview } = candidateIdentity({
+    state: engineStateFor(group),
+    index,
+    identity: ownIdentity,
+    controller,
+  })
   await validateEntry(group, leaf, old, {
     registry: group.registry,
     stage: 'full',

@@ -399,7 +399,11 @@ test('a GroupInfo attestation re-signed by a DID absent from the pending tree is
   const s = await setup()
   const outsider = fixture.agent(81)
   const request = await s.mls.createRecoveryRequest({ requestID: 'leafless-attestation' })
-  const sealed = await attestPublicGroupInfo(s.responderGroup, outsider, request)
+  const sealed = await attestPublicGroupInfo({
+    group: s.responderGroup,
+    identity: outsider,
+    request,
+  })
   expect(await s.mls.applyRecovery({ sealed, requestID: 'leafless-attestation' })).toBeNull()
 })
 

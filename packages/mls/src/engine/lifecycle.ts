@@ -45,11 +45,13 @@ export function credentialEqual(
   )
 }
 
-export function replaceTreeLeaf(
-  tree: NativeState['ratchetTree'],
-  index: number,
-  leaf: EngineLeaf,
-): void {
+export type ReplaceTreeLeafParams = {
+  tree: NativeState['ratchetTree']
+  index: number
+  leaf: EngineLeaf
+}
+
+export function replaceTreeLeaf({ tree, index, leaf }: ReplaceTreeLeafParams): void {
   tree[index * 2] = { nodeType: nodeTypes.leaf, leaf }
 }
 

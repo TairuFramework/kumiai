@@ -48,13 +48,21 @@ export function varLen(data: Uint8Array): Uint8Array {
   return concatBytes([prefix, data])
 }
 
-export function expandWithLabel(
-  context: EngineContext,
-  secret: Uint8Array,
-  label: string,
-  labelContext: Uint8Array,
-  length: number,
-): Promise<Uint8Array> {
+export type ExpandWithLabelParams = {
+  context: EngineContext
+  secret: Uint8Array
+  label: string
+  labelContext: Uint8Array
+  length: number
+}
+
+export function expandWithLabel({
+  context,
+  secret,
+  label,
+  labelContext,
+  length,
+}: ExpandWithLabelParams): Promise<Uint8Array> {
   const kdfLabel = concatBytes([
     uint16(length),
     varLen(concatBytes([LABEL_PREFIX, new TextEncoder().encode(label)])),
@@ -68,27 +76,33 @@ function sample(context: EngineContext, ciphertext: Uint8Array): Uint8Array {
   return ciphertext.length < size ? ciphertext : ciphertext.subarray(0, size)
 }
 
-export async function readSenderLeafIndex(
-  context: EngineContext,
-  senderDataSecret: Uint8Array,
-  pm: PrivateCommitFrame,
-): Promise<number | null> {
+export type ReadSenderLeafIndexParams = {
+  context: EngineContext
+  senderDataSecret: Uint8Array
+  pm: PrivateCommitFrame
+}
+
+export async function readSenderLeafIndex({
+  context,
+  senderDataSecret,
+  pm,
+}: ReadSenderLeafIndexParams): Promise<number | null> {
   const { hpke } = nativeContext(context).cipherSuite
   const sampled = sample(nativeContext(context), pm.ciphertext)
-  const key = await expandWithLabel(
-    nativeContext(context),
-    senderDataSecret,
-    'key',
-    sampled,
-    hpke.keyLength,
-  )
-  const nonce = await expandWithLabel(
-    nativeContext(context),
-    senderDataSecret,
-    'nonce',
-    sampled,
-    hpke.nonceLength,
-  )
+  const key = await expandWithLabel({
+    context: nativeContext(context),
+    secret: senderDataSecret,
+    label: 'key',
+    labelContext: sampled,
+    length: hpke.keyLength,
+  })
+  const nonce = await expandWithLabel({
+    context: nativeContext(context),
+    secret: senderDataSecret,
+    label: 'nonce',
+    labelContext: sampled,
+    length: hpke.nonceLength,
+  })
 
   const aad = concatBytes([
     varLen(pm.groupId),

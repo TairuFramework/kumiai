@@ -342,10 +342,10 @@ describe('GroupHandle.clone', () => {
 
   test('inherits callbacks, supports overrides, and starts non-speculative', async () => {
     const { receiver } = await fixture()
-    const staged = await deriveGroup(
-      receiver,
-      structuredClone(engineState(receiver)) as EngineState,
-    )
+    const staged = await deriveGroup({
+      group: receiver,
+      state: structuredClone(engineState(receiver)) as EngineState,
+    })
     const beacon = {
       issuer: receiver.credential.id,
       entry: {

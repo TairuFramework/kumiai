@@ -164,7 +164,7 @@ testPendingGroupCryptoConformance({
 testGroupMLSConformance({
   label: 'createGroupMLS over a real GroupHandle',
   createBoundAdmission: (binding) => createRealBoundAdmission(undefined, binding),
-  createBoundRecovery: (binding) => createRealBoundRecovery(undefined, {}, binding),
+  createBoundRecovery: (binding) => createRealBoundRecovery({ options: {}, bindingKind: binding }),
   createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `mls-conformance-${id}`)
     let hintOffset = 0
@@ -173,7 +173,7 @@ testGroupMLSConformance({
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
-        return await sealRealRecoveryVerdict(member, request, verdict)
+        return await sealRealRecoveryVerdict({ member, request, verdict })
       },
       setEpochHintOffset: (offset) => {
         hintOffset = offset

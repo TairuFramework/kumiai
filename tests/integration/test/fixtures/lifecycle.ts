@@ -65,7 +65,13 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
   }
 }
 
-export async function oversizedBinding(identity: OwnIdentity, iat: number, exp: number) {
+export type OversizedBindingParams = {
+  identity: OwnIdentity
+  iat: number
+  exp: number
+}
+
+export async function oversizedBinding({ identity, iat, exp }: OversizedBindingParams) {
   const rotation = await createRotate({
     seed: controllerSeed,
     profile: 0,
@@ -87,9 +93,13 @@ export async function lowLevelExternal(params: {
   binding?: ControllerBinding
   resync?: boolean
 }) {
-  const peer = await independentPeer(params.identity, params.binding, {
-    notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-    notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+  const peer = await independentPeer({
+    identity: params.identity,
+    controller: params.binding,
+    lifetime: {
+      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    },
   })
   const { groupInfo } = await exportGroupInfo({ group: params.group })
   return peer.external(groupInfo, params.resync ?? true)

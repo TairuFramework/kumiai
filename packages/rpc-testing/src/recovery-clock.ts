@@ -21,11 +21,13 @@ export function controlRecoveryClock(replyDelayMs = 0) {
   })
 }
 
-export async function drainUntil(
-  done: () => boolean | Promise<boolean>,
-  description: string,
-  timeoutMs = 20_000,
-) {
+export type DrainUntilParams = {
+  done: () => boolean | Promise<boolean>
+  description: string
+  timeoutMs?: number
+}
+
+export async function drainUntil({ done, description, timeoutMs = 20_000 }: DrainUntilParams) {
   const startedAt = performance.now()
   while (!(await done())) {
     if (performance.now() - startedAt >= timeoutMs) {

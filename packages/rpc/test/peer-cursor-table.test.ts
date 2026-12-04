@@ -334,10 +334,10 @@ describe('a peer the group left behind', { concurrent: false }, () => {
     await carol.peer.resync()
 
     const bob = makeMLSPeer(hub, 'bob', rs, { epoch: 1, members, recovery: fastRecovery })
-    await drainUntil(
-      () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
-      'bob heals and the group advances to epoch 4',
-    )
+    await drainUntil({
+      done: () => bob.mls.epoch() === 4 && carol.mls.epoch() === 4,
+      description: 'bob heals and the group advances to epoch 4',
+    })
 
     expect(bob.mls.epoch()).toBe(4)
     expect(carol.mls.epoch()).toBe(4)

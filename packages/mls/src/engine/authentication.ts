@@ -281,11 +281,17 @@ function withoutIssuer(denied: ReadonlySet<string>, capability: string): Readonl
   return new Set([...denied].filter((did) => normalizeDID(did) !== issuer))
 }
 
-export function checkHolderEvidence(
-  parsed: MLSCredentialIdentity,
-  signaturePublicKey: Uint8Array,
+export type CheckHolderEvidenceParams = {
+  parsed: MLSCredentialIdentity
+  signaturePublicKey: Uint8Array
+  trustedGrantLifetime?: number
+}
+
+export function checkHolderEvidence({
+  parsed,
+  signaturePublicKey,
   trustedGrantLifetime = MAX_TRUSTED_GRANT_LIFETIME,
-): string | undefined {
+}: CheckHolderEvidenceParams): string | undefined {
   const binding = parsed.controller
   if (binding == null) return
   if (binding.member != null) return
@@ -324,28 +330,41 @@ export function checkHolderEvidence(
   return binding.holderGrant
 }
 
-export function hasHolderEvidence(
-  parsed: MLSCredentialIdentity,
-  signaturePublicKey: Uint8Array,
-  denied: ReadonlySet<string>,
-  trustedGrantLifetime?: number,
-): boolean {
+export type HasHolderEvidenceParams = {
+  parsed: MLSCredentialIdentity
+  signaturePublicKey: Uint8Array
+  denied: ReadonlySet<string>
+  trustedGrantLifetime?: number
+}
+
+export function hasHolderEvidence({
+  parsed,
+  signaturePublicKey,
+  denied,
+  trustedGrantLifetime,
+}: HasHolderEvidenceParams): boolean {
   const binding = parsed.controller
   if (binding == null || binding.member != null || isDenied(denied, parsed.id)) return false
   if (binding.capability == null) throw new LeafBindingError('controller-mismatch')
   try {
     if (readCapability(binding.capability).payload.cap === undefined) return false
-    return checkHolderEvidence(parsed, signaturePublicKey, trustedGrantLifetime) != null
+    return checkHolderEvidence({ parsed, signaturePublicKey, trustedGrantLifetime }) != null
   } catch {
     return false
   }
 }
 
-export async function verifyLeafCredential(
-  credential: Credential,
-  signaturePublicKey: Uint8Array,
-  deps: DIDAuthenticationDependencies = {},
-): Promise<void> {
+export type VerifyLeafCredentialParams = {
+  credential: Credential
+  signaturePublicKey: Uint8Array
+  deps?: DIDAuthenticationDependencies
+}
+
+export async function verifyLeafCredential({
+  credential,
+  signaturePublicKey,
+  deps = {},
+}: VerifyLeafCredentialParams): Promise<void> {
   if (credential.credentialType !== defaultCredentialTypes.basic) {
     throw new Error('Unsupported MLS credential type')
   }
@@ -503,7 +522,11 @@ export async function verifyLeafCredential(
     }
 
     await verifyPinnedCapability({ ...common, capability: binding.capability, stage: 'structural' })
-    const holderGrant = checkHolderEvidence(parsed, signaturePublicKey, common.trustedGrantLifetime)
+    const holderGrant = checkHolderEvidence({
+      parsed,
+      signaturePublicKey,
+      trustedGrantLifetime: common.trustedGrantLifetime,
+    })
     if (holderGrant != null) await verifyHolder(holderGrant, 'structural')
     if (structural) return
     await checkEpochCap()
@@ -558,7 +581,12 @@ export async function verifyLeafCredential(
 
     const leafDenySet =
       deps.mayKeepDeniedIssuer?.({ credential, signaturePublicKey }) &&
-      hasHolderEvidence(parsed, signaturePublicKey, denySet, common.trustedGrantLifetime)
+      hasHolderEvidence({
+        parsed,
+        signaturePublicKey,
+        denied: denySet,
+        trustedGrantLifetime: common.trustedGrantLifetime,
+      })
         ? withoutIssuer(denySet, binding.capability)
         : denySet
     await verifyPinnedCapability({
@@ -647,7 +675,7 @@ export function createDIDAuthenticationService(
 } {
   const validate = async (credential: Credential, signaturePublicKey: Uint8Array) => {
     try {
-      await verifyLeafCredential(credential, signaturePublicKey, deps)
+      await verifyLeafCredential({ credential, signaturePublicKey, deps })
       return true
     } catch (error) {
       if (error instanceof LeafBindingError) throw error
@@ -671,7 +699,7 @@ export function credentialContext(
   context: EngineContext,
   validate: (item: {
     leaf: LeafCredentialFacts & {
-      verify: (options: Parameters<typeof verifyLeafCredential>[2]) => Promise<void>
+      verify: (options: VerifyLeafCredentialParams['deps']) => Promise<void>
     }
     previous?: LeafCredentialFacts
     validate: (context: EngineContext) => Promise<boolean>
@@ -685,7 +713,11 @@ export function credentialContext(
           identity: basicCredentialIdentity(item.credential) ?? null,
           signaturePublicKey: item.signaturePublicKey.slice(),
           verify: async (options) => {
-            await verifyLeafCredential(item.credential, item.signaturePublicKey, options)
+            await verifyLeafCredential({
+              credential: item.credential,
+              signaturePublicKey: item.signaturePublicKey,
+              deps: options,
+            })
           },
         },
         previous:

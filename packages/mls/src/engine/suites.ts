@@ -53,8 +53,21 @@ function extractAndExpand({
   suiteID,
   secretLength,
 }: ExtractAndExpandParams): Uint8Array {
-  const prk = labeledExtract(sha256, new Uint8Array(0), 'eae_prk', dh, suiteID)
-  return labeledExpand(sha256, prk, 'shared_secret', kemContext, secretLength, suiteID)
+  const prk = labeledExtract({
+    hash: sha256,
+    salt: new Uint8Array(0),
+    label: 'eae_prk',
+    ikm: dh,
+    suiteID,
+  })
+  return labeledExpand({
+    hash: sha256,
+    prk,
+    label: 'shared_secret',
+    info: kemContext,
+    len: secretLength,
+    suiteID,
+  })
 }
 
 type CreateDHKEMX25519Params = { id: number }
@@ -93,15 +106,21 @@ export function createDHKEMX25519({ id }: CreateDHKEMX25519Params): KEMDescripto
       })
     },
     deriveKeyPair(ikm) {
-      const dkpPRK = labeledExtract(sha256, new Uint8Array(0), 'dkp_prk', ikm, suiteID)
-      const privateKey = labeledExpand(
-        sha256,
-        dkpPRK,
-        'sk',
-        new Uint8Array(0),
-        secretLength,
+      const dkpPRK = labeledExtract({
+        hash: sha256,
+        salt: new Uint8Array(0),
+        label: 'dkp_prk',
+        ikm,
         suiteID,
-      )
+      })
+      const privateKey = labeledExpand({
+        hash: sha256,
+        prk: dkpPRK,
+        label: 'sk',
+        info: new Uint8Array(0),
+        len: secretLength,
+        suiteID,
+      })
       return { privateKey, publicKey: x25519.getPublicKey(privateKey) }
     },
   }

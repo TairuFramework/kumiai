@@ -149,7 +149,7 @@ export async function createGroup({
     )
   }
   const context = await resolveMLSContext(options, anchor)
-  const createEngineGroup = await prepareEngineCreator(identity, options, anchor, registry)
+  const createEngineGroup = await prepareEngineCreator({ identity, options, anchor, registry })
   const head = buildLedgerHeadExtension(
     extendHead({ head: genesisHead(groupID), entryIDs: tokens.map(ledgerEntryDigest) }),
   )

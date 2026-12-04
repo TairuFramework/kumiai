@@ -75,11 +75,13 @@ export function deviceDenyHolderFor(context: EngineContext): DeviceDenyHolder | 
   return DENY_HOLDERS.get(nativeContext(context))
 }
 
-export async function withJudging<T>(
-  context: EngineContext,
-  judging: JudgingContext,
-  fn: (context: EngineContext) => Promise<T>,
-): Promise<T> {
+export type WithJudgingParams<T> = {
+  context: EngineContext
+  judging: JudgingContext
+  fn: (context: EngineContext) => Promise<T>
+}
+
+export async function withJudging<T>({ context, judging, fn }: WithJudgingParams<T>): Promise<T> {
   const holder = deviceDenyHolderFor(nativeContext(context))
   if (holder == null) throw new Error('Missing judging holder')
   const registry = judging.registry
@@ -124,12 +126,19 @@ export async function resolveMLSContext(
   return nativeContext(context)
 }
 
-export function createMLSContext(
-  cipherSuite: NativeContext['cipherSuite'],
-  anchor?: GroupAnchor,
-  clientConfig?: ClientConfig,
-  options?: CryptoOptions,
-): EngineContext {
+export type CreateMLSContextParams = {
+  cipherSuite: NativeContext['cipherSuite']
+  anchor?: GroupAnchor
+  clientConfig?: ClientConfig
+  options?: CryptoOptions
+}
+
+export function createMLSContext({
+  cipherSuite,
+  anchor,
+  clientConfig,
+  options,
+}: CreateMLSContextParams): EngineContext {
   const holder = createDenyHolder(anchor, options)
   const authService = authenticationFor(holder)
   const context = {
@@ -165,11 +174,17 @@ export function ensureClientConfig(context: EngineContext): void {
   nativeContext(context).clientConfig ??= kumiaiClientConfig()
 }
 
-export function cloneEngineContext(
-  source: EngineContext,
-  anchor: GroupAnchor,
-  options?: CryptoOptions,
-): EngineContext {
+export type CloneEngineContextParams = {
+  source: EngineContext
+  anchor: GroupAnchor
+  options?: CryptoOptions
+}
+
+export function cloneEngineContext({
+  source,
+  anchor,
+  options,
+}: CloneEngineContextParams): EngineContext {
   const context: EngineContext =
     deviceDenyHolderFor(nativeContext(source)) == null
       ? ({
@@ -181,8 +196,12 @@ export function cloneEngineContext(
             ),
           },
         } as NativeContext)
-      : createMLSContext(nativeContext(source).cipherSuite, anchor, undefined, {
-          crypto: options?.crypto,
+      : createMLSContext({
+          cipherSuite: nativeContext(source).cipherSuite,
+          anchor,
+          options: {
+            crypto: options?.crypto,
+          },
         })
   const config = nativeContext(source).clientConfig
   if (config != null) nativeContext(context).clientConfig = copyClientConfig(config)
@@ -191,15 +210,21 @@ export function cloneEngineContext(
   return nativeContext(context)
 }
 
-export function deriveEngineContext(
-  source: EngineContext,
-  anchor: GroupAnchor,
-  options?: CryptoOptions,
-): EngineContext {
-  return createMLSContext(
-    nativeContext(source).cipherSuite,
+export type DeriveEngineContextParams = {
+  source: EngineContext
+  anchor: GroupAnchor
+  options?: CryptoOptions
+}
+
+export function deriveEngineContext({
+  source,
+  anchor,
+  options,
+}: DeriveEngineContextParams): EngineContext {
+  return createMLSContext({
+    cipherSuite: nativeContext(source).cipherSuite,
     anchor,
-    nativeContext(source).clientConfig,
+    clientConfig: nativeContext(source).clientConfig,
     options,
-  )
+  })
 }

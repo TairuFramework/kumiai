@@ -19,8 +19,8 @@ type WaitForHealParams = {
 async function waitForHeal(params: WaitForHealParams): Promise<void> {
   const { bob, hub, events, withResponder } = params
   if (!withResponder) {
-    await drainUntil(
-      () =>
+    await drainUntil({
+      done: () =>
         hub.published.some((message) => {
           if (message.senderDID !== 'bob') return false
           try {
@@ -29,14 +29,14 @@ async function waitForHeal(params: WaitForHealParams): Promise<void> {
             return false
           }
         }),
-      'Bob recovery request publication',
-    )
+      description: 'Bob recovery request publication',
+    })
     await vi.advanceTimersByTimeAsync(recovery.timeoutMs)
   }
-  await drainUntil(
-    () => events.some((event) => event.phase === (withResponder ? 'succeeded' : 'failed')),
-    `recovery ${withResponder ? 'success' : 'failure'} event`,
-  )
+  await drainUntil({
+    done: () => events.some((event) => event.phase === (withResponder ? 'succeeded' : 'failed')),
+    description: `recovery ${withResponder ? 'success' : 'failure'} event`,
+  })
   await bob.peer.resync()
 }
 

@@ -32,10 +32,10 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   const { author, joined, peer, tokens } = await pair(120)
   const target = joined.ownLeafIndex
   const epoch = joined.epoch
-  const withoutProposal = await deriveGroup(
-    author,
-    structuredClone(engineState(author)) as EngineState,
-  )
+  const withoutProposal = await deriveGroup({
+    group: author,
+    state: structuredClone(engineState(author)) as EngineState,
+  })
   const proposal = await proposeSelfRemoval(joined, { persist: () => {} })
   expect(proposal.epoch).toBe(epoch)
   expect(joined.epoch).toBe(epoch)
@@ -183,7 +183,10 @@ test('forgedSelfRemovalRefused', async () => {
   ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
   expect(engineState(author)).toEqual(snapshot)
   expect(author.findMemberLeafIndex(author.credential.id)).toBe(target)
-  const forgedPending = await deriveGroup(joined, forgedProposal.newState as EngineState)
+  const forgedPending = await deriveGroup({
+    group: joined,
+    state: forgedProposal.newState as EngineState,
+  })
   const pendingSnapshot = structuredClone(engineState(forgedPending))
   expect(forgedPending.pendingProposals()).toEqual([
     {

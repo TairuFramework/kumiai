@@ -19,17 +19,23 @@ import { guardedReplace } from '../../src/index.js'
 import { createGroupMLS, createLedgerEntrySlot } from '../../src/mls.js'
 import * as fixture from './controller.js'
 
-export async function createRealBoundRecovery(
-  makeAccess: (member: RealMember) => Promise<HandleAccess> = async (member) =>
+export type CreateRealBoundRecoveryParams = {
+  makeAccess?: (member: RealMember) => Promise<HandleAccess>
+  options?: { replaceStaleLeaf?: boolean }
+  bindingKind?: 'root' | 'mbr' | 'membership'
+}
+
+export async function createRealBoundRecovery({
+  makeAccess = async (member) =>
     simpleHandleAccess({
       handle: () => member.handle,
       adopt: (next) => {
         member.handle = next
       },
     }),
-  options: { replaceStaleLeaf?: boolean } = {},
-  bindingKind: 'root' | 'mbr' | 'membership' = 'root',
-) {
+  options = {},
+  bindingKind = 'root',
+}: CreateRealBoundRecoveryParams) {
   const now = Math.floor(Date.now() / 1000)
   const management = await fixture.managementFixture(bindingKind)
   const { alice, bob, creatorBinding } = management
@@ -254,10 +260,10 @@ export async function createRealBoundAdmission(
       }
     },
     buildAdmission: async (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') => {
-      const newcomer = await independentPeer(
-        management.newcomer,
-        await management.admissionBinding(authority),
-      )
+      const newcomer = await independentPeer({
+        identity: management.newcomer,
+        controller: await management.admissionBinding(authority),
+      })
       return {
         commit: (await source.add(newcomer.bundle.publicPackage, false)).message,
         context: { senderDID: alice.id },
@@ -272,7 +278,7 @@ async function independentExternalCommit(params: {
   binding: ControllerBinding
   resync: boolean
 }): Promise<Uint8Array> {
-  const peer = await independentPeer(params.identity, params.binding)
+  const peer = await independentPeer({ identity: params.identity, controller: params.binding })
   const { groupInfo } = await exportGroupInfo({ group: params.group })
   return await peer.external(groupInfo, params.resync)
 }

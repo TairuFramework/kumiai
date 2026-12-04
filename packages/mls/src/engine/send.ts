@@ -25,11 +25,13 @@ function zeroAll(buffers: Array<Uint8Array>): void {
   for (const buffer of buffers) buffer.fill(0)
 }
 
-function zeroFreshTreeSecrets(
-  prior: SecretTree,
-  next: SecretTree,
-  consumed: Array<Uint8Array> = [],
-): void {
+type ZeroFreshTreeSecretsParams = {
+  prior: SecretTree
+  next: SecretTree
+  consumed?: Array<Uint8Array>
+}
+
+function zeroFreshTreeSecrets({ prior, next, consumed = [] }: ZeroFreshTreeSecretsParams): void {
   const held = new Set<Uint8Array>()
   for (const secret of Object.values(prior.intermediateNodes)) held.add(secret)
   for (const leaf of Object.values(prior.leafNodes)) {
@@ -111,7 +113,11 @@ export async function advanceSenderGeneration({
   if (leaf == null) throw new Error('unreachable: an encrypt derives the sender leaf')
   let advanced: Awaited<ReturnType<typeof advanceSendingRatchet>>
   try {
-    advanced = await advanceSendingRatchet(nativeContext(context), leaf.application, target)
+    advanced = await advanceSendingRatchet({
+      context: nativeContext(context),
+      ratchet: leaf.application,
+      target,
+    })
   } catch (error) {
     if (base !== prior) zeroFreshSecrets(nativeState(prior), nativeState(base))
     throw error
@@ -196,11 +202,11 @@ export async function reserveHandshake({
     tree = result.newState.secretTree
     consumed = result.consumed
   } else {
-    const advanced = await advanceSendingRatchet(
-      nativeContext(context),
-      leaf.handshake,
-      current + 1,
-    )
+    const advanced = await advanceSendingRatchet({
+      context: nativeContext(context),
+      ratchet: leaf.handshake,
+      target: current + 1,
+    })
     tree = {
       ...nativeState(prior).secretTree,
       leafNodes: {
@@ -224,7 +230,7 @@ export async function reserveHandshake({
       zeroAll(consumed)
     },
     onPersistFailed() {
-      zeroFreshTreeSecrets(nativeState(prior).secretTree, tree, consumed)
+      zeroFreshTreeSecrets({ prior: nativeState(prior).secretTree, next: tree, consumed })
     },
   }
 }

@@ -39,7 +39,7 @@ test.each([true, false])(
       throw new Error('Missing basic credential')
     }
     node.leaf.credential.identity = new TextEncoder().encode('not-json-garbage')
-    const constructed = await deriveGroup(group, structuredClone(state) as EngineState)
+    const constructed = await deriveGroup({ group, state: structuredClone(state) as EngineState })
     expect(constructed.registry).toEqual(group.registry)
     const restored = await restoreFromState({
       state,

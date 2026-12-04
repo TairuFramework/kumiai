@@ -457,8 +457,12 @@ test('losing a managing device is rmv only', async () => {
     })
   ).publicPackage.leafNode
   await expect(
-    verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
-      judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
+    verifyLeafCredential({
+      credential: leaf.credential,
+      signaturePublicKey: leaf.signaturePublicKey,
+      deps: {
+        judging: () => ({ registry: result.newGroup.registry, stage: 'full', mode: 'admit' }),
+      },
     }),
   ).resolves.toBeUndefined()
 })
@@ -478,8 +482,12 @@ test("removed member's earlier-signed leaf arriving after the removal is refused
   })
   for (const mode of ['admit', 'retain', 'rejudge'] as const) {
     await expect(
-      verifyLeafCredential(stale.publicPackage.leafNode.credential, agent(83).publicKey, {
-        judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
+      verifyLeafCredential({
+        credential: stale.publicPackage.leafNode.credential,
+        signaturePublicKey: agent(83).publicKey,
+        deps: {
+          judging: () => ({ registry: published.newGroup.registry, stage: 'full', mode }),
+        },
       }),
     ).rejects.toMatchObject({ reason: 'member-removed' })
   }
@@ -643,8 +651,12 @@ test('removed membership with a registered survivor refuses admission but keeps 
   )
   if (leaf == null) throw new Error('Missing membership survivor')
   for (const mode of ['admit', 'retain', 'rejudge'] as const) {
-    const result = verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
-      judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
+    const result = verifyLeafCredential({
+      credential: leaf.credential,
+      signaturePublicKey: leaf.signaturePublicKey,
+      deps: {
+        judging: () => ({ registry: newGroup.registry, stage: 'full', mode }),
+      },
     })
     if (mode === 'admit') {
       await expect(result).rejects.toBeInstanceOf(LeafBindingError)
@@ -1105,8 +1117,12 @@ test.each(['retain', 'Welcome rejudge'] as const)(
     )
     if (leaf == null) throw new Error('Missing child')
     await expect(
-      verifyLeafCredential(leaf.credential, leaf.signaturePublicKey, {
-        judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
+      verifyLeafCredential({
+        credential: leaf.credential,
+        signaturePublicKey: leaf.signaturePublicKey,
+        deps: {
+          judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
+        },
       }),
     ).resolves.toBeUndefined()
     const result = built(await f.build())

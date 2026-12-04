@@ -86,15 +86,17 @@ export function commitPreview(state: EngineState, proposals: Array<EngineProposa
   ]
   return treeView({
     ...nativeState(state),
-    ratchetTree: proposedTree(nativeState(state), entries),
+    ratchetTree: proposedTree({ state: nativeState(state), entries }),
   } as NativeState)
 }
 
-export function commitFacts(
-  state: EngineState,
-  proposals: Array<EngineProposal>,
-  extensions?: Array<GroupExtension>,
-): IncomingFacts {
+export type CommitFactsParams = {
+  state: EngineState
+  proposals: Array<EngineProposal>
+  extensions?: Array<GroupExtension>
+}
+
+export function commitFacts({ state, proposals, extensions }: CommitFactsParams): IncomingFacts {
   return incomingFacts(nativeState(state), {
     kind: 'commit',
     senderLeafIndex: nativeState(state).privatePath.leafIndex,
@@ -123,11 +125,17 @@ export function pendingSelfRemovals(state: EngineState): EngineState {
   } as NativeState
 }
 
-export function restoreRenewalHistory(
-  state: EngineState,
-  previous: EngineState,
-  renewed?: EngineState,
-): void {
+export type RestoreRenewalHistoryParams = {
+  state: EngineState
+  previous: EngineState
+  renewed?: EngineState
+}
+
+export function restoreRenewalHistory({
+  state,
+  previous,
+  renewed,
+}: RestoreRenewalHistoryParams): void {
   const historical = nativeState(state).historicalReceiverData.get(
     nativeState(previous).groupContext.epoch,
   )

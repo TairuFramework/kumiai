@@ -355,18 +355,21 @@ describe('GroupHandle.advanceSenderGeneration', () => {
         setup: async () => {
           const { bobGroup } = await twoMemberGroup('advance-refuse-suspended')
           const { groupContext } = engineState(bobGroup)
-          return deriveGroup(bobGroup, {
-            ...engineState(bobGroup),
-            groupActiveState: {
-              kind: 'suspendedPendingReinit',
-              reinit: {
-                groupId: groupContext.groupId,
-                version: groupContext.version,
-                cipherSuite: groupContext.cipherSuite,
-                extensions: [],
+          return deriveGroup({
+            group: bobGroup,
+            state: {
+              ...engineState(bobGroup),
+              groupActiveState: {
+                kind: 'suspendedPendingReinit',
+                reinit: {
+                  groupId: groupContext.groupId,
+                  version: groupContext.version,
+                  cipherSuite: groupContext.cipherSuite,
+                  extensions: [],
+                },
               },
-            },
-          } as unknown as EngineState)
+            } as unknown as EngineState,
+          })
         },
       },
       { label: 'on a lapsed leaf', setup: lapsedSender },
@@ -748,7 +751,7 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
         state: engineState(bobGroup),
       })
       last = encode(mlsMessageEncoder, built.commit)
-      accepted = await deriveGroup(bobGroup, built.newState as EngineState)
+      accepted = await deriveGroup({ group: bobGroup, state: built.newState as EngineState })
       expect(await framedGeneration(aliceGroup, last)).toBe(i)
       await bobGroup.consumeHandshakeReservation(async () => {})
     }

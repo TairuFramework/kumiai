@@ -333,7 +333,7 @@ describe('recovery ordering', { concurrent: false }, () => {
         return publish(params)
       })
       await bob.peer.protocol('chat').dispatch('chat/posted', { data: { text: 'rejoined' } })
-      await drainUntil(() => received.length === 1, 'delivered log message')
+      await drainUntil({ done: () => received.length === 1, description: 'delivered log message' })
       expect(received).toEqual([{ text: 'rejoined' }])
       expect(notices[0]).toMatchObject({
         kind: 'retention-gap',
@@ -800,10 +800,13 @@ describe('recovery ordering', { concurrent: false }, () => {
       recovery: { timeoutMs: 20, deadlineMs: 100, getDelayMs: () => 0 },
       handlers: { 'chat/posted': (ctx: { data: unknown }) => received.push(ctx.data) },
     })
-    await drainUntil(() => true, 'responder start')
+    await drainUntil({ done: () => true, description: 'responder start' })
     expect(received).toEqual([])
     await vi.advanceTimersByTimeAsync(1000)
-    await drainUntil(() => received.length === 1, 'delivery after the recovery retry')
+    await drainUntil({
+      done: () => received.length === 1,
+      description: 'delivery after the recovery retry',
+    })
     expect(received).toEqual([{ text: 'retry' }])
     expect(events.some((event) => event.phase === 'succeeded')).toBe(true)
   })
@@ -1124,10 +1127,10 @@ describe('recovery ordering', { concurrent: false }, () => {
     expect(await store.list()).toHaveLength(1)
     publishSpy.mockRestore()
     const replacement = member(hub, 'bob', { restartOf: bob, appOutbox: store })
-    await drainUntil(
-      async () => (await replacement.appOutbox.list()).length === 0,
-      'restart delivery',
-    )
+    await drainUntil({
+      done: async () => (await replacement.appOutbox.list()).length === 0,
+      description: 'restart delivery',
+    })
     expect(received).toEqual([{ text: 'at-risk restart' }])
     const current = replacement.anchorStore.stored()
     if (current == null) throw new Error('Missing replacement anchor')

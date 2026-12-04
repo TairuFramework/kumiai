@@ -53,7 +53,7 @@ describe('verified ledger replay', () => {
     verify.mockClear()
 
     const reopened = await restore(tokens)
-    const clone = await deriveGroup(first, engineState(group) as EngineState)
+    const clone = await deriveGroup({ group: first, state: engineState(group) as EngineState })
     const cloned = await restore(clone.ledgerTokens)
     expect(reopened.ledgerTokens).toEqual(tokens)
     expect(cloned.ledgerTokens).toEqual(tokens)

@@ -33,14 +33,16 @@ import {
   seed,
 } from './history-probe.js'
 
+export type OnHorizonFramesParams = {
+  frames: Record<string, Uint8Array>
+  delta: number
+  attestationGrowth: number
+}
+
 export type FrameMeasurementsOptions = {
   logSize?: number
   onlyHorizon?: boolean
-  onHorizonFrames?: (
-    frames: Record<string, Uint8Array>,
-    delta: number,
-    attestationGrowth: number,
-  ) => Promise<void>
+  onHorizonFrames?: (params: OnHorizonFramesParams) => Promise<void>
 }
 
 export async function frameMeasurements(options?: FrameMeasurementsOptions) {
@@ -144,9 +146,13 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       controllerLog: { chain: prefix, events: [] },
       commitPolicy: () => 'accept',
     })
-    const stock = await independentPeer(bob, await binding(bob, prefix), {
-      notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-      notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+    const stock = await independentPeer({
+      identity: bob,
+      controller: await binding(bob, prefix),
+      lifetime: {
+        notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+        notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+      },
     })
     const bundle = stock.bundle
     const tokens: Array<string> = [...group.ledgerTokens]
@@ -384,7 +390,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       'verdict (estimated shape)': verdict,
     }
     if (exactHorizon && consumer) {
-      await options?.onHorizonFrames?.(frames, delta, attestationGrowth)
+      await options?.onHorizonFrames?.({ frames, delta, attestationGrowth })
       printTable([
         {
           distribution,

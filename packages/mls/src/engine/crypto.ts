@@ -117,6 +117,20 @@ type AEADCipher = (
 
 type NobleKey = { raw: Uint8Array; type: string }
 
+type AeadEncryptParams = {
+  key: Uint8Array
+  nonce: Uint8Array
+  aad: Uint8Array
+  plaintext: Uint8Array
+}
+
+type AeadDecryptParams = {
+  key: Uint8Array
+  nonce: Uint8Array
+  aad: Uint8Array
+  ciphertext: Uint8Array
+}
+
 function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
   const { kem } = hpkeAlg
 
@@ -173,53 +187,62 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     info: Uint8Array,
   ): { key: Uint8Array; baseNonce: Uint8Array; exporterSecret: Uint8Array } {
     const mode = 0
-    const pskIDHash = labeledExtract(
-      kdfHash,
-      new Uint8Array(0),
-      'psk_id_hash',
-      new Uint8Array(0),
-      hpkeSuiteID,
-    )
-    const infoHash = labeledExtract(kdfHash, new Uint8Array(0), 'info_hash', info, hpkeSuiteID)
+    const pskIDHash = labeledExtract({
+      hash: kdfHash,
+      salt: new Uint8Array(0),
+      label: 'psk_id_hash',
+      ikm: new Uint8Array(0),
+      suiteID: hpkeSuiteID,
+    })
+    const infoHash = labeledExtract({
+      hash: kdfHash,
+      salt: new Uint8Array(0),
+      label: 'info_hash',
+      ikm: info,
+      suiteID: hpkeSuiteID,
+    })
     const ksContext = concatBytes([new Uint8Array([mode]), pskIDHash, infoHash])
 
-    const secret = labeledExtract(kdfHash, sharedSecret, 'secret', new Uint8Array(0), hpkeSuiteID)
-    const key = labeledExpand(kdfHash, secret, 'key', ksContext, aeadKeySize, hpkeSuiteID)
-    const baseNonce = labeledExpand(
-      kdfHash,
-      secret,
-      'base_nonce',
-      ksContext,
-      aeadNonceSize,
-      hpkeSuiteID,
-    )
-    const exporterSecret = labeledExpand(
-      kdfHash,
-      secret,
-      'exp',
-      ksContext,
-      kdfHash.outputLen,
-      hpkeSuiteID,
-    )
+    const secret = labeledExtract({
+      hash: kdfHash,
+      salt: sharedSecret,
+      label: 'secret',
+      ikm: new Uint8Array(0),
+      suiteID: hpkeSuiteID,
+    })
+    const key = labeledExpand({
+      hash: kdfHash,
+      prk: secret,
+      label: 'key',
+      info: ksContext,
+      len: aeadKeySize,
+      suiteID: hpkeSuiteID,
+    })
+    const baseNonce = labeledExpand({
+      hash: kdfHash,
+      prk: secret,
+      label: 'base_nonce',
+      info: ksContext,
+      len: aeadNonceSize,
+      suiteID: hpkeSuiteID,
+    })
+    const exporterSecret = labeledExpand({
+      hash: kdfHash,
+      prk: secret,
+      label: 'exp',
+      info: ksContext,
+      len: kdfHash.outputLen,
+      suiteID: hpkeSuiteID,
+    })
     return { key, baseNonce, exporterSecret }
   }
 
-  function aeadEncrypt(
-    key: Uint8Array,
-    nonce: Uint8Array,
-    aad: Uint8Array,
-    plaintext: Uint8Array,
-  ): Uint8Array {
+  function aeadEncrypt({ key, nonce, aad, plaintext }: AeadEncryptParams): Uint8Array {
     const cipher = createAEADCipher(key, nonce, aad)
     return cipher.encrypt(plaintext)
   }
 
-  function aeadDecrypt(
-    key: Uint8Array,
-    nonce: Uint8Array,
-    aad: Uint8Array,
-    ciphertext: Uint8Array,
-  ): Uint8Array {
+  function aeadDecrypt({ key, nonce, aad, ciphertext }: AeadDecryptParams): Uint8Array {
     const cipher = createAEADCipher(key, nonce, aad)
     return cipher.decrypt(ciphertext)
   }
@@ -236,7 +259,7 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
         randomBytes: rng.randomBytes,
       })
       const { key, baseNonce } = keySchedule(sharedSecret, info)
-      const ct = aeadEncrypt(key, baseNonce, aad ?? new Uint8Array(0), plaintext)
+      const ct = aeadEncrypt({ key, nonce: baseNonce, aad: aad ?? new Uint8Array(0), plaintext })
       return { ct, enc }
     },
 
@@ -249,7 +272,7 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     ): Promise<Uint8Array> {
       const sharedSecret = kem.decap({ enc: kemOutput, recipientPrivateKey: unwrapKey(privateKey) })
       const { key, baseNonce } = keySchedule(sharedSecret, info)
-      return aeadDecrypt(key, baseNonce, aad ?? new Uint8Array(0), ciphertext)
+      return aeadDecrypt({ key, nonce: baseNonce, aad: aad ?? new Uint8Array(0), ciphertext })
     },
 
     async importPrivateKey(k: Uint8Array): Promise<unknown> {
@@ -274,7 +297,7 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       aad: Uint8Array | undefined,
       plaintext: Uint8Array,
     ): Promise<Uint8Array> {
-      return aeadEncrypt(key, nonce, aad ?? new Uint8Array(0), plaintext)
+      return aeadEncrypt({ key, nonce, aad: aad ?? new Uint8Array(0), plaintext })
     },
 
     async decryptAead(
@@ -283,7 +306,7 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
       aad: Uint8Array | undefined,
       ciphertext: Uint8Array,
     ): Promise<Uint8Array> {
-      return aeadDecrypt(key, nonce, aad ?? new Uint8Array(0), ciphertext)
+      return aeadDecrypt({ key, nonce, aad: aad ?? new Uint8Array(0), ciphertext })
     },
 
     async exportSecret(
@@ -297,14 +320,14 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
         randomBytes: rng.randomBytes,
       })
       const { exporterSecret } = keySchedule(sharedSecret, info)
-      const secret = labeledExpand(
-        kdfHash,
-        exporterSecret,
-        'sec',
-        exporterContext,
-        length,
-        hpkeSuiteID,
-      )
+      const secret = labeledExpand({
+        hash: kdfHash,
+        prk: exporterSecret,
+        label: 'sec',
+        info: exporterContext,
+        len: length,
+        suiteID: hpkeSuiteID,
+      })
       return { enc, secret }
     },
 
@@ -317,7 +340,14 @@ function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
     ): Promise<Uint8Array> {
       const sharedSecret = kem.decap({ enc: kemOutput, recipientPrivateKey: unwrapKey(privateKey) })
       const { exporterSecret } = keySchedule(sharedSecret, info)
-      return labeledExpand(kdfHash, exporterSecret, 'sec', exporterContext, length, hpkeSuiteID)
+      return labeledExpand({
+        hash: kdfHash,
+        prk: exporterSecret,
+        label: 'sec',
+        info: exporterContext,
+        len: length,
+        suiteID: hpkeSuiteID,
+      })
     },
 
     async deriveKeyPair(ikm: Uint8Array): Promise<{ privateKey: unknown; publicKey: unknown }> {

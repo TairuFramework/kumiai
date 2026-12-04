@@ -77,18 +77,22 @@ test.each(['first', 'second'] as const)(
     ]
     const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
     const scopes = judgements.map((judging, index) =>
-      withJudging(context as EngineContext, judging, async (scoped) => {
-        await gates[index]?.promise
-        const leaf = leafAt(engineState(f.group).ratchetTree, 0)
-        if (leaf == null) throw new Error('Missing leaf')
-        return {
-          judging: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.judging?.(),
-          denied: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.provider(),
-          valid: await acceptsCredential(nativeContext(nativeContext(scoped)).authService, {
-            credential: leaf.credential,
-            signaturePublicKey: leaf.signaturePublicKey,
-          }),
-        }
+      withJudging({
+        context: context as EngineContext,
+        judging,
+        fn: async (scoped) => {
+          await gates[index]?.promise
+          const leaf = leafAt(engineState(f.group).ratchetTree, 0)
+          if (leaf == null) throw new Error('Missing leaf')
+          return {
+            judging: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.judging?.(),
+            denied: deviceDenyHolderFor(nativeContext(nativeContext(scoped)))?.provider(),
+            valid: await acceptsCredential(nativeContext(nativeContext(scoped)).authService, {
+              credential: leaf.credential,
+              signaturePublicKey: leaf.signaturePublicKey,
+            }),
+          }
+        },
       }),
     )
     const during = { judging: holder.judging, provider: holder.provider }
@@ -116,13 +120,13 @@ test('a throwing judging scope leaves the original context unchanged', async () 
   const previous = { judging: holder.judging, provider: holder.provider }
   const failure = new Error('Judging failed')
   await expect(
-    withJudging(
-      engineContext(f.group) as EngineContext,
-      { stage: 'structural', mode: 'admit' },
-      async () => {
+    withJudging({
+      context: engineContext(f.group) as EngineContext,
+      judging: { stage: 'structural', mode: 'admit' },
+      fn: async () => {
         throw failure
       },
-    ),
+    }),
   ).rejects.toBe(failure)
   expect({ judging: holder.judging, provider: holder.provider }).toEqual(previous)
 })
@@ -715,24 +719,24 @@ test.each(['author', 'receiver'] as const)(
     if (added.welcome == null) throw new Error('Missing Welcome')
     const context = nativeContext(nativeContext(await resolveMLSContext()))
     const welcome = added.welcome.welcome
-    const state = await withJudging(
-      nativeContext(context),
-      { registry: f.group.registry, stage: 'full', mode: 'admit' },
-      (judgedContext) =>
+    const state = await withJudging({
+      context: nativeContext(context),
+      judging: { registry: f.group.registry, stage: 'full', mode: 'admit' },
+      fn: (judgedContext) =>
         joinGroup({
           context: nativeContext(nativeContext(judgedContext)),
           welcome,
           keyPackage: bundle.publicPackage,
           privateKeys: bundle.privatePackage,
         }),
-    )
+    })
     const member = await constructFromEngine({
       state,
       context,
       credential: { id: f.member.identity.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
-    const firstAuthor = await deriveGroup(f.group, added.newState as EngineState)
+    const firstAuthor = await deriveGroup({ group: f.group, state: added.newState as EngineState })
     const peer = agent(63)
     const peerBundle = await rawBundle(
       firstAuthor,
@@ -748,17 +752,17 @@ test.each(['author', 'receiver'] as const)(
     if (peerCommit.welcome == null) throw new Error('Missing peer Welcome')
     const peerWelcome = peerCommit.welcome.welcome
     const peerContext = nativeContext(nativeContext(await resolveMLSContext()))
-    const peerState = await withJudging(
-      nativeContext(peerContext),
-      { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },
-      (judgedContext) =>
+    const peerState = await withJudging({
+      context: nativeContext(peerContext),
+      judging: { registry: firstAuthor.registry, stage: 'full', mode: 'admit' },
+      fn: (judgedContext) =>
         joinGroup({
           context: nativeContext(nativeContext(judgedContext)),
           welcome: peerWelcome,
           keyPackage: peerBundle.publicPackage,
           privateKeys: peerBundle.privatePackage,
         }),
-    )
+    })
     const receiver = await constructFromEngine({
       state: peerState,
       context: nativeContext(peerContext),
@@ -766,7 +770,10 @@ test.each(['author', 'receiver'] as const)(
       ledger: [...f.group.ledger],
     })
     await member.processMessage({ message: encode(mlsMessageEncoder, peerCommit.commit) })
-    const author = await deriveGroup(firstAuthor, peerCommit.newState as EngineState)
+    const author = await deriveGroup({
+      group: firstAuthor,
+      state: peerCommit.newState as EngineState,
+    })
     for (const group of [member, author, receiver])
       (group.registry.controllers as Map<string, unknown>).clear()
     const result = await commitWithEntries({

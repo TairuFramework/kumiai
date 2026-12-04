@@ -184,33 +184,33 @@ test.each(['direct mbr capability', 'member-rooted parent', 'membership binding'
       })
     } else binding = await grant(f, identity)
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({ identity, controller: binding }),
-        identity.publicKey,
-        {
+      verifyLeafCredential({
+        credential: makeMLSCredential({ identity, controller: binding }),
+        signaturePublicKey: identity.publicKey,
+        deps: {
           judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
         },
-      ),
+      }),
     ).rejects.toMatchObject({ name: 'LeafBindingError', reason: 'epoch-cap' })
     for (const mode of ['retain', 'rejudge'] as const) {
       await expect(
-        verifyLeafCredential(
-          makeMLSCredential({ identity, controller: binding }),
-          identity.publicKey,
-          {
+        verifyLeafCredential({
+          credential: makeMLSCredential({ identity, controller: binding }),
+          signaturePublicKey: identity.publicKey,
+          deps: {
             judging: () => ({ registry: f.group.registry, stage: 'full', mode }),
           },
-        ),
+        }),
       ).resolves.toBeUndefined()
     }
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({ identity, controller: binding }),
-        identity.publicKey,
-        {
+      verifyLeafCredential({
+        credential: makeMLSCredential({ identity, controller: binding }),
+        signaturePublicKey: identity.publicKey,
+        deps: {
           judging: () => ({ stage: 'structural', mode: 'admit' }),
         },
-      ),
+      }),
     ).resolves.toBeUndefined()
     const bundle = await rawBundle(f.group, identity, binding)
     const { invite } = await api.createInvite({
@@ -258,8 +258,12 @@ test('admission cap reads the candidate registry when a log entry crosses 32 eve
   const identity = agent(62)
   const binding = await grant(f, identity)
   await expect(
-    verifyLeafCredential(makeMLSCredential({ identity, controller: binding }), identity.publicKey, {
-      judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
+    verifyLeafCredential({
+      credential: makeMLSCredential({ identity, controller: binding }),
+      signaturePublicKey: identity.publicKey,
+      deps: {
+        judging: () => ({ registry: f.group.registry, stage: 'full', mode: 'admit' }),
+      },
     }),
   ).resolves.toBeUndefined()
   const bundle = await rawBundle(f.group, identity, binding)
@@ -415,12 +419,16 @@ test('after a root settlement the refused Add is accepted', async () => {
   expect(folded.ok && folded.applied.length).toBe(0)
   const registry = await registryForLog({ controller: f.did, log: recorded })
   await expect(
-    verifyLeafCredential(makeMLSCredential({ identity, controller: binding }), identity.publicKey, {
-      judging: () => ({
-        registry,
-        stage: 'full',
-        mode: 'admit',
-      }),
+    verifyLeafCredential({
+      credential: makeMLSCredential({ identity, controller: binding }),
+      signaturePublicKey: identity.publicKey,
+      deps: {
+        judging: () => ({
+          registry,
+          stage: 'full',
+          mode: 'admit',
+        }),
+      },
     }),
   ).resolves.toBeUndefined()
 })

@@ -53,7 +53,11 @@ const fixture = (await import('./fixtures/lifecycle.js')) as {
   agent: (byte: number) => OwnIdentity
   controllerID: string
   resetPrefix: () => Promise<ControllerBinding['prefix']>
-  oversizedBinding: (identity: OwnIdentity, iat: number, exp: number) => Promise<ControllerBinding>
+  oversizedBinding: (params: {
+    identity: OwnIdentity
+    iat: number
+    exp: number
+  }) => Promise<ControllerBinding>
   timedBinding: (params: {
     identity: OwnIdentity
     iat: number
@@ -310,7 +314,8 @@ test.each(['absent', 'null', 'expired', 'foreign', 'lower-time', 'horizon'] as c
     if (kind === 'foreign') replacement = { ...s.cached, id: 'did:kokuin:foreign' }
     if (kind === 'lower-time')
       replacement = await fixture.timedBinding({ identity: s.bob, iat: 90, exp: 350 })
-    if (kind === 'horizon') replacement = await fixture.oversizedBinding(s.bob, 250, 350)
+    if (kind === 'horizon')
+      replacement = await fixture.oversizedBinding({ identity: s.bob, iat: 250, exp: 350 })
     const requests = vi.spyOn(s.mls, 'createRecoveryRequest')
     expect(await s.mls.prepareRecovery()).toBe('renewal-required')
     expect(requests).toHaveBeenCalledTimes(0)
@@ -848,7 +853,7 @@ async function ineligibleReply(s: Setup, kind: 'leafless' | 'revoked' | 'issuer'
   const group = s.aliceGroup()
   return {
     ...s.responder,
-    sealGroupInfo: (request: Uint8Array) => attestPublicGroupInfo(group, identity, request),
+    sealGroupInfo: (request: Uint8Array) => attestPublicGroupInfo({ group, identity, request }),
   }
 }
 

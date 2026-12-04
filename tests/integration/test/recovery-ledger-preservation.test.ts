@@ -60,7 +60,11 @@ const fixture = (await import('./fixtures/lifecycle.js')) as {
   agent: (byte: number) => OwnIdentity
   controllerID: string
   resetPrefix: () => Promise<ControllerBinding['prefix']>
-  oversizedBinding: (identity: OwnIdentity, iat: number, exp: number) => Promise<ControllerBinding>
+  oversizedBinding: (params: {
+    identity: OwnIdentity
+    iat: number
+    exp: number
+  }) => Promise<ControllerBinding>
   timedBinding: (params: {
     identity: OwnIdentity
     iat: number
@@ -233,7 +237,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   })
   if (revoke.status !== 'built') throw new Error('Expected revoke')
   s.installAlice(revoke.result.newGroup)
-  await source.commit([], revoke.result.newGroup.ledgerTokens.slice(source.tokens.length))
+  await source.commit({
+    proposals: [],
+    entries: revoke.result.newGroup.ledgerTokens.slice(source.tokens.length),
+  })
   const prefix = await fixture.resetPrefix()
   const replacement = await joinGroupExternal({
     now: Date.now,
@@ -245,14 +252,14 @@ test('peer recovery and restore retain authenticated revocations, reset history 
     ledgerEntries: s.aliceGroup().ledgerTokens,
   })
   await s.aliceGroup().processMessage({ message: replacement.commitMessage })
-  const rejoiningBob = await independentPeer(
-    s.bob,
-    await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
-    {
+  const rejoiningBob = await independentPeer({
+    identity: s.bob,
+    controller: await fixture.timedBinding({ identity: s.bob, iat: 100, exp: 200, prefix }),
+    lifetime: {
       notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
       notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
     },
-  )
+  })
   await source.peer.process(await rejoiningBob.external(await source.groupInfo(), true))
   await source.renew(await fixture.timedBinding({ identity: s.alice, iat: 100, exp: 200, prefix }))
   s.installAlice(
@@ -271,7 +278,10 @@ test('peer recovery and restore retain authenticated revocations, reset history 
   })
   if (reset.status !== 'built') throw new Error('Expected reset')
   s.installAlice(reset.result.newGroup)
-  await source.commit([], reset.result.newGroup.ledgerTokens.slice(source.tokens.length))
+  await source.commit({
+    proposals: [],
+    entries: reset.result.newGroup.ledgerTokens.slice(source.tokens.length),
+  })
   vi.spyOn(Date, 'now').mockReturnValue(180_000)
   s.installAlice(
     (
@@ -368,14 +378,18 @@ test('peer recovery and restore retain authenticated revocations, reset history 
         32,
         source.peer.context.cipherSuite,
       )
-      const sealed = await sealStockVerdict(s.alice, request.request, {
-        groupID: 'lifecycle-recovery',
-        requestID: request.requestID,
-        position: request.position,
-        commitDigest: request.commitDigest,
-        verdict: 'confirmed',
-        epoch: Number(source.peer.state.groupContext.epoch),
-        tag: confirmationTag({ key, requestID: request.requestID }),
+      const sealed = await sealStockVerdict({
+        identity: s.alice,
+        request: request.request,
+        verdict: {
+          groupID: 'lifecycle-recovery',
+          requestID: request.requestID,
+          position: request.position,
+          commitDigest: request.commitDigest,
+          verdict: 'confirmed',
+          epoch: Number(source.peer.state.groupContext.epoch),
+          tag: confirmationTag({ key, requestID: request.requestID }),
+        },
       })
       await alice.publish({
         senderDID: s.alice.id,
@@ -416,9 +430,13 @@ test('peer recovery and restore retain authenticated revocations, reset history 
           await fixture.timedBinding({ identity: fixture.agent(82), iat: 180, exp: 280 }),
         ],
       ] as const) {
-        const target = await independentPeer(identity, binding, {
-          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        const target = await independentPeer({
+          identity,
+          controller: binding,
+          lifetime: {
+            notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+            notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+          },
         })
         const hostile = await source.add(target.bundle.publicPackage, false)
         await expect(handle.processMessage({ message: hostile.message })).rejects.toMatchObject({
@@ -426,14 +444,14 @@ test('peer recovery and restore retain authenticated revocations, reset history 
         })
       }
     }
-    const staleAlice = await independentPeer(
-      s.alice,
-      await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
-      {
+    const staleAlice = await independentPeer({
+      identity: s.alice,
+      controller: await fixture.timedBinding({ identity: s.alice, iat: 180, exp: 280 }),
+      lifetime: {
         notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
         notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
       },
-    )
+    })
     const preResetUpdate = await staleAlice.external(await source.groupInfo(), true)
     for (const handle of [adopted, restored]) {
       await expect(handle.processMessage({ message: preResetUpdate })).rejects.toMatchObject({
@@ -441,14 +459,14 @@ test('peer recovery and restore retain authenticated revocations, reset history 
       })
     }
     const admitted = fixture.agent(83)
-    const target = await independentPeer(
-      admitted,
-      await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
-      {
+    const target = await independentPeer({
+      identity: admitted,
+      controller: await fixture.timedBinding({ identity: admitted, iat: 180, exp: 280, prefix }),
+      lifetime: {
         notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
         notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
       },
-    )
+    })
     const valid = await source.add(target.bundle.publicPackage, false)
     for (const handle of [adopted, restored])
       await handle.processMessage({ message: valid.message })

@@ -130,9 +130,9 @@ describe('transactional access: atomic durable open', () => {
     const opened = store.snapshot()
     expect(Number(host.live().epoch)).toBe(host.access.epoch())
 
-    await expect(store.save(stale.revision, stale.state, stale.ledger)).rejects.toBeInstanceOf(
-      RevisionConflictError,
-    )
+    await expect(
+      store.save({ expected: stale.revision, state: stale.state, ledger: stale.ledger }),
+    ).rejects.toBeInstanceOf(RevisionConflictError)
     expect(store.snapshot()).toBe(opened)
   })
 
@@ -147,7 +147,7 @@ describe('transactional access: atomic durable open', () => {
       holding = false
       await hold.promise
     }
-    const earlier = store.save(row.revision, row.state, row.ledger)
+    const earlier = store.save({ expected: row.revision, state: row.state, ledger: row.ledger })
     const opening = crypto.unwrap({ bytes: sealed, expectedAAD: aad, frame: frameRef('f1') })
     hold.resolve()
     await earlier

@@ -110,9 +110,12 @@ describe('recovery rendezvous', { concurrent: false }, () => {
     })
     try {
       const recovery = bob.peer.recover()
-      await drainUntil(() => seal.mock.calls.length === 1, 'first recovery seal')
+      await drainUntil({
+        done: () => seal.mock.calls.length === 1,
+        description: 'first recovery seal',
+      })
       await vi.advanceTimersByTimeAsync(60)
-      await drainUntil(() => dropped, 'recovery request drop')
+      await drainUntil({ done: () => dropped, description: 'recovery request drop' })
       await vi.advanceTimersByTimeAsync(60)
       expect((await recovery).advanced).toBe(true)
       expect(dropped).toBe(true)
@@ -162,8 +165,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
           payload: encodeRecoveryConfirmRequest({ ...original, requestID, request }),
         }),
       })
-      await drainUntil(
-        () =>
+      await drainUntil({
+        done: () =>
           hub.published.some((message) => {
             const frame = decodeHandshakeFrame(message.payload)
             return (
@@ -171,8 +174,8 @@ describe('recovery rendezvous', { concurrent: false }, () => {
               decodeRecoveryVerdict(frame.payload).requestID === requestID
             )
           }),
-        'confirmation verdict publication',
-      )
+        description: 'confirmation verdict publication',
+      })
       const response = hub.published.find((message) => {
         const frame = decodeHandshakeFrame(message.payload)
         return (
@@ -260,7 +263,10 @@ describe('recovery rendezvous', { concurrent: false }, () => {
     const recovery = bob.peer.recover()
     void recovery.catch(() => {})
     try {
-      await drainUntil(() => sealing.mock.calls.length > 0, 'recovery seal call')
+      await drainUntil({
+        done: () => sealing.mock.calls.length > 0,
+        description: 'recovery seal call',
+      })
       const committing = bob.peer.commit({ build })
       void committing.catch(() => {})
       await setImmediate()

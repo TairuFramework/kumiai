@@ -33,7 +33,7 @@ test('horizon history and a 64 KiB consumer entry fit the real hub with the fina
     expect(
       await frameMeasurements({
         onlyHorizon: true,
-        onHorizonFrames: async (frames, delta, attestationGrowth) => {
+        onHorizonFrames: async ({ frames, delta, attestationGrowth }) => {
           expect(delta).toBe(attestationGrowth + 1)
           seen.push(delta)
           for (const name of ['commit', 'Welcome', 'sealed GroupInfo + ledger']) {

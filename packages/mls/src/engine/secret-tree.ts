@@ -58,33 +58,48 @@ export function mergeReceiveSecretTree({
   return { leafWidth: target.leafWidth, intermediateNodes, leafNodes }
 }
 
-function nextRatchetSecret(
-  context: EngineContext,
-  secret: Uint8Array,
-  generation: number,
-): Promise<Uint8Array> {
-  const encodedGeneration = new Uint8Array(4)
-  new DataView(encodedGeneration.buffer).setUint32(0, generation)
-  return expandWithLabel(
-    nativeContext(context),
-    secret,
-    'secret',
-    encodedGeneration,
-    nativeContext(context).cipherSuite.kdf.size,
-  )
+type NextRatchetSecretParams = {
+  context: EngineContext
+  secret: Uint8Array
+  generation: number
 }
 
-export async function advanceSendingRatchet(
-  context: EngineContext,
-  ratchet: GenerationSecret,
-  target: number,
-): Promise<{ ratchet: GenerationSecret; consumed: Array<Uint8Array> }> {
+function nextRatchetSecret({
+  context,
+  secret,
+  generation,
+}: NextRatchetSecretParams): Promise<Uint8Array> {
+  const encodedGeneration = new Uint8Array(4)
+  new DataView(encodedGeneration.buffer).setUint32(0, generation)
+  return expandWithLabel({
+    context: nativeContext(context),
+    secret,
+    label: 'secret',
+    labelContext: encodedGeneration,
+    length: nativeContext(context).cipherSuite.kdf.size,
+  })
+}
+
+export type AdvanceSendingRatchetParams = {
+  context: EngineContext
+  ratchet: GenerationSecret
+  target: number
+}
+
+export async function advanceSendingRatchet({
+  context,
+  ratchet,
+  target,
+}: AdvanceSendingRatchetParams): Promise<{
+  ratchet: GenerationSecret
+  consumed: Array<Uint8Array>
+}> {
   const consumed: Array<Uint8Array> = []
   let { secret, generation } = ratchet
   try {
     while (generation < target) {
       consumed.push(secret)
-      secret = await nextRatchetSecret(nativeContext(context), secret, generation)
+      secret = await nextRatchetSecret({ context: nativeContext(context), secret, generation })
       generation++
     }
   } catch (error) {

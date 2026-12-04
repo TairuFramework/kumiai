@@ -175,10 +175,13 @@ test.each(['aud', 'cnf'] as const)('holderGrantMustNameLeafKey: %s', async (clai
     }),
   )
   await expect(
-    verifyLeafCredential(
-      makeMLSCredential({ identity: f.device, controller: { ...f.evidenced, holderGrant } }),
-      f.device.publicKey,
-    ),
+    verifyLeafCredential({
+      credential: makeMLSCredential({
+        identity: f.device,
+        controller: { ...f.evidenced, holderGrant },
+      }),
+      signaturePublicKey: f.device.publicKey,
+    }),
   ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
 })
 
@@ -218,7 +221,9 @@ test('directCLeafUnchanged', async () => {
   const f = await fixture()
   const binding = await timedBinding({ identity: f.device, iat: 100, exp: 200 })
   const credential = makeMLSCredential({ identity: f.device, controller: binding })
-  await expect(verifyLeafCredential(credential, f.device.publicKey)).resolves.toBeUndefined()
+  await expect(
+    verifyLeafCredential({ credential, signaturePublicKey: f.device.publicKey }),
+  ).resolves.toBeUndefined()
   expect(credential.credentialType).toBe(defaultCredentialTypes.basic)
 })
 
@@ -248,10 +253,13 @@ test.each(['signature', 'issuer', 'subject', 'chain', 'permission', 'lifetime'] 
       holderGrant = `${holderGrant.slice(0, holderGrant.lastIndexOf('.') + 1)}${forged.signature}`
     }
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({ identity: f.device, controller: { ...f.evidenced, holderGrant } }),
-        f.device.publicKey,
-      ),
+      verifyLeafCredential({
+        credential: makeMLSCredential({
+          identity: f.device,
+          controller: { ...f.evidenced, holderGrant },
+        }),
+        signaturePublicKey: f.device.publicKey,
+      }),
     ).rejects.toMatchObject({ reason: 'holder-evidence-mismatch' })
   },
 )
@@ -533,11 +541,14 @@ async function memberHolderFixture() {
     trustedGrantLifetime: () => 2_592_000,
   }
   const verify = (overrides = {}, dependencies = deps) =>
-    verifyLeafCredential(
-      makeMLSCredential({ identity: agent(41), controller: { ...binding, ...overrides } }),
-      f.device.publicKey,
-      dependencies,
-    )
+    verifyLeafCredential({
+      credential: makeMLSCredential({
+        identity: agent(41),
+        controller: { ...binding, ...overrides },
+      }),
+      signaturePublicKey: f.device.publicKey,
+      deps: dependencies,
+    })
   return { ...epoch, member, f, parent, holderGrant, leafPayload, binding, registry, deps, verify }
 }
 

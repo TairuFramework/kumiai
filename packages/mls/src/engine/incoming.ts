@@ -95,11 +95,11 @@ export function incomingFacts(state: EngineState, change: unknown): IncomingFact
     if (pending == null) throw new Error('Missing proposal')
     return pending
   })
-  const tree = proposedTree(
-    nativeState(state),
+  const tree = proposedTree({
+    state: nativeState(state),
     entries,
-    committer?.kind === 'member' ? committer.leafIndex : undefined,
-  )
+    committerIndex: committer?.kind === 'member' ? committer.leafIndex : undefined,
+  })
 
   const snapshot = { ...nativeState(state), ratchetTree: structuredClone(tree) }
   let view: TreeView | undefined
@@ -147,11 +147,17 @@ export function toIncomingChange(facts: IncomingFacts): IncomingChange {
   return { kind: 'proposal', proposal }
 }
 
-export function proposedTree(
-  state: EngineState,
-  entries: Array<ProposalWithSender>,
-  committerIndex?: number,
-): NativeState['ratchetTree'] {
+export type ProposedTreeParams = {
+  state: EngineState
+  entries: Array<ProposalWithSender>
+  committerIndex?: number
+}
+
+export function proposedTree({
+  state,
+  entries,
+  committerIndex,
+}: ProposedTreeParams): NativeState['ratchetTree'] {
   const tree = nativeState(state).ratchetTree.slice()
 
   for (const type of [2, 3, 1]) {

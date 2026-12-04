@@ -111,6 +111,12 @@ export async function buildEpoch({
   return { seed, did, inception, log, genesis, deltas, members: pins, head: await headOf(), root }
 }
 
+type GrantParams = {
+  identity: OwnIdentity
+  pin?: Awaited<ReturnType<typeof buildEpoch>>['members'][number]
+  iat?: number
+}
+
 export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
   const now = Math.floor(Date.now() / 1000)
   const epoch = await buildEpoch({ members: 2, renewEvery: now + 10_000 })
@@ -129,9 +135,9 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     if (kind === 'membership')
       return { id: epoch.did, prefix: log.chain, member: { add: pin.add, g: 0 }, iat }
     if (kind === 'root') return timedBinding({ identity: bob, iat, exp: now + 1000 })
-    return grant(bob, pin, iat)
+    return grant({ identity: bob, pin, iat })
   }
-  const grant = async (identity: OwnIdentity, pin = member, iat = now - 20) => ({
+  const grant = async ({ identity, pin = member, iat = now - 20 }: GrantParams) => ({
     id: epoch.did,
     prefix: log.chain,
     capability: stringifyToken(
@@ -183,7 +189,7 @@ export async function managementFixture(kind: 'root' | 'mbr' | 'membership') {
     admissionBinding: (authority: 'effective' | 'removed' | 'unavailable' | 'foreign') =>
       authority === 'foreign'
         ? binding(now - 20)
-        : grant(newcomer, authority === 'unavailable' ? unknown : member),
+        : grant({ identity: newcomer, pin: authority === 'unavailable' ? unknown : member }),
   }
 }
 
@@ -231,11 +237,17 @@ export async function timedBinding(params: TimedBindingParams): Promise<Controll
   }
 }
 
-export async function bindingFor(
-  identity: OwnIdentity,
-  prefix: Array<SignedEvent> = [inception],
-  issuer?: BindingIssuer,
-): Promise<ControllerBinding> {
+export type BindingForParams = {
+  identity: OwnIdentity
+  prefix?: Array<SignedEvent>
+  issuer?: BindingIssuer
+}
+
+export async function bindingFor({
+  identity,
+  prefix = [inception],
+  issuer,
+}: BindingForParams): Promise<ControllerBinding> {
   const signer =
     issuer?.identity ??
     (await createControllerIdentity({

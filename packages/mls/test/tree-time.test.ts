@@ -73,10 +73,13 @@ test('single member of two with iat = lease - 60 does not lapse other leaves', a
   const own = leafAt(engineState(group).ratchetTree, 0)
   if (own == null) throw new Error('Missing leaf')
   const high = await memberLeaf(f, 0, 940)
-  const candidate = await deriveGroup(group, {
-    ...engineState(group),
-    ratchetTree: tree(own, high),
-  } as EngineState)
+  const candidate = await deriveGroup({
+    group,
+    state: {
+      ...engineState(group),
+      ratchetTree: tree(own, high),
+    } as EngineState,
+  })
   expect(await treeTime(candidate, f.did)).toBe(100)
   expect(await isLapsed(candidate, ownedLeaf(own))).toBe(false)
 })

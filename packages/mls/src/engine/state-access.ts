@@ -8,7 +8,7 @@ import { ciphersuites, nodeTypes } from 'ts-mls'
 
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
-import { verifyLeafCredential } from './authentication.js'
+import { type VerifyLeafCredentialParams, verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type EngineLeaf, type LeafFacts, leafFacts } from './incoming.js'
@@ -21,7 +21,7 @@ import type { EngineContext, EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
 
 export type OwnedLeaf = LeafFacts & {
-  verify: (options: Parameters<typeof verifyLeafCredential>[2]) => Promise<void>
+  verify: (options: VerifyLeafCredentialParams['deps']) => Promise<void>
 }
 
 export function ownedLeaf(leaf: EngineLeaf): OwnedLeaf {
@@ -29,7 +29,11 @@ export function ownedLeaf(leaf: EngineLeaf): OwnedLeaf {
   return {
     ...leafFacts(copy),
     verify: async (options) => {
-      await verifyLeafCredential(copy.credential, copy.signaturePublicKey, options)
+      await verifyLeafCredential({
+        credential: copy.credential,
+        signaturePublicKey: copy.signaturePublicKey,
+        deps: options,
+      })
     },
   }
 }
@@ -72,9 +76,15 @@ export function stateWithPending(state: EngineState, pending?: EngineState): Eng
   } as NativeState
 }
 
-export function stateWithLeaf(state: EngineState, index: number, leaf: EngineLeaf): EngineState {
+export type StateWithLeafParams = {
+  state: EngineState
+  index: number
+  leaf: EngineLeaf
+}
+
+export function stateWithLeaf({ state, index, leaf }: StateWithLeafParams): EngineState {
   const tree = nativeState(state).ratchetTree.slice()
-  replaceTreeLeaf(tree, index, leaf)
+  replaceTreeLeaf({ tree, index, leaf })
   return { ...nativeState(state), ratchetTree: tree } as NativeState
 }
 
@@ -116,18 +126,26 @@ export function ownedTreeView(tree: OwnedTree): TreeView {
   }
 }
 
-export function replacedTreeView(tree: OwnedTree, index: number, leaf: OwnedLeaf): TreeView {
+export type ReplacedTreeViewParams = {
+  tree: OwnedTree
+  index: number
+  leaf: OwnedLeaf
+}
+
+export function replacedTreeView({ tree, index, leaf }: ReplacedTreeViewParams): TreeView {
   const leaves = tree.leaves.slice()
   leaves[index] = leaf
   return ownedTreeView({ leaves })
 }
 
-export function candidateIdentity(
-  state: EngineState,
-  index: number,
-  identity: OwnIdentity,
-  controller: ControllerBinding,
-) {
+export type CandidateIdentityParams = {
+  state: EngineState
+  index: number
+  identity: OwnIdentity
+  controller: ControllerBinding
+}
+
+export function candidateIdentity({ state, index, identity, controller }: CandidateIdentityParams) {
   const old = leafAt(nativeState(state).ratchetTree, index)
   if (old == null) throw new LeafBindingError('identity-change')
   const leaf = {
@@ -138,7 +156,7 @@ export function candidateIdentity(
   return {
     old: ownedLeaf(old),
     leaf: ownedLeaf(leaf),
-    preview: () => treeView(stateWithLeaf(nativeState(state), index, leaf)),
+    preview: () => treeView(stateWithLeaf({ state: nativeState(state), index, leaf })),
   }
 }
 
@@ -153,17 +171,24 @@ export function ownSigningIdentity(state: EngineState, options: CryptoOptions) {
   })
 }
 
-export async function applicationSenderFacts(
-  state: EngineState,
-  context: EngineContext,
-  application: PrivateCommitFrame,
-) {
+export type ApplicationSenderFactsParams = {
+  state: EngineState
+  context: EngineContext
+  application: PrivateCommitFrame
+}
+
+export async function applicationSenderFacts({
+  state,
+  context,
+  application,
+}: ApplicationSenderFactsParams) {
   const historical = nativeState(state).historicalReceiverData.get(application.epoch)
-  const leafIndex = await readSenderLeafIndex(
-    nativeContext(context),
-    historical?.senderDataSecret ?? nativeState(state).keySchedule.senderDataSecret,
-    application,
-  )
+  const leafIndex = await readSenderLeafIndex({
+    context: nativeContext(context),
+    senderDataSecret:
+      historical?.senderDataSecret ?? nativeState(state).keySchedule.senderDataSecret,
+    pm: application,
+  })
   return {
     leafIndex,
     tree: stateLeafTree({

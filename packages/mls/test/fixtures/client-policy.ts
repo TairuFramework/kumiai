@@ -12,7 +12,5 @@ export async function createClientPolicyContext({
   options?: GroupOptions
 }): Promise<MlsContext> {
   const { cipherSuite } = nativeContext(nativeContext(await resolveMLSContext(options)))
-  return nativeContext(
-    nativeContext(createMLSContext(cipherSuite, undefined, clientConfig, options)),
-  )
+  return nativeContext(nativeContext(createMLSContext({ cipherSuite, clientConfig, options })))
 }

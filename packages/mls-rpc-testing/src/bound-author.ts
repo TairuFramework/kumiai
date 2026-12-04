@@ -32,6 +32,12 @@ import {
 
 import { independentPeer } from './independent-peer.js'
 
+type CommitParams = {
+  proposals: Array<DefaultProposal>
+  entries?: Array<string>
+  adopt?: boolean
+}
+
 export async function boundAuthor(params: {
   identity: OwnIdentity
   binding: ControllerBinding
@@ -40,7 +46,7 @@ export async function boundAuthor(params: {
   lifetime?: { notBefore: bigint; notAfter: bigint }
 }) {
   const { identity, binding, groupID } = params
-  const peer = await independentPeer(identity, binding, params.lifetime)
+  const peer = await independentPeer({ identity, controller: binding, lifetime: params.lifetime })
   let log = params.log
   const tokens = [
     await signLedgerEntry({
@@ -65,11 +71,7 @@ export async function boundAuthor(params: {
   ]
 
   await peer.create(groupID, extensions)
-  const commit = async (
-    proposals: Array<DefaultProposal>,
-    entries: Array<string> = [],
-    adopt = true,
-  ) => {
+  const commit = async ({ proposals, entries = [], adopt = true }: CommitParams) => {
     const nextTokens = [...tokens, ...entries]
     if (entries.length > 0) {
       const head = buildLedgerHeadExtension(
@@ -219,7 +221,11 @@ export async function boundAuthor(params: {
     async add(bytes: Uint8Array, adopt = true) {
       const keyPackage = decode(keyPackageDecoder, bytes)
       if (keyPackage == null) throw new Error('Missing key package')
-      return commit([{ proposalType: defaultProposalTypes.add, add: { keyPackage } }], [], adopt)
+      return commit({
+        proposals: [{ proposalType: defaultProposalTypes.add, add: { keyPackage } }],
+        entries: [],
+        adopt,
+      })
     },
     async management(next: ControllerLog, op: 'log' | 'deny' | 'deny-alias' | 'remove') {
       const proof = {
@@ -254,7 +260,7 @@ export async function boundAuthor(params: {
           },
         }),
       ]
-      const result = await commit([], entries)
+      const result = await commit({ proposals: [], entries })
       log = next
       return { ...result, entries }
     },

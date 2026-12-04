@@ -343,13 +343,13 @@ export async function sealToRequest(params: SealToRequestParams): Promise<Uint8A
   }
 
   const aad = recoveryAAD(kind, group.groupID, verified.requesterDID, verified.requestID)
-  const { ct, enc } = await sealRecovery(
-    engineContextFor(group),
-    verified.ephemeralPublicKey,
+  const { ct, enc } = await sealRecovery({
+    context: engineContextFor(group),
+    publicKey: verified.ephemeralPublicKey,
     plaintext,
-    kind.hpkeInfo,
+    info: kind.hpkeInfo,
     aad,
-  )
+  })
 
   const sealed = new Uint8Array(1 + enc.length + ct.length)
   sealed[0] = kind.version
@@ -373,16 +373,16 @@ export async function openSealedReply(params: OpenSealedReplyParams): Promise<Ui
       `openSealedReply: retained ephemeral private key must be ${KEM_PRIVATE_KEY_LENGTH} bytes, not ${ephemeralPrivateKey.length} — a corrupt or truncated own key, not a reply for another member`,
     )
   }
-  return openRecovery(
-    engineContextFor(group),
-    ephemeralPrivateKey,
+  return openRecovery({
+    context: engineContextFor(group),
+    privateBytes: ephemeralPrivateKey,
     enc,
     ct,
-    kind.hpkeInfo,
+    info: kind.hpkeInfo,
     aad,
-    (cause) =>
+    fail: (cause) =>
       kind.fail('not-for-me', 'sealed reply does not open for this member and request', { cause }),
-  )
+  })
 }
 
 export type SealGroupInfoParams = {
@@ -482,7 +482,12 @@ async function assertResponderIsMember(params: AssertResponderIsMemberParams): P
     })
   }
   if (
-    !(await isSignedBy(groupInfo, signature, verified.verifiedPublicKey, engineContextFor(group)))
+    !(await isSignedBy({
+      groupInfo,
+      signature,
+      publicKey: verified.verifiedPublicKey,
+      context: engineContextFor(group),
+    }))
   ) {
     throw new SealedGroupInfoError({
       reason: 'unauthenticated',

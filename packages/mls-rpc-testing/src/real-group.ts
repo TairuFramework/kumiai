@@ -77,7 +77,7 @@ export function createRealGroupFactory(createLedgerEntrySlot: () => LedgerEntryS
         permission: 'member',
       })
       for (const token of invite.ledgerEntries) bodies.set(ledgerEntryDigest(token), token)
-      const peer = await independentPeer(identity)
+      const peer = await independentPeer({ identity })
       const bundle = peer.bundle
       const added = await commitInvite({
         now: Date.now,
@@ -188,11 +188,17 @@ function rewriteExternalCommitIdentity(commit: Uint8Array, did: string): Uint8Ar
   } as never)
 }
 
-export async function sealRealRecoveryVerdict(
-  member: Pick<RealMember, 'identity' | 'handle' | 'peer'>,
-  request: Uint8Array,
-  verdict: Record<string, unknown>,
-): Promise<Uint8Array> {
+export type SealRealRecoveryVerdictParams = {
+  member: Pick<RealMember, 'identity' | 'handle' | 'peer'>
+  request: Uint8Array
+  verdict: Record<string, unknown>
+}
+
+export async function sealRealRecoveryVerdict({
+  member,
+  request,
+  verdict,
+}: SealRealRecoveryVerdictParams): Promise<Uint8Array> {
   const token = await member.identity.signToken({
     payload: { ...verdict, type: 'kumiai.recovery-verdict' },
     embedLongForm: true,

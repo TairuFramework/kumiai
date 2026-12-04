@@ -510,7 +510,7 @@ describe('path, clock and lapse gates', () => {
     })
     await joined.processMessage({ message: encode(mlsMessageEncoder, proposal.message) })
     const withoutClock = await rawCommit({ group: joined })
-    const receiver = await deriveGroup(author, proposal.newState as EngineState)
+    const receiver = await deriveGroup({ group: author, state: proposal.newState as EngineState })
     await expect(
       receiver.processMessage({ message: encode(mlsMessageEncoder, withoutClock.commit) }),
     ).rejects.toBeInstanceOf(CommitRejectedError)
@@ -527,7 +527,7 @@ describe('path, clock and lapse gates', () => {
     const result = await rawCommit({ group: joined, tokens: [clock] })
     await receiver.processMessage({ message: encode(mlsMessageEncoder, result.commit) })
     expect(engineState(receiver).groupActiveState.kind).toBe('removedFromGroup')
-    const next = await deriveGroup(joined, result.newState as EngineState)
+    const next = await deriveGroup({ group: joined, state: result.newState as EngineState })
     await next.applyLedgerEntries([clock])
     expect(next.registry.controllers.get(controllerID)?.timeFloor).toBe(100)
     expect(await treeTime(next, controllerID)).toBe(100)
@@ -536,7 +536,10 @@ describe('path, clock and lapse gates', () => {
       binding: await timedBinding({ identity: bob, iat: 95, exp: 200 }),
     })
     expect(
-      await treeTime(await deriveGroup(next, renewal.newState as EngineState), controllerID),
+      await treeTime(
+        await deriveGroup({ group: next, state: renewal.newState as EngineState }),
+        controllerID,
+      ),
     ).toBe(100)
   })
 
@@ -852,7 +855,10 @@ describe('consensus history and composition', () => {
     await expect(current.processMessage({ message: add.message })).rejects.toMatchObject({
       reason: 'binding',
     })
-    const oversized = await deriveGroup(current, add.result.newState as EngineState)
+    const oversized = await deriveGroup({
+      group: current,
+      state: add.result.newState as EngineState,
+    })
     expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
     const target = oversized.findMemberLeafIndex(agent(90).id)
     if (target == null) throw new Error('Missing target')
@@ -926,10 +932,13 @@ describe('consensus history and composition', () => {
     for (let index = 0; index < 12; index++) {
       tree.push(undefined, { nodeType: nodeTypes.leaf, leaf: bundle.bundle.publicPackage.leafNode })
     }
-    const large = await deriveGroup(group, {
-      ...engineState(group),
-      ratchetTree: tree,
-    } as EngineState)
+    const large = await deriveGroup({
+      group,
+      state: {
+        ...engineState(group),
+        ratchetTree: tree,
+      } as EngineState,
+    })
     expect(historySize({ tree: treeSnapshot(tree), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
     const gate = await prepareLifecycleGate({
       group: large,
@@ -956,7 +965,7 @@ describe('consensus history and composition', () => {
       group,
       binding: await timedBinding({ identity, iat: 100, exp: 200, prefix }),
     })
-    const renewed = await deriveGroup(group, renewal.newState as EngineState)
+    const renewed = await deriveGroup({ group, state: renewal.newState as EngineState })
     const bob = agent(61)
     const { author } = await lowLevelWelcome(
       renewed,
@@ -984,7 +993,10 @@ describe('consensus history and composition', () => {
       enacted: [token],
       requireAdmin: false,
     })
-    const installed = await deriveGroup(author, nativeState(nativeState(result.state)))
+    const installed = await deriveGroup({
+      group: author,
+      state: nativeState(nativeState(result.state)),
+    })
     await installed.applyLedgerEntries([token])
     const message = await lowLevelExternal({
       group: installed,
@@ -1370,7 +1382,10 @@ test('delayed application frame gets the same verdict before and after a later r
   const epochHead = readLedgerHead(peer.joined)?.head
   if (epochHead == null) throw new Error('Missing head')
   const assertDelayed = async (receiver: GroupHandle) => {
-    const copy = await deriveGroup(receiver, structuredClone(engineState(receiver)) as EngineState)
+    const copy = await deriveGroup({
+      group: receiver,
+      state: structuredClone(engineState(receiver)) as EngineState,
+    })
     await expect(copy.decrypt({ message: delayed })).rejects.toMatchObject({ reason: 'lapsed' })
   }
   await assertDelayed(advanced.newGroup)

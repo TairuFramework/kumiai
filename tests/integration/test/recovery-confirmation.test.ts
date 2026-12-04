@@ -576,18 +576,21 @@ test('forged confirmations are ignored and an unknown signer refusal is advisory
   vi.spyOn(s.aliceMLS, 'sealRecoveryVerdict').mockImplementation(async ({ request, verdict }) => {
     if (verdict.verdict !== 'confirmed') return seal({ request, verdict })
     const refusal = { ...verdict, verdict: 'refused', reason: 'policy' }
-    return sealRealRecoveryVerdict(
-      {
+    return sealRealRecoveryVerdict({
+      member: {
         identity: outsider,
         handle: s.aliceGroup(),
-        peer: await independentPeer(outsider, undefined, {
-          notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-          notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+        peer: await independentPeer({
+          identity: outsider,
+          lifetime: {
+            notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+            notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+          },
         }),
       },
       request,
-      refusal,
-    )
+      verdict: refusal,
+    })
   })
   const publish = s.bobConnection.publish.bind(s.bobConnection)
   s.bobConnection.publish = async (value) => {
@@ -767,17 +770,20 @@ test.each([false, true])(
       if (frame.kind === HANDSHAKE_KIND.recoveryConfirmRequest && !injected) {
         injected = true
         const request = decodeRecoveryConfirmRequest(frame.payload)
-        const sealed = await sealRealRecoveryVerdict(
-          {
+        const sealed = await sealRealRecoveryVerdict({
+          member: {
             identity: s.carolID,
             handle: removedGroup,
-            peer: await independentPeer(s.carolID, undefined, {
-              notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
-              notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+            peer: await independentPeer({
+              identity: s.carolID,
+              lifetime: {
+                notBefore: BigInt(Math.max(0, Math.floor(Date.now() / 1000) - 3600)),
+                notAfter: BigInt(Math.floor(Date.now() / 1000) + 86400 * 28),
+              },
             }),
           },
-          request.request,
-          {
+          request: request.request,
+          verdict: {
             groupID: removedGroup.groupID,
             requestID: request.requestID,
             position: request.position,
@@ -785,7 +791,7 @@ test.each([false, true])(
             verdict: 'refused',
             reason: 'policy',
           },
-        )
+        })
         await s.aliceConnection.publish({
           senderDID: s.aliceID.id,
           topicID: value.topicID,

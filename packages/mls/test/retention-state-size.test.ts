@@ -80,7 +80,7 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     const frame = encode(mlsMessageEncoder, built.commit)
     await receiver.processMessage({ message: frame })
     await other.processMessage({ message: frame })
-    admin = await deriveGroup(admin, built.newState as EngineState)
+    admin = await deriveGroup({ group: admin, state: built.newState as EngineState })
     admin.confirmAdopted()
   }
   const bytes = encodeEngine(engineCheckpoint(receiver)).length

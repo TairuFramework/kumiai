@@ -129,16 +129,26 @@ export function commitProposals(proposals: Array<DefaultProposal>): Array<Engine
   })
 }
 
-export async function reconstructGroup(
-  group: GroupHandle,
-  state: EngineState,
-  options?: YieldOptions,
-): Promise<GroupHandle> {
+export type ReconstructGroupParams = {
+  group: GroupHandle
+  state: EngineState
+  options?: YieldOptions
+}
+
+export async function reconstructGroup({
+  group,
+  state,
+  options,
+}: ReconstructGroupParams): Promise<GroupHandle> {
   return createGroupHandle({
     state,
     credential: group.credential,
-    context: deriveEngineContext(handleInternals(group).context(), group.anchor, {
-      crypto: group.crypto,
+    context: deriveEngineContext({
+      source: handleInternals(group).context(),
+      anchor: group.anchor,
+      options: {
+        crypto: group.crypto,
+      },
     }),
     events: emitterOf(group),
     crypto: group.crypto,

@@ -47,12 +47,19 @@ export function assertBindingAuthorTime({
   }
 }
 
-async function buildBundle(
-  identity: OwnIdentity,
-  options: GroupOptions,
-  overrides: { extensions?: Array<CustomExtension>; lifetime?: Lifetime },
-  nowSeconds: number,
-): Promise<KeyPackageBundle> {
+type BuildBundleParams = {
+  identity: OwnIdentity
+  options: GroupOptions
+  overrides: { extensions?: Array<CustomExtension>; lifetime?: Lifetime }
+  nowSeconds: number
+}
+
+async function buildBundle({
+  identity,
+  options,
+  overrides,
+  nowSeconds,
+}: BuildBundleParams): Promise<KeyPackageBundle> {
   assertBindingAuthorTime({ controller: options?.controller, nowSeconds })
   const credential = makeMLSCredential({ identity, controller: options?.controller })
   if (options?.controller != null) {
@@ -69,9 +76,13 @@ async function buildBundle(
             crypto: options.crypto,
           })
         : undefined
-    await verifyLeafCredential(credential, identity.publicKey, {
-      crypto: options.crypto,
-      judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+    await verifyLeafCredential({
+      credential,
+      signaturePublicKey: identity.publicKey,
+      deps: {
+        crypto: options.crypto,
+        judging: () => ({ registry, stage: 'full', mode: 'admit' }),
+      },
     })
   }
   const { cipherSuite } = nativeContext(await resolveMLSContext(options))
@@ -110,7 +121,12 @@ export async function createKeyPackageBundle({
   ...options
 }: CreateKeyPackageBundleParams): Promise<KeyPackageBundle> {
   const nowSeconds = Math.floor(now() / 1000)
-  return buildBundle(identity, options, { lifetime: ordinaryLifetime(nowSeconds) }, nowSeconds)
+  return buildBundle({
+    identity,
+    options,
+    overrides: { lifetime: ordinaryLifetime(nowSeconds) },
+    nowSeconds,
+  })
 }
 
 export const LAST_RESORT_EXTENSION_TYPE = 0x000a
@@ -135,10 +151,10 @@ export async function createLastResortKeyPackageBundle({
   ...options
 }: CreateLastResortKeyPackageBundleParams): Promise<KeyPackageBundle> {
   const nowSeconds = Math.floor(now() / 1000)
-  return buildBundle(
+  return buildBundle({
     identity,
     options,
-    {
+    overrides: {
       extensions: [
         ...greaseExtensions({ probabilityPerGreaseValue: 0.1 }),
         makeCustomExtension({
@@ -149,7 +165,7 @@ export async function createLastResortKeyPackageBundle({
       lifetime: lastResortLifetime(nowSeconds),
     },
     nowSeconds,
-  )
+  })
 }
 
 export function defaultKeyPackageLifetime(): Lifetime {

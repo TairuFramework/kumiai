@@ -60,10 +60,14 @@ export async function joinEngineWelcome(
       ...nativeContext(context),
       authService: batchAuthService(async (item) => {
         const { credential, signaturePublicKey } = item
-        await verifyLeafCredential(credential, signaturePublicKey, {
-          crypto: options?.crypto,
-          yield: params.yield,
-          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+        await verifyLeafCredential({
+          credential,
+          signaturePublicKey,
+          deps: {
+            crypto: options?.crypto,
+            yield: params.yield,
+            judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+          },
         })
         return true
       }),
@@ -144,14 +148,18 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
         normalizeDID(parsed.controller.id) !== normalizeDID(anchor.controller)
       )
         throw new LeafBindingError('controller-mismatch')
-      await verifyLeafCredential(leafCredential, signaturePublicKey, {
-        crypto: options?.crypto,
-        yield: params.yield,
-        judging: () => ({ stage: 'structural', mode: 'rejudge' }),
-        leafLifetime: () =>
-          anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
-        trustedGrantLifetime: () =>
-          anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+      await verifyLeafCredential({
+        credential: leafCredential,
+        signaturePublicKey,
+        deps: {
+          crypto: options?.crypto,
+          yield: params.yield,
+          judging: () => ({ stage: 'structural', mode: 'rejudge' }),
+          leafLifetime: () =>
+            anchor.controller == null ? undefined : (anchor.leafLifetime ?? 86_400),
+          trustedGrantLifetime: () =>
+            anchor.controller == null ? undefined : (anchor.trustedGrantLifetime ?? 2_592_000),
+        },
       })
       originalCredentials.push({ credential: leafCredential, signaturePublicKey })
       return true

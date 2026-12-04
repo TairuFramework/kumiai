@@ -109,7 +109,10 @@ test('reset keeps reset-only readmission', async () => {
     keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
-  const receiver = await deriveGroup(group, structuredClone(engineState(group)) as EngineState)
+  const receiver = await deriveGroup({
+    group,
+    state: structuredClone(engineState(group)) as EngineState,
+  })
   await receiver.processMessage({ message: added.commitMessage })
   const { group: joined } = await processWelcome({
     identity: target,
@@ -513,10 +516,10 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     for (const held of removed.newGroup.ledger) tokens.set(held.entryID, held.token)
     await receiver.processMessage({ message: removed.commitMessage })
     author = removed.newGroup
-    const reconstructed = await deriveGroup(
-      author,
-      structuredClone(engineState(author)) as EngineState,
-    )
+    const reconstructed = await deriveGroup({
+      group: author,
+      state: structuredClone(engineState(author)) as EngineState,
+    })
     const later = agent(71)
     const laterBinding = await timedBinding({
       identity: later,

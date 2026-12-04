@@ -303,7 +303,11 @@ async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult
     requireAdmin: false,
     commitState,
   })
-  restoreRenewalHistory(result.state, engineStateFor(group), commitState)
+  restoreRenewalHistory({
+    state: result.state,
+    previous: engineStateFor(group),
+    renewed: commitState,
+  })
   const newGroup = await deriveGroup(group, result.state, params)
   await newGroup.applyLedgerEntries(result.enacted, params)
   return {

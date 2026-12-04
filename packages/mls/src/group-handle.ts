@@ -595,7 +595,11 @@ export class GroupHandle {
     resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   }): GroupHandle {
-    const context = cloneEngineContext(this.#context, this.#anchor, { crypto: this.#crypto })
+    const context = cloneEngineContext({
+      source: this.#context,
+      anchor: this.#anchor,
+      options: { crypto: this.#crypto },
+    })
     const checkpoint = decodeEnvelope(encodeEnvelope(this.#checkpoint))
     if (checkpoint == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
@@ -1043,11 +1047,11 @@ export class GroupHandle {
   }
 
   async deriveRecoverySecret(): Promise<Uint8Array> {
-    return await deriveRecoverySecret(
-      this.#context,
-      new TextEncoder().encode(this.groupID),
-      encodeGroupAnchor(this.#anchor),
-    )
+    return await deriveRecoverySecret({
+      context: this.#context,
+      groupID: new TextEncoder().encode(this.groupID),
+      anchor: encodeGroupAnchor(this.#anchor),
+    })
   }
 
   async exportSecret({
@@ -1185,9 +1189,14 @@ export class GroupHandle {
     aad: Uint8Array
   }> {
     return mutexFor(this).run(async () => {
-      const result = await decrypt(this.#checkpoint.state, this.#context, this, {
-        message,
-        ...opts,
+      const result = await decrypt({
+        state: this.#checkpoint.state,
+        context: this.#context,
+        group: this,
+        params: {
+          message,
+          ...opts,
+        },
       })
       this.#checkpoint.state = result.state
       zeroAll(result.consumed)
@@ -1201,10 +1210,15 @@ export class GroupHandle {
     aad: Uint8Array
   }> {
     return mutexFor(this).run(async () => {
-      const result = await decryptStaged(this.#checkpoint, this.#context, this, {
-        message,
-        opts,
-        persist,
+      const result = await decryptStaged({
+        checkpoint: this.#checkpoint,
+        context: this.#context,
+        group: this,
+        params: {
+          message,
+          opts,
+          persist,
+        },
       })
       this.#checkpoint.state = result.state
       zeroAll(result.consumed)
@@ -1496,13 +1510,13 @@ export class GroupHandle {
     opts: YieldOptions = {},
   ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
     return mutexFor(this).run(async () => {
-      return await authenticatedCommitHeader(
-        this.#checkpoint.state,
-        this.#context,
+      return await authenticatedCommitHeader({
+        state: this.#checkpoint.state,
+        context: this.#context,
         commit,
-        (index) => this.#didOfLeaf(index),
+        didOfLeaf: (index) => this.#didOfLeaf(index),
         opts,
-      )
+      })
     })
   }
 
@@ -1523,11 +1537,11 @@ export class GroupHandle {
       const previousAdmission = this.#admission
       const application = readApplicationFrame(decoded)
       if (application != null) {
-        const facts = await applicationSenderFacts(
-          this.#checkpoint.state,
-          this.#context,
+        const facts = await applicationSenderFacts({
+          state: this.#checkpoint.state,
+          context: this.#context,
           application,
-        )
+        })
         await assertSenderNotLapsed({ group: this, yield: opts.yield, ...facts })
       }
       let result: ProcessedFrame
@@ -1691,8 +1705,12 @@ export async function deriveGroup(
   return await createGroupHandle({
     state: structuredClone(state),
     credential: group.credential,
-    context: deriveEngineContext(engineContextFor(group), group.anchor, {
-      crypto: group.crypto,
+    context: deriveEngineContext({
+      source: engineContextFor(group),
+      anchor: group.anchor,
+      options: {
+        crypto: group.crypto,
+      },
     }),
     crypto: group.crypto,
     yield: options?.yield,

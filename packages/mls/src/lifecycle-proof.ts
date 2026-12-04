@@ -210,12 +210,12 @@ export function isEvidencedChild(
   }
   if (parsed.controller == null || normalizeDID(parsed.controller.id) !== normalizeDID(controller))
     return false
-  return hasHolderEvidence(
+  return hasHolderEvidence({
     parsed,
-    leaf.signaturePublicKey,
+    signaturePublicKey: leaf.signaturePublicKey,
     denied,
-    group.anchor.trustedGrantLifetime ?? 2_592_000,
-  )
+    trustedGrantLifetime: group.anchor.trustedGrantLifetime ?? 2_592_000,
+  })
 }
 
 export function isExemptMember(group: GroupHandle, leafIndex: number): boolean {

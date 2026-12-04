@@ -330,7 +330,7 @@ export async function commitWithEntries(
     candidateRegistry: fold.registry,
     context: gateContext,
   })
-  const incoming = commitFacts(commitState, proposals, extensions)
+  const incoming = commitFacts({ state: commitState, proposals, extensions })
   try {
     await gate.check(incoming)
   } catch (cause) {
@@ -366,28 +366,28 @@ export async function commitWithEntries(
     }
   }
   const candidateRegistry = fold.registry
-  const result = await withJudging(
-    engineContextFor(group),
-    {
+  const result = await withJudging({
+    context: engineContextFor(group),
+    judging: {
       registry: group.anchor.controller == null ? undefined : candidateRegistry,
       stage: 'full',
       mode: 'admit',
       yield: params.yield,
     },
-    (context) =>
+    fn: (context) =>
       createEngineCommit({
         context: credentialContext(context, async (item) => {
           const retained = item.previous != null && isUnchangedCredential(item.previous, item.leaf)
-          return withJudging(
-            engineContextFor(group),
-            {
+          return withJudging({
+            context: engineContextFor(group),
+            judging: {
               registry: group.anchor.controller == null ? undefined : candidateRegistry,
               stage: 'full',
               mode: retained ? 'retain' : 'admit',
               yield: params.yield,
             },
-            item.validate,
-          )
+            fn: item.validate,
+          })
         }),
         state: commitState,
         proposals,
@@ -398,7 +398,7 @@ export async function commitWithEntries(
             ? encodeControlEnvelope({ v: 1, entries: entryIDs })
             : new Uint8Array(),
       }),
-  )
+  })
   await gate.postApply(result.state)
   return { ...result, enacted }
 }

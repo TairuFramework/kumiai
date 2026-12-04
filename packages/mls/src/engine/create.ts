@@ -12,20 +12,31 @@ import { toEngineCapabilities, toEngineExtensions } from './extensions.js'
 import { type NativeState, nativeContext } from './native-state.js'
 import type { EngineContext } from './state.js'
 
-export async function prepareEngineCreator(
-  identity: OwnIdentity,
-  options: GroupOptions & YieldOptions,
-  anchor: GroupAnchor,
-  registry?: DeviceRegistry,
-) {
+export type PrepareEngineCreatorParams = {
+  identity: OwnIdentity
+  options: GroupOptions & YieldOptions
+  anchor: GroupAnchor
+  registry?: DeviceRegistry
+}
+
+export async function prepareEngineCreator({
+  identity,
+  options,
+  anchor,
+  registry,
+}: PrepareEngineCreatorParams) {
   const mlsCredential = makeMLSCredential({ identity, controller: options?.controller })
   if (options?.controller != null) {
-    await verifyLeafCredential(mlsCredential, identity.publicKey, {
-      crypto: options.crypto,
-      yield: options.yield,
-      judging: () => ({ registry, stage: 'full', mode: 'admit', yield: options.yield }),
-      leafLifetime: () => anchor.leafLifetime ?? 86_400,
-      trustedGrantLifetime: () => anchor.trustedGrantLifetime ?? 2_592_000,
+    await verifyLeafCredential({
+      credential: mlsCredential,
+      signaturePublicKey: identity.publicKey,
+      deps: {
+        crypto: options.crypto,
+        yield: options.yield,
+        judging: () => ({ registry, stage: 'full', mode: 'admit', yield: options.yield }),
+        leafLifetime: () => anchor.leafLifetime ?? 86_400,
+        trustedGrantLifetime: () => anchor.trustedGrantLifetime ?? 2_592_000,
+      },
     })
   }
   return async function createEngineGroup(params: {
@@ -34,10 +45,10 @@ export async function prepareEngineCreator(
     extensions: Array<GroupExtension>
   }) {
     const { groupID, context, extensions } = params
-    const state = await withJudging(
-      nativeContext(context),
-      { registry, stage: 'full', mode: 'admit', yield: options.yield },
-      async (judgedContext) => {
+    const state = await withJudging({
+      context: nativeContext(context),
+      judging: { registry, stage: 'full', mode: 'admit', yield: options.yield },
+      fn: async (judgedContext) => {
         const keyPackage = await generateKeyPackageWithKey({
           lifetime: defaultKeyPackageLifetime(),
           credential: mlsCredential,
@@ -55,7 +66,7 @@ export async function prepareEngineCreator(
           extensions: toEngineExtensions(extensions),
         })
       },
-    )
+    })
     return { state: state as NativeState }
   }
 }

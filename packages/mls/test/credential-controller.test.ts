@@ -94,7 +94,10 @@ test('bindingOfDID returns the membership form', async () => {
       ? { ...node, leaf: { ...node.leaf, credential: makeMLSCredential({ identity, controller }) } }
       : node,
   )
-  const bound = await deriveGroup(group, { ...engineState(group), ratchetTree } as EngineState)
+  const bound = await deriveGroup({
+    group,
+    state: { ...engineState(group), ratchetTree } as EngineState,
+  })
   expect(bound.bindingOfDID(identity.id)).toEqual({
     controller: controller.id,
     prefix: [],

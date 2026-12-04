@@ -446,10 +446,13 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   if (carolIndex == null) throw new Error('Missing leaf')
   const tree = engineState(author).ratchetTree.slice()
   tree[carolIndex * 2] = tree[staleIndex * 2]
-  const duplicated = await deriveGroup(author, {
-    ...engineState(author),
-    ratchetTree: tree,
-  } as EngineState)
+  const duplicated = await deriveGroup({
+    group: author,
+    state: {
+      ...engineState(author),
+      ratchetTree: tree,
+    } as EngineState,
+  })
   expect(leavesOf(duplicated, bob.id)).toHaveLength(2)
   const bundle = await rawBundle(
     author,

@@ -107,11 +107,11 @@ testPendingGroupCryptoConformance({
     })
     const saveLive = async () => {
       const live = host.live()
-      await store.save(
-        store.snapshot().revision,
-        serializeGroupState(live).mlsState,
-        live.ledgerTokens,
-      )
+      await store.save({
+        expected: store.snapshot().revision,
+        state: serializeGroupState(live).mlsState,
+        ledger: live.ledgerTokens,
+      })
     }
     return {
       senderDID: group.committer.identity.id,
@@ -165,17 +165,17 @@ testGroupMLSConformance({
       return host.access
     }, binding),
   createBoundRecovery: (binding) =>
-    createRealBoundRecovery(
-      async (member) => {
+    createRealBoundRecovery({
+      makeAccess: async (member) => {
         const host = await createTransactionalAccess(
           member,
           createTransactionalStore(member.handle),
         )
         return host.access
       },
-      {},
-      binding,
-    ),
+      options: {},
+      bindingKind: binding,
+    }),
   label: 'createGroupMLS over a transactional HandleAccess',
   createGroup: async ({ size, id }) => {
     const group = await createRealGroup(size, `tx-mls-conformance-${id}`)
@@ -190,7 +190,7 @@ testGroupMLSConformance({
       sealVerdictPayload: async ({ member: index, request, verdict }) => {
         const member = group.members[index]
         if (member == null) throw new Error('missing member')
-        return await sealRealRecoveryVerdict(member, request, verdict)
+        return await sealRealRecoveryVerdict({ member, request, verdict })
       },
       setEpochHintOffset: (offset) => {
         hintOffset = offset

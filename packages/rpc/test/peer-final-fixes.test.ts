@@ -65,10 +65,13 @@ test('a restart at the same epoch rediscovers a strand the durable cursor never 
   })
   await bob.peer.resync()
   const applied = await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
-  await drainUntil(async () => (await bob.mls.readEpoch()) === 2, 'applied commit')
+  await drainUntil({
+    done: async () => (await bob.mls.readEpoch()) === 2,
+    description: 'applied commit',
+  })
   expect(await store.getCommitCursor()).toEqual({ position: applied.sequenceID, epoch: 2 })
   const ahead = await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 5 })
-  await drainUntil(() => strands.length === 1, 'ahead strand')
+  await drainUntil({ done: () => strands.length === 1, description: 'ahead strand' })
   expect(strands[0]).toMatchObject({ position: ahead.sequenceID, kind: 'ahead' })
   expect(await store.getCommitCursor()).toEqual({
     position: applied.sequenceID,
@@ -87,7 +90,7 @@ test('a restart at the same epoch rediscovers a strand the durable cursor never 
     },
   })
   await again.peer.resync()
-  await drainUntil(() => restarted.length === 1, 'rediscovered strand')
+  await drainUntil({ done: () => restarted.length === 1, description: 'rediscovered strand' })
   expect(restarted[0]).toMatchObject({ position: ahead.sequenceID, kind: 'ahead' })
 })
 
@@ -167,7 +170,10 @@ test('a rejoin that lands on the stranded epoch number clears the strand', async
       events.push(event)
     },
   })
-  await drainUntil(() => events.some((event) => event.phase === 'succeeded'), 'rejoin')
+  await drainUntil({
+    done: () => events.some((event) => event.phase === 'succeeded'),
+    description: 'rejoin',
+  })
   expect(await bob.mls.readEpoch()).toBe(3)
   expect((await store.getCommitCursor())?.stranded).toBeUndefined()
   await bob.peer.commit({ build: buildLedgerCommit(bob, []) })
@@ -220,7 +226,10 @@ test('an ambiguous same-number anchor record found at startup asks for confirmed
       events.push(event)
     },
   })
-  await drainUntil(() => events.some((event) => event.phase === 'started'), 'recovery start')
+  await drainUntil({
+    done: () => events.some((event) => event.phase === 'started'),
+    description: 'recovery start',
+  })
   await expect(again.peer.commit({ build: buildLedgerCommit(again, []) })).rejects.toThrow(
     'app anchor requires confirmed recovery',
   )
@@ -237,7 +246,7 @@ test('incomplete ledgers skip commit processing and later wakeups can retry', as
   vi.spyOn(bob.mls, 'openSealedLedger').mockResolvedValue(null)
   await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
   const retry = bob.peer.resync()
-  await drainUntil(() => complete.mock.calls.length > 0, 'ledger check')
+  await drainUntil({ done: () => complete.mock.calls.length > 0, description: 'ledger check' })
   await vi.advanceTimersByTimeAsync(50)
   await retry
   expect(requests).toHaveBeenCalledWith({ requestID: expect.any(String), deadlineMs: 100 })
@@ -245,7 +254,10 @@ test('incomplete ledgers skip commit processing and later wakeups can retry', as
   expect(await bob.mls.readEpoch()).toBe(1)
   complete.mockResolvedValue(true)
   await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 2 })
-  await drainUntil(() => process.mock.calls.length === 2, 'retried commit processing')
+  await drainUntil({
+    done: () => process.mock.calls.length === 2,
+    description: 'retried commit processing',
+  })
   expect(await bob.mls.readEpoch()).toBe(3)
 })
 
@@ -258,12 +270,15 @@ test('an incomplete ledger retries the skipped commit on its own backoff in a qu
   const complete = vi.spyOn(bob.mls, 'isLedgerComplete').mockResolvedValue(false)
   vi.spyOn(bob.mls, 'openSealedLedger').mockResolvedValue(null)
   await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 1 })
-  await drainUntil(() => complete.mock.calls.length > 0, 'ledger check')
+  await drainUntil({ done: () => complete.mock.calls.length > 0, description: 'ledger check' })
   await vi.advanceTimersByTimeAsync(100)
   expect(process).not.toHaveBeenCalled()
   complete.mockResolvedValue(true)
   await vi.advanceTimersByTimeAsync(1000)
-  await drainUntil(() => process.mock.calls.length === 1, 'retried commit processing')
+  await drainUntil({
+    done: () => process.mock.calls.length === 1,
+    description: 'retried commit processing',
+  })
   expect(await bob.mls.readEpoch()).toBe(2)
 })
 
@@ -281,12 +296,15 @@ test('a strand found by the ledger retry starts a heal', async () => {
   const complete = vi.spyOn(bob.mls, 'isLedgerComplete').mockResolvedValue(false)
   vi.spyOn(bob.mls, 'openSealedLedger').mockResolvedValue(null)
   await publishCommit({ hub, senderDID: 'alice', recoverySecret: secret, epoch: 5 })
-  await drainUntil(() => complete.mock.calls.length > 0, 'ledger check')
+  await drainUntil({ done: () => complete.mock.calls.length > 0, description: 'ledger check' })
   await vi.advanceTimersByTimeAsync(100)
   expect(events).toEqual([])
   complete.mockResolvedValue(true)
   await vi.advanceTimersByTimeAsync(1000)
-  await drainUntil(() => events.some((event) => event.phase === 'started'), 'heal start')
+  await drainUntil({
+    done: () => events.some((event) => event.phase === 'started'),
+    description: 'heal start',
+  })
 })
 
 test('a walker without an applied epoch record stays silent for an external history commit', async () => {
@@ -324,7 +342,10 @@ test('a walker without an applied epoch record stays silent for an external hist
       }),
     }),
   })
-  await drainUntil(() => verify.mock.calls.length > 0, 'confirmation request')
+  await drainUntil({
+    done: () => verify.mock.calls.length > 0,
+    description: 'confirmation request',
+  })
   await bob.peer.resync()
   await vi.advanceTimersByTimeAsync(0)
   expect(verdict).not.toHaveBeenCalled()

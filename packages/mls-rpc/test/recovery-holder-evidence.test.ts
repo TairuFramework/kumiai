@@ -44,7 +44,7 @@ async function chainedRecovery() {
   }
   const parent = await fixture.trustedGrant(alice)
   const binding = {
-    ...(await fixture.bindingFor(bob, undefined, { identity: alice, parent })),
+    ...(await fixture.bindingFor({ identity: bob, issuer: { identity: alice, parent } })),
     holderGrant,
   }
   let source = (
@@ -52,7 +52,7 @@ async function chainedRecovery() {
       now: Date.now,
       identity: alice,
       groupID: 'recovery-holder-evidence',
-      controller: await fixture.bindingFor(alice),
+      controller: await fixture.bindingFor({ identity: alice }),
       controllerLog: { chain: binding.prefix, events: [] },
       leafLifetime: 604_800,
       trustedGrantLifetime: 31_536_000,
@@ -79,7 +79,7 @@ async function chainedRecovery() {
   const nextBundle = await createKeyPackageBundle({
     now: Date.now,
     identity: newcomer,
-    controller: await fixture.bindingFor(newcomer),
+    controller: await fixture.bindingFor({ identity: newcomer }),
   })
   const nextInvite = await createInvite({
     group: source,
@@ -133,8 +133,8 @@ async function chainedRecovery() {
 test('the real recovery fixture delivers an input invite with its preservation clock', async () => {
   const date = vi.spyOn(Date, 'now').mockReturnValue(150_000)
   try {
-    const f = await createRealBoundRecovery(
-      async (member) => {
+    const f = await createRealBoundRecovery({
+      makeAccess: async (member) => {
         expect(member.handle.ledger.map(({ verified }) => verified.entry.value)).toEqual([
           expect.objectContaining({ op: 'seed' }),
           { op: 'clock', time: 140 },
@@ -146,8 +146,8 @@ test('the real recovery fixture delivers an input invite with its preservation c
           },
         })
       },
-      { replaceStaleLeaf: true },
-    )
+      options: { replaceStaleLeaf: true },
+    })
     expect(await f.requester.exportRecoverySecret()).toEqual(
       await f.responder.exportRecoverySecret(),
     )
@@ -260,7 +260,7 @@ test('recoveryAfterRestartKeepsEvidence', async () => {
 
 test('recovery binding state carries a membership binding', async () => {
   const identity = fixture.agent(41)
-  const capability = await fixture.bindingFor(identity)
+  const capability = await fixture.bindingFor({ identity })
   const { group } = await createGroup({
     now: Date.now,
     identity,

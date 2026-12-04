@@ -69,8 +69,8 @@ describe('capability issuing', () => {
     })
     expect(payloadOf(token).cap).toBeUndefined()
     await expect(
-      verifyLeafCredential(
-        makeMLSCredential({
+      verifyLeafCredential({
+        credential: makeMLSCredential({
           identity: agent(41),
           controller: {
             id: f.controller.id,
@@ -78,8 +78,8 @@ describe('capability issuing', () => {
             capability: token,
           },
         }),
-        f.device.publicKey,
-      ),
+        signaturePublicKey: f.device.publicKey,
+      }),
     ).resolves.toBeUndefined()
   })
 
@@ -128,7 +128,10 @@ describe('capability issuing', () => {
       cap: f.parent,
     })
     await expect(
-      verifyLeafCredential(f.credential(token), f.device.publicKey),
+      verifyLeafCredential({
+        credential: f.credential(token),
+        signaturePublicKey: f.device.publicKey,
+      }),
     ).resolves.toBeUndefined()
   })
 
@@ -252,7 +255,10 @@ describe('capability issuing', () => {
         parent,
       })
       await expect(
-        verifyLeafCredential(f.credential(token), f.device.publicKey),
+        verifyLeafCredential({
+          credential: f.credential(token),
+          signaturePublicKey: f.device.publicKey,
+        }),
       ).resolves.toBeUndefined()
     }
   })

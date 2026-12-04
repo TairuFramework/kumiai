@@ -654,7 +654,7 @@ test('renewal can shorten history while the group is already above the horizon',
     group,
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
   })
-  const oversized = await deriveGroup(group, inflated.newState as EngineState)
+  const oversized = await deriveGroup({ group, state: inflated.newState as EngineState })
   expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
   const shrunk = await renewLeaf({
     now: Date.now,

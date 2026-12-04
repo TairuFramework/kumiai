@@ -124,7 +124,10 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
   'derived authentication owns its %s provider',
   async (limit) => {
     const { group } = await lifecycleGroup()
-    const candidate = await deriveGroup(group, structuredClone(engineState(group)) as EngineState)
+    const candidate = await deriveGroup({
+      group,
+      state: structuredClone(engineState(group)) as EngineState,
+    })
     const issuer = agent(51)
     const child = agent(61)
     const parent = await trustedGrant(issuer)

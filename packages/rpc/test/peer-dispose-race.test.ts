@@ -202,10 +202,10 @@ describe('dispose against a replay made afterwards', { concurrent: false }, () =
     await alice.peer.resync()
     const open = vi.spyOn(alice.mls, 'openSealedLedger')
     const recovery = alice.peer.recover()
-    await drainUntil(
-      () => open.mock.results.some((result) => result.type === 'return'),
-      'ledger open return',
-    )
+    await drainUntil({
+      done: () => open.mock.results.some((result) => result.type === 'return'),
+      description: 'ledger open return',
+    })
     await vi.advanceTimersByTimeAsync(400)
     await recovery
     expect(await alice.mls.isLedgerComplete()).toBe(false)
@@ -353,7 +353,7 @@ describe('dispose against a ledger reply whose timer already fired', { concurren
     await alice.peer.resync()
 
     const rejoin = alice.peer.recover()
-    await drainUntil(() => sealEntered, 'bob parks on the seal')
+    await drainUntil({ done: () => sealEntered, description: 'bob parks on the seal' })
     await vi.advanceTimersByTimeAsync(600)
     await rejoin
 
@@ -363,7 +363,7 @@ describe('dispose against a ledger reply whose timer already fired', { concurren
     recorder.start()
 
     openGate()
-    await drainUntil(() => sealResumed, 'the parked seal resumes')
+    await drainUntil({ done: () => sealResumed, description: 'the parked seal resumes' })
     await vi.advanceTimersByTimeAsync(80)
 
     expect(sealResumed).toBe(true)
@@ -500,11 +500,11 @@ describe('dispose against a requester ledger reply already in its IIFE', {
 
     const rejoin = alice.peer.recover().catch(() => {})
 
-    await drainUntil(() => openEntered, 'alice parks on the open')
+    await drainUntil({ done: () => openEntered, description: 'alice parks on the open' })
 
     await alice.peer.dispose()
     openGate()
-    await drainUntil(() => openResumed, 'the parked open resumes')
+    await drainUntil({ done: () => openResumed, description: 'the parked open resumes' })
     await vi.advanceTimersByTimeAsync(600)
     await rejoin
 
