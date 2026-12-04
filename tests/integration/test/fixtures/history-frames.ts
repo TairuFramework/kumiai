@@ -34,15 +34,20 @@ import {
 } from './history-probe.js'
 
 export type FrameMeasurementsOptions = {
+  logSize?: number
   onlyHorizon?: boolean
-  onHorizonFrames?: (frames: Record<string, Uint8Array>, delta: number) => Promise<void>
+  onHorizonFrames?: (
+    frames: Record<string, Uint8Array>,
+    delta: number,
+    attestationGrowth: number,
+  ) => Promise<void>
 }
 
 export async function frameMeasurements(options?: FrameMeasurementsOptions) {
   const alice = await peer(41)
   const bob = await peer(51)
   const target = await peer(71)
-  const log = await buildLog(options?.onlyHorizon ? 900 : 2000, target.id)
+  const log = await buildLog(options?.logSize ?? (options?.onlyHorizon ? 900 : 2000), target.id)
   const sums = [0]
   for (const event of log) sums.push((sums.at(-1) ?? 0) + jsonBytes(event).length)
   const groupID = 'history-probe'
@@ -295,6 +300,47 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       kind: 2,
       payload: encodeRecoveryReply({ requestID, groupInfo: finalSeal }),
     })
+    const finalPlaintext = await hpke.open(
+      await hpke.importPrivateKey(request.ephemeralPrivateKey),
+      finalSeal.slice(1, 33),
+      finalSeal.slice(33),
+      info,
+      aad,
+    )
+    const finalTokenLength = new DataView(
+      finalPlaintext.buffer,
+      finalPlaintext.byteOffset,
+    ).getUint32(0)
+    const finalToken = new TextDecoder().decode(finalPlaintext.slice(4, 4 + finalTokenLength))
+    const finalPayload: { ledgerDigest: string; groupInfoDigest: string } = JSON.parse(
+      Buffer.from(finalToken.split('.')[1] ?? '', 'base64url').toString(),
+    )
+    const finalGroupInfoOffset = 8 + finalTokenLength
+    const finalGroupInfoLength = new DataView(
+      finalPlaintext.buffer,
+      finalPlaintext.byteOffset,
+    ).getUint32(4 + finalTokenLength)
+    if (
+      !Buffer.from(
+        finalPlaintext.slice(finalGroupInfoOffset, finalGroupInfoOffset + finalGroupInfoLength),
+      ).equals(Buffer.from(groupInfo))
+    )
+      throw new Error('Recovery GroupInfo changed between exports')
+    if (finalPlaintext.length - finalGroupInfoOffset - finalGroupInfoLength !== ledger.length + 1)
+      throw new Error('Unexpected recovery ledger framing overhead')
+    // Base58 digest lengths vary, and JWT base64url rounding changes the byte delta.
+    const provisionalPayload: Record<string, unknown> = JSON.parse(
+      Buffer.from(attestation.split('.')[1] ?? '', 'base64url').toString(),
+    )
+    const expectedPayload = jsonBytes({
+      ...provisionalPayload,
+      ledgerDigest: finalPayload.ledgerDigest,
+    })
+    const attestationGrowth =
+      Buffer.from(expectedPayload).toString('base64url').length -
+      (attestation.split('.')[1]?.length ?? 0)
+    if (finalTokenLength !== tokenBytes.length + attestationGrowth)
+      throw new Error('Unexpected recovery attestation overhead')
     const delta = reply.length - provisional.length
     const invite = jsonBytes({
       groupID,
@@ -338,7 +384,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
       'verdict (estimated shape)': verdict,
     }
     if (exactHorizon && consumer) {
-      await options?.onHorizonFrames?.(frames, delta)
+      await options?.onHorizonFrames?.(frames, delta, attestationGrowth)
       printTable([
         {
           distribution,
@@ -347,6 +393,10 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
           provisionalReplyBytes: provisional.length,
           finalReplyBytes: reply.length,
           byteDelta: delta,
+          attestationGrowth,
+          ledgerFramingGrowth: 1,
+          ledgerDigestChars: finalPayload.ledgerDigest.length,
+          groupInfoDigestChars: finalPayload.groupInfoDigest.length,
         },
       ])
     }
@@ -374,6 +424,7 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
     for (const consumer of options?.onlyHorizon ? [true] : [false, true]) {
       let near = 1
       while (
+        near + 1 <= log.length &&
         (distribution === 'tree'
           ? 3 * (sums[near + 1] ?? 0)
           : 3 * jsonBytes(inception).length + (sums[near + 1] ?? 0) + 337) <= 393216
@@ -415,6 +466,22 @@ export async function frameMeasurements(options?: FrameMeasurementsOptions) {
             ceiling: 'no history-dependent ceiling in this fixture shape',
             rawBytes: horizon.frames[frame]?.rawBytes,
             base64Chars: horizon.frames[frame]?.base64Chars,
+          })
+          continue
+        }
+        const horizonSize = horizon.frames[frame]
+        if (
+          horizonSize != null &&
+          horizonSize.rawBytes <= 786432 &&
+          horizonSize.base64Chars <= 1048576
+        ) {
+          ceilings.push({
+            distribution,
+            consumerBytes: consumer ? 65536 : 0,
+            frame,
+            ceiling: 'unreachable within the valid history range',
+            historyBytes: horizon.history,
+            ...horizonSize,
           })
           continue
         }
