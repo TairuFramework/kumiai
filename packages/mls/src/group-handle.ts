@@ -11,11 +11,9 @@ import { toB64 } from '@sozai/codec'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 import {
   contentTypes,
-  createApplicationMessage,
   createProposal,
   decode,
   defaultCredentialTypes,
-  defaultKeyRetentionConfig,
   defaultProposalTypes,
   encode,
   type IncomingMessageAction,
@@ -26,15 +24,12 @@ import {
   leafNodeSources,
   type MlsContext,
   type MlsFramedMessage,
-  mlsExporter,
   mlsMessageDecoder,
   mlsMessageEncoder,
   processMessage as mlsProcessMessage,
   nodeTypes,
   type ProcessMessageResult,
-  type SecretTree,
   senderTypes,
-  UsageError,
   wireformats,
 } from 'ts-mls'
 
@@ -53,6 +48,14 @@ import { incomingFacts, toIncomingChange } from './engine/incoming.js'
 import { assertNoPendingLeafProposals } from './engine/pending-proposals.js'
 import { toPendingProposals } from './engine/proposals.js'
 import {
+  advanceSenderGeneration,
+  checkCanSendApplicationMessages,
+  consumeHandshake,
+  encryptApplication,
+  exportSecret,
+  reserveHandshake,
+} from './engine/send.js'
+import {
   canAdvanceSender,
   ownLeafIndex,
   ownSenderGeneration,
@@ -64,9 +67,6 @@ import { decodeControlEnvelope } from './envelope.js'
 import { foldEnvelope, GROUP_TYPE_PREFIX } from './envelope-fold.js'
 import {
   DecryptSenderMismatchError,
-  HandshakeReservationError,
-  HandshakeWindowConfigError,
-  HandshakeWindowError,
   LeafBindingError,
   LeafLapsedError,
   RevokeProofError,
@@ -125,7 +125,6 @@ import {
   revocationOf,
 } from './registry.js'
 import type { RosterState } from './roster.js'
-import { advanceSendingRatchet } from './secret-tree.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
 import type {
   CommitPolicy,
@@ -208,9 +207,6 @@ export async function registryAt({
   return registry
 }
 
-/** Leave half the configured receiver window unused. */
-const HANDSHAKE_WINDOW_DIVISOR = 2
-
 export function mutexFor(handle: GroupHandle): Mutex {
   let mutex = MUTEXES.get(handle)
   if (mutex === undefined) {
@@ -259,43 +255,6 @@ export function emitterOf(group: GroupHandle): EventEmitter<GroupHandleEvents> {
  *  material does not linger in the heap after the state that used it is replaced. */
 function zeroAll(buffers: Array<Uint8Array>): void {
   for (const buffer of buffers) buffer.fill(0)
-}
-
-/** Zero the secrets `next` holds that `prior` does not: what a discarded derivation produced. */
-function zeroFreshSecrets(
-  prior: SecretTree,
-  next: SecretTree,
-  consumed: Array<Uint8Array> = [],
-): void {
-  const held = new Set<Uint8Array>()
-  for (const secret of Object.values(prior.intermediateNodes)) held.add(secret)
-  for (const leaf of Object.values(prior.leafNodes)) {
-    held.add(leaf.application.secret)
-    held.add(leaf.handshake.secret)
-    for (const secret of Object.values(leaf.application.unusedGenerations))
-      held.add(secret.key).add(secret.nonce)
-    for (const secret of Object.values(leaf.handshake.unusedGenerations))
-      held.add(secret.key).add(secret.nonce)
-  }
-  const fresh = [...Object.values(next.intermediateNodes), ...consumed]
-  for (const leaf of Object.values(next.leafNodes)) {
-    fresh.push(leaf.application.secret, leaf.handshake.secret)
-  }
-  for (const secret of fresh) if (!held.has(secret)) secret.fill(0)
-}
-
-/** ts-mls's guard ahead of every application send, which its index does not export.
- *  Same checks, same errors, so a ratchet-only advance refuses exactly as encrypt does. */
-function checkCanSendApplicationMessages(state: ClientState): void {
-  if (Object.keys(state.unappliedProposals).length !== 0) {
-    throw new UsageError('Cannot send application message with unapplied proposals')
-  }
-  if (state.groupActiveState.kind === 'suspendedPendingReinit') {
-    throw new UsageError('Cannot send messages while Group is suspended pending reinit')
-  }
-  if (state.groupActiveState.kind === 'removedFromGroup') {
-    throw new UsageError('Cannot send messages after being removed from group')
-  }
 }
 
 export type CommitRejectedErrorParams = {
@@ -1473,13 +1432,13 @@ export class GroupHandle {
     context,
     length = 32,
   }: GroupHandleExportSecretParams): Promise<Uint8Array> {
-    return await mlsExporter(
-      this.#state.keySchedule.exporterSecret,
+    return await exportSecret({
+      state: this.#state,
+      context: this.#context,
       label,
-      context,
+      exporterContext: context,
       length,
-      this.#context.cipherSuite,
-    )
+    })
   }
 
   /**
@@ -1531,15 +1490,14 @@ export class GroupHandle {
     return mutexFor(this).run(async () => {
       const own = leafAt(this.#state.ratchetTree, this.#state.privatePath.leafIndex)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
-      const { newState, message, consumed } = await createApplicationMessage({
+      const result = await encryptApplication({
         context: this.#context,
         state: this.#state,
-        message: plaintext,
+        plaintext,
         authenticatedData: opts?.aad ?? new Uint8Array(),
       })
-      this.#state = newState
-      zeroAll(consumed)
-      return encode(mlsMessageEncoder, message)
+      this.#state = result.state
+      return result.message
     })
   }
 
@@ -1592,46 +1550,11 @@ export class GroupHandle {
           `advanceSenderGeneration: ${target - current} steps exceed maxSteps ${maxSteps}`,
         )
       }
-      const prior = this.#state
-      let base = prior
-      let retired: Array<Uint8Array> = []
-      if (prior.secretTree.leafNodes[node] == null) {
-        // The leaf secret is still folded into an ancestor. Deriving it walks the tree
-        // (and seeds the handshake ratchet), so let ts-mls do it the one way it does:
-        // one empty encrypt, whose frame is discarded unsent. It consumes generation 0.
-        // Its retired secrets are still referenced by `prior`, so they are zeroed only
-        // once the advanced state is adopted.
-        const { newState, consumed } = await createApplicationMessage({
-          context: this.#context,
-          state: prior,
-          message: new Uint8Array(),
-          authenticatedData: new Uint8Array(),
-        })
-        base = newState
-        retired = consumed
-      }
-      const secretTree = base.secretTree
-      const leaf = secretTree.leafNodes[node]
-      if (leaf == null) throw new Error('unreachable: an encrypt derives the sender leaf')
-      let advanced: Awaited<ReturnType<typeof advanceSendingRatchet>>
-      try {
-        advanced = await advanceSendingRatchet(this.#context, leaf.application, target)
-      } catch (error) {
-        if (base !== prior) zeroFreshSecrets(prior.secretTree, secretTree)
-        throw error
-      }
-      this.#state = {
-        ...base,
-        secretTree: {
-          ...secretTree,
-          leafNodes: {
-            ...secretTree.leafNodes,
-            [node]: { ...leaf, application: advanced.ratchet },
-          },
-        },
-      }
-      zeroAll(retired)
-      zeroAll(advanced.consumed)
+      this.#state = await advanceSenderGeneration({
+        state: this.#state,
+        context: this.#context,
+        to: target,
+      })
     })
   }
 
@@ -1647,77 +1570,16 @@ export class GroupHandle {
     persist: (handle: GroupHandle) => Promise<void> | void,
   ): Promise<void> {
     return mutexFor(this).run(async () => {
-      const prior = this.#state
-      if (prior.groupActiveState.kind === 'suspendedPendingReinit') {
-        throw new UsageError('Cannot send messages while Group is suspended pending reinit')
-      }
-      if (prior.groupActiveState.kind === 'removedFromGroup') {
-        throw new UsageError('Cannot send messages after being removed from group')
-      }
-      const node = Number(prior.privatePath.leafIndex) * 2
-      const leaf = prior.secretTree.leafNodes[node]
-      const current = leaf?.handshake.generation ?? 0
-      const reservation = prior.handshakeReservation
-      if (
-        reservation?.epoch === this.epoch &&
-        reservation.generation === current &&
-        !reservation.consumed
-      ) {
-        await persist(this)
-        return
-      }
-      // Every accepted MLS handshake commit moves the epoch. Epoch start is therefore a
-      // conservative baseline, even when a receiver refused or missed earlier frames.
-      // Cap reservations at the upstream default forward window (200).
-      const window =
-        this.#context.clientConfig?.keyRetentionConfig?.maximumForwardRatchetSteps ??
-        defaultKeyRetentionConfig.maximumForwardRatchetSteps
-      const limit = Math.floor(
-        Math.min(window, defaultKeyRetentionConfig.maximumForwardRatchetSteps) /
-          HANDSHAKE_WINDOW_DIVISOR,
-      )
-      if (limit < 1) throw new HandshakeWindowConfigError()
-      if (current + 1 > limit) throw new HandshakeWindowError()
-      if (current >= 0xfffffffe) throw new RangeError('handshake sender generation exhausted')
-      let tree: SecretTree
-      let consumed: Array<Uint8Array>
-      if (leaf == null) {
-        // ts-mls does not export leaf derivation. Discard an unsent proposal and retain
-        // only its advanced tree, without adding the proposal to the source state.
-        const result = await createProposal({
-          context: this.#context,
-          state: prior,
-          proposal: {
-            proposalType: defaultProposalTypes.remove,
-            remove: { removed: prior.privatePath.leafIndex },
-          },
-        })
-        tree = result.newState.secretTree
-        consumed = result.consumed
-      } else {
-        const advanced = await advanceSendingRatchet(this.#context, leaf.handshake, current + 1)
-        tree = {
-          ...prior.secretTree,
-          leafNodes: {
-            ...prior.secretTree.leafNodes,
-            [node]: { ...leaf, handshake: advanced.ratchet },
-          },
-        }
-        consumed = advanced.consumed
-      }
-      this.#state = {
-        ...prior,
-        secretTree: tree,
-        handshakeReservation: { epoch: this.epoch, generation: current + 1, consumed: false },
-      }
+      const transition = await reserveHandshake({ state: this.#state, context: this.#context })
+      this.#state = transition.next
       try {
         await persist(this)
       } catch (error) {
-        this.#state = prior
-        zeroFreshSecrets(prior.secretTree, tree, consumed)
+        this.#state = transition.prior
+        transition.onPersistFailed()
         throw error
       }
-      zeroAll(consumed)
+      transition.onPersisted()
     })
   }
 
@@ -1726,18 +1588,7 @@ export class GroupHandle {
     persist: (handle: GroupHandle) => Promise<void> | void,
   ): Promise<void> {
     return mutexFor(this).run(async () => {
-      const prior = this.#state
-      const reservation = prior.handshakeReservation
-      const current =
-        prior.secretTree.leafNodes[Number(prior.privatePath.leafIndex) * 2]?.handshake.generation
-      if (
-        reservation == null ||
-        reservation.epoch !== this.epoch ||
-        reservation.generation !== current
-      ) {
-        throw new HandshakeReservationError()
-      }
-      this.#state = { ...prior, handshakeReservation: { ...reservation, consumed: true } }
+      this.#state = await consumeHandshake({ state: this.#state, context: this.#context })
       // Keep consumed evidence in memory on failure. No journal write can follow rejection.
       await persist(this)
     })
