@@ -410,5 +410,18 @@ export {
 export type { MergeReceiveSecretTreeParams } from './secret-tree.js'
 export { mergeReceiveSecretTree } from './secret-tree.js'
 export { bindingIssuedAt, DuplicateMemberLeafError } from './stale-leaf.js'
+export {
+  CIPHERSUITES,
+  type CiphersuiteDescriptor,
+  DHKEM_X25519_HKDF_SHA256,
+  ED25519_SCHEME,
+  type KemDecapParams,
+  type KemDescriptor,
+  type KemEncapParams,
+  type KemEncapResult,
+  type KemKeyPair,
+  MLS_LEAF_KEY_ALGORITHM,
+  type SignatureSchemeDescriptor,
+} from './suites.js'
 export type { GroupOptions, Invite, KeyPackageBundle, YieldOptions } from './types.js'
 export { welcomeKeyPackageRefs } from './welcome-refs.js'

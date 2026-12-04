@@ -22,19 +22,16 @@ import { constantTimeEqual } from '@sozai/bytes'
 import { createRuntime, type Runtime } from '@sozai/runtime'
 import type { CiphersuiteImpl, CryptoProvider, Hash, Hpke, Kdf, Rng, Signature } from 'ts-mls'
 
+import { i2osp, labeledExpand, labeledExtract } from './hpke-primitives.js'
+import {
+  CIPHERSUITES,
+  type CiphersuiteDescriptor,
+  type SignatureSchemeDescriptor,
+} from './suites.js'
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function i2osp(value: number, w: number): Uint8Array {
-  const result = new Uint8Array(w)
-  let n = value
-  for (let i = w - 1; i >= 0 && n > 0; i--) {
-    result[i] = n & 0xff
-    n >>>= 8
-  }
-  return result
-}
 
 type HashFn = typeof sha256 | typeof sha384 | typeof sha512
 
@@ -94,34 +91,29 @@ function makeKdf(kdfName: string): Kdf {
 // Signature (Ed25519)
 // ---------------------------------------------------------------------------
 
-// Ed25519 and X25519 secret keys are 32 random bytes, drawn from the suite RNG so an injected source
-// controls every key and encapsulation. X25519 takes them verbatim (noble clamps on use), and its
-// typed randomSecretKey() accepts no seed.
-const SECRET_KEY_SEED_LENGTH = 32
-
 type MakeSignatureParams = {
-  name: string
+  scheme: SignatureSchemeDescriptor
   crypto: KokuinCryptoProvider
   rng: Rng
 }
 
-function makeSignature({ name, crypto, rng }: MakeSignatureParams): Signature {
-  if (name !== 'Ed25519') {
-    throw new Error(`Unsupported signature algorithm: ${name}. Only Ed25519 is supported.`)
+function makeSignature({ scheme, crypto, rng }: MakeSignatureParams): Signature {
+  if (scheme.name !== 'Ed25519') {
+    throw new Error(`Unsupported signature algorithm: ${scheme.name}. Only Ed25519 is supported.`)
   }
   return {
     async sign(signKey: Uint8Array, message: Uint8Array): Promise<Uint8Array> {
-      return await crypto.sign({ alg: 'EdDSA', privateKey: signKey, message })
+      return await crypto.sign({ alg: scheme.keyAlgorithm, privateKey: signKey, message })
     },
     async verify(
       publicKey: Uint8Array,
       message: Uint8Array,
       signature: Uint8Array,
     ): Promise<boolean> {
-      return await crypto.verify({ alg: 'EdDSA', signature, message, publicKey })
+      return await crypto.verify({ alg: scheme.keyAlgorithm, signature, message, publicKey })
     },
     async keygen(): Promise<{ publicKey: Uint8Array; signKey: Uint8Array }> {
-      const signKey = ed25519.utils.randomSecretKey(rng.randomBytes(SECRET_KEY_SEED_LENGTH))
+      const signKey = ed25519.utils.randomSecretKey(rng.randomBytes(scheme.seedLength))
       return { signKey, publicKey: ed25519.getPublicKey(signKey) }
     },
   }
@@ -146,83 +138,6 @@ function makeRng(runtime: Runtime, customRandomBytes?: (n: number) => Uint8Array
 // HPKE (RFC 9180) — X25519 KEM + HKDF + AES-GCM / ChaCha20-Poly1305
 // ---------------------------------------------------------------------------
 
-// HPKE constants for X25519
-const KEM_ID_X25519 = 0x0020
-const KEM_SUITE_ID = concatBytes(new TextEncoder().encode('KEM'), i2osp(KEM_ID_X25519, 2))
-
-/**
- * Labeled Extract (RFC 9180 §4)
- */
-function labeledExtract(
-  hash: HashFn,
-  salt: Uint8Array,
-  label: string,
-  ikm: Uint8Array,
-  suiteID: Uint8Array,
-): Uint8Array {
-  const labeledIKM = concatBytes(
-    new TextEncoder().encode('HPKE-v1'),
-    suiteID,
-    new TextEncoder().encode(label),
-    ikm,
-  )
-  return hkdfExtract(hash, labeledIKM, salt)
-}
-
-/**
- * Labeled Expand (RFC 9180 §4)
- */
-function labeledExpand(
-  hash: HashFn,
-  prk: Uint8Array,
-  label: string,
-  info: Uint8Array,
-  len: number,
-  suiteID: Uint8Array,
-): Uint8Array {
-  const labeledInfo = concatBytes(
-    i2osp(len, 2),
-    new TextEncoder().encode('HPKE-v1'),
-    suiteID,
-    new TextEncoder().encode(label),
-    info,
-  )
-  return hkdfExpand(hash, prk, labeledInfo, len)
-}
-
-/**
- * ExtractAndExpand (RFC 9180 §4.1)
- */
-function extractAndExpand(
-  hash: HashFn,
-  dh: Uint8Array,
-  kemContext: Uint8Array,
-  suiteID: Uint8Array,
-  nSecret: number,
-): Uint8Array {
-  const prk = labeledExtract(hash, new Uint8Array(0), 'shared_secret', dh, suiteID)
-  return labeledExpand(hash, prk, 'shared_secret', kemContext, nSecret, suiteID)
-}
-
-/**
- * DeriveKeyPair (RFC 9180 §7.1.3 — X25519)
- */
-function deriveKeyPairX25519(
-  hash: HashFn,
-  ikm: Uint8Array,
-): { privateKey: Uint8Array; publicKey: Uint8Array } {
-  const dkpPRK = labeledExtract(hash, new Uint8Array(0), 'dkp_prk', ikm, KEM_SUITE_ID)
-  const sk = labeledExpand(hash, dkpPRK, 'sk', new Uint8Array(0), 32, KEM_SUITE_ID)
-  const pk = x25519.getPublicKey(sk)
-  return { privateKey: sk, publicKey: pk }
-}
-
-type HpkeAlg = {
-  kem: string
-  aead: string
-  kdf: string
-}
-
 type AEADCipher = (
   key: Uint8Array,
   nonce: Uint8Array,
@@ -235,14 +150,8 @@ type AEADCipher = (
 /** ts-mls expects CryptoKey-like objects; these wrap raw bytes to satisfy that shape. */
 type NobleKey = { raw: Uint8Array; type: string }
 
-function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
-  if (!hpkeAlg.kem.includes('X25519')) {
-    throw new Error(`Unsupported KEM: ${hpkeAlg.kem}. Only DHKEM-X25519-HKDF-SHA256 is supported.`)
-  }
-
-  const { hash: kemHash } = getHashFn('SHA-256') // X25519 KEM always uses SHA-256
-  const nSecret = 32 // SHA-256 output length
-
+function makeHpke(hpkeAlg: CiphersuiteDescriptor, rng: Rng): Hpke {
+  const { kem } = hpkeAlg
   // AEAD parameters — dispatch on the suite's AEAD algorithm
   let aeadKeySize: number
   let createAEADCipher: AEADCipher
@@ -271,7 +180,7 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
     hpkeAlg.aead === 'AES128GCM' ? 0x0001 : hpkeAlg.aead === 'AES256GCM' ? 0x0002 : 0x0003
   const hpkeSuiteID = concatBytes(
     new TextEncoder().encode('HPKE'),
-    i2osp(KEM_ID_X25519, 2),
+    i2osp(kem.id, 2),
     i2osp(kdfID, 2),
     i2osp(aeadID, 2),
   )
@@ -291,28 +200,6 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
       throw new Error('Invalid key: expected a wrapped key object with raw Uint8Array')
     }
     return (key as NobleKey).raw
-  }
-
-  /**
-   * Encap (RFC 9180 §4.1) — generate ephemeral keypair and shared secret
-   */
-  function encap(recipientPublicKey: Uint8Array): { sharedSecret: Uint8Array; enc: Uint8Array } {
-    const ek = rng.randomBytes(SECRET_KEY_SEED_LENGTH)
-    const enc = x25519.getPublicKey(ek)
-    const dh = x25519.getSharedSecret(ek, recipientPublicKey)
-    const kemContext = concatBytes(enc, recipientPublicKey)
-    const sharedSecret = extractAndExpand(kemHash, dh, kemContext, KEM_SUITE_ID, nSecret)
-    return { sharedSecret, enc }
-  }
-
-  /**
-   * Decap (RFC 9180 §4.1) — derive shared secret from received enc
-   */
-  function decap(enc: Uint8Array, recipientPrivateKey: Uint8Array): Uint8Array {
-    const dh = x25519.getSharedSecret(recipientPrivateKey, enc)
-    const recipientPublicKey = x25519.getPublicKey(recipientPrivateKey)
-    const kemContext = concatBytes(enc, recipientPublicKey)
-    return extractAndExpand(kemHash, dh, kemContext, KEM_SUITE_ID, nSecret)
   }
 
   /**
@@ -381,7 +268,10 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
       info: Uint8Array,
       aad?: Uint8Array,
     ): Promise<{ ct: Uint8Array; enc: Uint8Array }> {
-      const { sharedSecret, enc } = encap(unwrapKey(publicKey))
+      const { sharedSecret, enc } = kem.encap({
+        recipientPublicKey: unwrapKey(publicKey),
+        randomBytes: rng.randomBytes,
+      })
       const { key, baseNonce } = keySchedule(sharedSecret, info)
       const ct = aeadEncrypt(key, baseNonce, aad ?? new Uint8Array(0), plaintext)
       return { ct, enc }
@@ -394,7 +284,7 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
       info: Uint8Array,
       aad?: Uint8Array,
     ): Promise<Uint8Array> {
-      const sharedSecret = decap(kemOutput, unwrapKey(privateKey))
+      const sharedSecret = kem.decap({ enc: kemOutput, recipientPrivateKey: unwrapKey(privateKey) })
       const { key, baseNonce } = keySchedule(sharedSecret, info)
       return aeadDecrypt(key, baseNonce, aad ?? new Uint8Array(0), ciphertext)
     },
@@ -439,7 +329,10 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
       length: number,
       info: Uint8Array,
     ): Promise<{ enc: Uint8Array; secret: Uint8Array }> {
-      const { sharedSecret, enc } = encap(unwrapKey(publicKey))
+      const { sharedSecret, enc } = kem.encap({
+        recipientPublicKey: unwrapKey(publicKey),
+        randomBytes: rng.randomBytes,
+      })
       const { exporterSecret } = keySchedule(sharedSecret, info)
       const secret = labeledExpand(
         kdfHash,
@@ -459,18 +352,19 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
       length: number,
       info: Uint8Array,
     ): Promise<Uint8Array> {
-      const sharedSecret = decap(kemOutput, unwrapKey(privateKey))
+      const sharedSecret = kem.decap({ enc: kemOutput, recipientPrivateKey: unwrapKey(privateKey) })
       const { exporterSecret } = keySchedule(sharedSecret, info)
       return labeledExpand(kdfHash, exporterSecret, 'sec', exporterContext, length, hpkeSuiteID)
     },
 
     async deriveKeyPair(ikm: Uint8Array): Promise<{ privateKey: unknown; publicKey: unknown }> {
-      const { privateKey, publicKey } = deriveKeyPairX25519(kemHash, ikm)
+      const { privateKey, publicKey } = kem.deriveKeyPair(ikm)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
     },
 
     async generateKeyPair(): Promise<{ privateKey: unknown; publicKey: unknown }> {
-      const privateKey = rng.randomBytes(SECRET_KEY_SEED_LENGTH)
+      // Preserve raw RNG keys: DeriveKeyPair applies HKDF and would change recorded sessions.
+      const privateKey = rng.randomBytes(kem.secretLength)
       const publicKey = x25519.getPublicKey(privateKey)
       return { privateKey: wrapPrivateKey(privateKey), publicKey: wrapPublicKey(publicKey) }
     },
@@ -484,30 +378,8 @@ function makeHpke(hpkeAlg: HpkeAlg, rng: Rng): Hpke {
 // CryptoProvider
 // ---------------------------------------------------------------------------
 
-type CiphersuiteConfig = {
-  hash: string
-  hpke: HpkeAlg
-  signature: string
-}
-
-// Lookup from numeric ciphersuite ID to algorithm configuration.
-// We only support the ciphersuites that use X25519 + Ed25519 (noble-compatible).
-const CIPHERSUITE_CONFIGS: Record<number, CiphersuiteConfig> = {
-  // MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519
-  1: {
-    hash: 'SHA-256',
-    hpke: { kem: 'DHKEM-X25519-HKDF-SHA256', kdf: 'HKDF-SHA256', aead: 'AES128GCM' },
-    signature: 'Ed25519',
-  },
-  // MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519
-  3: {
-    hash: 'SHA-256',
-    hpke: { kem: 'DHKEM-X25519-HKDF-SHA256', kdf: 'HKDF-SHA256', aead: 'CHACHA20POLY1305' },
-    signature: 'Ed25519',
-  },
-}
-
 export type NobleCryptoProviderOptions = {
+  ciphersuites?: ReadonlyArray<CiphersuiteDescriptor>
   /** Custom random bytes function. Defaults to runtime.getRandomValues. */
   randomBytes?: (n: number) => Uint8Array
   /** Runtime providing platform primitives. Defaults to createRuntime(). */
@@ -523,19 +395,20 @@ export function createNobleCryptoProvider(options?: NobleCryptoProviderOptions):
   const runtime = options?.runtime ?? createRuntime()
   const rng = makeRng(runtime, options?.randomBytes)
   const crypto = options?.crypto ?? nobleCrypto
+  const ciphersuites = options?.ciphersuites ?? CIPHERSUITES
   return {
     async getCiphersuiteImpl(id: number): Promise<CiphersuiteImpl> {
-      const config = CIPHERSUITE_CONFIGS[id]
+      const config = ciphersuites.find((suite) => suite.id === id)
       if (config == null) {
         throw new Error(
-          `Unsupported ciphersuite ID: ${id}. Only X25519+Ed25519 suites (IDs 1, 3) are supported.`,
+          `Unsupported ciphersuite ID: ${id}. Supported IDs: ${ciphersuites.map((suite) => suite.id).join(', ')}.`,
         )
       }
       return {
         hash: makeHash(config.hash),
-        kdf: makeKdf(config.hpke.kdf),
-        signature: makeSignature({ name: config.signature, crypto, rng }),
-        hpke: makeHpke(config.hpke, rng),
+        kdf: makeKdf(config.kdf),
+        signature: makeSignature({ scheme: config.signature, crypto, rng }),
+        hpke: makeHpke(config, rng),
         rng,
         id,
       }
