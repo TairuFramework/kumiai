@@ -2,13 +2,9 @@
 
 Slice 1 (section 2 below, plus the reservation merge) shipped on 3 December 2026. See
 `docs/agents/plans/completed/2026-12-03-engine-boundary-slice-1.complete.md`. The design below is
-the full approved design, kept whole so Slice 2 and Slice 3 plan from it. Section 2 is built.
-
-Carried Slice 2 item from the Slice 1 reviews:
-
-- A group context extensions proposal with structured data (`required_capabilities`,
-  `external_senders`) reports as `other` from `pendingProposals()`. Map it once the engine encodes
-  those extensions. Slice 2 now projects their encoded bytes.
+the full approved design. Sections 1-5 and 7 are built: Slice 2 shipped on 4 December 2026, see
+`docs/agents/plans/completed/2026-12-04-engine-boundary-slice-2.complete.md`. Only the standards
+doc (section 6) remains.
 
 
 Status: revised after two Codex design reviews, 2 December 2026. Slice 1 merged on top
