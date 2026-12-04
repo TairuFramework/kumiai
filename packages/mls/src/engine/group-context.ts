@@ -4,7 +4,6 @@ import {
   defaultKeyPackageEqualityConfig,
   defaultLifetimeConfig,
   defaultPaddingConfig,
-  type MlsContext,
 } from 'ts-mls'
 
 import type { GroupAnchor } from '../anchor.js'
@@ -13,6 +12,7 @@ import type { GroupExtension, GroupOptions, LeafCapabilities, YieldOptions } fro
 import { createDIDAuthenticationService, type JudgingContext } from './authentication.js'
 import { createEngineContext } from './context.js'
 import { defaultLeafCapabilities } from './extensions.js'
+import type { EngineContext } from './state.js'
 
 const EMPTY_DENY: ReadonlySet<string> = new Set()
 
@@ -104,18 +104,18 @@ export type DeviceDenyHolder = CryptoOptions &
     trustedGrantLifetime?: number
   }
 
-const DENY_HOLDERS = new WeakMap<MlsContext, DeviceDenyHolder>()
+const DENY_HOLDERS = new WeakMap<EngineContext, DeviceDenyHolder>()
 
 /** The deny holder for an internally built context, or undefined for others. */
-export function deviceDenyHolderFor(context: MlsContext): DeviceDenyHolder | undefined {
+export function deviceDenyHolderFor(context: EngineContext): DeviceDenyHolder | undefined {
   return DENY_HOLDERS.get(context)
 }
 
 /** Run with an isolated authentication service without changing the source context. */
 export async function withJudging<T>(
-  context: MlsContext,
+  context: EngineContext,
   judging: JudgingContext,
-  fn: (context: MlsContext) => Promise<T>,
+  fn: (context: EngineContext) => Promise<T>,
 ): Promise<T> {
   const holder = deviceDenyHolderFor(context)
   if (holder == null) throw new Error('Missing judging holder')
@@ -131,7 +131,7 @@ export async function withJudging<T>(
   return fn(scopedContext)
 }
 
-function authenticationFor(holder: DeviceDenyHolder): MlsContext['authService'] {
+function authenticationFor(holder: DeviceDenyHolder): EngineContext['authService'] {
   return createDIDAuthenticationService({
     get crypto() {
       return holder.crypto
@@ -150,7 +150,7 @@ function authenticationFor(holder: DeviceDenyHolder): MlsContext['authService'] 
 export async function resolveMlsContext(
   options?: GroupOptions,
   anchor?: GroupAnchor,
-): Promise<MlsContext> {
+): Promise<EngineContext> {
   const holder = createDenyHolder(anchor, options)
   const context = await createEngineContext({
     crypto: options?.crypto,
@@ -162,18 +162,18 @@ export async function resolveMlsContext(
 }
 
 export function createMlsContext(
-  cipherSuite: MlsContext['cipherSuite'],
+  cipherSuite: EngineContext['cipherSuite'],
   anchor?: GroupAnchor,
   clientConfig?: ClientConfig,
   options?: CryptoOptions,
-): MlsContext {
+): EngineContext {
   const holder = createDenyHolder(anchor, options)
   const authService = authenticationFor(holder)
-  const context: MlsContext = {
+  const context = {
     cipherSuite,
     authService,
     clientConfig: clientConfig == null ? kumiaiClientConfig() : copyClientConfig(clientConfig),
-  }
+  } as EngineContext
   DENY_HOLDERS.set(context, holder)
   return context
 }
@@ -205,16 +205,16 @@ function createDenyHolder(anchor?: GroupAnchor, options?: CryptoOptions): Device
   }
 }
 
-export function ensureClientConfig(context: MlsContext): void {
+export function ensureClientConfig(context: EngineContext): void {
   context.clientConfig ??= kumiaiClientConfig()
 }
 
 export function cloneEngineContext(
-  source: MlsContext,
+  source: EngineContext,
   anchor: GroupAnchor,
   options?: CryptoOptions,
-): MlsContext {
-  const context: MlsContext =
+): EngineContext {
+  const context: EngineContext =
     deviceDenyHolderFor(source) == null
       ? {
           ...source,
@@ -237,9 +237,9 @@ export function cloneEngineContext(
 }
 
 export function deriveEngineContext(
-  source: MlsContext,
+  source: EngineContext,
   anchor: GroupAnchor,
   options?: CryptoOptions,
-): MlsContext {
+): EngineContext {
   return createMlsContext(source.cipherSuite, anchor, source.clientConfig, options)
 }

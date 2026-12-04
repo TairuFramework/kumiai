@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest'
 
 import { parseMLSCredentialIdentity } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { EngineState } from '../src/engine/state.js'
 import { createGroup } from '../src/group-create.js'
 import {
   assertBindingAuthorTime,
@@ -90,7 +91,7 @@ test('bindingOfDID returns the membership form', async () => {
       ? { ...node, leaf: { ...node.leaf, credential: makeMLSCredential({ identity, controller }) } }
       : node,
   )
-  const bound = await deriveGroup(group, { ...engineState(group), ratchetTree })
+  const bound = await deriveGroup(group, { ...engineState(group), ratchetTree } as EngineState)
   expect(bound.bindingOfDID(identity.id)).toEqual({
     controller: controller.id,
     prefix: [],

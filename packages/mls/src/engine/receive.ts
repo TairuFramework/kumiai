@@ -11,7 +11,6 @@ import {
   isDefaultProposal,
   type LeafNode,
   leafNodeSources,
-  type MlsContext,
   type MlsFramedMessage,
   mlsMessageDecoder,
   mlsMessageEncoder,
@@ -22,7 +21,6 @@ import {
   wireformats,
 } from 'ts-mls'
 
-import { type ClientState, encodeClientState } from '../codec.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
 import { DecryptSenderMismatchError, StandaloneProposalRefusedError } from '../errors.js'
 import { deviceDenyHolderFor, withJudging } from '../group-context.js'
@@ -33,14 +31,19 @@ import type {
 } from '../group-handle.js'
 import { assertSenderNotLapsed, leafAt } from '../lifecycle.js'
 import type { YieldOptions } from '../types.js'
+import { encodeEnvelope } from './codec.js'
 import { didFromCredential } from './credential.js'
 import { fromEngineExtensionList } from './extensions.js'
 import { type IncomingFacts, incomingFacts } from './incoming.js'
 import { type PrivateCommitFrame, readSenderLeafIndex } from './sender-data.js'
+import type { EngineCheckpoint, EngineContext, EngineState } from './state.js'
 
-export type { MlsContext } from 'ts-mls'
 export type EngineFrame = MlsFramedMessage
-export type ProcessedFrame = ProcessMessageResult
+export type ProcessedFrame = ProcessMessageResult extends infer Result
+  ? Result extends { newState: unknown }
+    ? Omit<Result, 'newState'> & { newState: EngineState }
+    : never
+  : never
 export type ReceiveCallback = (facts: IncomingFacts) => 'accept' | 'reject'
 function zeroAll(buffers: Array<Uint8Array>): void {
   for (const buffer of buffers) buffer.fill(0)
@@ -49,8 +52,8 @@ export function decodeFrame(bytes: Uint8Array): EngineFrame | undefined {
   return decode(mlsMessageDecoder, bytes) as EngineFrame | undefined
 }
 export function isLeafNode(
-  node: ClientState['ratchetTree'][number],
-): node is Extract<NonNullable<ClientState['ratchetTree'][number]>, { nodeType: 1 }> {
+  node: EngineState['ratchetTree'][number],
+): node is Extract<NonNullable<EngineState['ratchetTree'][number]>, { nodeType: 1 }> {
   return node != null && node.nodeType === nodeTypes.leaf
 }
 export function isBasicCredential(credential: LeafNode['credential']) {
@@ -100,22 +103,22 @@ export function readExternalLeaf(decoded: unknown) {
     ? frame.publicMessage.content.commit.path?.leafNode
     : undefined
 }
-function selfRemoval(state: ClientState) {
+function selfRemoval(state: EngineState) {
   return {
     proposalType: defaultProposalTypes.remove,
     remove: { removed: state.privatePath.leafIndex },
   }
 }
-export function selfRemovalFacts(state: ClientState) {
+export function selfRemovalFacts(state: EngineState) {
   return incomingFacts(state, {
     kind: 'proposal',
     proposal: { proposal: selfRemoval(state), senderLeafIndex: state.privatePath.leafIndex },
   })
 }
-export async function createSelfRemovalProposal(state: ClientState, context: MlsContext) {
+export async function createSelfRemovalProposal(state: EngineState, context: EngineContext) {
   const result = await createProposal({ context, state, proposal: selfRemoval(state) })
   zeroAll(result.consumed)
-  return { state: result.newState, frame: encode(mlsMessageEncoder, result.message) }
+  return { state: result.newState as EngineState, frame: encode(mlsMessageEncoder, result.message) }
 }
 /**
  * Read a PrivateMessage commit's cleartext `authenticatedData`, available before
@@ -218,13 +221,13 @@ export function readExternalCommit(decoded: unknown): { did: string | undefined 
 }
 
 export async function externalCommitAuthenticates(
-  state: ClientState,
-  context: MlsContext,
+  state: EngineState,
+  context: EngineContext,
   decoded: unknown,
   opts: YieldOptions,
 ): Promise<boolean> {
   try {
-    const run = (context: MlsContext) =>
+    const run = (context: EngineContext) =>
       mlsProcessMessage({
         context,
         state,
@@ -253,8 +256,8 @@ export async function externalCommitAuthenticates(
 }
 
 export async function decrypt(
-  state: ClientState,
-  context: MlsContext,
+  state: EngineState,
+  context: EngineContext,
   group: GroupHandle,
   { message, ...opts }: GroupHandleDecryptParams,
 ) {
@@ -297,18 +300,19 @@ export async function decrypt(
   const senderLeaf = leafIndex == null ? undefined : leafAt(epochTree, leafIndex)
   const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
   return {
-    state: result.newState,
+    state: result.newState as EngineState,
     consumed: result.consumed,
     opened: { payload: result.message, aad: result.aad, ...(senderDID != null && { senderDID }) },
   }
 }
 
 export async function decryptStaged(
-  state: ClientState,
-  context: MlsContext,
+  checkpoint: EngineCheckpoint,
+  context: EngineContext,
   group: GroupHandle,
   { message, opts, persist }: GroupHandleDecryptStagedParams,
 ) {
+  const state = checkpoint.state
   const decoded = decode(mlsMessageDecoder, message)
   if (decoded == null) throw new Error('decryptStaged: failed to decode MLSMessage')
 
@@ -345,13 +349,16 @@ export async function decryptStaged(
   const senderDID = senderLeaf == null ? undefined : didFromCredential(senderLeaf.credential)
   if (senderDID == null) throw new Error('decryptStaged: unnamed sender')
   const opened = { payload: result.message, senderDID, aad: result.aad }
-  await persist(encodeClientState(result.newState), opened)
-  return { state: result.newState, consumed: result.consumed, opened }
+  await persist(
+    encodeEnvelope({ state: result.newState as EngineState, reservation: checkpoint.reservation }),
+    opened,
+  )
+  return { state: result.newState as EngineState, consumed: result.consumed, opened }
 }
 
 export async function authenticatedCommitHeader(
-  state: ClientState,
-  context: MlsContext,
+  state: EngineState,
+  context: EngineContext,
   commit: Uint8Array,
   didOfLeaf: (index: number) => string | undefined,
   opts: YieldOptions,
@@ -414,8 +421,8 @@ export async function authenticatedCommitHeader(
 }
 
 function runFrame(
-  state: ClientState,
-  context: MlsContext,
+  state: EngineState,
+  context: EngineContext,
   frame: EngineFrame,
   action?: ReceiveCallback,
 ) {
@@ -442,8 +449,8 @@ export async function prejudge({
   context,
   frame,
 }: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
   frame: EngineFrame
 }): Promise<IncomingFacts | undefined> {
   let incoming: IncomingFacts | undefined
@@ -460,8 +467,8 @@ export async function processFrame({
   callback,
   prejudge: judge,
 }: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
   frame: EngineFrame
   callback?: ReceiveCallback
   prejudge: (facts: IncomingFacts) => Promise<void>
@@ -472,5 +479,5 @@ export async function processFrame({
     const facts = await prejudge({ state, context, frame })
     if (facts != null) await judge(facts)
   }
-  return await runFrame(state, context, frame, callback)
+  return (await runFrame(state, context, frame, callback)) as ProcessedFrame
 }

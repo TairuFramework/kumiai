@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { ControllerBinding } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { incomingFacts } from '../src/engine/incoming.js'
+import type { EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   createInvite,
@@ -438,7 +439,7 @@ test.each(['floating', 'foreign', 'malformed'] as const)(
           ? undefined
           : { ...binding, id: kind === 'foreign' ? 'did:kokuin:foreign' : 'did:key:wrong' },
     })
-    const invalid = await deriveGroup(group, (await rawCommit({ group })).newState)
+    const invalid = await deriveGroup(group, (await rawCommit({ group })).newState as EngineState)
     const bob = agent(61)
     const added = await rawAdd(
       invalid,
@@ -923,7 +924,7 @@ test.each([
         }),
       })
       await gate.check(
-        incomingFacts(engineState(group), {
+        incomingFacts(engineState(group) as EngineState, {
           kind: 'proposal',
           proposal: {
             senderLeafIndex: undefined,

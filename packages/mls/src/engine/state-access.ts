@@ -6,7 +6,6 @@ import {
 } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 
-import type { ClientState } from '../codec.js'
 import type { ControllerBinding } from '../credential.js'
 import { parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
@@ -16,9 +15,9 @@ import { fromEngineExtensionList } from './extensions.js'
 import { type EngineLeaf, type LeafFacts, leafFacts } from './incoming.js'
 import { leafAt, replaceTreeLeaf } from './lifecycle.js'
 import { toPendingProposals } from './proposals.js'
-import type { MlsContext } from './receive.js'
 import type { PrivateCommitFrame } from './sender-data.js'
 import { readSenderLeafIndex } from './sender-data.js'
+import type { EngineContext, EngineState } from './state.js'
 import type { TreeView } from './tree.js'
 import { treeView } from './tree.js'
 
@@ -36,22 +35,22 @@ export function ownedLeaf(leaf: EngineLeaf): OwnedLeaf {
   }
 }
 
-export function stateLeaf(state: ClientState, index: number): OwnedLeaf | undefined {
+export function stateLeaf(state: EngineState, index: number): OwnedLeaf | undefined {
   const leaf = leafAt(state.ratchetTree, index)
   return leaf == null ? undefined : ownedLeaf(leaf)
 }
 
-export function ownLeaf(state: ClientState): OwnedLeaf | undefined {
+export function ownLeaf(state: EngineState): OwnedLeaf | undefined {
   return stateLeaf(state, state.privatePath.leafIndex)
 }
 
-export function stateLeaves(state: ClientState): Array<{ leafIndex: number; leaf: OwnedLeaf }> {
+export function stateLeaves(state: EngineState): Array<{ leafIndex: number; leaf: OwnedLeaf }> {
   return state.ratchetTree.flatMap((node, index) =>
     node?.nodeType === nodeTypes.leaf ? [{ leafIndex: index / 2, leaf: ownedLeaf(node.leaf) }] : [],
   )
 }
 
-export function stateSummary(state: ClientState) {
+export function stateSummary(state: EngineState) {
   return {
     groupID: state.groupContext.groupId.slice(),
     epoch: state.groupContext.epoch,
@@ -59,19 +58,19 @@ export function stateSummary(state: ClientState) {
   }
 }
 
-export function stateRemoved(state: ClientState): boolean {
+export function stateRemoved(state: EngineState): boolean {
   return state.groupActiveState.kind === 'removedFromGroup'
 }
 
-export function statePendingProposals(state: ClientState) {
+export function statePendingProposals(state: EngineState) {
   return toPendingProposals(state.unappliedProposals)
 }
 
-export function stateWithPending(state: ClientState, pending?: ClientState): ClientState {
+export function stateWithPending(state: EngineState, pending?: EngineState): EngineState {
   return { ...state, unappliedProposals: pending?.unappliedProposals ?? {} }
 }
 
-export function stateWithLeaf(state: ClientState, index: number, leaf: EngineLeaf): ClientState {
+export function stateWithLeaf(state: EngineState, index: number, leaf: EngineLeaf): EngineState {
   const tree = state.ratchetTree.slice()
   replaceTreeLeaf(tree, index, leaf)
   return { ...state, ratchetTree: tree }
@@ -79,7 +78,7 @@ export function stateWithLeaf(state: ClientState, index: number, leaf: EngineLea
 
 export type OwnedTree = { leaves: Array<OwnedLeaf | undefined> }
 
-export function stateLeafTree(state: ClientState): OwnedTree {
+export function stateLeafTree(state: EngineState): OwnedTree {
   return {
     leaves: Array.from({ length: Math.ceil(state.ratchetTree.length / 2) }, (_, index) =>
       stateLeaf(state, index),
@@ -121,7 +120,7 @@ export function replacedTreeView(tree: OwnedTree, index: number, leaf: EngineLea
 }
 
 export function candidateIdentity(
-  state: ClientState,
+  state: EngineState,
   index: number,
   identity: OwnIdentity,
   controller: ControllerBinding,
@@ -140,7 +139,7 @@ export function candidateIdentity(
   }
 }
 
-export function ownSigningIdentity(state: ClientState, options: CryptoOptions) {
+export function ownSigningIdentity(state: EngineState, options: CryptoOptions) {
   const leaf = ownLeaf(state)
   if (leaf?.identity == null) throw new LeafBindingError('identity-change')
   const parsed = parseMLSCredentialIdentity(leaf.identity)
@@ -152,8 +151,8 @@ export function ownSigningIdentity(state: ClientState, options: CryptoOptions) {
 }
 
 export async function applicationSenderFacts(
-  state: ClientState,
-  context: MlsContext,
+  state: EngineState,
+  context: EngineContext,
   application: PrivateCommitFrame,
 ) {
   const historical = state.historicalReceiverData.get(application.epoch)
@@ -171,7 +170,7 @@ export async function applicationSenderFacts(
   }
 }
 
-export function treeViewForLegacy(tree: ClientState['ratchetTree']): TreeView {
+export function treeViewForLegacy(tree: EngineState['ratchetTree']): TreeView {
   return ownedTreeView({
     leaves: Array.from({ length: Math.ceil(tree.length / 2) }, (_, index) => {
       const leaf = leafAt(tree, index)
@@ -180,12 +179,12 @@ export function treeViewForLegacy(tree: ClientState['ratchetTree']): TreeView {
   })
 }
 
-export function stateEpoch(state: ClientState): bigint {
+export function stateEpoch(state: EngineState): bigint {
   return state.groupContext.epoch
 }
-export function stateMemberCount(state: ClientState): number {
+export function stateMemberCount(state: EngineState): number {
   return state.ratchetTree.filter((node) => node?.nodeType === nodeTypes.leaf).length
 }
-export function hasPendingProposals(state: ClientState): boolean {
+export function hasPendingProposals(state: EngineState): boolean {
   return Object.keys(state.unappliedProposals).length > 0
 }

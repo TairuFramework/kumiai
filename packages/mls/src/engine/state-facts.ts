@@ -1,14 +1,14 @@
-import type { ClientState } from '../codec.js'
+import type { EngineState } from './state.js'
 
-export function ownLeafIndex(state: ClientState): number {
+export function ownLeafIndex(state: EngineState): number {
   return state.privatePath.leafIndex
 }
 
-export function ownSenderGeneration(state: ClientState): number {
+export function ownSenderGeneration(state: EngineState): number {
   return state.secretTree.leafNodes[ownLeafIndex(state) * 2]?.application.generation ?? 0
 }
 
-export function receiveGenerations(state: ClientState): Map<number, number> {
+export function receiveGenerations(state: EngineState): Map<number, number> {
   const generations = new Map<number, number>()
   for (const [node, leaf] of Object.entries(state.secretTree.leafNodes)) {
     if (leaf != null) generations.set(Number(node), leaf.application.generation)
@@ -16,7 +16,7 @@ export function receiveGenerations(state: ClientState): Map<number, number> {
   return generations
 }
 
-export function receiveUnusedGenerations(state: ClientState): Map<number, Set<number>> {
+export function receiveUnusedGenerations(state: EngineState): Map<number, Set<number>> {
   const generations = new Map<number, Set<number>>()
   for (const [node, leaf] of Object.entries(state.secretTree.leafNodes)) {
     if (leaf != null) {
@@ -29,7 +29,7 @@ export function receiveUnusedGenerations(state: ClientState): Map<number, Set<nu
   return generations
 }
 
-export function canAdvanceSender(state: ClientState): boolean {
+export function canAdvanceSender(state: EngineState): boolean {
   return (
     state.groupActiveState.kind === 'active' && Object.keys(state.unappliedProposals).length === 0
   )

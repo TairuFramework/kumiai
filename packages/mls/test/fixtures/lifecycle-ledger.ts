@@ -13,6 +13,7 @@ import { mintLeafCapability, mintTrustedGrant } from '../../src/capability.js'
 import { asControllerLog } from '../../src/controller-log.js'
 import type { ControllerBinding } from '../../src/credential.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
+import type { EngineState } from '../../src/engine/state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { commitWithEntries } from '../../src/group-commit.js'
 import { resolveMlsContext } from '../../src/group-context.js'
@@ -147,7 +148,7 @@ export async function addMember(
     resolveLedgerEntries: group.resolveLedgerEntries,
   })
   await joined.bootstrapLedger({ tokens: group.ledgerTokens })
-  return { group: await deriveGroup(group, result.newState), joined }
+  return { group: await deriveGroup(group, result.newState as EngineState), joined }
 }
 
 export async function enact(group: GroupHandle, tokens: Array<string>) {

@@ -34,6 +34,7 @@ import { asControllerLog, foldControllerLog } from '../../src/controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../../src/engine/credential.js'
 import { toEngineExtensions } from '../../src/engine/extensions.js'
+import type { EngineState } from '../../src/engine/state.js'
 import { encodeControlEnvelope } from '../../src/envelope.js'
 import { resolveMlsContext } from '../../src/group-context.js'
 import { createGroup } from '../../src/group-create.js'
@@ -319,7 +320,11 @@ export async function lowLevelWelcome(
     resolveLedgerEntries: group.resolveLedgerEntries,
   })
   await joined.bootstrapLedger({ tokens: group.ledgerTokens })
-  return { ...added, joined, author: await deriveGroup(group, added.result.newState) }
+  return {
+    ...added,
+    joined,
+    author: await deriveGroup(group, added.result.newState as EngineState),
+  }
 }
 
 /**
@@ -348,7 +353,11 @@ export async function belowGateWelcome(
     resolveLedgerEntries: group.resolveLedgerEntries,
   })
   await joined.bootstrapLedger({ tokens: group.ledgerTokens })
-  return { ...added, joined, author: await deriveGroup(group, added.result.newState) }
+  return {
+    ...added,
+    joined,
+    author: await deriveGroup(group, added.result.newState as EngineState),
+  }
 }
 
 /** A chained binding stripped of its holder's evidence. */
@@ -454,7 +463,7 @@ export async function lowLevelApply(group: GroupHandle, message: Uint8Array) {
     state: engineState(group),
     message: decoded,
   })
-  return deriveGroup(group, result.newState)
+  return deriveGroup(group, result.newState as EngineState)
 }
 
 export async function oversizedBinding(identity: OwnIdentity, iat: number, exp: number) {

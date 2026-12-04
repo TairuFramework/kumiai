@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog, foldChain, foldControllerLog } from '../src/controller-log.js'
 import { parseMLSCredentialIdentity } from '../src/credential.js'
+import type { EngineState } from '../src/engine/state.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { deriveGroup, type GroupHandle } from '../src/group-handle.js'
@@ -646,7 +647,7 @@ test('renewal can shorten history while the group is already above the horizon',
     group,
     binding: await timedBinding({ identity, iat: 150, exp: 250, prefix }),
   })
-  const oversized = await deriveGroup(group, inflated.newState)
+  const oversized = await deriveGroup(group, inflated.newState as EngineState)
   expect(historySize({ tree: oversized.members(), entries: [] })).toBeGreaterThan(HISTORY_HORIZON)
   const shrunk = await renewLeaf({
     now: Date.now,

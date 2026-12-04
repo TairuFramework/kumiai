@@ -4,15 +4,14 @@ import {
   defaultProposalTypes,
   encode,
   isDefaultProposal,
-  type MlsContext,
   mlsMessageEncoder,
 } from 'ts-mls'
 
-import type { ClientState } from '../codec.js'
 import type { GroupExtension } from '../types.js'
 import { toEngineExtensions } from './extensions.js'
 import { type IncomingFacts, incomingFacts, proposedTree } from './incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './key-package-codec.js'
+import type { EngineContext, EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
 
 export type EngineProposal =
@@ -41,13 +40,13 @@ function proposalsForCommit(
 }
 
 export async function createEngineCommit(params: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
   proposals: Array<EngineProposal>
   extensions?: Array<GroupExtension>
   ratchetTreeExtension: boolean
   authenticatedData: Uint8Array
-}): Promise<{ state: ClientState; commit: Uint8Array; welcome?: Uint8Array }> {
+}): Promise<{ state: EngineState; commit: Uint8Array; welcome?: Uint8Array }> {
   const result = await createCommit({
     state: params.state,
     context: params.context,
@@ -56,7 +55,7 @@ export async function createEngineCommit(params: {
     authenticatedData: params.authenticatedData,
   })
   return {
-    state: result.newState,
+    state: result.newState as EngineState,
     commit: encode(mlsMessageEncoder, result.commit),
     ...(result.welcome == null ? {} : { welcome: encode(mlsMessageEncoder, result.welcome) }),
   }
@@ -76,7 +75,7 @@ export function addProposal(keyPackage: KeyPackageBytes): EngineProposal {
   return { kind: 'add', keyPackage }
 }
 
-export function commitPreview(state: ClientState, proposals: Array<EngineProposal>): TreeView {
+export function commitPreview(state: EngineState, proposals: Array<EngineProposal>): TreeView {
   const entries = [
     ...Object.values(state.unappliedProposals),
     ...proposalsForCommit(proposals).map((proposal) => ({
@@ -88,7 +87,7 @@ export function commitPreview(state: ClientState, proposals: Array<EngineProposa
 }
 
 export function commitFacts(
-  state: ClientState,
+  state: EngineState,
   proposals: Array<EngineProposal>,
   extensions?: Array<GroupExtension>,
 ): IncomingFacts {
@@ -105,7 +104,7 @@ export function commitFacts(
   })
 }
 
-export function pendingSelfRemovals(state: ClientState): ClientState {
+export function pendingSelfRemovals(state: EngineState): EngineState {
   return {
     ...state,
     unappliedProposals: Object.fromEntries(
@@ -121,9 +120,9 @@ export function pendingSelfRemovals(state: ClientState): ClientState {
 }
 
 export function restoreRenewalHistory(
-  state: ClientState,
-  previous: ClientState,
-  renewed?: ClientState,
+  state: EngineState,
+  previous: EngineState,
+  renewed?: EngineState,
 ): void {
   const historical = state.historicalReceiverData.get(previous.groupContext.epoch)
   if (historical != null && renewed != null) historical.ratchetTree = previous.ratchetTree

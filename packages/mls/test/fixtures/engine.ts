@@ -1,4 +1,4 @@
-import type { DefaultProposal, MlsContext } from 'ts-mls'
+import type { ClientState, DefaultProposal, MlsContext } from 'ts-mls'
 import {
   encode,
   type KeyPackage,
@@ -8,19 +8,21 @@ import {
   wireformats,
 } from 'ts-mls'
 
-import type { ClientState } from '../../src/codec.js'
 import { decodeEnvelope, encodeEnvelope } from '../../src/engine/codec.js'
 import type { EngineProposal } from '../../src/engine/commit.js'
+import { handleInternals } from '../../src/engine/handle-internals.js'
 import { encodePrivatePackage, encodePublicPackage } from '../../src/engine/key-package-codec.js'
-import type { HandshakeReservation } from '../../src/engine/state.js'
+import type {
+  EngineCheckpoint,
+  EngineContext,
+  EngineState,
+  HandshakeReservation,
+} from '../../src/engine/state.js'
 import { type TreeView, treeView } from '../../src/engine/tree.js'
-import {
-  GroupHandle,
-  type GroupHandleParams,
-  type RestoreGroupParams,
-  restoreGroup,
-} from '../../src/group.js'
-import type { KeyPackageBundle } from '../../src/types.js'
+import type { GroupHandle } from '../../src/group.js'
+import { resolveMlsContext } from '../../src/group-context.js'
+import { createGroupHandle, type GroupHandleParams } from '../../src/group-handle.js'
+import type { GroupOptions, KeyPackageBundle, YieldOptions } from '../../src/types.js'
 
 export type TestCheckpoint = {
   state: ClientState
@@ -28,64 +30,59 @@ export type TestCheckpoint = {
 }
 
 export function engineState(handle: GroupHandle): ClientState {
-  return handle.state
+  return handleInternals(handle).checkpoint().state as ClientState
 }
 
 export function engineContext(handle: GroupHandle): MlsContext {
-  return handle.context
+  return handleInternals(handle).context() as MlsContext
 }
 
-function withReservation(checkpoint: TestCheckpoint): ClientState {
-  const { handshakeReservation: _reservation, ...state } = checkpoint.state
-  return checkpoint.reservation == null
-    ? state
-    : { ...state, handshakeReservation: checkpoint.reservation }
+type RestoreGroupParams = YieldOptions & {
+  state: ClientState
+  credential: GroupHandleParams['credential']
+  ledgerEntries?: Array<string>
+  options?: GroupOptions
 }
 
-export function restoreFromState(
+export async function restoreFromState(
   params: RestoreGroupParams & { reservation?: HandshakeReservation | null },
 ): Promise<GroupHandle> {
-  return restoreGroup({
-    ...params,
-    state:
-      params.reservation === undefined
-        ? params.state
-        : withReservation({
-            state: params.state,
-            reservation: params.reservation,
-          }),
+  const group = await createGroupHandle({
+    ...params.options,
+    yield: params.yield,
+    state: params.state as EngineState,
+    reservation: params.reservation,
+    credential: params.credential,
+    context: await resolveMlsContext(params.options),
   })
+  await group.applyLedgerEntries(params.ledgerEntries ?? [], params)
+  return group
 }
 
 export function constructFromEngine(
-  params: GroupHandleParams & { reservation?: HandshakeReservation | null },
+  params: Omit<GroupHandleParams, 'state' | 'context'> & {
+    state: ClientState
+    context: MlsContext
+    reservation?: HandshakeReservation | null
+  },
 ): Promise<GroupHandle> {
-  return GroupHandle.create({
+  return createGroupHandle({
     ...params,
-    state:
-      params.reservation === undefined
-        ? params.state
-        : withReservation({
-            state: params.state,
-            reservation: params.reservation,
-          }),
+    state: params.state as EngineState,
+    context: params.context as EngineContext,
   })
 }
 
 export function encodeEngine(checkpoint: TestCheckpoint): Uint8Array {
-  return encodeEnvelope(withReservation(checkpoint))
+  return encodeEnvelope(checkpoint as EngineCheckpoint)
 }
 
 export function decodeEngine(bytes: Uint8Array): TestCheckpoint | undefined {
-  const state = decodeEnvelope(bytes)
-  return state === undefined
-    ? undefined
-    : { state, reservation: state.handshakeReservation ?? null }
+  return decodeEnvelope(bytes) as TestCheckpoint | undefined
 }
 
 export function engineCheckpoint(handle: GroupHandle): TestCheckpoint {
-  const state = engineState(handle)
-  return { state, reservation: state.handshakeReservation ?? null }
+  return handleInternals(handle).checkpoint() as TestCheckpoint
 }
 
 export {
@@ -112,7 +109,7 @@ export function welcomeBytes(welcome: Welcome): Uint8Array {
 
 export function treeSnapshot(tree: ClientState['ratchetTree']): TreeView {
   // The projection reads only the public tree, so synthetic candidate trees need no secrets.
-  return treeView({ ratchetTree: tree } as ClientState)
+  return treeView({ ratchetTree: tree } as ClientState as EngineState)
 }
 
 export function commitProposals(proposals: Array<DefaultProposal>): Array<EngineProposal> {

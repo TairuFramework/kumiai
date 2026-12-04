@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { expect, test, vi } from 'vitest'
 
 import * as codec from '../src/engine/codec.js'
+import type { EngineCheckpoint } from '../src/engine/state.js'
 import { GroupStateMismatchError } from '../src/errors.js'
 import {
   commitInvite,
@@ -124,7 +125,9 @@ test('summary bytes are copies', async () => {
   const groupID = engineState(bob).groupContext.groupId.slice()
   const treeHash = bob.treeHash.slice()
   // Expose decoder-owned buffers so decoding allocations cannot hide a missing copy.
-  const decoder = vi.spyOn(codec, 'decodeEnvelope').mockReturnValueOnce(engineState(bob))
+  const decoder = vi
+    .spyOn(codec, 'decodeEnvelope')
+    .mockReturnValueOnce(engineCheckpoint(bob) as EngineCheckpoint)
   let summary: ReturnType<typeof readGroupStateSummary>
   try {
     summary = readGroupStateSummary(serialized)

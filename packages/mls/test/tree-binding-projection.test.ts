@@ -2,6 +2,7 @@ import { nodeTypes } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { EngineState } from '../src/engine/state.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { engineState, restoreFromState } from './fixtures/engine.js'
 import {
@@ -36,7 +37,7 @@ test.each([true, false])(
       throw new Error('Missing basic credential')
     }
     node.leaf.credential.identity = new TextEncoder().encode('not-json-garbage')
-    const constructed = await deriveGroup(group, structuredClone(state))
+    const constructed = await deriveGroup(group, structuredClone(state) as EngineState)
     expect(constructed.registry).toEqual(group.registry)
     const restored = await restoreFromState({
       state,

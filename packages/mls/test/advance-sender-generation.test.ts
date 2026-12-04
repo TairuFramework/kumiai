@@ -24,6 +24,7 @@ import { parse, parseAllDocuments } from 'yaml'
 import { createEngineContext } from '../src/engine/context.js'
 import { nobleCryptoProvider } from '../src/engine/crypto.js'
 import { expandWithLabel } from '../src/engine/sender-data.js'
+import type { EngineContext, EngineState } from '../src/engine/state.js'
 import { HandshakeWindowError } from '../src/errors.js'
 import {
   commitInvite,
@@ -379,7 +380,7 @@ describe('GroupHandle.advanceSenderGeneration', () => {
                 extensions: [],
               },
             },
-          })
+          } as unknown as EngineState)
         },
       },
       { label: 'on a lapsed leaf', setup: lapsedSender },
@@ -555,14 +556,14 @@ async function framedGeneration(group: GroupHandle, frame: Uint8Array): Promise<
   const sample = pm.ciphertext.subarray(0, cipherSuite.kdf.size)
   const secret = engineState(group).keySchedule.senderDataSecret
   const key = await expandWithLabel(
-    engineContext(group),
+    engineContext(group) as EngineContext,
     secret,
     'key',
     sample,
     cipherSuite.hpke.keyLength,
   )
   const nonce = await expandWithLabel(
-    engineContext(group),
+    engineContext(group) as EngineContext,
     secret,
     'nonce',
     sample,
@@ -775,7 +776,7 @@ describe('GroupHandle.reserveHandshakeGeneration', () => {
         state: engineState(bobGroup),
       })
       last = encode(mlsMessageEncoder, built.commit)
-      accepted = await deriveGroup(bobGroup, built.newState)
+      accepted = await deriveGroup(bobGroup, built.newState as EngineState)
       expect(await framedGeneration(aliceGroup, last)).toBe(i)
       await bobGroup.consumeHandshakeReservation(async () => {})
     }

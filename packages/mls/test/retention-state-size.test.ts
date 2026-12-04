@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { createCommit, encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test } from 'vitest'
 
+import type { EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   createGroup,
@@ -78,7 +79,7 @@ test('a receiver in a three-member group keeps its persisted state bounded at st
     const frame = encode(mlsMessageEncoder, built.commit)
     await receiver.processMessage({ message: frame })
     await other.processMessage({ message: frame })
-    admin = await deriveGroup(admin, built.newState)
+    admin = await deriveGroup(admin, built.newState as EngineState)
     admin.confirmAdopted()
   }
   // Two senders, each with a full window in the current and every retained past epoch, at

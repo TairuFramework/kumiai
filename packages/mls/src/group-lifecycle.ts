@@ -8,7 +8,6 @@ import {
 import { type CryptoOptions, normalizeDID } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
-import type { ClientState } from './codec.js'
 import { effectDelta, ingestControllerLog } from './controller-ingest.js'
 import { closureOf, foldControllerLog, isDetachedFoldReason } from './controller-log.js'
 import type { ControllerBinding } from './credential.js'
@@ -19,6 +18,7 @@ import {
   restoreRenewalHistory,
 } from './engine/commit.js'
 import { renewalTree } from './engine/lifecycle.js'
+import type { EngineState } from './engine/state.js'
 import { hasPendingProposals, ownSigningIdentity, stateLeaf } from './engine/state-access.js'
 import { type TreeView, treeView } from './engine/tree.js'
 import { foldEnvelope } from './envelope-fold.js'
@@ -302,7 +302,7 @@ type BuildResultParams = YieldOptions & {
   proposals: Array<EngineProposal>
   tokens: Array<string>
   /** Replacement state for a renewal, whose own leaf differs from the live tree. */
-  commitState?: ClientState
+  commitState?: EngineState
 }
 
 async function buildResult(params: BuildResultParams): Promise<DeviceWriteResult> {

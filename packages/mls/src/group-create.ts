@@ -10,7 +10,6 @@ import {
   type GroupAnchor,
   LEDGER_HEAD_EXTENSION_TYPE,
 } from './anchor.js'
-import type { ClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
 import { prepareEngineCreator } from './engine/create.js'
 import { LeafBindingError } from './errors.js'
@@ -185,29 +184,4 @@ export async function createGroup({
 
   await group.applyLedgerEntries(tokens, options)
   return { group, credential }
-}
-
-export type RestoreGroupParams = YieldOptions & {
-  state: ClientState
-  credential: MemberCredential
-  /** Signed ledger tokens the host persisted, replayed to rebuild the roster. */
-  ledgerEntries?: Array<string>
-  options?: GroupOptions
-}
-
-export async function restoreGroup(params: RestoreGroupParams): Promise<GroupHandle> {
-  // Construction reseeds control authority from the anchor in the restored state;
-  // an anchorless state throws (the same fail-closed guard).
-  const group = await createGroupHandle({
-    crypto: params.options?.crypto,
-    yield: params.yield,
-    state: params.state,
-    credential: params.credential,
-    context: await resolveMlsContext(params.options),
-    commitPolicy: params.options?.commitPolicy,
-    resolveLedgerEntries: params.options?.resolveLedgerEntries,
-    onLedgerEntries: params.options?.onLedgerEntries,
-  })
-  await group.applyLedgerEntries(params.ledgerEntries ?? [], params)
-  return group
 }

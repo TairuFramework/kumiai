@@ -12,6 +12,7 @@ import {
 import { describe, expect, test } from 'vitest'
 
 import { incomingFacts, toIncomingChange } from '../src/engine/incoming.js'
+import type { EngineState } from '../src/engine/state.js'
 import { treeView } from '../src/engine/tree.js'
 import type { GroupHandle } from '../src/group.js'
 import {
@@ -251,7 +252,7 @@ test('an inline Update projects its leaf and identity', async () => {
   )
     throw new Error('Missing proposal')
   const proposal = update.message.publicMessage.content.proposal
-  const facts = incomingFacts(engineState(aliceGroup), {
+  const facts = incomingFacts(engineState(aliceGroup) as EngineState, {
     kind: 'commit',
     senderLeafIndex: 1,
     proposals: [{ proposal, senderLeafIndex: 0 }],
@@ -304,7 +305,7 @@ test('a standalone proposal projects as kind proposal', async () => {
 
 test('a commit without a sender reports a null committer', async () => {
   const { aliceGroup } = await twoMemberGroup('incoming-external')
-  const facts = incomingFacts(engineState(aliceGroup), {
+  const facts = incomingFacts(engineState(aliceGroup) as EngineState, {
     kind: 'commit',
     senderLeafIndex: undefined,
     proposals: [
@@ -353,7 +354,7 @@ test.each([false, true])(
     const proposals = sameCommit
       ? [proposal, { proposalType: defaultProposalTypes.remove, remove: { removed: 1 } } as const]
       : [proposal]
-    const facts = incomingFacts(state, {
+    const facts = incomingFacts(state as EngineState, {
       kind: 'commit',
       senderLeafIndex: 0,
       proposals: proposals.map((proposal) => ({ proposal, senderLeafIndex: 0 })),
@@ -363,7 +364,7 @@ test.each([false, true])(
       state,
       extraProposals: proposals,
     })
-    const actual = treeView(committed.newState)
+    const actual = treeView(committed.newState as EngineState)
     expect(facts.candidate.leafCount).toBe(3)
     expect(facts.candidate.leaf(1)).toEqual(actual.leaf(1))
     expect(

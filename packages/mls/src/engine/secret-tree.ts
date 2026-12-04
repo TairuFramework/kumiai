@@ -1,6 +1,7 @@
-import type { GenerationSecret, KeyAndNonce, MlsContext, SecretTree } from 'ts-mls'
+import type { GenerationSecret, KeyAndNonce, SecretTree } from 'ts-mls'
 
-import { expandWithLabel } from './engine/sender-data.js'
+import { expandWithLabel } from './sender-data.js'
+import type { EngineContext } from './state.js'
 
 /** Combine two same-epoch ratchets, retaining a skipped key only if neither side spent it. */
 function mergeGenerationSecrets(a: GenerationSecret, b: GenerationSecret): GenerationSecret {
@@ -65,7 +66,7 @@ export function mergeReceiveSecretTree({
 
 /** RFC 9420 `DeriveTreeSecret(secret, "secret", generation, KDF.Nh)`: one sender-ratchet step. */
 function nextRatchetSecret(
-  context: MlsContext,
+  context: EngineContext,
   secret: Uint8Array,
   generation: number,
 ): Promise<Uint8Array> {
@@ -83,7 +84,7 @@ function nextRatchetSecret(
  * On a throw, the secrets derived so far are zeroed and the input ratchet is left intact.
  */
 export async function advanceSendingRatchet(
-  context: MlsContext,
+  context: EngineContext,
   ratchet: GenerationSecret,
   target: number,
 ): Promise<{ ratchet: GenerationSecret; consumed: Array<Uint8Array> }> {

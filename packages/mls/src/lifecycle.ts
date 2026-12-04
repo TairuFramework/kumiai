@@ -11,7 +11,6 @@ import {
   MAX_TRUSTED_GRANT_LIFETIME,
   readCapability,
 } from './capability.js'
-import type { ClientState } from './codec.js'
 import { foldChain } from './controller-log.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from './credential.js'
 import { prefixRelation } from './embedded-resolver.js'
@@ -28,6 +27,7 @@ import {
   type ProposalFacts,
 } from './engine/incoming.js'
 import { credentialEqual, leafFromTree as leafAt } from './engine/lifecycle.js'
+import type { EngineState } from './engine/state.js'
 import {
   candidateIdentity,
   type OwnedLeaf,
@@ -151,13 +151,13 @@ export async function attestedTreeTime({
 }
 
 export async function treeTime(
-  group: Pick<GroupHandle, 'state' | 'anchor' | 'registry'> & CryptoOptions,
+  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry'> & CryptoOptions,
   controllerID: string,
   registry: DeviceRegistry = group.registry,
   options?: YieldOptions,
 ): Promise<number> {
   return await attestedTreeTime({
-    tree: treeView(engineStateFor(group)),
+    tree: group.members(),
     registry: group.anchor.controller == null ? { ...registry, controllers: new Map() } : registry,
     controllerID,
     crypto: group.crypto,
@@ -166,7 +166,7 @@ export async function treeTime(
 }
 
 export async function isLapsed(
-  group: Pick<GroupHandle, 'state' | 'anchor' | 'registry'> & CryptoOptions,
+  group: Pick<GroupHandle, 'members' | 'anchor' | 'registry'> & CryptoOptions,
   leaf: EngineLeaf | OwnedLeaf,
   registry: DeviceRegistry = group.registry,
   options?: YieldOptions,
@@ -464,7 +464,7 @@ export function isUnchangedCredential(
 
 /** The same credential and key a tree already holds at that leaf index. */
 export function isUnchangedLeaf(
-  tree: ClientState['ratchetTree'],
+  tree: EngineState['ratchetTree'],
   index: number,
   leaf: Pick<EngineLeaf, 'credential' | 'signaturePublicKey'> | OwnedLeaf,
 ): boolean {
@@ -566,7 +566,7 @@ export type PrepareLifecycleGateParams = YieldOptions & {
 
 export type LifecycleGate = {
   check: (incoming: IncomingFacts) => Promise<void>
-  postApply: (state: ClientState) => Promise<void>
+  postApply: (state: EngineState) => Promise<void>
 }
 
 /** The callback judges proposals; survivors check the path before any state is installed. */
@@ -852,7 +852,7 @@ export async function prepareLifecycleGate(
       params,
     )
   }
-  const postApply = async (state: ClientState): Promise<void> => {
+  const postApply = async (state: EngineState): Promise<void> => {
     if (incomingCommit == null || stateRemoved(state)) return
     const external =
       (incomingCommit.committer?.kind === 'member'
@@ -908,7 +908,7 @@ export async function prepareLifecycleGate(
 
 export type AssertSenderNotLapsedParams = YieldOptions & {
   group: GroupHandle
-  tree: ClientState['ratchetTree'] | OwnedTree
+  tree: EngineState['ratchetTree'] | OwnedTree
   leafIndex: number | null | undefined
   extensions: Array<GroupExtension>
 }

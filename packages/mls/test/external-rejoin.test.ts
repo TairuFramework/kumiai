@@ -256,7 +256,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceAdvanced.processMessage({ message: decodedRejoin })
+    await aliceAdvanced.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
     expect(aliceAdvanced.epoch).toBe(bobRejoined.epoch)
 
     // Round-trip messaging resumes
@@ -384,7 +384,7 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceAdvanced.processMessage({ message: decodedRejoin })
+    await aliceAdvanced.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
     const message = await aliceAdvanced.encrypt({
       plaintext: new TextEncoder().encode('back with ext'),
     })
@@ -672,8 +672,8 @@ describe('joinGroupExternal — stale device recovery', () => {
     if (decodedRejoin?.wireformat !== wireformats.mls_public_message) {
       throw new Error('failed to decode rejoin commit')
     }
-    await aliceD.processMessage({ message: decodedRejoin })
-    await carolGroup.processMessage({ message: decodedRejoin })
+    await aliceD.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
+    await carolGroup.processMessage({ message: encode(mlsMessageEncoder, decodedRejoin) })
     expect(aliceD.epoch).toBe(bobRejoined.epoch)
     expect(carolGroup.epoch).toBe(bobRejoined.epoch)
 

@@ -23,6 +23,7 @@ import {
   verifyLeafCredential,
 } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { EngineContext } from '../src/engine/state.js'
 import { LeafBindingError } from '../src/errors.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
 import { rejectionReason, validateEntry } from '../src/lifecycle.js'
@@ -953,7 +954,7 @@ test.each(['admit', 'retain', 'rejudge'] as const)(
   async (mode) => {
     const f = await memberLeafFixture()
     const { group } = await pipelineGroup({ standard: true })
-    const holder = deviceDenyHolderFor(engineContext(group))
+    const holder = deviceDenyHolderFor(engineContext(group) as EngineContext)
     if (holder == null) throw new Error('Missing deny holder')
     holder.judging = () => ({ stage: 'full', mode })
     expect(
@@ -1231,7 +1232,7 @@ test.each(['retain', 'rejudge'] as const)(
     const f = await membershipFixture()
     const { group } = await pipelineGroup({ standard: true })
     expect(group.anchor.controller).toBeUndefined()
-    const holder = deviceDenyHolderFor(engineContext(group))
+    const holder = deviceDenyHolderFor(engineContext(group) as EngineContext)
     if (holder?.judging == null) throw new Error('Missing judging context')
     const judging = { ...holder.judging(), mode }
     holder.judging = () => judging

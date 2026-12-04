@@ -14,6 +14,7 @@ import { mintTrustedGrant } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import { createDIDAuthenticationService } from '../src/engine/authentication.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
+import type { EngineState } from '../src/engine/state.js'
 import { commitInvite, commitWithEntries, createInvite } from '../src/group-commit.js'
 import { deriveGroup } from '../src/group-handle.js'
 import {
@@ -107,7 +108,7 @@ test('reset keeps reset-only readmission', async () => {
     keyPackage: publicPackageBytes(bundle.publicPackage),
     invite,
   })
-  const receiver = await deriveGroup(group, structuredClone(engineState(group)))
+  const receiver = await deriveGroup(group, structuredClone(engineState(group)) as EngineState)
   await receiver.processMessage({ message: added.commitMessage })
   const { group: joined } = await processWelcome({
     identity: target,
@@ -503,7 +504,10 @@ test.each(['ordinary Remove', 'self-removal'] as const)(
     for (const held of removed.newGroup.ledger) tokens.set(held.entryID, held.token)
     await receiver.processMessage({ message: removed.commitMessage })
     author = removed.newGroup
-    const reconstructed = await deriveGroup(author, structuredClone(engineState(author)))
+    const reconstructed = await deriveGroup(
+      author,
+      structuredClone(engineState(author)) as EngineState,
+    )
     const later = agent(71)
     const laterBinding = await timedBinding({
       identity: later,

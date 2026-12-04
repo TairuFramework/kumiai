@@ -20,6 +20,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { asControllerLog, foldControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
 import type { JudgingContext } from '../src/engine/authentication.js'
+import type { EngineContext, EngineState } from '../src/engine/state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { deviceDenyHolderFor, resolveMlsContext, withJudging } from '../src/group-context.js'
 import { createGroup } from '../src/group-create.js'
@@ -57,7 +58,7 @@ test.each(['first', 'second'] as const)(
   async (finishesFirst) => {
     const f = await fixture()
     const context = engineContext(f.group)
-    const holder = deviceDenyHolderFor(context)
+    const holder = deviceDenyHolderFor(context as EngineContext)
     if (holder == null) throw new Error('Missing holder')
     const previous = { judging: holder.judging, provider: holder.provider }
     const denied = {
@@ -70,7 +71,7 @@ test.each(['first', 'second'] as const)(
     ]
     const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
     const scopes = judgements.map((judging, index) =>
-      withJudging(context, judging, async (scoped) => {
+      withJudging(context as EngineContext, judging, async (scoped) => {
         await gates[index]?.promise
         const leaf = leafAt(engineState(f.group).ratchetTree, 0)
         if (leaf == null) throw new Error('Missing leaf')
@@ -104,14 +105,18 @@ test.each(['first', 'second'] as const)(
 
 test('a throwing judging scope leaves the original context unchanged', async () => {
   const f = await fixture()
-  const holder = deviceDenyHolderFor(engineContext(f.group))
+  const holder = deviceDenyHolderFor(engineContext(f.group) as EngineContext)
   if (holder == null) throw new Error('Missing holder')
   const previous = { judging: holder.judging, provider: holder.provider }
   const failure = new Error('Judging failed')
   await expect(
-    withJudging(engineContext(f.group), { stage: 'structural', mode: 'admit' }, async () => {
-      throw failure
-    }),
+    withJudging(
+      engineContext(f.group) as EngineContext,
+      { stage: 'structural', mode: 'admit' },
+      async () => {
+        throw failure
+      },
+    ),
   ).rejects.toBe(failure)
   expect({ judging: holder.judging, provider: holder.provider }).toEqual(previous)
 })
@@ -721,7 +726,7 @@ test.each(['author', 'receiver'] as const)(
       credential: { id: f.member.identity.id, groupID: f.group.groupID },
       ledger: [...f.group.ledger],
     })
-    const firstAuthor = await deriveGroup(f.group, added.newState)
+    const firstAuthor = await deriveGroup(f.group, added.newState as EngineState)
     const peer = agent(63)
     const peerBundle = await rawBundle(
       firstAuthor,
@@ -755,7 +760,7 @@ test.each(['author', 'receiver'] as const)(
       ledger: [...f.group.ledger],
     })
     await member.processMessage({ message: encode(mlsMessageEncoder, peerCommit.commit) })
-    const author = await deriveGroup(firstAuthor, peerCommit.newState)
+    const author = await deriveGroup(firstAuthor, peerCommit.newState as EngineState)
     for (const group of [member, author, receiver])
       (group.registry.controllers as Map<string, unknown>).clear()
     const result = await commitWithEntries({

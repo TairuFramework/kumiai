@@ -19,12 +19,6 @@ export {
   mintLeafCapability,
   mintTrustedGrant,
 } from './capability.js'
-export {
-  type ClientState,
-  decodeClientState,
-  encodeClientState,
-  sanitizeRatchetTree,
-} from './codec.js'
 export type { EffectDeltaParams, IngestControllerLogParams } from './controller-ingest.js'
 export { effectDelta, type FoldOk, ingestControllerLog } from './controller-ingest.js'
 export type { MemberDropIndicesParams } from './controller-log.js'
@@ -134,7 +128,6 @@ export {
   exportGroupInfo,
   GroupHandle,
   type GroupHandleEvents,
-  type GroupHandleParams,
   type HeldLedgerEntry,
   type InspectGroupInfoResult,
   InviteRecipientMismatchError,
@@ -155,13 +148,11 @@ export {
   processWelcome,
   processWelcomeOnce,
   type RemoveMemberResult,
-  type RestoreGroupParams,
   readCommitEntryIDs,
   readMessageAAD,
   readMessageEpoch,
   registerDevice,
   removeMember,
-  restoreGroup,
   revokeDevice,
   type SendAdmission,
 } from './group.js'
@@ -404,8 +395,6 @@ export {
   roleReducer,
   selectRoleEntries,
 } from './roster.js'
-export type { MergeReceiveSecretTreeParams } from './secret-tree.js'
-export { mergeReceiveSecretTree } from './secret-tree.js'
 export { bindingIssuedAt, DuplicateMemberLeafError } from './stale-leaf.js'
 export type {
   CommitPolicy,

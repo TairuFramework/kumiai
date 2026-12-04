@@ -2,7 +2,6 @@ import type { OwnIdentity } from '@kokuin/token'
 import {
   confirmationKey,
   createRecoveryRequest,
-  encodeGroupAnchor,
   type GroupHandle,
   ledgerEntryDigest,
   MissingLedgerEntriesError,
@@ -187,12 +186,7 @@ export function createRecoveryPending(options?: {
 }
 
 export async function deriveRecoverySecret(handle: GroupHandle): Promise<Uint8Array> {
-  const { cipherSuite } = handle.context
-  return await cipherSuite.kdf.expand(
-    await cipherSuite.kdf.extract(utf8.encode(handle.groupID), encodeGroupAnchor(handle.anchor)),
-    utf8.encode(RECOVERY_LABEL),
-    32,
-  )
+  return await handle.deriveRecoverySecret()
 }
 
 /**

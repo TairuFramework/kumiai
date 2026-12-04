@@ -4,6 +4,7 @@ import { defaultProposalTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
 import { asControllerLog } from '../src/controller-log.js'
+import type { EngineState } from '../src/engine/state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
   announceControllerBeacon,
@@ -67,7 +68,7 @@ async function speculativeRevoke(operation: 'processMessage' | 'bootstrapLedger'
     await receiver.processMessage({ message: result.commitMessage })
     state = engineState(receiver)
   }
-  const candidate = await deriveGroup(live, state)
+  const candidate = await deriveGroup(live, state as EngineState)
   const receive = async (persist: (handle: GroupHandle) => Promise<void>) => {
     if (operation === 'processMessage') {
       await candidate.processMessage({ message: result.commitMessage, persist })

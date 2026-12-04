@@ -1,17 +1,16 @@
-import type { ClientState } from '../codec.js'
 import { GroupStateMismatchError } from '../errors.js'
-import type { HandshakeReservation } from './state.js'
+import type { EngineCheckpoint, EngineState, HandshakeReservation } from './state.js'
 
 export type { HandshakeReservation } from './state.js'
 
-export function ownHandshakeGeneration(state: ClientState): number {
+export function ownHandshakeGeneration(state: EngineState): number {
   return state.secretTree.leafNodes[state.privatePath.leafIndex * 2]?.handshake.generation ?? 0
 }
 
 export type MergeReservationsParams = {
   epoch: bigint
-  durable: ClientState
-  volatile: ClientState
+  durable: EngineCheckpoint
+  volatile: EngineCheckpoint
   mergedGeneration: number
 }
 
@@ -22,8 +21,7 @@ export function mergeReservations({
   mergedGeneration,
 }: MergeReservationsParams): HandshakeReservation | undefined {
   let merged: HandshakeReservation | undefined
-  for (const state of [durable, volatile]) {
-    const reservation = state.handshakeReservation
+  for (const { state, reservation } of [durable, volatile]) {
     if (reservation == null || reservation.epoch !== epoch) continue
     if (reservation.generation > ownHandshakeGeneration(state)) {
       throw new GroupStateMismatchError('reservation')

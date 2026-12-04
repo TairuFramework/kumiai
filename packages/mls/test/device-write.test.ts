@@ -13,6 +13,7 @@ import { asControllerLog } from '../src/controller-log.js'
 import type { MLSCredentialIdentity } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { toEngineExtensions } from '../src/engine/extensions.js'
+import type { EngineContext, EngineState } from '../src/engine/state.js'
 import { encodeControlEnvelope } from '../src/envelope.js'
 import { CommitRejectedError } from '../src/group.js'
 import { deviceDenyHolderFor } from '../src/group-context.js'
@@ -91,8 +92,8 @@ test('discarding a trusted-issuer revoke leaves live authentication and subscrib
   expect(engineContext(discarded.result.newGroup).authService).not.toBe(
     engineContext(group).authService,
   )
-  expect(deviceDenyHolderFor(engineContext(discarded.result.newGroup))).not.toBe(
-    deviceDenyHolderFor(engineContext(group)),
+  expect(deviceDenyHolderFor(engineContext(discarded.result.newGroup) as EngineContext)).not.toBe(
+    deviceDenyHolderFor(engineContext(group) as EngineContext),
   )
   expect(
     await acceptsCredential(engineContext(discarded.result.newGroup).authService, {
@@ -121,13 +122,13 @@ test.each(['leafLifetime', 'trustedGrantLifetime'] as const)(
   'derived authentication owns its %s provider',
   async (limit) => {
     const { group } = await lifecycleGroup()
-    const candidate = await deriveGroup(group, structuredClone(engineState(group)))
+    const candidate = await deriveGroup(group, structuredClone(engineState(group)) as EngineState)
     const issuer = agent(51)
     const child = agent(61)
     const parent = await trustedGrant(issuer)
     const binding = await bindingFor(child, [inception], { identity: issuer, parent })
     const credential = makeMLSCredential({ identity: child, controller: binding })
-    const holder = deviceDenyHolderFor(engineContext(candidate))
+    const holder = deviceDenyHolderFor(engineContext(candidate) as EngineContext)
     if (holder == null) throw new Error('Missing candidate auth holder')
     expect(
       await acceptsCredential(engineContext(candidate).authService, {

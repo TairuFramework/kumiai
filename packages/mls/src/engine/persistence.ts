@@ -1,10 +1,15 @@
 import { equalBytes } from '@sozai/bytes'
 
-import type { ClientState } from '../codec.js'
 import { GroupStateMismatchError } from '../errors.js'
-import { mergeReceiveSecretTree } from '../secret-tree.js'
 import { mergeReservations, ownHandshakeGeneration } from './reservation.js'
-export function mergeReceiveEngineState(state: ClientState, source: ClientState): void {
+import { mergeReceiveSecretTree } from './secret-tree.js'
+import type { EngineCheckpoint } from './state.js'
+export function mergeReceiveEngineState(
+  target: EngineCheckpoint,
+  incoming: EngineCheckpoint,
+): void {
+  const state = target.state
+  const source = incoming.state
   if (!equalBytes(state.groupContext.groupId, source.groupContext.groupId)) {
     throw new GroupStateMismatchError('groupID')
   }
@@ -20,11 +25,10 @@ export function mergeReceiveEngineState(state: ClientState, source: ClientState)
   const secretTree = mergeReceiveSecretTree({ target: state.secretTree, source: source.secretTree })
   const reservation = mergeReservations({
     epoch: state.groupContext.epoch,
-    durable: state,
-    volatile: source,
+    durable: target,
+    volatile: incoming,
     mergedGeneration: ownHandshakeGeneration({ ...state, secretTree }),
   })
   state.secretTree = secretTree
-  if (reservation === undefined) delete state.handshakeReservation
-  else state.handshakeReservation = reservation
+  target.reservation = reservation ?? null
 }

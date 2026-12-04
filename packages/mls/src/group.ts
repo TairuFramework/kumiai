@@ -12,8 +12,6 @@ export {
 export {
   type CreateGroupResult,
   createGroup,
-  type RestoreGroupParams,
-  restoreGroup,
 } from './group-create.js'
 export {
   createKeyPackageBundle,
@@ -35,7 +33,6 @@ export {
   CommitRejectedError,
   GroupHandle,
   type GroupHandleEvents,
-  type GroupHandleParams,
   type HeldLedgerEntry,
   type LedgerLogEntry,
   type SendAdmission,

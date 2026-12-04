@@ -1,16 +1,18 @@
 import type { CryptoProvider } from '@kokuin/crypto'
 
-import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
 import type { MemberCredential } from './credential.js'
+import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
+import { handleInternals } from './engine/handle-internals.js'
 import { mergeReceiveEngineState } from './engine/persistence.js'
+import type { EngineCheckpoint } from './engine/state.js'
 import { stateSummary } from './engine/state-access.js'
 import { GroupStateMismatchError } from './errors.js'
-import { restoreGroup } from './group-create.js'
+import { resolveMlsContext } from './group-context.js'
 import type { GroupHandle } from './group-handle.js'
-import { engineStateFor } from './group-handle.js'
+import { createGroupHandle } from './group-handle.js'
 import type { VerifiedLedgerEntry } from './ledger.js'
 
-/** A GroupHandle's persisted form: opaque ClientState bytes, credential and ledger as JSON. */
+/** A GroupHandle's persisted form: opaque EngineState bytes, credential and ledger as JSON. */
 export type SerializedGroupState = {
   mlsState: Uint8Array
   credential: string
@@ -28,11 +30,10 @@ export type GroupStateSummary = {
 export function readGroupStateSummary(serialized: SerializedGroupState): GroupStateSummary {
   const state = decodeState(serialized.mlsState)
   checkSerializedEpoch(serialized, state)
-  return stateSummary(state)
+  return stateSummary(state.state)
 }
 
 export type DeserializedGroupState = {
-  state: ClientState
   credential: MemberCredential
   ledgerEntries: Array<string>
 }
@@ -58,7 +59,7 @@ export type RestoreGroupStateParams = {
 
 export function serializeGroupState(group: GroupHandle): SerializedGroupState {
   return {
-    mlsState: encodeClientState(engineStateFor(group)),
+    mlsState: encodeEnvelope(handleInternals(group).checkpoint()),
     credential: JSON.stringify(group.credential),
     epoch: Number(group.epoch),
     // Tokens are the ledger's only export form: a restored handle refolds its roster from them.
@@ -82,8 +83,8 @@ export function mergeReceiveState(
   mergeReceiveEngineState(state, source)
   return {
     ...durable,
-    mlsState: encodeClientState(state),
-    epoch: Number(stateSummary(state).epoch),
+    mlsState: encodeEnvelope(state),
+    epoch: Number(stateSummary(state.state).epoch),
   }
 }
 
@@ -95,28 +96,28 @@ export function deserializeGroupState(serialized: SerializedGroupState): Deseria
   const ledgerEntries = parseLedgerEntries(
     serialized.ledgerEntries === '' ? [] : (JSON.parse(serialized.ledgerEntries) as unknown),
   )
-  return { state, credential: JSON.parse(serialized.credential) as MemberCredential, ledgerEntries }
+  return { credential: JSON.parse(serialized.credential) as MemberCredential, ledgerEntries }
 }
 
 export async function restoreGroupState(params: RestoreGroupStateParams): Promise<GroupHandle> {
-  const { state, credential, ledgerEntries } = deserializeGroupState(params.serialized)
-  return await restoreGroup({
+  const { credential, ledgerEntries } = deserializeGroupState(params.serialized)
+  const group = await createGroupHandle({
     yield: params.yield,
-    state,
+    ...decodeState(params.serialized.mlsState),
+    context: await resolveMlsContext({ crypto: params.crypto }),
     credential,
-    ledgerEntries,
-    options: {
-      crypto: params.crypto,
-      ...(params.resolveLedgerEntries != null
-        ? { resolveLedgerEntries: params.resolveLedgerEntries }
-        : {}),
-      ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
-    },
+    crypto: params.crypto,
+    ...(params.resolveLedgerEntries != null
+      ? { resolveLedgerEntries: params.resolveLedgerEntries }
+      : {}),
+    ...(params.onLedgerEntries != null ? { onLedgerEntries: params.onLedgerEntries } : {}),
   })
+  await group.applyLedgerEntries(ledgerEntries, params)
+  return group
 }
 
-function decodeState(encoded: Uint8Array): ClientState {
-  const state = decodeClientState(encoded)
+function decodeState(encoded: Uint8Array): EngineCheckpoint {
+  const state = decodeEnvelope(encoded)
   if (state == null) throw new Error('Could not decode ClientState')
   return state
 }
@@ -127,10 +128,10 @@ function parseLedgerEntries(value: unknown): Array<string> {
   return value as Array<string>
 }
 
-function checkSerializedEpoch(serialized: SerializedGroupState, state: ClientState): void {
+function checkSerializedEpoch(serialized: SerializedGroupState, state: EngineCheckpoint): void {
   if (
     !Number.isSafeInteger(serialized.epoch) ||
-    BigInt(serialized.epoch) !== stateSummary(state).epoch
+    BigInt(serialized.epoch) !== stateSummary(state.state).epoch
   ) {
     throw new GroupStateMismatchError('serializedEpoch')
   }

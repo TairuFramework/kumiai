@@ -1,4 +1,3 @@
-import type { ClientState, MlsContext } from 'ts-mls'
 import {
   contentTypes,
   createGroupInfoWithExternalPubAndRatchetTree,
@@ -13,6 +12,7 @@ import {
 
 import { GROUP_ANCHOR_EXTENSION_TYPE } from '../anchor.js'
 import { decodeControlEnvelope } from '../envelope.js'
+import type { EngineContext, EngineState } from './state.js'
 
 /**
  * Read the MLS epoch from a framed message's cleartext header without decrypting.
@@ -144,8 +144,8 @@ export function readGroupInfoBinding(groupInfoBytes: Uint8Array): GroupInfoBindi
 }
 
 export async function exportEngineGroupInfo(
-  state: ClientState,
-  context: MlsContext,
+  state: EngineState,
+  context: EngineContext,
 ): Promise<{ groupInfo: Uint8Array }> {
   const groupInfo = await createGroupInfoWithExternalPubAndRatchetTree(
     state,

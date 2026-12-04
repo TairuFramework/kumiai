@@ -1,6 +1,6 @@
 import { defaultCredentialTypes, isDefaultCredential, leafNodeSources, nodeTypes } from 'ts-mls'
 
-import type { ClientState } from '../codec.js'
+import type { EngineState } from './state.js'
 
 export type TreeLeaf = {
   leafIndex: number
@@ -20,7 +20,7 @@ type LeafFacts = TreeLeaf & {
   encryptionKey: Uint8Array
 }
 
-function leafFacts(state: ClientState, leafIndex: number): LeafFacts | null {
+function leafFacts(state: EngineState, leafIndex: number): LeafFacts | null {
   const node = state.ratchetTree[leafIndex * 2]
   if (node?.nodeType !== nodeTypes.leaf) return null
   const leaf = node.leaf
@@ -53,7 +53,7 @@ function copyLeaf(leaf: TreeLeaf): TreeLeaf {
   }
 }
 
-export function treeView(state: ClientState): TreeView {
+export function treeView(state: EngineState): TreeView {
   // MLS pads its tree to a power of two. Exclude unused trailing capacity.
   let leafCount = Math.ceil(state.ratchetTree.length / 2)
   while (leafCount > 0 && state.ratchetTree[(leafCount - 1) * 2] == null) leafCount--

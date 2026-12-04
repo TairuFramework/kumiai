@@ -1,7 +1,6 @@
 import { concatBytes } from '@sozai/bytes'
 import {
   type Capabilities,
-  type ClientState,
   credentialDecoder,
   credentialEncoder,
   defaultCapabilities,
@@ -12,6 +11,7 @@ import {
 } from 'ts-mls'
 
 import type { GroupExtension, LeafCapabilities } from '../types.js'
+import type { EngineState } from './state.js'
 
 function uint16(value: number): Uint8Array {
   const bytes = new Uint8Array(2)
@@ -69,7 +69,7 @@ export function fromEngineExtensionList(
   }))
 }
 
-export function fromEngineExtensions(state: ClientState): Array<GroupExtension> {
+export function fromEngineExtensions(state: EngineState): Array<GroupExtension> {
   return fromEngineExtensionList(state.groupContext.extensions)
 }
 

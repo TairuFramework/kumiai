@@ -6,6 +6,7 @@ import type * as SozaiAsync from '@sozai/async'
 import { encode, mlsMessageEncoder } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import type { EngineState } from '../src/engine/state.js'
 import { commitInvite, commitLedgerEntries, createInvite } from '../src/group-commit.js'
 import { createGroup } from '../src/group-create.js'
 import { createKeyPackageBundle } from '../src/group-credential.js'
@@ -350,7 +351,7 @@ for (const policy of [{ yield: false }, {}, { yield: true }]) {
     expect(joined.group.listMembers()).toHaveLength(2)
     expect(timers.mock.calls.length > 0).toBe(policy.yield !== false)
     const incoming = await rawCommit({
-      group: await deriveGroup(group, added.result.newState),
+      group: await deriveGroup(group, added.result.newState as EngineState),
       tokens: [token],
     })
     const receiver = await restoreFromState({

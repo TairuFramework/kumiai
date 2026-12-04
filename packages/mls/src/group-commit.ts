@@ -3,7 +3,6 @@ import { normalizeDID, type SigningIdentity } from '@kokuin/token'
 import type { Now } from '@sozai/runtime'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from './anchor.js'
-import type { ClientState } from './codec.js'
 import { parseMLSCredentialIdentity } from './credential.js'
 import { verifyDeviceEntry } from './device-proof.js'
 import { batchAuthService } from './engine/authentication.js'
@@ -20,6 +19,7 @@ import { leafFacts, toIncomingChange } from './engine/incoming.js'
 import { decodePublicPackage, type KeyPackageBytes } from './engine/key-package-codec.js'
 import { basicCredentialIdentity } from './engine/lifecycle.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
+import type { EngineState } from './engine/state.js'
 import { stateLeafTree, stateWithPending } from './engine/state-access.js'
 import { encodeControlEnvelope } from './envelope.js'
 import { foldEnvelope } from './envelope-fold.js'
@@ -203,13 +203,13 @@ export type CommitWithEntriesParams = YieldOptions & {
   group: GroupHandle
   proposals: Array<EngineProposal>
   /** Pending proposals to commit by reference, retaining their authenticated senders. */
-  pendingState?: ClientState
+  pendingState?: EngineState
   enacted: Array<string>
   ratchetTreeExtension?: boolean
   /** Defaults to true; device and lifecycle entries carry their own authority. */
   requireAdmin?: boolean
   /** State to commit from instead of the live one, e.g. a tree with a renewed own leaf. */
-  commitState?: ClientState
+  commitState?: EngineState
   /**
    * Clock for the author-time check of each added leaf's binding. Required when
    * `proposals` carry an Add; the check runs after the fold and gate, so a leaf

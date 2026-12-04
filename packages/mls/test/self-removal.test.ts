@@ -1,6 +1,7 @@
 import { createProposal, defaultProposalTypes, encode, mlsMessageEncoder } from 'ts-mls'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
+import type { EngineState } from '../src/engine/state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { renewLeaf } from '../src/group-lifecycle.js'
@@ -32,7 +33,10 @@ test('selfRemovalCommittedByAnotherMemberKeepsSender', async () => {
   const { author, joined, peer, tokens } = await pair(120)
   const target = joined.ownLeafIndex
   const epoch = joined.epoch
-  const withoutProposal = await deriveGroup(author, structuredClone(engineState(author)))
+  const withoutProposal = await deriveGroup(
+    author,
+    structuredClone(engineState(author)) as EngineState,
+  )
   const proposal = await proposeSelfRemoval(joined)
   expect(proposal.epoch).toBe(epoch)
   expect(joined.epoch).toBe(epoch)
@@ -180,7 +184,7 @@ test('forgedSelfRemovalRefused', async () => {
   ).rejects.toMatchObject({ name: 'CommitRejectedError', reason: 'invalid' })
   expect(engineState(author)).toEqual(snapshot)
   expect(author.findMemberLeafIndex(author.credential.id)).toBe(target)
-  const forgedPending = await deriveGroup(joined, forgedProposal.newState)
+  const forgedPending = await deriveGroup(joined, forgedProposal.newState as EngineState)
   const pendingSnapshot = structuredClone(engineState(forgedPending))
   expect(forgedPending.pendingProposals()).toEqual([
     {

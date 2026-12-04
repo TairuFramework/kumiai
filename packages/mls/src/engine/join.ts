@@ -1,5 +1,4 @@
 import { normalizeDID } from '@kokuin/token'
-import type { ClientState, MlsContext } from 'ts-mls'
 import {
   type Credential,
   contentTypes,
@@ -34,10 +33,11 @@ import { makeEngineCredential as makeMLSCredential } from './credential.js'
 import { fromEngineExtensionList, toEngineCapabilities } from './extensions.js'
 import { incomingFacts } from './incoming.js'
 import { decodePrivatePackage, decodePublicPackage } from './key-package-codec.js'
+import type { EngineContext, EngineState } from './state.js'
 
 export async function joinEngineWelcome(
   params: {
-    context: MlsContext
+    context: EngineContext
     welcome: Uint8Array
     keyPackageBundle: KeyPackageBundle
     invite: Invite
@@ -83,7 +83,7 @@ export async function joinEngineWelcome(
     throw new Error('processWelcome: the joined leaf does not name the invite recipient')
   }
 
-  return { state }
+  return { state: state as EngineState }
 }
 
 export async function joinEngineExternal(params: JoinGroupExternalParams) {
@@ -188,7 +188,7 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
   const commitMessage = encode(mlsMessageEncoder, commit)
 
   return {
-    state: newState,
+    state: newState as EngineState,
     context,
     anchor,
     commitMessage,
@@ -226,14 +226,14 @@ export async function joinEngineExternal(params: JoinGroupExternalParams) {
       beforeTree[ownIndex * 2] = undefined
       beforeTree[removed.remove.removed * 2] = { ...own, leaf: { ...own.leaf, ...previous } }
 
-      const sourceState = {
-        ...newState,
+      const sourceState: EngineState = {
+        ...(newState as EngineState),
         ratchetTree: beforeTree,
         groupContext: groupInfo.groupContext,
       }
       return {
         sourceState,
-        facts: (state: ClientState) =>
+        facts: (state: EngineState) =>
           incomingFacts(state, {
             kind: 'commit',
             senderLeafIndex: undefined,

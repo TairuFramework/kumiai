@@ -11,6 +11,7 @@ import {
 } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
+import type { EngineState } from '../src/engine/state.js'
 import { commitWithEntries } from '../src/group-commit.js'
 import {
   commitInvite,
@@ -147,7 +148,7 @@ for (const kind of ['add', 'update'] as const) {
         group: author,
         enacted: [],
         proposals: [],
-        pendingState: pending.newState,
+        pendingState: pending.newState as EngineState,
       }),
     ).rejects.toMatchObject(refused)
   })

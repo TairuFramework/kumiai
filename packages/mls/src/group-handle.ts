@@ -9,8 +9,7 @@ import { createMutex, type Mutex, maybeYield } from '@sozai/async'
 import { toB64 } from '@sozai/codec'
 import { EventEmitter, type EventsSource } from '@sozai/event'
 
-import { type GroupAnchor, readGroupAnchor } from './anchor.js'
-import { type ClientState, decodeClientState, encodeClientState } from './codec.js'
+import { encodeGroupAnchor, type GroupAnchor, readGroupAnchor } from './anchor.js'
 import {
   type GroupMember,
   type MemberCredential,
@@ -18,12 +17,14 @@ import {
 } from './credential.js'
 import { type LeafBinding, verifyDeviceEntry } from './device-proof.js'
 import { batchAuthService, verifyLeafCredential } from './engine/authentication.js'
+import { decodeEnvelope, encodeEnvelope } from './engine/codec.js'
 import { fromEngineExtensions } from './engine/extensions.js'
 import {
   cloneEngineContext,
   deriveEngineContext,
   ensureClientConfig,
 } from './engine/group-context.js'
+import { HANDLE_INTERNALS, handleInternals } from './engine/handle-internals.js'
 import { type IncomingFacts, toIncomingChange } from './engine/incoming.js'
 import { assertStateHasNoPendingLeafProposals } from './engine/pending-proposals.js'
 import {
@@ -34,7 +35,6 @@ import {
   decryptStaged,
   type EngineFrame,
   isCommitFrame,
-  type MlsContext,
   type ProcessedFrame,
   processFrame,
   type ReceiveCallback,
@@ -45,6 +45,7 @@ import {
   readProposalEpoch,
   selfRemovalFacts,
 } from './engine/receive.js'
+import { deriveRecoverySecret } from './engine/recovery.js'
 import {
   advanceSenderGeneration,
   checkCanSendApplicationMessages,
@@ -53,6 +54,12 @@ import {
   exportSecret,
   reserveHandshake,
 } from './engine/send.js'
+import type {
+  EngineCheckpoint,
+  EngineContext,
+  EngineState,
+  HandshakeReservation,
+} from './engine/state.js'
 import {
   applicationSenderFacts,
   type OwnedTree,
@@ -151,12 +158,14 @@ type FoldedControl = {
 type FoldedGroupHandleParams = GroupHandleParams & { [FOLDED_CONTROL]: FoldedControl }
 
 async function computeAdmission(
-  view: Pick<GroupHandle, 'state' | 'anchor' | 'registry'> & CryptoOptions & YieldOptions,
+  view: Pick<GroupHandle, 'anchor' | 'registry'> & { state: EngineState } & CryptoOptions &
+    YieldOptions,
 ): Promise<SendAdmission> {
   const leaf = ownLeaf(view.state)
   const epoch = Number(stateEpoch(view.state))
   return Object.freeze(
-    leaf != null && (await isLapsed(view, leaf, view.registry, view))
+    leaf != null &&
+      (await isLapsed({ ...view, members: () => treeView(view.state) }, leaf, view.registry, view))
       ? { epoch, admissible: false, reason: 'lapsed' }
       : { epoch, admissible: true },
   )
@@ -304,7 +313,7 @@ type CommitPipeline = {
   prejudge: (incoming: IncomingFacts) => Promise<void>
   capture: CommitCapture
   applyOnAccept: (notify?: boolean) => Promise<() => void>
-  postApply: (state: ClientState) => Promise<void>
+  postApply: (state: EngineState) => Promise<void>
 }
 
 /**
@@ -474,9 +483,10 @@ async function foldLedgerControl(
 
 export type GroupHandleParams = CryptoOptions &
   YieldOptions & {
-    state: ClientState
+    state: EngineState
+    reservation?: HandshakeReservation | null
     credential: MemberCredential
-    context: MlsContext
+    context: EngineContext
     /** The control-ledger log this handle starts from, in enactment order. A handle
      *  derived from another (commitInvite/removeMember) inherits the parent's, so the
      *  roster it folds does not revert to the anchor alone. */
@@ -529,16 +539,16 @@ export type GroupHandleDecryptStagedParams = {
 }
 
 export type GroupHandleProcessMessageParams = YieldOptions & {
-  message: Uint8Array | EngineFrame
+  message: Uint8Array
   commitPolicy?: CommitPolicy
   persist?: (handle: GroupHandle) => Promise<void> | void
 }
 
 /** Mutable wrapper around MLS group state + Enkaku credential. */
 export class GroupHandle {
-  #state: ClientState
+  #checkpoint: EngineCheckpoint
   #credential: MemberCredential
-  #context: MlsContext
+  #context: EngineContext
   #crypto: CryptoProvider | undefined
   #commitPolicy?: CommitPolicy
   #resolveLedgerEntries?: (ids: Array<string>) => Promise<Array<string>>
@@ -561,12 +571,10 @@ export class GroupHandle {
    * choke no anchorless handle slips through: an absent anchor fails closed rather than
    * installing a permissive roster.
    */
-  static async create(params: GroupHandleParams): Promise<GroupHandle> {
-    return createGroupHandle(params)
-  }
 
   constructor(params: CloneGroupHandleParams | FoldedGroupHandleParams) {
-    this.#state = params.state
+    this.#checkpoint = { state: params.state, reservation: params.reservation ?? null }
+    HANDLE_INTERNALS.set(this, { checkpoint: () => this.#checkpoint, context: () => this.#context })
     this.#credential = params.credential
     this.#context = params.context
     // A caller-built context without a client config gets kumiai's, as the context a commit
@@ -638,12 +646,12 @@ export class GroupHandle {
     onLedgerEntries?: (entries: Array<VerifiedLedgerEntry>) => void
   }): GroupHandle {
     const context = cloneEngineContext(this.#context, this.#anchor, { crypto: this.#crypto })
-    const state = decodeClientState(encodeClientState(this.#state))
-    if (state == null) throw new Error('Could not decode ClientState')
+    const checkpoint = decodeEnvelope(encodeEnvelope(this.#checkpoint))
+    if (checkpoint == null) throw new Error('Could not decode ClientState')
     const params: CloneGroupHandleParams = {
       [CLONE_SOURCE]: this,
       crypto: this.#crypto,
-      state,
+      ...checkpoint,
       credential: structuredClone(this.#credential),
       context,
       commitPolicy: this.#commitPolicy,
@@ -664,7 +672,7 @@ export class GroupHandle {
   }
 
   members(): TreeView {
-    return treeView(this.state)
+    return treeView(this.#checkpoint.state)
   }
 
   get groupID(): string {
@@ -672,58 +680,50 @@ export class GroupHandle {
   }
 
   get epoch(): bigint {
-    return stateEpoch(this.#state)
+    return stateEpoch(this.#checkpoint.state)
   }
 
   get treeHash(): Uint8Array {
-    return stateSummary(this.#state).treeHash
+    return stateSummary(this.#checkpoint.state).treeHash
   }
 
   /** Group context extensions with copied data. */
   extensions(): Array<GroupExtension> {
-    return fromEngineExtensions(this.#state)
+    return fromEngineExtensions(this.#checkpoint.state)
   }
 
   /** Unapplied proposals as kumiai types, in a fresh array. */
   pendingProposals(): Array<PendingProposal> {
-    return statePendingProposals(this.#state)
+    return statePendingProposals(this.#checkpoint.state)
   }
 
   /** This member's leaf index in the ratchet tree. */
   get ownLeafIndex(): number {
-    return ownLeafIndex(this.#state)
+    return ownLeafIndex(this.#checkpoint.state)
   }
 
   /** Next application generation for this member, zero before its ratchet exists. */
   senderGeneration(): number {
-    return ownSenderGeneration(this.#state)
+    return ownSenderGeneration(this.#checkpoint.state)
   }
 
   /** Application generations by tree node index, including this member, as a fresh map. */
   receiveGenerations(): Map<number, number> {
-    return receiveGenerations(this.#state)
+    return receiveGenerations(this.#checkpoint.state)
   }
 
   /** Unused application generations by tree node index, as fresh maps and sets. */
   receiveUnusedGenerations(): Map<number, Set<number>> {
-    return receiveUnusedGenerations(this.#state)
+    return receiveUnusedGenerations(this.#checkpoint.state)
   }
 
   /** A lapsed leaf still reports true; advanceSenderGeneration throws LeafLapsedError for it. */
   get canAdvanceSender(): boolean {
-    return canAdvanceSender(this.#state)
+    return canAdvanceSender(this.#checkpoint.state)
   }
 
   get credential(): MemberCredential {
     return this.#credential
-  }
-
-  get state(): ClientState {
-    return this.#state
-  }
-
-  get context(): MlsContext {
-    return this.#context
   }
 
   /** The kokuin provider this handle verifies with; carried onto clones and derived handles. */
@@ -956,12 +956,12 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        stateLeafTree(this.#state),
+        stateLeafTree(this.#checkpoint.state),
         this.#anchor,
         { crypto: this.#crypto, yield: options?.yield },
       )
       const admission = await computeAdmission({
-        state: this.#state,
+        state: this.#checkpoint.state,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
@@ -1100,7 +1100,7 @@ export class GroupHandle {
         .map(({ verified }) => verified)
 
       const previous = {
-        state: this.#state,
+        state: this.#checkpoint.state,
         ledger: this.#ledger,
         entryBodies: this.#entryBodies,
         roster: this.#roster,
@@ -1113,12 +1113,12 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        stateLeafTree(this.#state),
+        stateLeafTree(this.#checkpoint.state),
         this.#anchor,
         { crypto: this.#crypto, yield: opts?.yield },
       )
       const admission = await computeAdmission({
-        state: this.#state,
+        state: this.#checkpoint.state,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
@@ -1134,7 +1134,7 @@ export class GroupHandle {
       try {
         await opts?.persist?.(this)
       } catch (error) {
-        this.#state = previous.state
+        this.#checkpoint.state = previous.state
         this.#ledger = previous.ledger
         this.#entryBodies = previous.entryBodies
         this.#roster = previous.roster
@@ -1156,11 +1156,11 @@ export class GroupHandle {
   }
 
   get memberCount(): number {
-    return stateMemberCount(this.#state)
+    return stateMemberCount(this.#checkpoint.state)
   }
 
   *#iterateMembers(): Generator<GroupMember> {
-    for (const { leafIndex, leaf } of stateLeaves(this.#state)) {
+    for (const { leafIndex, leaf } of stateLeaves(this.#checkpoint.state)) {
       if (leaf.identity != null) {
         let parsed: ReturnType<typeof parseMLSCredentialIdentity>
         try {
@@ -1264,13 +1264,21 @@ export class GroupHandle {
    * exporter secret, which is the epoch the blob being opened was sealed under. Both are silent
    * consequences of this method's plainness; wrapping it "for consistency" breaks both.
    */
+  async deriveRecoverySecret(): Promise<Uint8Array> {
+    return await deriveRecoverySecret(
+      this.#context,
+      new TextEncoder().encode(this.groupID),
+      encodeGroupAnchor(this.#anchor),
+    )
+  }
+
   async exportSecret({
     label,
     context,
     length = 32,
   }: GroupHandleExportSecretParams): Promise<Uint8Array> {
     return await exportSecret({
-      state: this.#state,
+      state: this.#checkpoint.state,
       context: this.#context,
       label,
       exporterContext: context,
@@ -1297,9 +1305,9 @@ export class GroupHandle {
           enactedDeviceEntries: [],
         }),
       })
-      await gate.check(selfRemovalFacts(this.#state))
-      const result = await createSelfRemovalProposal(this.#state, this.#context)
-      this.#state = result.state
+      await gate.check(selfRemovalFacts(this.#checkpoint.state))
+      const result = await createSelfRemovalProposal(this.#checkpoint.state, this.#context)
+      this.#checkpoint.state = result.state
       return { frame: result.frame, epoch: this.epoch }
     })
   }
@@ -1317,15 +1325,15 @@ export class GroupHandle {
    */
   async encrypt({ plaintext, ...opts }: GroupHandleEncryptParams): Promise<Uint8Array> {
     return mutexFor(this).run(async () => {
-      const own = ownLeaf(this.#state)
+      const own = ownLeaf(this.#checkpoint.state)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
       const result = await encryptApplication({
         context: this.#context,
-        state: this.#state,
+        state: this.#checkpoint.state,
         plaintext,
         authenticatedData: opts?.aad ?? new Uint8Array(),
       })
-      this.#state = result.state
+      this.#checkpoint.state = result.state
       return result.message
     })
   }
@@ -1368,18 +1376,18 @@ export class GroupHandle {
       throw new RangeError(`advanceSenderGeneration: maxSteps ${maxSteps} is not a step count`)
     }
     return mutexFor(this).run(async () => {
-      const own = ownLeaf(this.#state)
+      const own = ownLeaf(this.#checkpoint.state)
       if (own != null && (await isLapsed(this, own))) throw new LeafLapsedError('lapsed')
-      checkCanSendApplicationMessages(this.#state)
-      const current = ownSenderGeneration(this.#state)
+      checkCanSendApplicationMessages(this.#checkpoint.state)
+      const current = ownSenderGeneration(this.#checkpoint.state)
       if (target <= current) return
       if (maxSteps != null && target - current > maxSteps) {
         throw new RangeError(
           `advanceSenderGeneration: ${target - current} steps exceed maxSteps ${maxSteps}`,
         )
       }
-      this.#state = await advanceSenderGeneration({
-        state: this.#state,
+      this.#checkpoint.state = await advanceSenderGeneration({
+        state: this.#checkpoint.state,
         context: this.#context,
         to: target,
       })
@@ -1398,12 +1406,13 @@ export class GroupHandle {
     persist: (handle: GroupHandle) => Promise<void> | void,
   ): Promise<void> {
     return mutexFor(this).run(async () => {
-      const transition = await reserveHandshake({ state: this.#state, context: this.#context })
-      this.#state = transition.next
+      const prior = this.#checkpoint
+      const transition = await reserveHandshake({ ...prior, context: this.#context })
+      this.#checkpoint = { state: transition.next, reservation: transition.reservation }
       try {
         await persist(this)
       } catch (error) {
-        this.#state = transition.prior
+        this.#checkpoint = prior
         transition.onPersistFailed()
         throw error
       }
@@ -1416,7 +1425,10 @@ export class GroupHandle {
     persist: (handle: GroupHandle) => Promise<void> | void,
   ): Promise<void> {
     return mutexFor(this).run(async () => {
-      this.#state = await consumeHandshake({ state: this.#state, context: this.#context })
+      this.#checkpoint.reservation = await consumeHandshake({
+        ...this.#checkpoint,
+        context: this.#context,
+      })
       // Keep consumed evidence in memory on failure. No journal write can follow rejection.
       await persist(this)
     })
@@ -1454,8 +1466,11 @@ export class GroupHandle {
     aad: Uint8Array
   }> {
     return mutexFor(this).run(async () => {
-      const result = await decrypt(this.#state, this.#context, this, { message, ...opts })
-      this.#state = result.state
+      const result = await decrypt(this.#checkpoint.state, this.#context, this, {
+        message,
+        ...opts,
+      })
+      this.#checkpoint.state = result.state
       zeroAll(result.consumed)
       return result.opened
     })
@@ -1473,12 +1488,12 @@ export class GroupHandle {
     aad: Uint8Array
   }> {
     return mutexFor(this).run(async () => {
-      const result = await decryptStaged(this.#state, this.#context, this, {
+      const result = await decryptStaged(this.#checkpoint, this.#context, this, {
         message,
         opts,
         persist,
       })
-      this.#state = result.state
+      this.#checkpoint.state = result.state
       zeroAll(result.consumed)
       return result.opened
     })
@@ -1702,12 +1717,12 @@ export class GroupHandle {
       })
       const registry = await registryWithTreeBindings(
         folded.registry,
-        stateLeafTree(this.#state),
+        stateLeafTree(this.#checkpoint.state),
         this.#anchor,
         { crypto: this.#crypto, yield: opts?.yield },
       )
       const admission = await computeAdmission({
-        state: this.#state,
+        state: this.#checkpoint.state,
         anchor: this.#anchor,
         registry,
         crypto: this.#crypto,
@@ -1760,7 +1775,7 @@ export class GroupHandle {
    */
   bindingOfDID(did: string): LeafBinding | undefined {
     const target = normalizeDID(did)
-    for (const { leaf } of stateLeaves(this.#state)) {
+    for (const { leaf } of stateLeaves(this.#checkpoint.state)) {
       if (leaf.identity == null) continue
       let parsed: ReturnType<typeof parseMLSCredentialIdentity>
       try {
@@ -1829,7 +1844,7 @@ export class GroupHandle {
   ): Promise<{ epoch: bigint; committerDID?: string; external?: boolean } | null> {
     return mutexFor(this).run(async () => {
       return await authenticatedCommitHeader(
-        this.#state,
+        this.#checkpoint.state,
         this.#context,
         commit,
         (index) => this.#didOfLeaf(index),
@@ -1852,32 +1867,31 @@ export class GroupHandle {
     message,
     ...opts
   }: GroupHandleProcessMessageParams): Promise<Uint8Array | null> {
-    let decoded: unknown = message
-    if (message instanceof Uint8Array) {
-      const parsed = decodeFrame(message)
-      if (parsed == null) {
-        throw new Error('processMessage: failed to decode MLSMessage')
-      }
-      decoded = parsed
-    }
+    const decoded = decodeFrame(message)
+    if (decoded == null) throw new Error('processMessage: failed to decode MLSMessage')
     return mutexFor(this).run(async () => {
-      if (isCommitFrame(decoded)) assertStateHasNoPendingLeafProposals(this.#state)
+      if (isCommitFrame(decoded)) assertStateHasNoPendingLeafProposals(this.#checkpoint.state)
       const proposalEpoch = readProposalEpoch(decoded)
       // Past proposals cannot be enacted at this epoch and need no ratchet or ledger work.
       if (proposalEpoch != null && proposalEpoch < this.epoch) return null
       const { callback, prejudge, capture, applyOnAccept, postApply, candidateRegistry } =
         await this.#prepareCommitPipeline(decoded, opts)
-      const previousState = this.#state
+      const previousCheckpoint = this.#checkpoint
+      const previousState = previousCheckpoint.state
       const previousAdmission = this.#admission
       const application = readApplicationFrame(decoded)
       if (application != null) {
-        const facts = await applicationSenderFacts(this.#state, this.#context, application)
+        const facts = await applicationSenderFacts(
+          this.#checkpoint.state,
+          this.#context,
+          application,
+        )
         await assertSenderNotLapsed({ group: this, yield: opts.yield, ...facts })
       }
       let result: ProcessedFrame
       try {
         result = await processFrame({
-          state: this.#state,
+          state: this.#checkpoint.state,
           context: {
             ...this.#context,
             authService: batchAuthService(async (item) => {
@@ -1954,7 +1968,13 @@ export class GroupHandle {
           throw rejection
         }
       }
-      this.#state = result.newState
+      this.#checkpoint = {
+        state: result.newState,
+        reservation:
+          stateEpoch(result.newState) === stateEpoch(previousState)
+            ? this.#checkpoint.reservation
+            : null,
+      }
       if (result.kind === 'applicationMessage') {
         zeroAll(result.consumed)
         return result.message
@@ -1972,7 +1992,7 @@ export class GroupHandle {
         try {
           await opts.persist(this)
         } catch (error) {
-          this.#state = previousState
+          this.#checkpoint = previousCheckpoint
           this.#ledger = previousLedger
           this.#entryBodies = previousEntryBodies
           this.#roster = previousRoster
@@ -2037,14 +2057,14 @@ export function buildCommitPolicyContext(
 /** Build the handle a commit hands back: the post-commit state, everything else inherited. */
 export async function deriveGroup(
   group: GroupHandle,
-  state: ClientState,
+  state: EngineState,
   options?: YieldOptions,
 ): Promise<GroupHandle> {
   return await createGroupHandle({
     state,
     credential: group.credential,
     // The post-commit handle keeps the source's receive retention, not MLS engine's defaults.
-    context: deriveEngineContext(group.context, group.anchor, {
+    context: deriveEngineContext(engineContextFor(group), group.anchor, {
       crypto: group.crypto,
     }),
     crypto: group.crypto,
@@ -2094,9 +2114,9 @@ export async function createGroupHandle(params: InternalHandleParams): Promise<G
   return new GroupHandle(seeded)
 }
 
-export function engineStateFor(group: Pick<GroupHandle, 'state'>): ClientState {
-  return group.state
+export function engineStateFor(group: GroupHandle): EngineState {
+  return handleInternals(group).checkpoint().state
 }
-export function engineContextFor(group: GroupHandle): MlsContext {
-  return group.context
+export function engineContextFor(group: GroupHandle): EngineContext {
+  return handleInternals(group).context()
 }

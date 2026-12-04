@@ -4,21 +4,19 @@ import {
   defaultKeyRetentionConfig,
   defaultProposalTypes,
   encode,
-  type MlsContext,
   mlsExporter,
   mlsMessageEncoder,
   type SecretTree,
   UsageError,
 } from 'ts-mls'
 
-import type { ClientState } from '../codec.js'
 import {
   HandshakeReservationError,
   HandshakeWindowConfigError,
   HandshakeWindowError,
 } from '../errors.js'
-import { advanceSendingRatchet } from '../secret-tree.js'
-import type { HandshakeReservation } from './state.js'
+import { advanceSendingRatchet } from './secret-tree.js'
+import type { EngineContext, EngineState, HandshakeReservation } from './state.js'
 
 /** Leave half the configured receiver window unused. */
 const HANDSHAKE_WINDOW_DIVISOR = 2
@@ -52,7 +50,7 @@ function zeroFreshTreeSecrets(
 
 /** ts-mls's guard ahead of every application send, which its index does not export.
  *  Same checks, same errors, so a ratchet-only advance refuses exactly as encrypt does. */
-export function checkCanSendApplicationMessages(state: ClientState): void {
+export function checkCanSendApplicationMessages(state: EngineState): void {
   if (Object.keys(state.unappliedProposals).length !== 0) {
     throw new UsageError('Cannot send application message with unapplied proposals')
   }
@@ -64,16 +62,16 @@ export function checkCanSendApplicationMessages(state: ClientState): void {
   }
 }
 
-export function zeroFreshSecrets(prior: ClientState, next: ClientState): void {
+export function zeroFreshSecrets(prior: EngineState, next: EngineState): void {
   zeroFreshTreeSecrets(prior.secretTree, next.secretTree)
 }
 
 export async function encryptApplication(params: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
   plaintext: Uint8Array
   authenticatedData: Uint8Array
-}): Promise<{ state: ClientState; message: Uint8Array }> {
+}): Promise<{ state: EngineState; message: Uint8Array }> {
   const { newState, message, consumed } = await createApplicationMessage({
     context: params.context,
     state: params.state,
@@ -81,7 +79,7 @@ export async function encryptApplication(params: {
     authenticatedData: params.authenticatedData,
   })
   zeroAll(consumed)
-  return { state: newState, message: encode(mlsMessageEncoder, message) }
+  return { state: newState as EngineState, message: encode(mlsMessageEncoder, message) }
 }
 
 export async function advanceSenderGeneration({
@@ -89,10 +87,10 @@ export async function advanceSenderGeneration({
   context,
   to: target,
 }: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
   to: number
-}): Promise<ClientState> {
+}): Promise<EngineState> {
   checkCanSendApplicationMessages(state)
   const node = Number(state.privatePath.leafIndex) * 2
   const current = state.secretTree.leafNodes[node]?.application.generation ?? 0
@@ -112,7 +110,7 @@ export async function advanceSenderGeneration({
       message: new Uint8Array(),
       authenticatedData: new Uint8Array(),
     })
-    base = newState
+    base = newState as EngineState
     retired = consumed
   }
   const secretTree = base.secretTree
@@ -141,8 +139,8 @@ export async function advanceSenderGeneration({
 }
 
 export type ReservationTransition = {
-  prior: ClientState
-  next: ClientState
+  prior: EngineState
+  next: EngineState
   reservation: HandshakeReservation
   onPersisted(): void
   onPersistFailed(): void
@@ -151,9 +149,11 @@ export type ReservationTransition = {
 export async function reserveHandshake({
   state,
   context,
+  reservation,
 }: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
+  reservation: HandshakeReservation | null
 }): Promise<ReservationTransition> {
   const prior = state
   if (prior.groupActiveState.kind === 'suspendedPendingReinit') {
@@ -165,7 +165,6 @@ export async function reserveHandshake({
   const node = Number(prior.privatePath.leafIndex) * 2
   const leaf = prior.secretTree.leafNodes[node]
   const current = leaf?.handshake.generation ?? 0
-  const reservation = prior.handshakeReservation
   if (
     reservation?.epoch === prior.groupContext.epoch &&
     reservation.generation === current &&
@@ -217,7 +216,7 @@ export async function reserveHandshake({
     generation: current + 1,
     consumed: false,
   }
-  const next: ClientState = { ...prior, secretTree: tree, handshakeReservation: nextReservation }
+  const next: EngineState = { ...prior, secretTree: tree }
   return {
     prior,
     next,
@@ -233,12 +232,13 @@ export async function reserveHandshake({
 
 export async function consumeHandshake({
   state,
+  reservation,
 }: {
-  state: ClientState
-  context: MlsContext
-}): Promise<ClientState> {
+  state: EngineState
+  context: EngineContext
+  reservation: HandshakeReservation | null
+}): Promise<HandshakeReservation> {
   const prior = state
-  const reservation = prior.handshakeReservation
   const current =
     prior.secretTree.leafNodes[Number(prior.privatePath.leafIndex) * 2]?.handshake.generation
   if (
@@ -248,12 +248,12 @@ export async function consumeHandshake({
   ) {
     throw new HandshakeReservationError()
   }
-  return { ...prior, handshakeReservation: { ...reservation, consumed: true } }
+  return { ...reservation, consumed: true }
 }
 
 export async function exportSecret(params: {
-  state: ClientState
-  context: MlsContext
+  state: EngineState
+  context: EngineContext
   label: string
   exporterContext: Uint8Array
   length: number

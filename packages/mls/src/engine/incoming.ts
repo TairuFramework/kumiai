@@ -8,9 +8,9 @@ import {
   type ProposalWithSender,
 } from 'ts-mls'
 
-import type { ClientState } from '../codec.js'
 import type { IncomingChange, IncomingProposal, PendingProposal, ProposalSender } from '../types.js'
 import { toPendingProposals } from './proposals.js'
+import type { EngineState } from './state.js'
 import { type TreeView, treeView } from './tree.js'
 
 // Only boundary adapters accept engine leaves; policy gates consume the copied facts.
@@ -54,7 +54,7 @@ export type IncomingFacts = (
   | { kind: 'proposal'; proposal: ProposalFacts }
 ) & { candidate: TreeView }
 
-export function incomingFacts(state: ClientState, change: unknown): IncomingFacts {
+export function incomingFacts(state: EngineState, change: unknown): IncomingFacts {
   const incoming = change as Parameters<IncomingMessageCallback>[0]
   const committer: ProposalSender | null =
     incoming.kind === 'commit' && incoming.senderLeafIndex != null
@@ -148,10 +148,10 @@ export function toIncomingChange(facts: IncomingFacts): IncomingChange {
 }
 
 export function proposedTree(
-  state: ClientState,
+  state: EngineState,
   entries: Array<ProposalWithSender>,
   committerIndex?: number,
-): ClientState['ratchetTree'] {
+): EngineState['ratchetTree'] {
   const tree = state.ratchetTree.slice()
   // RFC 9420 section 12.4: Update, Remove, then Add into the leftmost blank.
   for (const type of [2, 3, 1]) {

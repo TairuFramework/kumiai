@@ -1,9 +1,9 @@
 import { concatBytes, equalBytes } from '@sozai/bytes'
-import type { MlsContext } from 'ts-mls'
 import { decode, encode, mlsMessageDecoder, mlsMessageEncoder, wireformats } from 'ts-mls'
 
 import { LEDGER_HEAD_EXTENSION_TYPE } from '../anchor.js'
 import { varLen } from './sender-data.js'
+import type { EngineContext } from './state.js'
 
 const utf8 = new TextEncoder()
 const GROUP_INFO_TBS_LABEL = utf8.encode('MLS 1.0 GroupInfoTBS')
@@ -37,7 +37,7 @@ export async function isSignedBy(
   groupInfo: Uint8Array,
   signature: Uint8Array,
   publicKey: Uint8Array,
-  context: MlsContext,
+  context: EngineContext,
 ): Promise<boolean> {
   const tail = varLen(signature)
   if (groupInfo.length < 4 + tail.length) return false
@@ -51,7 +51,7 @@ export async function isSignedBy(
   }
 }
 
-export async function generateRecoveryKeyPair(context: MlsContext) {
+export async function generateRecoveryKeyPair(context: EngineContext) {
   const { hpke } = context.cipherSuite
   const keyPair = await hpke.generateKeyPair()
   const ephemeralPublicKey = await hpke.exportPublicKey(keyPair.publicKey)
@@ -59,7 +59,7 @@ export async function generateRecoveryKeyPair(context: MlsContext) {
   return { ephemeralPublicKey, ephemeralPrivateKey }
 }
 export async function sealRecovery(
-  context: MlsContext,
+  context: EngineContext,
   publicKey: Uint8Array,
   plaintext: Uint8Array,
   info: Uint8Array,
@@ -69,7 +69,7 @@ export async function sealRecovery(
   return hpke.seal(await hpke.importPublicKey(publicKey), plaintext, info, aad)
 }
 export async function openRecovery(
-  context: MlsContext,
+  context: EngineContext,
   privateBytes: Uint8Array,
   enc: Uint8Array,
   ct: Uint8Array,
@@ -84,4 +84,13 @@ export async function openRecovery(
   } catch (cause) {
     throw fail(cause)
   }
+}
+
+export async function deriveRecoverySecret(
+  context: EngineContext,
+  groupID: Uint8Array,
+  anchor: Uint8Array,
+): Promise<Uint8Array> {
+  const { kdf } = context.cipherSuite
+  return await kdf.expand(await kdf.extract(groupID, anchor), utf8.encode('kumiai/recovery/v1'), 32)
 }

@@ -15,6 +15,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 
 import { mintLeafCapability } from '../src/capability.js'
 import { foldControllerLog } from '../src/controller-log.js'
+import type { EngineState } from '../src/engine/state.js'
 import { deriveGroup } from '../src/group-handle.js'
 import { attestedTreeTime, isLapsed, leafAt, treeTime } from '../src/lifecycle.js'
 import { registryForLog } from '../src/registry.js'
@@ -75,7 +76,7 @@ test('single member of two with iat = lease - 60 does not lapse other leaves', a
   const candidate = await deriveGroup(group, {
     ...engineState(group),
     ratchetTree: tree(own, high),
-  })
+  } as EngineState)
   expect(await treeTime(candidate, f.did)).toBe(100)
   expect(await isLapsed(candidate, own)).toBe(false)
 })

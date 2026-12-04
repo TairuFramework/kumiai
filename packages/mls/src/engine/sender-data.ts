@@ -1,5 +1,6 @@
 import { concatBytes } from '@sozai/bytes'
-import type { MlsContext } from 'ts-mls'
+
+import type { EngineContext } from './state.js'
 
 /**
  * PrivateMessage sender-data decrypt, reimplemented from RFC 9420 §6.3.2.
@@ -64,7 +65,7 @@ export function varLen(data: Uint8Array): Uint8Array {
  * Shared with the sender ratchet advance in `secret-tree.ts`.
  */
 export function expandWithLabel(
-  context: MlsContext,
+  context: EngineContext,
   secret: Uint8Array,
   label: string,
   labelContext: Uint8Array,
@@ -79,7 +80,7 @@ export function expandWithLabel(
 }
 
 /** The ciphertext sample the sender-data key/nonce derive from: the first `KDF.Nh` bytes. */
-function sample(context: MlsContext, ciphertext: Uint8Array): Uint8Array {
+function sample(context: EngineContext, ciphertext: Uint8Array): Uint8Array {
   const size = context.cipherSuite.kdf.size
   return ciphertext.length < size ? ciphertext : ciphertext.subarray(0, size)
 }
@@ -90,7 +91,7 @@ function sample(context: MlsContext, ciphertext: Uint8Array): Uint8Array {
  * sender-data secret is epoch-level and consumes no per-message ratchet key.
  */
 export async function readSenderLeafIndex(
-  context: MlsContext,
+  context: EngineContext,
   senderDataSecret: Uint8Array,
   pm: PrivateCommitFrame,
 ): Promise<number | null> {

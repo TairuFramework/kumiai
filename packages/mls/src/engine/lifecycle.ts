@@ -1,28 +1,28 @@
 import { equalBytes } from '@sozai/bytes'
 import { defaultCredentialTypes, isDefaultCredential, nodeTypes } from 'ts-mls'
 
-import type { ClientState } from '../codec.js'
 import { type ControllerBinding, parseMLSCredentialIdentity } from '../credential.js'
 import { LeafBindingError } from '../errors.js'
 import type { EngineLeaf, LeafFacts } from './incoming.js'
+import type { EngineState } from './state.js'
 import { type OwnedLeaf, type OwnedTree, ownedLeaf } from './state-access.js'
 
-export function leafAt(tree: ClientState['ratchetTree'], index: number): EngineLeaf | undefined {
+export function leafAt(tree: EngineState['ratchetTree'], index: number): EngineLeaf | undefined {
   const node = tree[index * 2]
   return node?.nodeType === nodeTypes.leaf ? node.leaf : undefined
 }
 
 export function leafFromTree(tree: OwnedTree, index: number): OwnedLeaf | undefined
 export function leafFromTree(
-  tree: ClientState['ratchetTree'],
+  tree: EngineState['ratchetTree'],
   index: number,
 ): EngineLeaf | undefined
 export function leafFromTree(
-  tree: ClientState['ratchetTree'] | OwnedTree,
+  tree: EngineState['ratchetTree'] | OwnedTree,
   index: number,
 ): EngineLeaf | OwnedLeaf | undefined
 export function leafFromTree(
-  tree: ClientState['ratchetTree'] | OwnedTree,
+  tree: EngineState['ratchetTree'] | OwnedTree,
   index: number,
 ): EngineLeaf | OwnedLeaf | undefined {
   return Array.isArray(tree) ? leafAt(tree, index) : tree.leaves[index]
@@ -57,14 +57,21 @@ export function credentialEqual(
 }
 
 export function replaceTreeLeaf(
-  tree: ClientState['ratchetTree'],
+  tree: EngineState['ratchetTree'],
   index: number,
   leaf: EngineLeaf,
 ): void {
   tree[index * 2] = { nodeType: nodeTypes.leaf, leaf }
 }
 
-export function renewalTree(state: ClientState, binding: ControllerBinding) {
+export function renewalTree(
+  state: EngineState,
+  binding: ControllerBinding,
+): {
+  state: EngineState
+  original: ReturnType<typeof ownedLeaf>
+  own: ReturnType<typeof ownedLeaf>
+} {
   const index = state.privatePath.leafIndex * 2
   const tree = state.ratchetTree.slice()
   const original = tree[index]

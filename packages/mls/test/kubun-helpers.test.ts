@@ -87,4 +87,4 @@ test('mergeReceiveSecretTreeKeepsUnexpandedSiblingBranches', () => {
   expect(merged.leafNodes[0]).toEqual(source.leafNodes[0])
 })
 
-import { mergeReceiveSecretTree } from '../src/secret-tree.js'
+import { mergeReceiveSecretTree } from '../src/engine/secret-tree.js'

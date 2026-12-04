@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { mintTrustedGrant, readCapability } from '../src/capability.js'
 import { asControllerLog } from '../src/controller-log.js'
 import type { ControllerBinding } from '../src/credential.js'
+import type { EngineState } from '../src/engine/state.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries, commitWithEntries } from '../src/group-commit.js'
 import { CommitRejectedError, deriveGroup, type GroupHandle } from '../src/group-handle.js'
@@ -125,7 +126,7 @@ async function ownAgents(options: SetupOptions = {}) {
   if (options.unevidenced) {
     const added = await rawAdd(withBystander.author, child, withoutHolderEvidence(childBinding))
     return {
-      publisher: await deriveGroup(withBystander.author, added.result.newState),
+      publisher: await deriveGroup(withBystander.author, added.result.newState as EngineState),
       childHandle: undefined,
       bystanderHandle: withBystander.joined,
       identity,
@@ -296,7 +297,7 @@ describe('revocation cascade', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: issuerIndex } }],
       tokens: [token],
     })
-    const forgedGroup = await deriveGroup(setup.publisher, forged.newState)
+    const forgedGroup = await deriveGroup(setup.publisher, forged.newState as EngineState)
     await forgedGroup.applyLedgerEntries([token])
     expect(forgedGroup.registry.devices.get(setup.issuer.id)?.status).toBe('revoked')
     expect(forgedGroup.findMemberLeafIndex(setup.child.id)).toBeDefined()
@@ -535,7 +536,7 @@ describe('groups whose anchor names no controller', () => {
       proposals: [{ proposalType: defaultProposalTypes.remove, remove: { removed: issuerIndex } }],
       tokens: entries,
     })
-    const after = await deriveGroup(publisher, revoked.newState)
+    const after = await deriveGroup(publisher, revoked.newState as EngineState)
     await after.applyLedgerEntries(entries)
     const childAfter = await lowLevelApply(
       withChild.joined,

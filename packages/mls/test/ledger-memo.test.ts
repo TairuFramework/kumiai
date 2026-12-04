@@ -1,6 +1,7 @@
 import { randomIdentity, stringifyToken } from '@kokuin/token'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import type { EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -52,7 +53,7 @@ describe('verified ledger replay', () => {
     verify.mockClear()
 
     const reopened = await restore(tokens)
-    const clone = await deriveGroup(first, engineState(group))
+    const clone = await deriveGroup(first, engineState(group) as EngineState)
     const cloned = await restore(clone.ledgerTokens)
     expect(reopened.ledgerTokens).toEqual(tokens)
     expect(cloned.ledgerTokens).toEqual(tokens)

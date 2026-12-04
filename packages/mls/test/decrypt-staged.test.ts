@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { nodeTypes } from 'ts-mls'
 import { describe, expect, test, vi } from 'vitest'
 
+import type { EngineContext } from '../src/engine/state.js'
 import {
   commitInvite,
   createGroup,
@@ -98,7 +99,7 @@ describe('GroupHandle.decryptStaged', () => {
   test('persists an openable post-state before adopting it, without replacing the deny provider', async () => {
     const { alice, receiver, sealed, restore } = await fixture('staged-success')
     const before = encodeEngine(engineCheckpoint(receiver))
-    const holder = deviceDenyHolderFor(engineContext(receiver))
+    const holder = deviceDenyHolderFor(engineContext(receiver) as EngineContext)
     const liveProvider = holder?.provider
     expect(liveProvider).toBeDefined()
     const oldSecrets = [
@@ -144,7 +145,7 @@ describe('GroupHandle.decryptStaged', () => {
   test('a failed persist leaves both the live and stored pre-open states able to open', async () => {
     const { receiver, sealed, restore } = await fixture('staged-failure')
     const before = encodeEngine(engineCheckpoint(receiver))
-    const holder = deviceDenyHolderFor(engineContext(receiver))
+    const holder = deviceDenyHolderFor(engineContext(receiver) as EngineContext)
     const liveProvider = holder?.provider
     const persist = vi.fn(async () => {
       throw new Error('storage unavailable')

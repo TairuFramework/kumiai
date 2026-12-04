@@ -10,6 +10,7 @@ import {
 } from 'ts-mls'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import type { EngineContext, EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   commitLedgerEntries,
@@ -251,17 +252,17 @@ describe('GroupHandle.clone', () => {
       paddingConfig: { ...defaultPaddingConfig },
     }
     engineContext(receiver).externalPsks = { example: new Uint8Array([1, 2]) }
-    const holder = deviceDenyHolderFor(engineContext(receiver))
+    const holder = deviceDenyHolderFor(engineContext(receiver) as EngineContext)
     const provider = holder?.provider
     const clone = receiver.clone()
-    expect(deviceDenyHolderFor(engineContext(clone))).not.toBe(holder)
+    expect(deviceDenyHolderFor(engineContext(clone) as EngineContext)).not.toBe(holder)
     expect(holder?.provider).toBe(provider)
     const originalDeny = new Set(['did:example:original'])
     const clonedDeny = new Set(['did:example:clone'])
     vi.spyOn(receiver, 'currentDenySet').mockReturnValue(originalDeny)
     vi.spyOn(clone, 'currentDenySet').mockReturnValue(clonedDeny)
     expect(holder?.provider()).toBe(originalDeny)
-    expect(deviceDenyHolderFor(engineContext(clone))?.provider()).toBe(clonedDeny)
+    expect(deviceDenyHolderFor(engineContext(clone) as EngineContext)?.provider()).toBe(clonedDeny)
     const cloneContext = engineContext(clone)
     if (cloneContext.clientConfig == null) throw new Error('Missing config')
     const bundle = await createKeyPackageBundle({ now: Date.now, identity: randomIdentity() })
@@ -342,7 +343,10 @@ describe('GroupHandle.clone', () => {
 
   test('inherits callbacks, supports overrides, and starts non-speculative', async () => {
     const { receiver } = await fixture()
-    const staged = await deriveGroup(receiver, structuredClone(engineState(receiver)))
+    const staged = await deriveGroup(
+      receiver,
+      structuredClone(engineState(receiver)) as EngineState,
+    )
     const beacon = {
       issuer: receiver.credential.id,
       entry: {

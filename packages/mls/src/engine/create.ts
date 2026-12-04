@@ -1,5 +1,4 @@
 import type { OwnIdentity } from '@kokuin/token'
-import type { MlsContext } from 'ts-mls'
 import { generateKeyPackageWithKey, createGroup as mlsCreateGroup } from 'ts-mls'
 
 import type { GroupAnchor } from '../anchor.js'
@@ -10,6 +9,7 @@ import type { GroupExtension, GroupOptions, YieldOptions } from '../types.js'
 import { verifyLeafCredential } from './authentication.js'
 import { makeEngineCredential as makeMLSCredential } from './credential.js'
 import { toEngineCapabilities, toEngineExtensions } from './extensions.js'
+import type { EngineContext, EngineState } from './state.js'
 
 export async function prepareEngineCreator(
   identity: OwnIdentity,
@@ -29,7 +29,7 @@ export async function prepareEngineCreator(
   }
   return async function createEngineGroup(params: {
     groupID: string
-    context: MlsContext
+    context: EngineContext
     extensions: Array<GroupExtension>
   }) {
     const { groupID, context, extensions } = params
@@ -55,6 +55,6 @@ export async function prepareEngineCreator(
         })
       },
     )
-    return { state }
+    return { state: state as EngineState }
   }
 }

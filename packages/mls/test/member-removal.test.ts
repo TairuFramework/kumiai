@@ -26,6 +26,7 @@ import { foldControllerLog, memberTombstoneIndices } from '../src/controller-log
 import type { ControllerBinding } from '../src/credential.js'
 import { verifyLeafCredential } from '../src/engine/authentication.js'
 import { incomingFacts } from '../src/engine/incoming.js'
+import type { EngineState } from '../src/engine/state.js'
 import { LeafBindingError, RevokeProofError } from '../src/errors.js'
 import { commitLedgerEntries } from '../src/group.js'
 import { buildCommitPolicyContext } from '../src/group-handle.js'
@@ -680,7 +681,7 @@ test.each(['direct', 'membership'] as const)(
     })
     const check = async () =>
       await gate.check(
-        incomingFacts(engineState(f.group), {
+        incomingFacts(engineState(f.group) as EngineState, {
           kind: 'commit',
           senderLeafIndex: f.group.ownLeafIndex as LeafIndex,
           proposals: [],

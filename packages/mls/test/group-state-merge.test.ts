@@ -2,6 +2,7 @@ import { randomIdentity } from '@kokuin/token'
 import { expect, test } from 'vitest'
 
 import { ownHandshakeGeneration } from '../src/engine/reservation.js'
+import type { EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   createGroup,
@@ -190,7 +191,7 @@ test('a reservation behind the merged handshake ratchet is dropped', async () =>
     serialized: mergeReceiveState(durable, volatile.mlsState),
   })
   expect(engineCheckpoint(merged).reservation).toBeNull()
-  expect(ownHandshakeGeneration(engineState(merged))).toBe(2)
+  expect(ownHandshakeGeneration(engineState(merged) as EngineState)).toBe(2)
 })
 
 test('a reservation on one side only is kept', async () => {

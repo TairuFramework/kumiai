@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { ControllerBinding } from '../src/credential.js'
 import { makeEngineCredential as makeMLSCredential } from '../src/engine/credential.js'
 import { leafFacts } from '../src/engine/incoming.js'
+import type { EngineState } from '../src/engine/state.js'
 import {
   commitInvite,
   createGroup,
@@ -447,7 +448,10 @@ test('two leaves for the admitted DID are refused as ambiguous', async () => {
   if (carolIndex == null) throw new Error('Missing leaf')
   const tree = engineState(author).ratchetTree.slice()
   tree[carolIndex * 2] = tree[staleIndex * 2]
-  const duplicated = await deriveGroup(author, { ...engineState(author), ratchetTree: tree })
+  const duplicated = await deriveGroup(author, {
+    ...engineState(author),
+    ratchetTree: tree,
+  } as EngineState)
   expect(leavesOf(duplicated, bob.id)).toHaveLength(2)
   const bundle = await rawBundle(
     author,
