@@ -7,7 +7,6 @@ import {
   createKeyPackageBundle,
   exportGroupInfo,
   type GroupHandle,
-  joinGroupExternal,
   ledgerEntryDigest,
   processWelcome,
   publishControllerLog,
@@ -421,13 +420,8 @@ export async function buildRealExternalCommit(
   const member = group.members[params.rejoining]
   if (member == null) throw new Error(`no member at index ${params.rejoining}`)
   const { groupInfo } = await exportGroupInfo({ group: group.committer.handle })
-  const { commitMessage } = await joinGroupExternal({
-    now: Date.now,
-    identity: member.identity,
-    groupInfo,
-    credential: member.handle.credential,
-    resync: true,
-  })
+  if (member.peer == null) throw new Error('missing independent rejoining member')
+  const commitMessage = await member.peer.external(groupInfo, true)
   return {
     genuine: commitMessage,
     forged: rewriteExternalCommitIdentity(commitMessage, params.forgeAs),

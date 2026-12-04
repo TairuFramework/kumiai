@@ -1,8 +1,9 @@
 import { randomIdentity } from '@kokuin/token'
 import { createGroup, GroupHandle } from '@kumiai/mls'
 import { xchacha20poly1305 } from '@noble/ciphers/chacha.js'
+import { hkdf } from '@noble/hashes/hkdf.js'
+import { sha256 } from '@noble/hashes/sha2.js'
 import type { Runtime } from '@sozai/runtime'
-import { getCiphersuiteImpl } from 'ts-mls'
 import { afterEach, expect, expectTypeOf, test, vi } from 'vitest'
 
 import type { HandleAccess } from '../src/access.js'
@@ -136,12 +137,13 @@ test('entry and recovery derivation use the existing labels, context and bytes',
     await handle.exportSecret({ label, context: new Uint8Array(), length: 32 }),
   )
   const recovery = await deriveRecoverySecret(handle)
-  const cipherSuite = await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519')
   const { encodeGroupAnchor } = await import('@kumiai/mls')
   const utf8 = new TextEncoder()
   expect(recovery).toEqual(
-    await cipherSuite.kdf.expand(
-      await cipherSuite.kdf.extract(utf8.encode(handle.groupID), encodeGroupAnchor(handle.anchor)),
+    hkdf(
+      sha256,
+      encodeGroupAnchor(handle.anchor),
+      utf8.encode(handle.groupID),
       utf8.encode(RECOVERY_LABEL),
       32,
     ),

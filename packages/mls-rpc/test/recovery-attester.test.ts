@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { decodeMultibase, encodeMultibase, normalizeDID, stringifyToken } from '@kokuin/token'
 import { exportGroupInfo, SEALED_GROUP_INFO_VERSION } from '@kumiai/mls'
 import { concatBytes } from '@sozai/bytes'
-import { getCiphersuiteImpl } from 'ts-mls'
 import { expect, test, vi } from 'vitest'
 
 import { simpleHandleAccess } from '../src/access.js'
@@ -55,7 +54,8 @@ async function sealAttestedReply(opts: {
     frameField(normalizeDID(opts.requesterDID)),
     frameField(payload.requestID),
   ])
-  const { hpke } = await getCiphersuiteImpl('MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519')
+  if (opts.attester.peer == null) throw new Error('missing independent attester')
+  const { hpke } = opts.attester.peer.context.cipherSuite
   const { ct, enc } = await hpke.seal(
     await hpke.importPublicKey(decodeMultibase(payload.ephemeralKey)),
     plaintext,
